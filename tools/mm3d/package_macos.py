@@ -57,6 +57,7 @@ def package(bundle, output, python_archive):
         info.write_bytes(plistlib.dumps(metadata))
         runtime = app / 'Contents/Resources/runtime'
         install(python_archive, runtime)
+        shutil.copy2(ROOT / 'recomplauncher.json', root / 'recomplauncher.json')
         scripts = root / 'tools/mm3d'; scripts.mkdir(parents=True)
         for name in SCRIPTS:
             shutil.copy2(ROOT / 'tools/mm3d' / name, scripts / name)

@@ -10,9 +10,11 @@ Attach:
 
 - `Dekui-1.0.0-beta.1-Windows-x64.zip`
 - `Dekui-1.0.0-beta.1-Linux-x86_64.tar.gz`
+- `Dekui-1.0.0-beta.1-Linux-x86_64.AppImage`
+- `Dekui-1.0.0-beta.1-macOS-arm64.zip`
 - `Dekui-1.0.0-beta.1-Source.tar.gz`
 
-Build both platforms from the same source revision and state that revision here. If revisions differ, attach separately named matching source archives for Windows and Linux. Keep the extracted folder `dekui/` and executables `Dekui.exe` / `Dekui.AppImage` unchanged. For subsequent releases, update the version in all download names and the tag/title together.
+Build all platforms from the same source revision and state that revision here. If revisions differ, attach separately named matching source archives for each platform. Keep the extracted folder `dekui/` and its platform entry point (`Dekui.exe`, `Dekui.app`, or `AppRun`) unchanged. For subsequent releases, update the version in all download names and the tag/title together.
 
 ## Installation
 

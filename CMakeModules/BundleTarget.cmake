@@ -146,6 +146,12 @@ if (BUNDLE_TARGET_EXECUTE)
             message(FATAL_ERROR "linuxdeploy failed to create AppDir w/ exit code ${linuxdeploy_appdir_result}:\n${linuxdeploy_appdir_error}")
         endif()
 
+        if (MM3D_GAME_FOLDER)
+            find_program(dekui_python NAMES python3 REQUIRED)
+            execute_process(COMMAND "${dekui_python}" "${source_path}/tools/mm3d/package_deck.py"
+                --appdir "${appdir_path}" COMMAND_ERROR_IS_FATAL ANY)
+        endif()
+
         message(STATUS "Creating AppImage for executable ${executable_path}")
         execute_process(COMMAND ${CMAKE_COMMAND} -E env
             "OUTPUT=${bundle_dir}/${executable_name}.AppImage"

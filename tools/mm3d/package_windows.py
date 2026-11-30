@@ -31,6 +31,7 @@ def package(bundle, output, python_archive):
             if p.is_file() and allowed:
                 target = root / rel; target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(p, target)
+        shutil.copy2(ROOT / 'recomplauncher.json', root / 'recomplauncher.json')
         scripts = root / 'tools/mm3d'; scripts.mkdir(parents=True)
         for name in SCRIPTS:
             shutil.copy2(ROOT / 'tools/mm3d' / name, scripts / name)

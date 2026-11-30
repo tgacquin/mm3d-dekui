@@ -3,14 +3,14 @@ Dekui for Linux
 1. Extract the download into a writable location. If downloading from GitHub
    Actions, extract the ZIP first, then the tar.gz inside it. Open the dekui folder.
 2. Put exactly one decrypted USA v1.1 game-card dump (.cci or .3ds) beside
-   Dekui.AppImage. Any filename is accepted. Use a card with v1.1 preinstalled.
-3. Open Dekui.AppImage. If needed, enable Properties > Permissions > Is executable.
+   AppRun. Any filename is accepted. Use a card with v1.1 preinstalled.
+3. Open AppRun. If needed, enable Properties > Permissions > Is executable.
    First launch silently checks the game and prepares the included Restoration
    and HD HUD files before opening the game. Allow extra time on first launch.
    No file-selection prompts or separate mod downloads are needed.
 
-Keep the AppImage, tools and resources together. Keep your game file beside the
-AppImage and preserve user/ (including saves) when updating. The game is used in
+Keep the extracted folder together. Keep your game file beside
+AppRun and preserve user/ (including saves) when updating. The game is used in
 place, never moved or duplicated. Missing or unsupported games block gameplay.
 An incomplete user/
 folder is not automatically replaced; preserve it and use a fresh application
@@ -30,8 +30,8 @@ the new application.
 Launch the new version. Saves, settings, textures and unrelated mods are preserved.
 If an upgrade is interrupted, relaunch to retry. Keep user/ and upgrade backups.
 
-If FUSE is unavailable, run from a terminal:
-APPIMAGE_EXTRACT_AND_RUN=1 ./Dekui.AppImage
+The tarball runs without FUSE. With the single-file AppImage download, put
+the game beside the AppImage and launch that executable instead.
 
 Optional custom textures: use F1 > Graphics > Open texture folder, install a
 compatible pack, enable Use custom textures, then restart Dekui. The folder is

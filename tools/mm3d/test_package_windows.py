@@ -33,6 +33,7 @@ class WindowsPackageTest(unittest.TestCase):
                          repo / 'resources/mm3d/setup-fingerprints.json')
             shutil.copytree(package_windows.ROOT / 'resources/mm3d/defaults', repo / 'resources/mm3d/defaults', dirs_exist_ok=True)
             shutil.copy2(package_windows.ROOT / 'resources/mm3d/layout-migration.json', repo / 'resources/mm3d/layout-migration.json')
+            shutil.copy2(package_windows.ROOT / 'recomplauncher.json', repo / 'recomplauncher.json')
             presentation = (package_windows.ROOT / 'resources/mm3d/defaults/presentation.json').read_bytes()
             (repo / 'resources/mm3d/defaults/presentation.json').write_bytes(presentation)
             output = root / 'dekui.zip'
@@ -48,6 +49,7 @@ class WindowsPackageTest(unittest.TestCase):
                 subprocess.run([sys.executable,'-E','-s',str(root/'unpacked/dekui/tools/mm3d/package_setup_check.py')], check=True, capture_output=True)
                 self.assertEqual(archive.read('dekui/resources/mm3d/defaults/presentation.json'), presentation)
                 self.assertIn('dekui/Dekui.exe', names)
+                self.assertEqual(archive.read('dekui/recomplauncher.json'), (repo/'recomplauncher.json').read_bytes())
                 self.assertEqual(archive.read('dekui/README.md'),
                                  (repo / 'resources/mm3d/release-docs/README.md').read_bytes())
                 self.assertNotIn('dekui/INSTALL.txt', names)

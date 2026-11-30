@@ -1,0 +1,327 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "tgacquin/mm3d-dekui",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your decrypted Majora’s Mask 3D USA v1.1 cartridge dump (.3ds or .cci).",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "3ds",
+            "cci"
+          ]
+        }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "Dekui.exe",
+      "Dekui.app/Contents/MacOS/azahar",
+      "Dekui.AppImage",
+      "AppRun"
+    ],
+    "args": [
+      "--game={input:game}"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "Dekui.exe",
+      "Dekui.app/Contents/MacOS/azahar",
+      "Dekui.AppImage",
+      "AppRun"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}"
+    ],
+    "label": "Verify the cartridge and prepare DekUI resources",
+    "done": [
+      "{data}/user/setup/ready.json"
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "json",
+      "file": [
+        {
+          "path": "{data}/user/config/mm3d-local/presentation.json"
+        }
+      ]
+    },
+    {
+      "id": "azahar",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/user/config/qt-config.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Internal resolution",
+      "group": "Graphics",
+      "in": "azahar",
+      "choices": [
+        {
+          "label": "1×",
+          "set": {
+            "Renderer/resolution_factor": "1",
+            "Renderer/resolution_factor\\default": "true"
+          }
+        },
+        {
+          "label": "2×",
+          "set": {
+            "Renderer/resolution_factor": "2",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "3×",
+          "set": {
+            "Renderer/resolution_factor": "3",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "4×",
+          "set": {
+            "Renderer/resolution_factor": "4",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "5×",
+          "set": {
+            "Renderer/resolution_factor": "5",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "6×",
+          "set": {
+            "Renderer/resolution_factor": "6",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "7×",
+          "set": {
+            "Renderer/resolution_factor": "7",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "8×",
+          "set": {
+            "Renderer/resolution_factor": "8",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        },
+        {
+          "label": "9×",
+          "set": {
+            "Renderer/resolution_factor": "9",
+            "Renderer/resolution_factor\\default": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "Renderer/resolution_factor": "4",
+        "Renderer/resolution_factor\\default": "false"
+      }
+    },
+    {
+      "id": "vsync",
+      "label": "Vertical sync",
+      "group": "Graphics",
+      "in": "azahar",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "Renderer/use_vsync": "true",
+            "Renderer/use_vsync\\default": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "Renderer/use_vsync": "false",
+            "Renderer/use_vsync\\default": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "Renderer/use_vsync": "true",
+        "Renderer/use_vsync\\default": "true"
+      }
+    },
+    {
+      "id": "interpolation",
+      "label": "Frame interpolation",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "Original (30 FPS)",
+          "set": {
+            "interpolation_60fps": "false"
+          }
+        },
+        {
+          "label": "CPU",
+          "set": {
+            "interpolation_60fps": "true",
+            "interpolation_cpu_vertices": "true"
+          }
+        },
+        {
+          "label": "GPU",
+          "set": {
+            "interpolation_60fps": "true",
+            "interpolation_cpu_vertices": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "interpolation_60fps": "true",
+        "interpolation_cpu_vertices": "true"
+      },
+      "help": "Original keeps gameplay at 30 FPS. CPU and GPU smooth motion between game updates."
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen",
+      "group": "Graphics",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "widescreen": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "widescreen": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "widescreen": "true"
+      }
+    },
+    {
+      "id": "classic_saving",
+      "label": "Classic owl saves",
+      "group": "Restoration",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "classic_saving": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "classic_saving": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "classic_saving": "false"
+      }
+    },
+    {
+      "id": "classic_double_time",
+      "label": "Classic Song of Double Time",
+      "group": "Restoration",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "classic_double_time": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "classic_double_time": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "classic_double_time": "false"
+      }
+    },
+    {
+      "id": "disable_tatl_reminders",
+      "label": "Disable Tatl reminders",
+      "group": "Gameplay",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "disable_tatl_reminders": "false"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "disable_tatl_reminders": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "disable_tatl_reminders": "false"
+      }
+    }
+  ],
+  "saves": [
+    "{data}/user/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/00125500/data",
+    "{data}/user/config/mm3d-local/pictographs"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/user/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/00125500/data"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/user/log"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "saves",
+      "label": "Open save folder",
+      "open": "saves"
+    },
+    {
+      "id": "logs",
+      "label": "Open logs",
+      "open": "logs"
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10"
+    },
+    "macos": {
+      "version": "13.4"
+    }
+  }
+}

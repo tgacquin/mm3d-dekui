@@ -1,5 +1,9 @@
 # DekUI
 
+<a href="https://recomplauncher.com/game/mm3d-dekui"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
+In RecompLauncher, choose your decrypted USA v1.1 cartridge dump (`.3ds` or `.cci`) in Easy Setup and keep it at that location. DekUI keeps launcher-managed saves, settings, and logs under `recompdata/user/` in the installation. For standalone play, put the same dump beside the application.
+
 This is a mod to make Majora's Mask 3D fully functional on one screen. In fact, the bottom screen isn't even accessible.
 
 Every element that could only be interacted with through the bottom screen has now been brought to the top. Previously large HUD elements have also been adapted

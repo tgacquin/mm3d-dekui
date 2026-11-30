@@ -2,9 +2,13 @@
 
 ## What you need
 
-A supported decrypted USA v1.1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. Keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+A supported decrypted USA v1.1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. For standalone play, keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
 
 Project Restoration and the required HUD layouts are included. Optional custom texture packs are separate.
+
+## RecompLauncher
+
+Select your cartridge dump in Easy Setup and keep it at that location. DekUI stores launcher-managed saves, settings, and logs under `recompdata/user/` inside its installation.
 
 ## Windows
 
@@ -16,18 +20,9 @@ Windows 10/11 x64 and a Vulkan-capable graphics driver are required. Python is b
 
 ## Linux
 
-1. Extract `Dekui-1.1.0-Linux-x86_64.tar.gz` and open the `dekui` folder. If downloading a build artifact from Actions, extract its outer ZIP first.
-2. Put the extracted folder somewhere writable under your home directory. Keep `Dekui.AppImage`, `tools`, and `resources` together.
-3. Put your game beside `Dekui.AppImage` and make the AppImage executable if needed.
-4. Launch `Dekui.AppImage`.
+Download the Linux AppImage, place your supported game dump beside it in a writable folder, make the AppImage executable, and open it. If you prefer the tarball, extract the whole folder, put your game beside `AppRun`, and open `AppRun`. The tarball runs without FUSE.
 
-Python 3.9 or newer and a Vulkan-capable graphics driver are required. Keep Python installed for startup resource checks and upgrades.
-
-If FUSE is unavailable, launch from a terminal with:
-
-```sh
-APPIMAGE_EXTRACT_AND_RUN=1 ./Dekui.AppImage
-```
+Both downloads require Python 3.9 or newer for setup and a Vulkan-capable graphics driver.
 
 ## macOS (Apple Silicon)
 

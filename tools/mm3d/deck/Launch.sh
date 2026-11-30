@@ -2,4 +2,4 @@
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
-exec "$root/Dekui.AppImage" "$@"
+exec "$root/AppRun" "$@"
