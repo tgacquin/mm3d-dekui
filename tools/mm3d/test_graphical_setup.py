@@ -1,3 +1,4 @@
+import configparser
 import tempfile
 import hashlib
 import json
@@ -91,6 +92,61 @@ class GraphicalSetupTests(unittest.TestCase):
             publish_restored(stage, user)
             self.assertTrue((user / 'setup/ready.json').is_file())
             self.assertEqual(save.read_bytes(), b'player save')
+
+    def test_launcher_choices_and_portable_save_survive_first_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'recompdata'
+            user = root / 'user'
+            rom = Path(tmp) / 'cartridge.cci'
+            rom.write_bytes(b'fixture')
+            ini = user / 'config/qt-config.ini'
+            ini.parent.mkdir(parents=True)
+            original = b'; controller mapping\r\n[Controls]\r\nButtonA=pad:1,code:%40\r\n'
+            ini.write_bytes(original + b'[Renderer]\r\nresolution_factor=2\r\nuse_vsync=false')
+            prefs = user / 'config/mm3d-local/presentation.json'
+            prefs.parent.mkdir()
+            prefs.write_text('{"widescreen": false, "custom": {"offset": 0}}')
+            save = user / 'sdmc/previous-slot'
+            save.parent.mkdir()
+            save.write_bytes(b'cycle save')
+
+            with patch.dict('os.environ', RECOMPLAUNCHER='1'), patch('graphical_setup.validate'), \
+                 patch('setup_game_folder.validate'), patch('setup_game_folder.extract'), \
+                 patch('setup_game_folder.build'):
+                prepare(root, rom, in_place=True, upgrade_existing=True)
+            self.assertTrue((user / 'setup/ready.json').is_file())
+            self.assertEqual(save.read_bytes(), b'cycle save')
+            self.assertTrue(ini.read_bytes().startswith(original))
+            qt = configparser.RawConfigParser()
+            qt.read(ini)
+            self.assertEqual(qt.getint('Renderer', 'resolution_factor'), 2)
+            self.assertFalse(qt.getboolean('Renderer', 'use_vsync'))
+            self.assertFalse(qt.getboolean('Renderer', 'use_vsync\\default'))
+            self.assertEqual(qt.getint('Renderer', 'graphics_api'), 2)
+            self.assertEqual(qt.getint('Layout', 'layout_option'), 1)
+            actual = json.loads(prefs.read_bytes())
+            defaults = json.loads((graphical_setup.RESOURCES / 'defaults/presentation.json').read_bytes())
+            self.assertEqual(actual, {**defaults, 'widescreen': False, 'custom': {'offset': 0}})
+
+    def test_invalid_launcher_settings_can_be_corrected_and_retried(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            user, stage = Path(tmp) / 'user', Path(tmp) / 'stage'
+            rel = 'config/mm3d-local/presentation.json'
+            for root, content in [(stage, '{"widescreen": true}'), (user, 'broken')]:
+                (root / rel).parent.mkdir(parents=True)
+                (root / rel).write_text(content)
+            marker = stage / 'setup/ready.json'
+            marker.parent.mkdir()
+            marker.write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'presentation.json'):
+                publish_restored(stage, user)
+            self.assertEqual((user / rel).read_text(), 'broken')
+            self.assertFalse((user / 'setup/ready.json').exists())
+            repaired = b'{ "widescreen": false }'
+            (user / rel).write_bytes(repaired)
+            publish_restored(stage, user)
+            self.assertEqual((user / rel).read_bytes(), repaired)
+            self.assertTrue((user / 'setup/ready.json').is_file())
 
     def test_existing_game_survives_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

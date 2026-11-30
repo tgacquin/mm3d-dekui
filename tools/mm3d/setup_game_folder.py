@@ -3,6 +3,7 @@
 Never replaces an existing user directory. No keys, ROM or Restoration assets bundled.
 """
 import argparse
+import configparser
 import json
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ import tempfile
 from probe_rom import probe
 from build_release_assets import build, RESOURCES
 from release_setup import write
-from upgrade_game_resources import READY, RESOURCE_VERSION, checked
+from upgrade_game_resources import READY, RESOURCE_VERSION, atomic_write, checked
 import layout_migration
 
 
@@ -74,6 +75,69 @@ def extract(rom, output):
         if found != wanted: raise ValueError('Required game layouts missing')
 
 
+def merge_qt_defaults(current, defaults):
+    # Read section/key names, but keep the player's Qt values, comments and
+    # line endings verbatim. QSettings can store opaque byte arrays here.
+    def parse(data):
+        parser = configparser.RawConfigParser(delimiters=('=',), strict=False)
+        parser.optionxform = str
+        parser.read_string(data.decode('utf-8-sig'))
+        return parser
+
+    existing = parse(current)
+    template = parse(defaults)
+    newline = b'\r\n' if b'\r\n' in current else b'\n'
+    lines = current.splitlines(keepends=True)
+    insertions = {}
+    for section in template.sections():
+        present = existing[section] if existing.has_section(section) else {}
+        missing = []
+        for key, value in template[section].items():
+            if key in present:
+                continue
+            # A true Qt default flag would discard an explicitly chosen value.
+            if key.endswith('\\default') and key.removesuffix('\\default') in present:
+                value = 'false'
+            missing.append(f'{key}={value}'.encode() + newline)
+        if missing:
+            insertions[section.encode()] = b''.join(missing)
+
+    out = bytearray()
+    for line in lines:
+        out.extend(line)
+        header = line.removeprefix(b'\xef\xbb\xbf').strip()
+        if header.startswith(b'[') and header.endswith(b']'):
+            extra = insertions.pop(header[1:-1], None)
+            if extra:
+                if not line.endswith(b'\n'):
+                    out.extend(newline)
+                out.extend(extra)
+    for section, extra in insertions.items():
+        if out and not out.endswith(b'\n'):
+            out.extend(newline)
+        out.extend(b'[' + section + b']' + newline + extra)
+    return bytes(out)
+
+
+def merge_launcher_settings(relative, target, source):
+    current = target.read_bytes()
+    try:
+        if relative == layout_migration.CONFIG:
+            settings = json.loads(current)
+            if not isinstance(settings, dict):
+                raise ValueError('Expected a JSON object')
+            defaults = json.loads(source.read_bytes())
+            if defaults.keys() <= settings.keys():
+                return
+            merged = (json.dumps({**defaults, **settings}, indent=2, ensure_ascii=False) + '\n').encode()
+        else:
+            merged = merge_qt_defaults(current, source.read_bytes())
+    except (ValueError, configparser.Error) as error:
+        raise ValueError(f'Could not read settings in {relative}: {error}') from error
+    if merged != current:
+        atomic_write(target, merged)
+
+
 def publish_restored(stage, user):
     # The caller holds the setup lock. Publish missing files atomically, with the
     # readiness marker last. An interrupted merge can safely resume on retry.
@@ -85,6 +149,8 @@ def publish_restored(stage, user):
             target.mkdir(exist_ok=True)
         elif not target.exists():
             source.rename(target)
+        elif target.is_file() and relative in ('config/qt-config.ini', layout_migration.CONFIG):
+            merge_launcher_settings(relative, target, source)
         elif not target.is_file() or target.read_bytes() != source.read_bytes():
             raise ValueError('Existing file conflicts with first-time setup: ' + relative)
 
