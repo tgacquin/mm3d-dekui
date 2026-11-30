@@ -1,3 +1,7 @@
+## Unreleased
+
+- RecompLauncher keeps settings chosen before Easy Setup. Players upgrading from standalone DekUI 1.1.0 can bring over all three save slots, classic checkpoints, and HD pictographs. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
+
 ## 1.1.0
 
 ### Added

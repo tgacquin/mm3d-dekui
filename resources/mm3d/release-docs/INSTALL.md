@@ -10,6 +10,13 @@ Project Restoration and the required HUD layouts are included. Optional custom t
 
 Select your cartridge dump in Easy Setup and keep it at that location. DekUI stores launcher-managed saves, settings, and logs under `recompdata/user/` inside its installation.
 
+### Bring your 1.1.0 saves into RecompLauncher
+
+1. Close DekUI and back up the `user` folder beside your old DekUI application. In the new RecompLauncher installation, locate `recompdata/user/`. You can transfer saves before Easy Setup by creating any missing destination folders.
+2. In the old `user/sdmc/Nintendo 3DS/` folder, open the two consecutive all-zero folders, then `title/00040000/00125500/`. Copy the entire `data` folder to the same relative location under `recompdata/user/`. This keeps all three slots, the archive metadata, and any classic owl checkpoints together. If the destination already contains progress you want to keep, back up its `data` folder separately before replacing it. Choose one complete save set.
+3. If your old `user/config/mm3d-local/pictographs/` folder exists, copy its photos into `recompdata/user/config/mm3d-local/pictographs/`. Keep any photos already at the destination.
+4. Finish Easy Setup if needed, then check the file-select screen for your old slots. Keep the original backup until you have confirmed your progress.
+
 ## Windows
 
 1. Extract `Dekui-1.1.0-Windows-x64.zip` into a writable location and open the `dekui` folder.
