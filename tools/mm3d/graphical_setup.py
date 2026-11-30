@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -37,7 +38,13 @@ def prepare(root, rom, patch=None, exheader=None, hud=None, in_place=False, upgr
         for name,path in selected.items():
             target=restoration/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
         if (root/'user').exists():
-            from upgrade_game_resources import upgrade
+            from upgrade_game_resources import READY, locked, upgrade
+            user = root / 'user'
+            if os.environ.get('RECOMPLAUNCHER') == '1' and not (user / READY).exists():
+                # A restore can create the SD archive and pictographs before first setup.
+                with locked(user):
+                    if not (user / READY).exists():
+                        return setup(root, restoration, rom, copy_game=False, restored=True)
             return upgrade(root,rom,restoration)
         return setup(root,restoration,rom,copy_game=not in_place)
 

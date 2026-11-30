@@ -152,7 +152,10 @@ class FileBackend final : public Backend {
 public:
     explicit FileBackend(const std::string& filename) {
         auto old_filename = filename;
-        boost::replace_all(old_filename, ".txt", ".old.txt");
+        if (old_filename.ends_with(".log"))
+            old_filename.insert(old_filename.size() - 4, ".old");
+        else
+            boost::replace_all(old_filename, ".txt", ".old.txt");
 
         // Existence checks are done within the functions themselves.
         // We don't particularly care if these succeed or not.

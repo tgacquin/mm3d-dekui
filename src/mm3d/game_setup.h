@@ -12,10 +12,10 @@ namespace MM3D::GameFolder {
 inline QString Prepare() {
     const auto rom=Rom();
     if(rom.isEmpty())return MissingGameMessage();
-    const auto helper=Root()+QStringLiteral("/tools/mm3d/graphical_setup.py");
+    const auto helper=PackageRoot()+QStringLiteral("/tools/mm3d/graphical_setup.py");
     if(!QFileInfo::exists(helper))return QStringLiteral("Setup files are missing. Extract the entire Dekui download and keep the app beside its tools and resources folders.");
 #ifdef Q_OS_WIN
-    const auto python=Root()+QStringLiteral("/runtime/python/python.exe");
+    const auto python=PackageRoot()+QStringLiteral("/runtime/python/python.exe");
     if(!QFileInfo(python).isFile())return QStringLiteral("The bundled setup runtime is missing. Extract the complete Dekui ZIP again, keeping its runtime folder beside Dekui.exe.");
 #elif defined(Q_OS_MACOS)
     const auto python=QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(QStringLiteral("../Resources/runtime/python/bin/python3"));
@@ -24,6 +24,8 @@ inline QString Prepare() {
     const auto python=QStandardPaths::findExecutable(QStringLiteral("python3"));
     if(python.isEmpty())return QStringLiteral("Python 3.9 or newer is required for setup and resource checks.");
 #endif
+    if (!QDir().mkpath(Root()))
+        return QStringLiteral("Could not create the Dekui data folder.");
     QProcess process;
     QEventLoop loop;
     QString error;

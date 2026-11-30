@@ -11,7 +11,7 @@ import tempfile
 from probe_rom import probe
 from build_release_assets import build, RESOURCES
 from release_setup import write
-from upgrade_game_resources import RESOURCE_VERSION
+from upgrade_game_resources import READY, RESOURCE_VERSION, checked
 import layout_migration
 
 
@@ -74,14 +74,27 @@ def extract(rom, output):
         if found != wanted: raise ValueError('Required game layouts missing')
 
 
-def setup(root, restoration, selected_rom=None, copy_game=True):
+def publish_restored(stage, user):
+    # The caller holds the setup lock. Publish missing files atomically, with the
+    # readiness marker last. An interrupted merge can safely resume on retry.
+    paths = sorted(stage.rglob('*'), key=lambda p: (p == stage / READY, p))
+    for source in paths:
+        relative = source.relative_to(stage).as_posix()
+        target = checked(user, relative)
+        if source.is_dir():
+            target.mkdir(exist_ok=True)
+        elif not target.exists():
+            source.rename(target)
+        elif not target.is_file() or target.read_bytes() != source.read_bytes():
+            raise ValueError('Existing file conflicts with first-time setup: ' + relative)
+
+
+def setup(root, restoration, selected_rom=None, copy_game=True, restored=False):
     rom = selected_rom or root/'game/mm3d.cci'
-    if not copy_game and rom.resolve().parent != root.resolve() and rom.resolve() != (root/'game/mm3d.cci').resolve():
-        raise ValueError('Place the game beside the application before starting setup.')
     layout_policy = layout_migration.policy(RESOURCES)
     validate(rom)
     output = root/'user'
-    if output.exists(): raise ValueError('user directory already exists; refusing to replace settings or saves')
+    if output.exists() and not restored: raise ValueError('user directory already exists; refusing to replace settings or saves')
     destination = root/'game/mm3d.cci'
     if copy_game and destination.exists() and destination.resolve() != rom.resolve():
         validate(destination)  # Never replace an existing game file.
@@ -111,7 +124,10 @@ def setup(root, restoration, selected_rom=None, copy_game=True):
                 with (stage/'game-copy.cci').open('rb') as source:
                     shutil.copyfileobj(source, target)
             (stage/'game-copy.cci').unlink()
-        stage.rename(output)
+        if restored:
+            publish_restored(stage, output)
+        else:
+            stage.rename(output)
     except BaseException:
         if installed_rom:
             destination.unlink(missing_ok=True)

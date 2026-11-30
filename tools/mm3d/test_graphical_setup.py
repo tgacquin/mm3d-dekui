@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from graphical_setup import prepare
 import graphical_setup
-from setup_game_folder import setup
+from setup_game_folder import publish_restored, setup
 
 
 class GraphicalSetupTests(unittest.TestCase):
@@ -68,6 +68,29 @@ class GraphicalSetupTests(unittest.TestCase):
             self.assertEqual(notebook['source_archive'], 'setup/original/romfs/layout/Joker.Main.Play.SubMenu.gar')
             self.assertEqual(notebook['fade_source'], 'setup/original/romfs/layout/Joker.gar')
             self.assertFalse(list(root.glob('.mm3d-setup-*')))
+
+    def test_restore_before_setup_and_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            user = Path(tmp) / 'user'
+            save = user / 'sdmc' / 'slot'
+            save.parent.mkdir(parents=True)
+            save.write_bytes(b'player save')
+            stage = Path(tmp) / 'stage'
+            for name in ('config/first', 'config/second', 'setup/ready.json'):
+                path = stage / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'default')
+            config = user / 'config/second'
+            config.parent.mkdir()
+            config.write_bytes(b'custom')
+            with self.assertRaisesRegex(ValueError, 'conflicts'):
+                publish_restored(stage, user)
+            self.assertFalse((user / 'setup/ready.json').exists())
+            self.assertEqual(config.read_bytes(), b'custom')
+            config.unlink()
+            publish_restored(stage, user)
+            self.assertTrue((user / 'setup/ready.json').is_file())
+            self.assertEqual(save.read_bytes(), b'player save')
 
     def test_existing_game_survives_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

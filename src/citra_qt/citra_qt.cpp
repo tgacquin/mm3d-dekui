@@ -282,7 +282,11 @@ static int GetMajorVersion(const std::string& version) {
 GMainWindow::GMainWindow(Core::System& system_)
     : ui{std::make_unique<Ui::MainWindow>()}, system{system_}, movie{system.Movie()},
       user_data_migrator{this}, config{std::make_unique<QtConfig>()}, emu_thread{nullptr} {
+#ifdef ENABLE_MM3D_GAME_FOLDER
+    Common::Log::Initialize(MM3D::GameFolder::LauncherManaged() ? "dekui.log" : "");
+#else
     Common::Log::Initialize();
+#endif
     Common::Log::Start();
 
     Debugger::ToggleConsole();
@@ -532,7 +536,8 @@ GMainWindow::GMainWindow(Core::System& system_)
     show();
 
 #ifdef __APPLE__
-    if (AppleUtils::IsRunningFromTerminal()) {
+    if (AppleUtils::IsRunningFromTerminal() &&
+        qEnvironmentVariable("RECOMPLAUNCHER") != QStringLiteral("1")) {
         QMessageBox::warning(
             this, tr("Warning"),
             tr("The `azahar` executable is being run directly rather than via the Azahar.app "
@@ -545,7 +550,8 @@ GMainWindow::GMainWindow(Core::System& system_)
 #endif
 
 #ifdef ENABLE_QT_UPDATE_CHECKER
-    if (UISettings::values.check_for_update_on_start) {
+    if (UISettings::values.check_for_update_on_start &&
+        qEnvironmentVariable("RECOMPLAUNCHER") != QStringLiteral("1")) {
         update_future = QtConcurrent::run([]() -> QString {
             const std::optional<std::string> latest_release_tag =
                 UpdateChecker::GetLatestRelease(ShouldCheckForPrereleaseUpdates());
@@ -1405,7 +1411,7 @@ void GMainWindow::ConnectWidgetEvents() {
         if(fullscreen.exchange(false)) {ui->action_Fullscreen->setChecked(!ui->action_Fullscreen->isChecked());ToggleFullscreen();}
         if(about.exchange(false)) {
 #ifdef ENABLE_MM3D_GAME_FOLDER
-            QDesktopServices::openUrl(QUrl::fromLocalFile(MM3D::GameFolder::Root()+QStringLiteral("/licenses")));
+            QDesktopServices::openUrl(QUrl::fromLocalFile(MM3D::GameFolder::PackageRoot()+QStringLiteral("/licenses")));
 #else
             OnMenuAboutCitra();
 #endif
@@ -4887,6 +4893,25 @@ static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
 }
 
 int LaunchQtFrontend(int argc, char* argv[]) {
+#ifdef ENABLE_MM3D_GAME_FOLDER
+    const QDir invocation_dir = QDir::current();
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) != "--prepare")
+            continue;
+        QCoreApplication setup_app(argc, argv);
+        auto error = MM3D::GameFolder::Configure(setup_app.arguments(), invocation_dir);
+        if (error.isEmpty()) {
+            std::cout << "progress 0.1 Checking game and preparing Dekui resources" << std::endl;
+            error = MM3D::GameFolder::Prepare();
+        }
+        if (!error.isEmpty()) {
+            std::cerr << error.toStdString() << std::endl;
+            return 1;
+        }
+        std::cout << "progress 1 Setup complete" << std::endl;
+        return 0;
+    }
+#endif
 #ifdef __APPLE__
     // Ensure that the linker doesn't optimize qt_swizzle.mm out of existence.
     QtSwizzle::Dummy();
@@ -4931,13 +4956,19 @@ int LaunchQtFrontend(int argc, char* argv[]) {
         return 0;
     }
 #ifdef ENABLE_MM3D_GAME_FOLDER
+    if (const auto error = MM3D::GameFolder::Configure(app.arguments(), invocation_dir); !error.isEmpty()) {
+        QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
+        return 1;
+    }
     if (MM3D::GameFolder::Rom().isEmpty()) {
         QMessageBox::information(nullptr, QStringLiteral("Game required"), MM3D::GameFolder::MissingGameMessage());
         return 1;
     }
-    if (const auto error=MM3D::GameFolder::Prepare(); !error.isEmpty()) {
-        QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
-        return 1;
+    if (!MM3D::GameFolder::LauncherManaged()) {
+        if (const auto error = MM3D::GameFolder::Prepare(); !error.isEmpty()) {
+            QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
+            return 1;
+        }
     }
     if (const auto error=MM3D::GameFolder::Validate(); !error.isEmpty()) {
         QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
