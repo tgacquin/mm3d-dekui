@@ -93,14 +93,13 @@ class GraphicalSetupTests(unittest.TestCase):
             self.assertTrue((user / 'setup/ready.json').is_file())
             self.assertEqual(save.read_bytes(), b'player save')
 
-    def test_launcher_cannot_override_widescreen(self):
+    def test_launcher_leaves_game_settings_to_the_in_game_menu(self):
         manifest = Path(__file__).resolve().parents[2] / 'recomplauncher.json'
-        for setting in json.loads(manifest.read_text())['settings']:
-            self.assertNotIn('widescreen', setting.get('defaults', {}))
-            for choice in setting.get('choices', []):
-                self.assertNotIn('widescreen', choice['set'])
+        data = json.loads(manifest.read_text())
+        self.assertNotIn('settings', data)
+        self.assertNotIn('config', data)
 
-    def test_launcher_choices_and_portable_save_survive_first_setup(self):
+    def test_legacy_launcher_choices_and_portable_save_survive_first_setup(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'recompdata'
             user = root / 'user'

@@ -155,7 +155,7 @@ def restored_settings(relative, current, source):
         settings = json.loads(current)
         if not isinstance(settings, dict):
             raise ValueError('Expected a JSON object')
-        # The launcher can write a partial profile before setup. A restored
+        # Older launcher manifests could write a partial profile before setup. A restored
         # full game profile also contains HUD/editor keys that must be reset.
         if 'version' in settings:
             return layout_migration.migrate(current, json.loads(source))
