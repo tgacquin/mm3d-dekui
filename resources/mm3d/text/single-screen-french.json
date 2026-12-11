@@ -19,7 +19,7 @@
     {
       "id": "0043",
       "start": "Touchez ",
-      "text": "Appuyez sur ZL pour viser.\nAppuyez sur {A} pour prendre\nune photo.",
+      "text": "Appuyez sur {ZL} pour viser.\nAppuyez sur {A} pour prendre\nune photo.",
       "stick_click_text": "Appuyez sur le stick droit\npour viser, puis sur {A}\npour prendre une photo."
     },
     {
@@ -55,8 +55,8 @@
     {
       "id": "026b",
       "start": "Si tu préfères",
-      "text": "Pour les cases I et II,\nmaintiens ZR et appuie sur\n{X} ou {Y} pour assigner un objet.",
-      "stick_click_text": "Pour la case I, appuie sur ZL.\nPour la case II, appuie sur ZR."
+      "text": "Pour les cases I et II,\nmaintiens {ZR} et appuie sur\n{X} ou {Y} pour assigner un objet.",
+      "stick_click_text": "Pour la case I, appuie sur {ZL}.\nPour la case II, appuie sur {ZR}."
     },
     {
       "id": "026b",
@@ -75,6 +75,12 @@
       "text": "Dans l'{Color:1}historique{Color:11}, choisissez\nun événement pour consulter\nses détails."
     },
     {
+      "id": "09e3",
+      "start": " Touche ",
+      "text": "\nAppuie sur {ZL} pour viser,\npuis sur {A} pour prendre une photo.",
+      "stick_click_text": "\nAppuie sur R3 pour viser,\npuis sur {A} pour prendre une photo."
+    },
+    {
       "id": "0e9b",
       "start": "Sauvegarde effectuée.",
       "text": "Sauvegarde effectuée.{Color:11}"
@@ -87,7 +93,7 @@
     {
       "id": "1d18",
       "start": "Tu peux ",
-      "text": "La mini-carte est en bas\nà droite. ZR + SELECT permet\nde l'afficher ou de la masquer.",
+      "text": "La mini-carte est en bas\nà droite. {ZR} + SELECT permet\nde l'afficher ou de la masquer.",
       "stick_click_text": "La mini-carte est en bas à droite.\nAppuyez sur le stick gauche\npour l'afficher ou la masquer."
     },
     {

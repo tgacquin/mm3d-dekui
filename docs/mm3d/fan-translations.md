@@ -1,6 +1,6 @@
 # Fan translations
 
-In Controls, choose **Import translation folder...** and select the pack's `romfs`
+In **General → Fan translation**, choose **Import translation folder...** and select the pack's `romfs`
 folder (or its parent). **Use imported translation** enables the imported pack
 on the next game restart. Turning it off restores the standard resource layers
 on the next restart. Importing or toggling does not change an active dialogue or

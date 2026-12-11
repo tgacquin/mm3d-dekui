@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <atomic>
+#include <array>
+#include "mm3d/control_swap_text.h"
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -20,6 +22,11 @@ struct Entry {
     Kind kind{};
     U32 offset{}, capacity{};
     std::vector<Variant> variants;
+    std::vector<std::array<std::string,3>> physical;
+    const std::string& Text(unsigned index,unsigned mode) const {
+        if(mode && !physical.empty() && !physical[index][mode-1].empty())return physical[index][mode-1];
+        return variants[index].text;
+    }
 };
 struct Archive {
     std::map<U32, Entry> entries;
@@ -89,6 +96,7 @@ template<class M> bool Apply(M& m, U32 self, U32 id, Kind kind, unsigned variant
     const auto found = archive.entries.find(id);
     if (found == archive.entries.end()) return false;
     const auto& e = found->second;
+    if (kind==Kind::Controls && e.variants.size()==1) variant=0;
     if (e.kind != kind || variant >= e.variants.size()) return false;
     if (!Pointer(*base, archive.archive_size) ||
         m.Read(self + 8) != *base + 16 || m.Read(self + 12) != archive.archive_size ||
@@ -102,33 +110,39 @@ template<class M> bool Apply(M& m, U32 self, U32 id, Kind kind, unsigned variant
         if ((*key & 65535) < id) { lo = mid + 1; continue; }
         if ((*key & 65535) > id) { hi = mid; continue; }
         if (m.Read(entry + 12) != e.offset || m.Read(entry + 16) != e.capacity ||
-            e.capacity % 4 || e.offset % 4 || e.offset < 16 + archive.count * 20 ||
+            e.capacity % 2 || e.offset % 2 || e.offset < 16 + archive.count * 20 ||
             e.offset > archive.archive_size || e.capacity > archive.archive_size - e.offset)
             return false;
         const auto metadata = m.Read(entry + 4), flags = m.Read(entry + 8);
         if (!metadata || !flags) return false;
         std::string current(e.capacity, '\0');
-        for (U32 i = 0; i < e.capacity; i += 4) {
-            const auto word = m.Read(*base + e.offset + i);
-            if (!word) return false;
-            for (unsigned b = 0; b < 4; ++b) current[i + b] = char(*word >> (8 * b));
+        const U32 start=*base+e.offset, end=start+e.capacity;
+        std::vector<U32> words;
+        for(U32 at=start&~3u;at<end;at+=4) {
+            const auto word=m.Read(at);
+            if(!word)return false;
+            words.push_back(*word);
+            for(U32 pos=std::max(at,start);pos<std::min(at+4,end);++pos)
+                current[pos-start]=char(*word>>(8*(pos-at)));
         }
         bool recognized = false;
-        for (const auto& v : e.variants)
-            recognized |= current == v.text && *metadata == v.metadata && *flags == v.flags;
+        for(unsigned i=0;i<e.variants.size();++i) {
+            const auto& v=e.variants[i];
+            if(*metadata!=v.metadata || *flags!=v.flags)continue;
+            for(unsigned mode=0;mode<=(e.physical.empty()?0u:3u);++mode)
+                if(current==e.Text(i,mode)){recognized=true;break;}
+        }
         if (!recognized) return false;
         const auto& desired = e.variants[variant];
-        if (desired.text.size() != e.capacity) return false;
-        if (current == desired.text && *metadata == desired.metadata && *flags == desired.flags)
+        const auto& text=e.Text(variant,kind==Kind::Controls?ControlSwap::TextMode():0);
+        if (text.size() != e.capacity) return false;
+        if (current == text && *metadata == desired.metadata && *flags == desired.flags)
             return true;
-        // Every destination was checked before the first write. Entry attributes
-        // and text change together; unknown/custom payloads are never overwritten.
-        for (U32 i = 0; i < e.capacity; i += 4) {
-            U32 word = 0;
-            for (unsigned b = 0; b < 4; ++b)
-                word |= U32(static_cast<unsigned char>(desired.text[i + b])) << (8 * b);
-            m.Write(*base + e.offset + i, word);
+        for(U32 i=0;i<e.capacity;++i) {
+            const U32 index=(start%4+i)/4, shift=((start+i)%4)*8;
+            words[index]=(words[index]&~(255u<<shift))|(U32(static_cast<unsigned char>(text[i]))<<shift);
         }
+        for(U32 i=0;i<words.size();++i)m.Write((start&~3u)+4*i,words[i]);
         m.Write(entry + 4, desired.metadata);
         m.Write(entry + 8, desired.flags);
         return true;

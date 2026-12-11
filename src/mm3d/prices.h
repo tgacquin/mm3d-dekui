@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/region.h"
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -9,6 +10,7 @@
 #include "mm3d/price_hooks_data.h"
 #include "mm3d/price_text_data.h"
 #include "mm3d/localized_price_data.h"
+#include "mm3d/european_price_data.h"
 #include "mm3d/single_screen_text.h"
 namespace MM3D::Prices {
 using U32=std::uint32_t;
@@ -73,11 +75,21 @@ template<class M> void Message(M& m,U32 self,U32 id,unsigned factor) {
        *size<16||*size>0x1000000||!SingleScreenText::Pointer(*base,*size)||*entries!=*base+16||
        m.Read(*base)!=0x47534d47u||m.Read(*base+4)!=1)return;
     std::span<const MessageEdit> doubles,triples;
-    switch(m.Read(*base+12).value_or(0)) {
+    const auto archive = m.Read(*base+12).value_or(0);
+    if (archive==32 || archive==64 || archive==128 || archive==256) {
+        if (id!=0xc01) EuropeanDialogue::Select(m,self,id,3,factor-1);
+        return;
+    }
+    switch(Region::TextLanguage(archive)) {
     case 2:doubles=Messages;triples=TripleMessages;break;
     case 4:doubles=FrenchMessages;triples=FrenchTripleMessages;break;
     case 8:doubles=SpanishMessages;triples=SpanishTripleMessages;break;
     default:return;
+    }
+    if (archive == 0x10 && std::any_of(EuropeanOverrides.begin(), EuropeanOverrides.end(),
+                                      [id](const auto& row) { return row.id == id; })) {
+        doubles = EuropeanOverrides;
+        triples = EuropeanTripleOverrides;
     }
     const auto edits=factor==3?triples:doubles;
     const MessageEdit* edit=nullptr;

@@ -37,7 +37,8 @@ QByteArray Synthetic() {
     U32 row = 16;
     for (const auto& [id, attrs] : ids) {
         Put(bytes,row,id); Put(bytes,row+4,attrs.first); Put(bytes,row+8,attrs.second);
-        const QByteArray text = QByteArray("translated-") + QByteArray::number(id) + QByteArray("\x7f\0\0\0",4);
+        const QByteArray text = id == 0x09e3 ? QByteArray("Foto: \x7f\0%\0 \0!\x7f\0\0",16)
+            : QByteArray("translated-") + QByteArray::number(id) + QByteArray("\x7f\0\0\0",4);
         const auto size = (text.size()+1)&~1;
         Put(bytes,row+12,U32(bytes.size())); Put(bytes,row+16,U32(size));
         bytes.append(text); if (text.size()!=size) bytes.append('\0'); row+=20;
@@ -102,13 +103,23 @@ void Exercise(const std::string& directory) {
                 Check(m.bytes==expected,"exact adaptation; unrelated bytes must survive");
                 m.writes=0; Dispatch(m,id,e.kind,v); Check(m.writes==0,"idempotent adaptation");
             }
+            if(e.kind==T::Kind::Controls) {
+                for(unsigned mode:{1u,3u,2u,0u}) {
+                    MM3D::ControlSwap::start_select=mode&1; MM3D::ControlSwap::shoulders=mode&2;
+                    const unsigned index=unsigned(e.variants.size()-1);
+                    Dispatch(m,id,e.kind,index);
+                    const auto& desired=e.Text(index,mode);
+                    Check(bytes.size()==m.bytes.size() && m.bytes.mid(e.offset,e.capacity)==
+                        QByteArray(desired.data(),int(desired.size())),"imported physical instructions");
+                }
+            }
             Dispatch(m,id,e.kind,0); Check(m.bytes==bytes,"restore translated original");
             for (unsigned scenario=0;scenario<5;++scenario) {
                 Memory bad(bytes);
                 if (scenario==0) bad.bytes[e.offset]=char(bad.bytes[e.offset]^1);
                 if (scenario==1) Put(bad.bytes,row+4,Word(bad.bytes,row+4)^1);
                 if (scenario==2) Put(bad.bytes,row+16,e.capacity+4);
-                if (scenario==3) bad.denied=Memory::Base+e.offset+e.capacity-4;
+                if (scenario==3) bad.denied=(Memory::Base+e.offset+e.capacity-1)&~3u;
                 if (scenario==4) Put(bad.bytes,row+8,Word(bad.bytes,row+8)^1);
                 const auto before=bad.bytes;
                 Check(!T::Apply(bad,Memory::Self,id,e.kind,1),"reject unknown payload/attributes/unreadable memory");
@@ -140,6 +151,8 @@ int main(int argc,char** argv) {
     Check(!T::active.load(),"import does not change active session");
     Exercise(directory);
     const auto pack=T::active.load(); Check(pack->archives.size()==1,"partial slot support");
+    Check(!pack->archives.at(2).entries.contains(0x09e3),
+          "boat prompt belongs to the imported translation");
     Check(Read(QString::fromStdString(pack->romfs)+"message/us/font.gzf")=="opaque font fixture",
         "fonts beneath message/us are copied, not parsed as archives");
     Check(Read(QString::fromStdString(pack->romfs)+"menu/daytelop/label.ctxb")=="opaque texture fixture",

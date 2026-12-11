@@ -133,7 +133,10 @@ Archive Prepare(QByteArray& bytes, U32 language) {
         Put(bytes, original.row + 16, e.capacity);
         Require(archive.entries.emplace(id, std::move(e)).second, "Overlapping DekUI message adaptations.");
     };
+    // The boat prompt replacements apply only to the built-in languages.
+    constexpr U32 BoatCruise = 0x09e3;
     for (const auto& r : SingleScreenText::Replacements) {
+        if (r.id == BoatCruise) continue;
         const auto found = messages.find(r.id);
         Require(found != messages.end(), "Translation lacks a control-instruction message.");
         auto stick = r.text;
@@ -161,6 +164,35 @@ Archive Prepare(QByteArray& bytes, U32 language) {
         Require(thrice != nullptr, "Missing 3x price adaptation.");
         add(twice.id, Kind::Price, {{std::string(twice.text), twice.updated, found->second.flags},
                                   {std::string(thrice->text), thrice->updated, found->second.flags}});
+    }
+    // Keep imported archives byte-identical to existing installations. Physical
+    // variants are host-only and fit inside each entry's existing allocation.
+    const auto prepare_controls=[](Entry& entry) {
+        bool changed=false;
+        for(const auto& variant:entry.variants) {
+            std::array<std::string,3> modes;
+            for(unsigned mode=1;mode<=3;++mode) {
+                auto text=ControlSwap::PhysicalText(variant.text,mode,entry.capacity);
+                text.resize(entry.capacity,0);
+                if(text!=variant.text){modes[mode-1]=std::move(text);changed=true;}
+            }
+            entry.physical.push_back(std::move(modes));
+        }
+        if(!changed)entry.physical.clear();
+        return changed;
+    };
+    for(auto& [id,entry]:archive.entries)
+        if(entry.kind==Kind::Controls)prepare_controls(entry);
+    for(const auto& [id,message]:messages) {
+        if(id==BoatCruise || archive.entries.contains(id) || (message.text.find("START")==message.text.npos &&
+           message.text.find("SELECT")==message.text.npos && message.text.find("ZL")==message.text.npos &&
+           message.text.find("ZR")==message.text.npos))continue;
+        Entry entry;
+        entry.kind=Kind::Controls;
+        entry.offset=Word(bytes,message.row+12);
+        entry.capacity=U32(message.text.size());
+        entry.variants.push_back({message.text,message.metadata,message.flags});
+        if(prepare_controls(entry))archive.entries.emplace(id,std::move(entry));
     }
     archive.archive_size = U32(bytes.size());
     Require(archive.archive_size <= MaxFile, "Prepared translation is too large.");

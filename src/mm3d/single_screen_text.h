@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/region.h"
 #include <optional>
 #include <atomic>
 #include <vector>
 #include "mm3d/single_screen_text_data.h"
 #include "mm3d/stick_controls.h"
+#include "mm3d/european_english_text.h"
 #include "mm3d/single_screen_localized_data.h"
 #include "mm3d/classic_owl_text_data.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_owl_return_text.h"
 #include "mm3d/classic_localized_text.h"
 #include "mm3d/translation.h"
+#include "mm3d/european_dialogue.h"
+#include "mm3d/control_swap_text.h"
 
 namespace MM3D::SingleScreenText {
 inline std::atomic_bool enabled{true};
@@ -46,13 +50,24 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
         return_notice=ClassicSaving::resume_text_active.load();
         active=ClassicSaving::enabled.load();
     }
-    if(!replacement||!Pointer(self,20))return false;
+    const bool notebook=id==0x0050 || id==0x0737 || id==0x1796;
+    const bool camera=id==0x170d;
+    if((!replacement && !notebook && !camera)||!Pointer(self,20))return false;
     auto base=m.Read(self+4),entries=m.Read(self+8),size=m.Read(self+12),stride=m.Read(self+16);
     if(!base||!entries||!size||stride!=20||!Pointer(*base,16)||
        *size<16||*size>0x1000000||!Pointer(*base,*size)||*entries!=*base+16||
        m.Read(*base)!=0x47534d47u||m.Read(*base+4)!=1||!m.Read(*base+12))return false;
-    const auto language=*m.Read(*base+12);
-    if(language!=2) {
+    const auto archive = *m.Read(*base+12);
+    const auto language = Region::TextLanguage(archive);
+    if (!camera && (archive==32 || archive==64 || archive==128 || archive==256)) {
+        if (id==0xc01) return EuropeanDialogue::Select(m,self,id,3,return_notice?2:active?1:0);
+        const unsigned layout=active?(StickControls::enabled.load()?2:1):0;
+        return EuropeanDialogue::Select(m,self,id,12,4*layout+ControlSwap::TextMode());
+    }
+    if (archive == 0x10)
+        for (const auto& row : EuropeanEnglishOverrides)
+            if (row.id == id) replacement = &row;
+    if(language!=2 && !notebook && !camera) {
         if(id==0xc01) {
             const ClassicLocalizedText::Dialogue* dialogue=nullptr;
             for(const auto& d:ClassicLocalizedText::Dialogues)if(d.language==language)dialogue=&d;
@@ -67,10 +82,24 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
             if(!replacement)return false;
         }
     }
+    const ControlSwap::CameraButton* binding=nullptr;
+    if(camera) {
+        for(const auto& b:ControlSwap::CameraButtons)if(b.archive==archive)binding=&b;
+        if(!binding)return false;
+    }
+    const ControlSwap::NotebookButton* recipe=nullptr;
+    if (notebook) {
+        for (const auto& b:ControlSwap::NotebookButtons)
+            if (b.language==language && b.id==id) recipe=&b;
+        if (!recipe)return false;
+    }
     const Replacement* stick=nullptr;
     if(language==2)for(const auto& r:StickReplacements)if(r.id==id)stick=&r;
     if(language==4)for(const auto& r:StickFrenchReplacements)if(r.id==id)stick=&r;
     if(language==8)for(const auto& r:StickSpanishReplacements)if(r.id==id)stick=&r;
+    if (archive == 0x10)
+        for (const auto& row : EuropeanEnglishStickOverrides)
+            if (row.id == id) stick = &row;
     if(stick&&(stick->size!=replacement->size||stick->hash!=replacement->hash))return false;
     const auto* selected=stick&&StickControls::enabled.load()?stick:replacement;
     auto count=m.Read(*base+8);
@@ -83,26 +112,32 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
         if(candidate<id){lo=mid+1;continue;}
         if(candidate>id){hi=mid;continue;}
         auto offset=m.Read(entry+12),length=m.Read(entry+16);
-        if(!offset||!length||*length!=replacement->size||replacement->text.size()>*length||
+        if(!offset||!length||*length!=(camera?binding->size:recipe?recipe->size:replacement->size)||(!camera && !recipe && replacement->text.size()>*length)||
            (*offset&1)||*offset<16+*count*20||*offset>*size||*length>*size-*offset)return false;
-        const auto text=return_notice?return_text:(active?selected->text:replacement->original);
         const U32 start=*base+*offset,end=start+*length;
-        std::uint64_t hash=0xcbf29ce484222325ULL;
+        std::string current(*length,0);
         struct Write {U32 at,value;};std::vector<Write> writes;
-        // Read and validate every destination word before writing anything.
-        // Preserve neighboring entries when this text is only halfword-aligned.
         for(U32 at=start&~3u;at<end;at+=4) {
             auto before=m.Read(at);if(!before)return false;
-            U32 value=*before;
-            for(unsigned byte=0;byte<4;++byte) {
-                const U32 pos=at+byte;if(pos<start||pos>=end)continue;
-                hash=(hash^((*before>>(byte*8))&255))*0x100000001b3ULL;
-                const auto i=pos-start;
-                const U32 next=i<text.size()?static_cast<unsigned char>(text[i]):0;
-                value=(value&~(255u<<(byte*8)))|(next<<(byte*8));
-            }
-            writes.push_back({at,value});
+            writes.push_back({at,*before});
+            for(U32 pos=std::max(start,at);pos<std::min(end,at+4);++pos)
+                current[pos-start]=char(*before>>(8*(pos-at)));
         }
+        const auto hash=ControlSwap::Hash(current,*length);
+        std::string desired;
+        if(camera) {
+            auto next=ControlSwap::CameraText(*binding,current,active,StickControls::enabled.load());
+            if(!next)return false;
+            desired=std::move(*next);
+        } else if(recipe) {
+            auto next=ControlSwap::NotebookText(*recipe,current,ControlSwap::start_select);
+            if(!next)return false;
+            desired=std::move(*next);
+        } else {
+            auto logical=return_notice?return_text:(active?selected->text:replacement->original);
+            desired=ControlSwap::PhysicalText(logical,id==0xc01?0:ControlSwap::TextMode(),*length);
+        }
+        desired.resize(*length,0);
         // Native, classic-save and return text can transition in either
         // direction, including save -> title -> resume in the same process.
         if(id==0x0c01) {
@@ -115,12 +150,24 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
             const auto desired=return_notice?return_hash:(active?owl.edited_hash:owl.hash);
             if(hash==desired)return true;
             writes.push_back({entry+8,after_flags});
-        } else {
-            if(hash==(active?selected->edited_hash:replacement->hash))return true;
-            if(hash!=replacement->hash&&hash!=replacement->edited_hash&&
-               (!stick||hash!=stick->edited_hash))return false;
+        } else if(!camera && !recipe && hash!=replacement->hash && hash!=replacement->edited_hash &&
+                  (!stick || hash!=stick->edited_hash)) {
+            bool recognized=false;
+            for(auto source:{replacement->original,replacement->text,stick?stick->text:replacement->text})
+                for(unsigned mode=1;mode<=3 && !recognized;++mode)
+                    recognized=hash==ControlSwap::Hash(ControlSwap::PhysicalText(source,mode,*length),*length);
+            if(!recognized)return false;
         }
-        for(const auto& w:writes)m.Write(w.at,w.value);
+        if(current==desired)return true;
+        for(auto w:writes) {
+            if(w.at<end && w.at+4>start) {
+                for(U32 pos=std::max(start,w.at);pos<std::min(end,w.at+4);++pos) {
+                    const auto shift=(pos-w.at)*8;
+                    w.value=(w.value&~(255u<<shift))|(U32(static_cast<unsigned char>(desired[pos-start]))<<shift);
+                }
+            }
+            m.Write(w.at,w.value);
+        }
         return true;
     }
     return false;

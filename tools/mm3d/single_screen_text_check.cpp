@@ -70,7 +70,53 @@ int main(int argc,char** argv) {
         }
     }
     };
-    check(Replacements,original);
+    const auto swapped=[](const auto& original) {
+        namespace Swap=MM3D::ControlSwap;
+        Memory m(original);
+        for(bool clicks:{false,true})for(unsigned mode:{3u,2u,1u,0u}) {
+            enabled=true; MM3D::StickControls::Configure(clicks);
+            Swap::start_select=mode&1; Swap::shoulders=mode&2;
+            for(U32 id:{0x003eu,0x0043u,0x09e3u,0x170du,0x026bu,0x033fu,0x1d18u,0x0050u,0x0737u,0x1796u}) {
+                const auto entry=m.Entry(id), at=*m.Read(entry+12), size=*m.Read(entry+16);
+                assert(Apply(m,Memory::Self,id));
+                std::string_view text(reinterpret_cast<const char*>(m.data.data()+at),size);
+                if(id==0x003e || id==0x026b)assert(text.find(mode&1?"START":"SELECT")!=text.npos);
+                if(id==0x170du) {
+                    assert(text.find(clicks?"R3":(mode&2)?"L":"ZL")!=text.npos);
+                    assert(text.find(std::string_view("\x25\0\x20\0",4))==text.npos);
+                }
+                if(id==0x09e3u) {
+                    assert(text.find(clicks?std::string_view("R3"):std::string_view("\x25\0\x34\0",4))!=text.npos);
+                    assert(text.find("ZR3")==text.npos);
+                }
+                if(id==0x026b) {
+                    assert(text.find(std::string_view("\x25\0\x35\0",4))!=text.npos);
+                    assert((text.find(std::string_view("\x25\0\x34\0",4))!=text.npos)==clicks);
+                }
+                if(id==0x033f || id==0x0050 || id==0x0737 || id==0x1796)
+                    assert(text.find(mode&1?"SELECT":"START")!=text.npos);
+                m.writes=0; assert(Apply(m,Memory::Self,id) && m.writes==0);
+            }
+        }
+        enabled=false;
+        for(U32 id:{0x003eu,0x0043u,0x09e3u,0x170du,0x026bu,0x033fu,0x1d18u})
+            assert(Apply(m,Memory::Self,id));
+        assert(m.data==original);
+        enabled=true;MM3D::StickControls::Configure(false);
+    };
+    swapped(original);
+    if(argc==5){swapped(Load(argv[3]));swapped(Load(argv[4]));}
+    auto standard = Replacements;
+    auto stick = StickReplacements;
+    if (original.at(12) == 0x10) {
+        for (auto& row : standard)
+            for (const auto& eu : EuropeanEnglishOverrides)
+                if (row.id == eu.id) row = eu;
+        for (auto& row : stick)
+            for (const auto& eu : EuropeanEnglishStickOverrides)
+                if (row.id == eu.id) row = eu;
+    }
+    check(standard,original);
     if(argc==5){check(FrenchReplacements,Load(argv[3]));check(SpanishReplacements,Load(argv[4]));}
     const auto modes=[](const auto& modern,const auto& legacy,const auto& original) {
         for(const auto& r:modern) {
@@ -93,7 +139,7 @@ int main(int argc,char** argv) {
         }
         enabled=true;MM3D::StickControls::Configure(false);
     };
-    modes(StickReplacements,Replacements,original);
+    modes(stick,standard,original);
     if(argc==5) {
         modes(StickFrenchReplacements,FrenchReplacements,Load(argv[3]));
         modes(StickSpanishReplacements,SpanishReplacements,Load(argv[4]));

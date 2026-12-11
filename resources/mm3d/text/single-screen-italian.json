@@ -1,0 +1,120 @@
+{
+  "language": 256,
+  "edits": [
+    {
+      "id": "003e",
+      "start": "Tocca l'icona",
+      "text": "Apri l'inventario con SELECT.\nScegli Mappa con {L}/{R}."
+    },
+    {
+      "id": "003e",
+      "start": "Tocca",
+      "text": "{Color:11}Premi {A} per cambiare lo zoom."
+    },
+    {
+      "id": "003e",
+      "start": "Falla scorrere",
+      "text": "{Color:11}Muovi il cursore con {Dpad}.\nPremi {B} per tornare indietro."
+    },
+    {
+      "id": "003e",
+      "start": "Usa la barra",
+      "text": "Scegli il piano dalla lista."
+    },
+    {
+      "id": "0043",
+      "start": "Tocca ",
+      "text": "Mira con {ZL} e premi {A}\nper scattare una foto.",
+      "stick_click_text": "Premi lo stick destro per mirare\ne {A} per scattare una foto."
+    },
+    {
+      "id": "0078",
+      "start": "Accedi allo",
+      "text": "Apri l'inventario con SELECT.\nScegli Maschere con {L}/{R}."
+    },
+    {
+      "id": "0078",
+      "start": "Assegna la maschera",
+      "text": "Premi giù sulla pulsantiera\nper indossare la maschera."
+    },
+    {
+      "id": "0078",
+      "start": "Per ",
+      "text": "Premi di nuovo giù per tornare\nal tuo aspetto normale."
+    },
+    {
+      "id": "00ff",
+      "start": "Scegli un oggetto",
+      "text": "Scegli un oggetto con {A}.\nPremi {B} per annullare.{Color:11}"
+    },
+    {
+      "id": "026b",
+      "start": "Tocca ",
+      "text": "Apri l'inventario con SELECT.\nScegli Strumenti con {L}/{R}."
+    },
+    {
+      "id": "026b",
+      "start": "Spostati tra",
+      "text": "Scegli uno strumento con {Stick}\ne assegnalo a {X} o {Y}."
+    },
+    {
+      "id": "026b",
+      "start": "Puoi anche",
+      "text": "Per I e II, tieni premuto {ZR}\ne premi {X} o {Y}.",
+      "stick_click_text": "Premi {ZL} per I o {ZR} per II."
+    },
+    {
+      "id": "026b",
+      "start": "Dopo aver",
+      "text": "Usa lo stesso pulsante o la stessa\ncombinazione per usare lo strumento.",
+      "stick_click_text": "Premi lo stesso pulsante\nper usare lo strumento."
+    },
+    {
+      "id": "0270",
+      "start": "Tocca ",
+      "text": "Premi SELECT e scegli Inventario\ncon {L}/{R} per vedere cosa hai.{Color:11}"
+    },
+    {
+      "id": "033f",
+      "start": "Nella ",
+      "text": "Scegli una voce nel {Color:1}diario eventi{Color:11}\nper leggerne i dettagli."
+    },
+    {
+      "id": "09e3",
+      "start": "Prendi il tuo",
+      "text": "Mira con {ZL} e scatta con {A}.",
+      "stick_click_text": "Mira con R3 e scatta con {A}."
+    },
+    {
+      "id": "0e9b",
+      "start": "Salvataggio",
+      "text": "Salvataggio completato.{Color:11}"
+    },
+    {
+      "id": "1bae",
+      "start": "Ma attenzione",
+      "text": "Attenzione: {Color:1}perderai{Color:11} le rupie\nche porti con te e alcuni oggetti."
+    },
+    {
+      "id": "1d18",
+      "start": "Tocca ",
+      "text": "{Color:11}La minimappa è in basso a destra.\nPremi {ZR} + SELECT per mostrarla\no nasconderla.",
+      "stick_click_text": "{Color:11}La minimappa è in basso a destra.\nPremi lo stick sinistro per\nmostrarla o nasconderla."
+    },
+    {
+      "id": "1d18",
+      "start": "Tocca ",
+      "text": "Premi SELECT e scegli Mappa\ncon {L}/{R}."
+    },
+    {
+      "id": "2056",
+      "start": "Per riprendere",
+      "text": "Per riprendere dall'ultimo\nsalvataggio, esci dal gioco,\nriavvialo e carica la partita."
+    },
+    {
+      "id": "575b",
+      "start": "Tocca",
+      "text": "Inserisci un nome."
+    }
+  ]
+}

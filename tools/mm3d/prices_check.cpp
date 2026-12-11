@@ -34,7 +34,10 @@ int main(int argc,char** argv) {
         }
     }
 
-    for(unsigned factor:{2u,3u})for(const auto& e:factor==3?MM3D::Prices::TripleMessages:MM3D::Prices::Messages) {
+    for(unsigned factor:{2u,3u})for(auto e:factor==3?MM3D::Prices::TripleMessages:MM3D::Prices::Messages) {
+        if (original.at(12) == 0x10)
+            for (const auto& row : factor==3 ? MM3D::Prices::EuropeanTripleOverrides : MM3D::Prices::EuropeanOverrides)
+                if (row.id == e.id) e = row;
         Memory m(original);const auto entry=m.Entry(e.id);assert(entry);
         const auto offset=*m.Read(entry+12),length=*m.Read(entry+16);
         MM3D::Prices::Message(m,Memory::Self,e.id,1);assert(m.data==original&&m.writes==0);

@@ -4,7 +4,7 @@ import argparse,json,re,struct
 from pathlib import Path
 from single_screen_text import messages,fnv
 ROOT=Path(__file__).resolve().parents[2]
-ARGS={0:0,1:0,2:0,0x34:0,0x1e:0,0x25:1,0x27:0,0x28:0,0x29:1,0x2b:1,0x2c:0,0x2f:1,0x31:1,0x3a:1}
+ARGS={0:0,1:0,2:0,0x34:0,0x1e:0,0x25:1,0x26:1,0x37:0,0x38:0,0x27:0,0x28:0,0x29:1,0x2b:1,0x2c:0,0x2f:1,0x31:1,0x3a:1}
 def decode(raw):
     ts=[];i=0
     while i<len(raw):
@@ -45,13 +45,13 @@ def encode(ts):
             out.extend(struct.pack('<I',t[1]))
         else:out.extend(struct.pack('<'+'H'*(len(t)-1),*t[1:]))
     return bytes(out)
-def compile_data(data,spec,multiplier=2):
+def compile_data(data,spec,multiplier=2,language=2):
     assert multiplier in (2,3)
     capped={0x1600,0x1606,0x2afa,0x2b0b,0x06ba,0x06bb,0x06d7,0x06d8}
     def scale(mid,n):
         value=n*multiplier
         return min(value,500) if mid in capped and n<=500 else value
-    originals=messages(data);entries={}
+    originals=messages(data,language);entries={}
     for i in range(struct.unpack_from('<I',data,8)[0]):
         at=16+20*i;mid=struct.unpack_from('<H',data,at)[0]
         entries[mid]=struct.unpack_from('<I',data,at+4)[0]

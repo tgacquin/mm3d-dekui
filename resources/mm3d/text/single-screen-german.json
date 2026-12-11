@@ -1,0 +1,110 @@
+{
+  "language": 32,
+  "edits": [
+    {
+      "id": "003e",
+      "start": "Berühre ",
+      "text": "Öffne mit SELECT das Inventar.\nWähle mit {L}/{R} die Karte."
+    },
+    {
+      "id": "003e",
+      "start": "Tippe sie an",
+      "text": "{Color:11}Mit {Dpad} bewegst du den Cursor.\nMit {B} kehrst du zurück."
+    },
+    {
+      "id": "003e",
+      "start": "Wähle auf",
+      "text": "Wähle ein Stockwerk aus der Liste."
+    },
+    {
+      "id": "0043",
+      "start": "Berühre ",
+      "text": "Ziele mit {ZL}.\nDrücke {A} für ein Foto.",
+      "stick_click_text": "Drücke zum Zielen den rechten Stick.\nDrücke {A} für ein Foto."
+    },
+    {
+      "id": "0078",
+      "start": "Berühre ",
+      "text": "Öffne mit SELECT das Inventar.\nWähle mit {L}/{R} die Masken."
+    },
+    {
+      "id": "0078",
+      "start": "Drücke dann",
+      "text": "Drücke auf dem Steuerkreuz nach\nunten, um die Maske aufzusetzen.\nDrücke erneut, um sie abzunehmen."
+    },
+    {
+      "id": "00ff",
+      "start": "Wähle auf",
+      "text": "Wähle ein Item und drücke {A}.\nMit {B} brichst du ab.{Color:11}"
+    },
+    {
+      "id": "026b",
+      "start": "Wenn du auf",
+      "text": "Öffne mit SELECT das Inventar.\nWähle mit {L}/{R} den Reiter Inventar."
+    },
+    {
+      "id": "026b",
+      "start": "Mit ",
+      "text": "Wähle ein Item mit {Stick}.\nBelege damit {X} oder {Y}."
+    },
+    {
+      "id": "026b",
+      "start": "Du kannst ein",
+      "text": "Halte für I oder II {ZR} gedrückt\nund drücke {X} oder {Y}.",
+      "stick_click_text": "Drücke für Platz I {ZL}\nund für Platz II {ZR}."
+    },
+    {
+      "id": "026b",
+      "start": "Danach brauchst",
+      "text": "Mit derselben Taste oder\nTastenkombination benutzt du es.",
+      "stick_click_text": "Mit derselben Taste benutzt du es."
+    },
+    {
+      "id": "0270",
+      "start": "Berühre auf",
+      "text": "Öffne mit SELECT das Inventar.\nUnter Status siehst du mit {L}/{R},\nwas du bei dir trägst.{Color:11}"
+    },
+    {
+      "id": "033f",
+      "start": "Unter ",
+      "text": "Wähle unter {Color:1}Fälle{Color:11} einen Eintrag,\num die Details zu lesen."
+    },
+    {
+      "id": "09e3",
+      "start": "Berühre ",
+      "text": "Ziele mit {ZL} und drücke {A},\num ein Foto zu machen.",
+      "stick_click_text": "Ziele mit R3 und drücke {A},\num ein Foto zu machen."
+    },
+    {
+      "id": "0e9b",
+      "start": "Speichervorgang",
+      "text": "Spiel gespeichert.{Color:11}"
+    },
+    {
+      "id": "1bae",
+      "start": "rück. Die auf dem Touchscreen",
+      "text": "rück. Deine Rubine und einige Items\ngehen dabei {Color:1}verloren{Color:11}."
+    },
+    {
+      "id": "1d18",
+      "start": "Tippen ",
+      "text": "{Color:11}Die Minikarte ist unten rechts.\nMit {ZR} + SELECT blenden Sie sie\nein oder aus.",
+      "stick_click_text": "{Color:11}Die Minikarte ist unten rechts.\nDrücken Sie den linken Stick,\num sie ein- oder auszublenden."
+    },
+    {
+      "id": "1d18",
+      "start": "Wollen Sie",
+      "text": "SELECT öffnet das Inventar.\nMit {L}/{R} geht es zur Karte."
+    },
+    {
+      "id": "2056",
+      "start": "Wenn du",
+      "text": "Beende das Spiel und lade deinen\nSpielstand, um am letzten\nSpeicherpunkt fortzufahren."
+    },
+    {
+      "id": "575b",
+      "start": "Bitte gib",
+      "text": "Gib einen Namen ein."
+    }
+  ]
+}

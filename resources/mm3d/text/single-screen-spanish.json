@@ -19,7 +19,7 @@
     {
       "id": "0043",
       "start": "Toca ",
-      "text": "Oprime ZL para mirar.\nOprime {A} para tomar\nuna luminografía.",
+      "text": "Oprime {ZL} para mirar.\nOprime {A} para tomar\nuna luminografía.",
       "stick_click_text": "Oprime el stick derecho\npara mirar y {A} para tomar\nuna luminografía."
     },
     {
@@ -50,8 +50,8 @@
     {
       "id": "026b",
       "start": "También puedes",
-      "text": "Para las casillas I y II,\nmantén ZR y oprime {X} o {Y}\npara asignar un objeto.",
-      "stick_click_text": "Para la casilla I, oprime ZL.\nPara la casilla II, oprime ZR."
+      "text": "Para las casillas I y II,\nmantén {ZR} y oprime {X} o {Y}\npara asignar un objeto.",
+      "stick_click_text": "Para la casilla I, oprime {ZL}.\nPara la casilla II, oprime {ZR}."
     },
     {
       "id": "026b",
@@ -75,6 +75,12 @@
       "text": "Elige un evento para\nconsultar sus detalles."
     },
     {
+      "id": "09e3",
+      "start": "Por favor, saca tu caja",
+      "text": "Oprime {ZL} para apuntar y {A}\npara tomar una luminografía.",
+      "stick_click_text": "Oprime R3 para apuntar y {A}\npara tomar una luminografía."
+    },
+    {
       "id": "0e9b",
       "start": "Se han guardado",
       "text": "Se han guardado los datos.{Color:11}"
@@ -87,7 +93,7 @@
     {
       "id": "1d18",
       "start": "Toque",
-      "text": "{Color:11}El minimapa está abajo\na la derecha. ZR + SELECT\nlo muestra o lo oculta.",
+      "text": "{Color:11}El minimapa está abajo\na la derecha. {ZR} + SELECT\nlo muestra o lo oculta.",
       "stick_click_text": "{Color:11}El minimapa está abajo a la derecha.\nOprime el stick izquierdo\npara mostrarlo u ocultarlo."
     },
     {

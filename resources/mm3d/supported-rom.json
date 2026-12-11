@@ -3,5 +3,14 @@
   "remaster_version": 2,
   "main_partition_bytes": 654643200,
   "main_partition_sha256": "9c756279e3ec00bb9009f92ca2e7b9ec8b1fcdfcd9de057658b209caa24323da",
-  "description": "Verified local decrypted USA Rev 1 main partition; other dumps not yet supported."
+  "description": "Verified decrypted USA Rev 1 main partition.",
+  "additional_revisions": [
+    {
+      "program_id": "0004000000125600",
+      "remaster_version": 2,
+      "main_partition_bytes": 668647424,
+      "main_partition_sha256": "a26108ef34b49df421cca20eda1b4f38f596ebef9ac6b9c70a64245be055a722",
+      "description": "Verified decrypted European Rev 1 main partition."
+    }
+  ]
 }
