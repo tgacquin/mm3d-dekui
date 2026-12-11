@@ -2,6 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/pause_quit.h"
+#endif
 #include <boost/serialization/base_object.hpp>
 #include <boost/serialization/shared_ptr.hpp>
 #include "common/archives.h"
@@ -53,6 +56,12 @@ struct SharedMem {
 static_assert(sizeof(SharedMem) == 0x98, "SharedMem has wrong size!");
 
 void IR_RST::LoadInputDevices() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    swap_left = Input::CreateDevice<Input::ButtonDevice>(
+        Settings::values.current_input_profile.buttons[Settings::NativeButton::L]);
+    swap_right = Input::CreateDevice<Input::ButtonDevice>(
+        Settings::values.current_input_profile.buttons[Settings::NativeButton::R]);
+#endif
     zl_button = Input::CreateDevice<Input::ButtonDevice>(
         Settings::values.current_input_profile.buttons[Settings::NativeButton::ZL]);
     zr_button = Input::CreateDevice<Input::ButtonDevice>(
@@ -78,9 +87,22 @@ void IR_RST::UpdateCallback(std::uintptr_t user_data, s64 cycles_late) {
     PadState state;
     s16 c_stick_x, c_stick_y;
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    const auto triggers = [&](u32 physical) {
+        return swap_reader.Map(physical, false, MM3D::ControlSwap::game_active && MM3D::ControlSwap::shoulders);
+    };
+    const auto local_pad = [&] {
+        using namespace MM3D::ControlSwap;
+        return (swap_left->GetStatus() ? L : 0) | (swap_right->GetStatus() ? R : 0) |
+               (zl_button->GetStatus() ? ZL : 0) | (zr_button->GetStatus() ? ZR : 0);
+    };
+#endif
     if (artic_controller.get() && artic_controller->IsReady()) {
         Service::HID::ArticBaseController::ControllerData data =
             artic_controller->GetControllerData();
+#ifdef ENABLE_MM3D_PRESENTATION
+        data.pad = triggers(data.pad);
+#endif
 
         state.hex = data.pad & VALID_EXTRAHID_KEYS;
 
@@ -89,8 +111,12 @@ void IR_RST::UpdateCallback(std::uintptr_t user_data, s64 cycles_late) {
 
         system.Movie().HandleIrRst(state, c_stick_x, c_stick_y);
     } else {
+#ifdef ENABLE_MM3D_PRESENTATION
+        state.hex = triggers(local_pad()) & (MM3D::ControlSwap::ZL | MM3D::ControlSwap::ZR);
+#else
         state.zl.Assign(zl_button->GetStatus());
         state.zr.Assign(zr_button->GetStatus());
+#endif
 
         // Get current c-stick position and update c-stick direction
         float c_stick_x_f, c_stick_y_f;
@@ -109,6 +135,14 @@ void IR_RST::UpdateCallback(std::uintptr_t user_data, s64 cycles_late) {
             state.c_stick_right.Assign(direction.right);
         }
     }
+
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::PauseQuit::prompt.Filter(MM3D::PauseQuit::Input::IrPad,
+            state.hex || std::abs(c_stick_x)>40 || std::abs(c_stick_y)>40)) {
+        state.hex = 0;
+        c_stick_x = c_stick_y = 0;
+    }
+#endif
 
     // TODO (wwylele): implement raw C-stick data for raw_c_stick = true
 

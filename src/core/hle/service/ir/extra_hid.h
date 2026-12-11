@@ -5,6 +5,9 @@
 #pragma once
 
 #include <array>
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/control_swap.h"
+#endif
 #include <atomic>
 #include <span>
 #include <boost/serialization/array.hpp>
@@ -73,6 +76,10 @@ private:
     u8 hid_period;
     Core::TimingEventType* hid_polling_callback_id;
     std::array<u8, 0x40> calibration_data;
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::ControlSwap::Reader swap_reader;
+    std::unique_ptr<Input::ButtonDevice> swap_left, swap_right;
+#endif
     std::unique_ptr<Input::ButtonDevice> zl;
     std::unique_ptr<Input::ButtonDevice> zr;
     std::unique_ptr<Input::AnalogDevice> c_stick;

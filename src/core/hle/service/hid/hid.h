@@ -5,6 +5,9 @@
 #pragma once
 
 #include <array>
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/control_swap.h"
+#endif
 #include <atomic>
 #include <cstddef>
 #include <memory>
@@ -389,6 +392,8 @@ private:
     std::array<std::unique_ptr<Input::ButtonDevice>, Settings::NativeButton::NUM_BUTTONS_HID>
         buttons;
 #ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::ControlSwap::Reader swap_reader;
+    std::unique_ptr<Input::ButtonDevice> swap_left, swap_right;
     std::array<std::unique_ptr<Input::ButtonDevice>,2> stick_clicks;
 #endif
     std::unique_ptr<Input::AnalogDevice> circle_pad;

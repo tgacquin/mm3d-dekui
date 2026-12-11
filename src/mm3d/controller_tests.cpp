@@ -41,7 +41,19 @@ int main() {
         {
             InputCommon::SDL::SDLState state;
             const auto before=state.ConnectedControllers().size();
-            const int pad=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0);
+            std::array<Uint16, 2> motors{};
+            SDL_VirtualJoystickDesc desc{};
+            desc.version = SDL_VIRTUAL_JOYSTICK_DESC_VERSION;
+            desc.type = SDL_JOYSTICK_TYPE_GAMECONTROLLER;
+            desc.naxes = 6;
+            desc.nbuttons = 15;
+            desc.name = "DekUI virtual gamepad";
+            desc.userdata = &motors;
+            desc.Rumble = [](void* data, Uint16 low, Uint16 high) {
+                *static_cast<std::array<Uint16, 2>*>(data) = {low, high};
+                return 0;
+            };
+            const int pad = SDL_JoystickAttachVirtualEx(&desc);
             Check(pad>=0,"virtual gamepad attached");SDL_PumpEvents();
             const auto id=SDL_JoystickGetDeviceInstanceID(pad);
             auto pads=state.ConnectedControllers();Check(pads.size()==before+1,"hotplug discovered");
@@ -98,6 +110,10 @@ int main() {
             Check(A::Select(original,{incomplete,candidate},original.buttons,original.analogs,buttons,guarded_analogs).has_value(),"incomplete first device does not block later devices");
             SDL_Event press{};press.type=SDL_CONTROLLERBUTTONDOWN;press.cbutton.which=id;press.cbutton.button=SDL_CONTROLLER_BUTTON_A;
             state.HandleGameControllerEvent(press);
+            Check(state.SetRumble(31000, 22000, 80) && motors[0] == 31000 && motors[1] == 22000,
+                  "active SDL controller receives both motor amplitudes");
+            Check(state.SetRumble(0, 0, 0) && motors[0] == 0 && motors[1] == 0,
+                  "explicit rumble stop reaches hardware callback");
             auto active_pads=state.ConnectedControllers();
             Check(std::any_of(active_pads.begin(),active_pads.end(),[&](const auto& p){return A::SameDevice(p,candidate)&&p.Get("active",0)==1;}),"SDL button press publishes active controller");
             Check(!A::Untouched(mapped,original.buttons,original.analogs),"saved map is not remapped");
@@ -126,7 +142,7 @@ int main() {
             Check(failed.buttons==original.buttons&&failed.analogs==original.analogs,"failed map leaves controls unchanged");
             Check(SDL_JoystickDetachVirtual(pad)==0,"disconnect");SDL_PumpEvents();
             Check(state.ConnectedControllers().size()==before,"disconnected gamepad removed");
-            const int again=SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,6,15,0);SDL_PumpEvents();
+            const int again=SDL_JoystickAttachVirtualEx(&desc);SDL_PumpEvents();
             Check(again>=0&&SDL_JoystickGetDeviceInstanceID(again)!=id,"reconnection has new instance");
             pads=state.ConnectedControllers();Check(pads.size()==before+1,"reconnection discovered");
             Check(pads.back().Get("guid","")==candidate.Get("guid","")&&pads.back().Get("port",-1)==candidate.Get("port",-2),"saved binding identity survives reconnect");

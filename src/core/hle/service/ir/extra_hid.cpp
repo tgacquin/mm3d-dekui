@@ -2,6 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/pause_quit.h"
+#endif
 #include <fmt/ranges.h>
 #include "common/alignment.h"
 #include "common/settings.h"
@@ -241,9 +244,22 @@ void ExtraHID::SendHIDStatus() {
 
     ExtraHIDResponse response{};
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    const auto triggers = [&](u32 physical) {
+        return swap_reader.Map(physical, false, MM3D::ControlSwap::game_active && MM3D::ControlSwap::shoulders);
+    };
+    const auto local_pad = [&] {
+        using namespace MM3D::ControlSwap;
+        return (swap_left->GetStatus() ? L : 0) | (swap_right->GetStatus() ? R : 0) |
+               (zl->GetStatus() ? ZL : 0) | (zr->GetStatus() ? ZR : 0);
+    };
+#endif
     if (artic_controller.get() && artic_controller->IsReady()) {
         Service::HID::ArticBaseController::ControllerData data =
             artic_controller->GetControllerData();
+#ifdef ENABLE_MM3D_PRESENTATION
+        data.pad = triggers(data.pad);
+#endif
 
         constexpr int MAX_CSTICK_RADIUS = 0x9C; // Max value for a c-stick radius
 
@@ -267,13 +283,31 @@ void ExtraHID::SendHIDStatus() {
         response.c_stick.c_stick_x.Assign(static_cast<u32>(C_STICK_CENTER + C_STICK_RADIUS * x));
         response.c_stick.c_stick_y.Assign(static_cast<u32>(C_STICK_CENTER + C_STICK_RADIUS * y));
         response.buttons.battery_level.Assign(0x1F);
+#ifdef ENABLE_MM3D_PRESENTATION
+        const auto pad = triggers(local_pad());
+        response.buttons.zl_not_held.Assign(!(pad & ZL_BUTTON));
+        response.buttons.zr_not_held.Assign(!(pad & ZR_BUTTON));
+#else
         response.buttons.zl_not_held.Assign(!zl->GetStatus());
         response.buttons.zr_not_held.Assign(!zr->GetStatus());
+#endif
         response.buttons.r_not_held.Assign(1);
         response.unknown = 0;
     }
 
     movie.HandleExtraHidResponse(response);
+
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::PauseQuit::prompt.Filter(MM3D::PauseQuit::Input::CirclePadPro,
+            !response.buttons.zl_not_held || !response.buttons.zr_not_held ||
+            std::abs(int(response.c_stick.c_stick_x)-C_STICK_CENTER)>C_STICK_RADIUS/4 ||
+            std::abs(int(response.c_stick.c_stick_y)-C_STICK_CENTER)>C_STICK_RADIUS/4)) {
+        response.c_stick.c_stick_x.Assign(C_STICK_CENTER);
+        response.c_stick.c_stick_y.Assign(C_STICK_CENTER);
+        response.buttons.zl_not_held.Assign(1);
+        response.buttons.zr_not_held.Assign(1);
+    }
+#endif
 
     std::vector<u8> response_buffer(sizeof(response));
     memcpy(response_buffer.data(), &response, sizeof(response));
@@ -285,6 +319,12 @@ void ExtraHID::RequestInputDevicesReload() {
 }
 
 void ExtraHID::LoadInputDevices() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    swap_left = Input::CreateDevice<Input::ButtonDevice>(
+        Settings::values.current_input_profile.buttons[Settings::NativeButton::L]);
+    swap_right = Input::CreateDevice<Input::ButtonDevice>(
+        Settings::values.current_input_profile.buttons[Settings::NativeButton::R]);
+#endif
     zl = Input::CreateDevice<Input::ButtonDevice>(
         Settings::values.current_input_profile.buttons[Settings::NativeButton::ZL]);
     zr = Input::CreateDevice<Input::ButtonDevice>(

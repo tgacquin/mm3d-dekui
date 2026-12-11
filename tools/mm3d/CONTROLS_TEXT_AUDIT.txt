@@ -27,9 +27,8 @@ Language and prompt changes
   restores original text. No native GMSG assets are modified.
 - Camera/minimap instructions explicitly say to press the right/left stick;
   the movement-stick glyph is not repurposed to mean a click.
-- Prompts use "ZL - Equip to I" and "ZR - Equip to II" (localized labels),
-  with exactly one native-font space on either side of the dash. Off retains
-  the ZR + X/Y icon prompts. Both vertical/horizontal layouts are supported.
+- Equip prompts use the native ZL and ZR pictograms beside their localized
+  labels. With stick clicks off, they show ZR + X and ZR + Y. Both vertical/horizontal layouts are supported.
 - HUD/editor help agrees with the selected layout.
 
 Verification

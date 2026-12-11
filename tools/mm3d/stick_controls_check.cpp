@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/stick_controls.h"
+#include "mm3d/control_swap.h"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -16,17 +17,47 @@ struct Fixture {
     Memory m{{{Scratch,0xabcd0000},{State+8,0},{State+12,0},{State+16,0}}};
     Hook hook;
     std::array<U32,16> r{};
+    void Equip(U32 slot, U32 item) {
+        constexpr U32 first = 0x7751d8 + 0x152;
+        auto& word = m.words[(first + slot) & ~3u];
+        const U32 shift = 8 * ((first + slot) & 3);
+        word = (word & ~(255u << shift)) | (item << shift);
+    }
     void Pad(U32 held=0,U32 pressed=0,U32 released=0,U32 native=0) {
-        r[2]=native;r[4]=State;r[5]=Scratch;r[15]=PadPC+4;
+        r[2]=native;r[3]=held;r[4]=State;r[5]=Scratch;r[15]=PadPC+4;
         m.words[State+8]=held;m.words[State+12]=pressed;m.words[State+16]=released;
         hook.Pad(m,r);
+        if (!enabled && shoulder_fire && (r[3]&ZR)) {
+            // Restoration translates these chords before the FirePC load.
+            for (unsigned edge=0;edge<2;++edge) {
+                auto& bits=m.words[State+8+edge*4];
+                for (auto [button,item]:std::array<std::pair<U32,U32>,2>{{{0x400,1},{0x800,2}}}) {
+                    if(bits&button)m.words[Scratch]|=item<<(edge*8);
+                    bits&=~button;
+                }
+            }
+        }
+        hook.Fire(m,r);
+        assert(r[3]==(m.words[Scratch]&0xffff));
         assert((m.words[Scratch]&0xffff0000)==0xabcd0000);
     }
-    Fixture() {Configure(false);host_buttons=0;host_pressed=0;}
+    Fixture() {Configure(false);shoulder_fire=false;host_buttons=0;host_pressed=0;}
     void Enable() {Configure(true);Pad();}
 };
 int main(int argc,char** argv) {
+    {
+        namespace S=MM3D::ControlSwap;
+        S::Reader hid,ir;
+        const U32 chord=S::Start|S::L|S::ZR|1;
+        assert(hid.Map(chord,false,false)==chord);
+        assert(hid.Map(chord,true,true)==1 && ir.Map(chord,false,true)==(S::Start|1));
+        hid.Map(0,true,true);ir.Map(0,false,true);
+        assert(hid.Map(chord,true,true)==(S::Select|S::ZL|S::R|1));
+        assert(ir.Map(chord,false,true)==(S::Start|S::ZL|S::R|1));
+        assert(hid.Map(chord,false,true)==(S::ZL|S::R|1));
+    }
     assert(Instruction(PadPC,PadWord)==(0xef000000|PadSVC));
+    assert(Instruction(FirePC,FireWord)==(0xef000000|FireSVC));
     assert(Instruction(MapPC,MapWord)==(0xef000000|MapSVC));
     assert(Instruction(PadPC,PadWord^1)==(PadWord^1));
     {
@@ -63,6 +94,159 @@ int main(int argc,char** argv) {
         assert((f.m.words[Scratch]&0xffff)==0x0606);
     }
     constexpr U32 Game=0x10000000,UI=0x10020000,Main=0x10030000;
+    constexpr U32 Player=Game+0x40000, R=0x100, Cam=Game+0x408;
+    for (bool clicks : {false, true}) {
+        Fixture f;
+        if (clicks) f.Enable();
+        f.m.words.insert({{0x72f5c0,UI},{UI+0x16c,Game},{0x656b04,Main},
+            {0x72f5c4,Main},{0x72f5c8,0},{Game+0x13c,0x0402},{Game+0xa78,0},
+            {Game+0x20dc,Player},{Cam+0xa0,Game},{Cam+0xa4,Player},{Cam+0x158,12}});
+        f.m.words[Player+0x1f8]=0x09020000; // bow on X
+        for (U32 slot=1;slot<=4;++slot) f.Equip(slot,0xff);
+        f.Pad(R,R);
+        assert(f.m.words[State+8]==R && f.m.words[State+12]==R); // opt-in
+        f.Pad();
+        shoulder_fire=true;
+        for (U32 slot=0; slot<5; ++slot) {
+            constexpr U32 buttons[]{2,0x800,0x400,0,0}, touch[]{0,0,0,1,2};
+            for (U32 item : {9u,10u,11u,12u,13u}) {
+                f.Equip(slot,item==13 ? 0xf : item-8);
+                f.m.words[Player+0x1f8]=(item<<24)|(slot<<16);
+                f.Pad(R,R);
+                assert(f.m.words[State+8]==buttons[slot] && f.m.words[State+12]==buttons[slot]);
+                assert((f.m.words[Scratch]&65535)==touch[slot]*0x101);
+                f.Pad(R);
+                assert(f.m.words[State+8]==buttons[slot] && !f.m.words[State+12]);
+                assert((f.m.words[Scratch]&65535)==touch[slot]);
+                f.Pad(0,0,R);
+                assert(!f.m.words[State+8] && f.m.words[State+16]==buttons[slot]);
+                assert(!(f.m.words[Scratch]&65535));
+            }
+        }
+        f.m.words[Cam+0x158]=6;
+        f.Pad(R,R);
+        assert(f.m.words[State+8]==1 && f.m.words[State+12]==1);
+        assert(!(f.m.words[Scratch]&65535));
+        f.Pad(R|1,1); // native shutter pressed while shoulder is already down
+        assert(f.m.words[State+8]==1 && !f.m.words[State+12]);
+        f.Pad(1,0,R);
+        assert(f.m.words[State+8]==1 && !f.m.words[State+16]);
+        f.Pad(0,0,1);
+        f.Pad(R,R);
+        f.m.words[0x72f5c4]=Main+4; // photo confirmation
+        f.Pad(R,0);
+        assert(!f.m.words[State+8] && !f.m.words[State+12] && !(f.m.words[Scratch]&65535));
+        f.Pad(0,0,R);
+        assert(!f.m.words[State+16]);
+        f.Pad(R,R);
+        assert(f.m.words[State+8]==R); // menu navigation
+        f.m.words[0x72f5c4]=Main;
+        f.m.words[Cam+0x158]=0;
+        f.Pad(R,R);
+        assert(f.m.words[State+8]==R); // shield outside aim
+        const auto check_item = [&](bool fresh) {
+            if (clicks) {
+                assert((f.m.words[Scratch]&65535)==(fresh ? 0x202u : 2u));
+            } else {
+                assert(f.m.words[State+8]==ZR && f.m.words[State+12]==(fresh ? ZR : 0));
+                assert(!(f.m.words[Scratch]&65535));
+            }
+        };
+        f.Pad(ZR,ZR); check_item(true);
+        f.Pad(ZR); check_item(false);
+        f.Pad(0,0,ZR);
+        f.m.words[Player+0x1f8]=0x09020000;
+        f.Equip(2,1);
+        f.m.words[Player+0x1fc]=1; // equipped bow between shots
+        f.Pad(ZR,ZR); check_item(true); // ZR can select a different item between shots
+        f.m.words[Cam+0x158]=12;
+        f.Pad(ZR); check_item(false); // drawing an item keeps the initial shortcut held
+        f.Pad(0,0,ZR);
+        assert(!f.m.words[State+8] && !(f.m.words[Scratch]&65535));
+        f.Pad(R,R); assert(f.m.words[State+12]==0x400 && !(f.m.words[Scratch]&65535));
+        f.m.words[Cam+0x158]=0;
+        f.Pad(R); assert(!(f.m.words[Scratch]&65535) && f.m.words[State+8]==0x400);
+        f.Pad(0,0,R); assert(f.m.words[State+16]==0x400);
+        f.Pad(ZR,ZR); check_item(true);
+        f.Pad(0,0,ZR);
+        for (U32 mode : {0u,31u,9u,10u,14u}) {
+            f.m.words[Cam+0x158]=mode;
+            for (bool has_actor : {false,true}) for (bool locked : {false,true}) {
+                f.m.words[Player+0xdfc]=has_actor ? Player+0x20000 : 0;
+                f.m.words[Player+0x11db0]=locked ? 0x8000 : 0;
+                const auto action=has_actor && locked ? 0x400u : R;
+                f.Pad(R,R);
+                assert(f.m.words[State+12]==action && f.m.words[State+8]==action);
+                f.Pad(0,0,R); assert(f.m.words[State+16]==action);
+            }
+        }
+        f.m.words[Player+0xdfc]=0;
+        f.m.words[Player+0x11db0]=0;
+        f.m.words[Cam+0x158]=12;
+        f.Pad(R,R); assert(f.m.words[State+12]==0x400);
+        f.Pad(R,0); assert(f.m.words[State+8]==0x400 && !f.m.words[State+12]);
+        f.Pad(0,0,R); assert(f.m.words[State+16]==0x400);
+        if (clicks) {
+            f.m.words[Cam+0x158]=0; // Equip a Hookshot assigned to ZR itself.
+            f.m.words[Player+0x1f8]=0x0d040000;
+            f.Pad(ZR,ZR); check_item(true);
+            f.m.words[Cam+0x158]=12;
+            f.Pad(ZR); check_item(false);
+            f.Pad(0,0,ZR); assert(!(f.m.words[Scratch]&65535));
+            f.Pad(ZR,ZR); check_item(true); // now fires through the same slot
+            f.Pad(ZR); check_item(false);
+            f.Pad(0,0,ZR); assert(!(f.m.words[Scratch]&65535));
+        } else {
+            f.m.words[Cam+0x158]=0;
+            f.Pad(ZR|0x400,ZR|0x400);
+            assert(f.m.words[State+12]==ZR && (f.m.words[Scratch]&65535)==0x101);
+            f.Pad(0,0,ZR|0x400);
+        }
+        f.m.words[Cam+0x158]=3;
+        f.Pad(); f.Pad(R,R); assert(f.m.words[State+12]==2);
+        f.Pad(0,0,R); assert(f.m.words[State+16]==2);
+
+        for (bool swapped : {false, true}) {
+            MM3D::ControlSwap::Reader reader;
+            reader.Map(0,false,swapped);
+            const U32 physical_item = swapped ? R : ZR;
+            const U32 physical_fire = swapped ? ZR : R;
+            // Hold the firing button, then press Item II while still aiming.
+            f.m.words[Cam+0x158]=12;
+            // X drew the bow. The stored button can still name II, which now has a mask.
+            f.Equip(1,0xff); f.Equip(2,1); f.Equip(3,0xff); f.Equip(4,0x40);
+            f.m.words[Player+0x1f8]=0x09040000;
+            const U32 fire=reader.Map(physical_fire,false,swapped);
+            f.Pad(fire,fire); assert(f.m.words[State+12]==0x400);
+            const U32 item=reader.Map(physical_item,false,swapped);
+            f.Pad(fire|item,item);
+            if (clicks) {
+                assert(f.m.words[State+8]==0x400 && !f.m.words[State+12]);
+                assert((f.m.words[Scratch]&65535)==0x202);
+            } else {
+                assert(f.m.words[State+8]==(ZR|0x400) && f.m.words[State+12]==ZR);
+            }
+            f.Pad(item,0,fire); check_item(false);
+            assert(f.m.words[State+16]==0x400);
+            f.Pad(0,0,item);
+            f.m.words[Cam+0x158]=6;
+            f.Pad(item,item); check_item(true);
+            assert(!(f.m.words[State+12]&1)); // the item shoulder cannot take a photo
+            f.Pad(0,0,item);
+            f.Pad(fire,fire); assert(f.m.words[State+12]==1);
+            f.Pad(0,0,fire);
+            if (!clicks) {
+                for (U32 button : {0x400u,0x800u}) {
+                    f.m.words[Cam+0x158]=12;
+                    f.Pad(fire,fire);
+                    f.Pad(fire|item|button,item|button);
+                    assert(f.m.words[State+8]==(ZR|0x400) && f.m.words[State+12]==ZR);
+                    assert((f.m.words[Scratch]&65535)==(button==0x400?0x101:0x202));
+                    f.Pad(0,0,fire|item|button);
+                }
+            }
+        }
+    }
     for(int bad=-1;bad<5;++bad) {
         Fixture f;f.Enable();
         f.m.words.insert({{0x72f5c0,UI},{UI+0x16c,Game},{0x656b04,Main},

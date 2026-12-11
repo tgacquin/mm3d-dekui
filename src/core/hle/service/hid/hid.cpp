@@ -26,6 +26,12 @@
 #include "core/movie.h"
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/input_latency.h"
+#include "mm3d/first_person_aim.h"
+#include "mm3d/shop_cursor.h"
+#include "mm3d/pause_quit.h"
+#include "mm3d/native_menu_rate.h"
+#include "mm3d/diagnostics.h"
+#include "core/memory.h"
 #include "mm3d/stick_controls.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/ocarina_input.h"
@@ -53,6 +59,10 @@ void Module::serialize(Archive& ar, const unsigned int file_version) {
     ar & enable_accelerometer_count;
     ar & enable_gyroscope_count;
     if (Archive::is_loading::value) {
+#ifdef ENABLE_MM3D_PRESENTATION
+        MM3D::ShopCursor::Reset();
+        MM3D::PauseQuit::prompt.Reset();
+#endif
         LoadInputDevices();
     }
     ar & state.hex;
@@ -122,6 +132,9 @@ DirectionState GetStickDirectionState(s16 circle_pad_x, s16 circle_pad_y) {
 }
 
 void Module::LoadInputDevices() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::ShopCursor::Reset();
+#endif
     LOG_DEBUG(Frontend, "Loading input devices");
     std::transform(Settings::values.current_input_profile.buttons.begin() +
                        Settings::NativeButton::BUTTON_HID_BEGIN,
@@ -129,6 +142,10 @@ void Module::LoadInputDevices() {
                        Settings::NativeButton::BUTTON_HID_END,
                    buttons.begin(), Input::CreateDevice<Input::ButtonDevice>);
 #ifdef ENABLE_MM3D_PRESENTATION
+    swap_left = Input::CreateDevice<Input::ButtonDevice>(
+        Settings::values.current_input_profile.buttons[Settings::NativeButton::ZL]);
+    swap_right = Input::CreateDevice<Input::ButtonDevice>(
+        Settings::values.current_input_profile.buttons[Settings::NativeButton::ZR]);
     for(unsigned i=0;i<stick_clicks.size();++i)
         stick_clicks[i]=Input::CreateDevice<Input::ButtonDevice>(
             Settings::values.current_input_profile.buttons[Settings::NativeButton::LeftStickClick+i]);
@@ -160,11 +177,47 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
     if (is_device_reload_pending.exchange(false))
         LoadInputDevices();
 
-    using namespace Settings::NativeButton;
 #ifdef ENABLE_MM3D_PRESENTATION
-    MM3D::StickControls::Publish((stick_clicks[0]->GetStatus()?MM3D::StickControls::Left:0u)|
-                                (stick_clicks[1]->GetStatus()?MM3D::StickControls::Right:0u));
+    const auto swap_start_select = [](MM3D::NativeMenuRate::Scene page) {
+        return MM3D::ControlSwap::game_active && MM3D::ControlSwap::start_select &&
+            page != MM3D::NativeMenuRate::Scene::PressStart &&
+            page != MM3D::NativeMenuRate::Scene::FileSelect && !MM3D::OcarinaInput::InstrumentOpen();
+    };
+    const auto mapped_pad = [&](u32 physical) {
+        return swap_reader.Map(physical, swap_start_select(MM3D::NativeMenuRate::scene.load()),
+                               MM3D::ControlSwap::game_active && MM3D::ControlSwap::shoulders);
+    };
+    const auto filter_menu_input=[&](s16& x,s16& y) {
+        using namespace MM3D;
+        const auto page = NativeMenuRate::scene.load();
+        if (page == NativeMenuRate::Scene::PressStart && PauseQuit::prompt.Snapshot().phase == PauseQuit::Phase::Black &&
+            NativeMenuRate::Current(system.Memory()) == page)
+            PauseQuit::prompt.FinishBlack(true);
+        // Start may skip the title sequence straight to file select.
+        if (page == NativeMenuRate::Scene::FileSelect && PauseQuit::prompt.AudioGain()==0.f &&
+            NativeMenuRate::Current(system.Memory()) == page) {
+            PauseQuit::prompt.FinishBlack(true);
+            PauseQuit::prompt.DestinationAudioReady();
+        }
+        const bool on_page = presentation_available.load() && NativeMenuRate::QuitPage(page) &&
+            NativeMenuRate::Current(system.Memory()) == page;
+        const bool captured = PauseQuit::prompt.Pad(on_page, overlay_visible.load(), state.hex, x, y);
+        const auto clicks = (stick_clicks[0]->GetStatus()?StickControls::Left:0u) |
+                            (stick_clicks[1]->GetStatus()?StickControls::Right:0u);
+        StickControls::Publish(PauseQuit::prompt.Filter(PauseQuit::Input::StickClicks, clicks!=0) ? 0u : clicks);
+        if (captured) {
+            state.hex = 0;
+            x = y = 0;
+            StickControls::host_pressed = 0;
+            return;
+        }
+        std::scoped_lock lock(MM3D::ShopCursor::input_mutex);
+        struct Guest {Memory::MemorySystem& memory;auto Read(u32 at){return memory.Read32OrNullopt(at);}} guest{system.Memory()};
+        MM3D::ShopCursor::input.Poll(guest,state.hex,x,y,MM3D::guest_frames.load(),system.CoreTiming().GetTicks());
+    };
 #endif
+
+    using namespace Settings::NativeButton;
 
     if (artic_controller.get() && artic_controller->IsReady()) {
         constexpr u32 HID_VALID_KEYS = 0xF0003FFF;
@@ -172,13 +225,18 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
 
         ArticBaseController::ControllerData data = artic_controller->GetControllerData();
 
+#ifdef ENABLE_MM3D_PRESENTATION
+        state.hex = mapped_pad(data.pad) & HID_VALID_KEYS;
+#else
         state.hex = data.pad & HID_VALID_KEYS;
+#endif
 
         s16 circle_pad_x = data.c_pad_x;
         s16 circle_pad_y = data.c_pad_y;
 
         system.Movie().HandlePadAndCircleStatus(state, circle_pad_x, circle_pad_y);
 #ifdef ENABLE_MM3D_PRESENTATION
+        filter_menu_input(circle_pad_x,circle_pad_y);
         MM3D::OcarinaInput::Filter(state.hex);
         MM3D::ClassicSaving::FilterArrivalPad(state.hex,circle_pad_x,circle_pad_y);
         MM3D::FileSelectInput::Filter(state.hex,circle_pad_x,circle_pad_y);
@@ -227,7 +285,7 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
 
         system.Movie().HandleTouchStatus(touch_entry);
 #ifdef ENABLE_MM3D_PRESENTATION
-        if(MM3D::ClassicSaving::ResumeNoticeArmed() || MM3D::FileSelectInput::Blocked()) {
+        if(MM3D::PauseQuit::prompt.Filter(MM3D::PauseQuit::Input::Touch, touch_entry.valid != 0) || MM3D::ClassicSaving::ResumeNoticeArmed() || MM3D::FileSelectInput::Blocked()) {
             touch_entry.x=0;touch_entry.y=0;touch_entry.valid.Assign(0);
         }
 #endif
@@ -235,6 +293,8 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
         touch_entry.x=0;touch_entry.y=0;touch_entry.valid.Assign(0);
 #endif
     } else {
+        // Analog direction bits are synthesized after filtering this poll.
+        state.hex = 0;
         state.a.Assign(buttons[A - BUTTON_HID_BEGIN]->GetStatus());
         state.b.Assign(buttons[B - BUTTON_HID_BEGIN]->GetStatus());
         state.x.Assign(buttons[X - BUTTON_HID_BEGIN]->GetStatus());
@@ -249,6 +309,11 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
         state.select.Assign(buttons[Select - BUTTON_HID_BEGIN]->GetStatus());
         state.debug.Assign(buttons[Debug - BUTTON_HID_BEGIN]->GetStatus());
         state.gpio14.Assign(buttons[Gpio14 - BUTTON_HID_BEGIN]->GetStatus());
+#ifdef ENABLE_MM3D_PRESENTATION
+        const u32 physical = state.hex | (swap_left->GetStatus() ? MM3D::ControlSwap::ZL : 0) |
+                             (swap_right->GetStatus() ? MM3D::ControlSwap::ZR : 0);
+        state.hex = mapped_pad(physical) & ~(MM3D::ControlSwap::ZL | MM3D::ControlSwap::ZR);
+#endif
 
         // Get current circle pad position and update circle pad direction
         float circle_pad_x_f, circle_pad_y_f;
@@ -268,6 +333,19 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
         s16 circle_pad_y = (circle_pad_new_y +
                             std::accumulate(circle_pad_old_y.begin(), circle_pad_old_y.end(), 0)) /
                            CIRCLE_PAD_AVERAGING;
+#ifdef ENABLE_MM3D_PRESENTATION
+        namespace Aim = MM3D::FirstPersonAim;
+        const float rise = Aim::acceleration.load(), fall = Aim::deceleration.load();
+        if ((rise < Aim::StockSmoothing || fall < Aim::StockSmoothing) &&
+            MM3D::ControlSwap::game_active && !MM3D::overlay_visible.load() &&
+            MM3D::NativeMenuRate::scene.load() == MM3D::NativeMenuRate::Scene::Other) {
+            const auto aim = Aim::last_aim_us.load(), now = system.CoreTiming().GetGlobalTimeUs().count();
+            if (aim >= 0 && now >= aim && now - aim <= 40'000) {
+                circle_pad_x = Aim::CirclePadSample(circle_pad_new_x, circle_pad_x, rise, fall);
+                circle_pad_y = Aim::CirclePadSample(circle_pad_new_y, circle_pad_y, rise, fall);
+            }
+        }
+#endif
         circle_pad_old_x.erase(circle_pad_old_x.begin());
         circle_pad_old_x.push_back(circle_pad_new_x);
         circle_pad_old_y.erase(circle_pad_old_y.begin());
@@ -275,6 +353,7 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
 
         system.Movie().HandlePadAndCircleStatus(state, circle_pad_x, circle_pad_y);
 #ifdef ENABLE_MM3D_PRESENTATION
+        filter_menu_input(circle_pad_x,circle_pad_y);
         MM3D::OcarinaInput::Filter(state.hex);
         MM3D::ClassicSaving::FilterArrivalPad(state.hex,circle_pad_x,circle_pad_y);
         MM3D::FileSelectInput::Filter(state.hex,circle_pad_x,circle_pad_y);
@@ -336,7 +415,7 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
 
         system.Movie().HandleTouchStatus(touch_entry);
 #ifdef ENABLE_MM3D_PRESENTATION
-        if(MM3D::ClassicSaving::ResumeNoticeArmed() || MM3D::FileSelectInput::Blocked()) {
+        if(MM3D::PauseQuit::prompt.Filter(MM3D::PauseQuit::Input::Touch, touch_entry.valid != 0) || MM3D::ClassicSaving::ResumeNoticeArmed() || MM3D::FileSelectInput::Blocked()) {
             touch_entry.x=0;touch_entry.y=0;touch_entry.valid.Assign(0);
         }
 #endif

@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <algorithm>
+#include <array>
+#include <optional>
+#include <string>
+#include <string_view>
+#include "mm3d/control_swap.h"
+
+namespace MM3D::ControlSwap {
+inline unsigned TextMode() { return unsigned(start_select.load()) | (unsigned(shoulders.load())<<1); }
+inline std::uint64_t Hash(std::string_view s, size_t capacity) {
+    std::uint64_t hash=0xcbf29ce484222325ULL;
+    for (size_t i=0;i<capacity;++i) hash=(hash^(i<s.size()?static_cast<unsigned char>(s[i]):0))*0x100000001b3ULL;
+    return hash;
+}
+// Native pictograms follow the swapped atlas. Only printed button names need
+// editing here. Preserve command operands and recompute their halfword alignment.
+inline std::string PhysicalText(std::string_view source, unsigned mode, size_t capacity) {
+    if (!mode || source.find_first_of("SZLR")==source.npos)
+        return std::string(source);
+    const auto letter=[](unsigned char c){return c>=128 || (c>='a'&&c<='z') || (c>='A'&&c<='Z') || (c>='0'&&c<='9') || c=='_';};
+    const auto encode=[&](bool compact, bool icons)->std::optional<std::string> {
+        std::string out;
+        for(size_t i=0;i<source.size();) {
+            if(source[i]==0x7f) {
+                const size_t arg=(i+2)&~size_t(1);
+                if(arg+2>source.size() || (arg!=i+1 && source[i+1]!=0) || source[arg+1]!=0)return {};
+                const unsigned cmd=static_cast<unsigned char>(source[arg]);
+                unsigned words=0;
+                switch(cmd) {
+                case 0: case 1: case 2: case 0x27: case 0x28: case 0x2c: case 0x37: break;
+                case 0x25: case 0x26: case 0x29: case 0x2b: case 0x31: case 0x3a: words=1;break;
+                case 0x32: words=2;break;
+                default:return {};
+                }
+                const size_t end=arg+2+2*words;
+                if(end>source.size())return {};
+                // In a full native slot SELECT can take two more aligned bytes.
+                // Keep the notebook instruction in its surrounding text color.
+                if(!(compact && cmd==0x3a && source[arg+2]==1 && source[arg+3]==0 &&
+                     source.substr(end,5)=="START")) {
+                    out.push_back(0x7f);
+                    if(out.size()&1)out.push_back(0);
+                    out.append(source.substr(arg,end-arg));
+                }
+                i=end;
+                if(!cmd) {
+                    if(source.find_first_not_of('\0',i)!=source.npos)return {};
+                    return out;
+                }
+                continue;
+            }
+            const auto begin=i;
+            while(i<source.size() && source[i]!=0x7f)++i;
+            const auto text=source.substr(begin,i-begin);
+            for(size_t j=0;j<text.size();) {
+                const size_t pos=j;
+                while(j<text.size() && letter(text[j]))++j;
+                if(pos==j){out.push_back(text[j++]);continue;}
+                auto word=text.substr(pos,j-pos);
+                if(mode&1) {
+                    if(word=="START") word="SELECT";
+                    else if(word=="SELECT") word="START";
+                }
+                if ((mode&2) && icons && (word=="R" || (word=="L" && (j==text.size() || text[j]!='\'')))) {
+                    // The atlas swaps these logical L/R cells for physical ZL/ZR.
+                    out.push_back(0x7f);
+                    if(out.size()&1)out.push_back(0);
+                    out.append("\x25\0",2);
+                    out.push_back(word=="R"?6:5);
+                    out.push_back(0);
+                    continue;
+                }
+                if(mode&2) {
+                    if(word=="ZR") word="R";
+                    else if(word=="ZL") word="L";
+                    else if(word=="R") word="ZR";
+                    else if(word=="L" && (j==text.size() || text[j]!='\'')) word="ZL";
+                }
+                out.append(word);
+            }
+        }
+        return {};
+    };
+    auto out=encode(false,true);
+    if(out && out->size()>capacity)out=encode(true,true);
+    if(out && out->size()>capacity)out=encode(true,false);
+    return out && out->size()<=capacity?std::move(*out):std::string(source);
+}
+
+// Gear message 0x170d. Only replace the inline camera button, preserving the
+// player's localized text, line breaks and separate A (shutter) pictogram.
+struct CameraButton { unsigned archive,size,offset; std::uint64_t hash; };
+inline constexpr CameraButton CameraButtons[]{
+    {2,134,46,0x2e1db90a1fe92934ULL}, {16,134,46,0x2e1db90a1fe92934ULL},
+    {4,144,45,0xe220122c16c0fbf8ULL}, {64,144,45,0xd78b8f9d0682d6d7ULL},
+    {8,146,49,0xc266ebe0daab837aULL}, {128,146,49,0xc266ebe0daab837aULL},
+    {32,138,34,0x9ee7de1c2e6d44a9ULL}, {256,124,42,0x06fa27846fa8d24eULL}};
+inline std::optional<std::string> CameraText(const CameraButton& recipe,const std::string& current,
+                                             bool active,bool click) {
+    const auto at=recipe.offset;
+    const auto span=[&](unsigned glyph) {
+        std::string value(1,0x7f);
+        if(!(at&1))value.push_back(0);
+        value.append("\x25\0",2);value.push_back(char(glyph));value.push_back(0);
+        return value;
+    };
+    const auto native=span(32);
+    const auto replace=[&](std::string_view from,std::string_view to)->std::optional<std::string> {
+        if(current.compare(at,from.size(),from)!=0)return {};
+        const auto newline=current.find(char(0x7f),at+from.size());
+        if(newline==current.npos)return {};
+        const auto cmd=(newline+2)&~size_t(1);
+        if(current.compare(cmd,2,"\x01\0",2)!=0)return {};
+        std::string out=current.substr(0,at);
+        out.append(to);out.append(current,at+from.size(),newline-at-from.size());
+        out.push_back(0x7f);if(out.size()&1)out.push_back(0);
+        out.append(current,cmd);out.resize(recipe.size,0);
+        return out;
+    };
+    const std::string_view button=click?"R3":shoulders.load()?"L":"ZL";
+    for(const auto from:std::array<std::string_view,4>{native,"R3","ZL","L"}) {
+        const auto restored=replace(from,native);
+        if(restored && Hash(*restored,recipe.size)==recipe.hash)
+            return replace(from,active?button:std::string_view(native));
+    }
+    return {};
+}
+
+// These three stock notebook messages sit outside the single-screen rewrites.
+// Keep only the offset and signature. Reconstruct the small colored button span
+// from the user's archive so a save state can be restored under either mapping.
+struct NotebookButton {unsigned language,id,size,offset; bool space; std::uint64_t hash;};
+inline constexpr NotebookButton NotebookButtons[]{
+    {2,0x0050,176,138,false,0xfa7e7bd931201fd5ULL},
+    {2,0x0737,548,17,false,0xe0cf3ac6520ff670ULL},
+    {2,0x1796,126,90,true,0x5dad8f42398c8a8eULL},
+    {4,0x0050,212,164,false,0x8d0a5bc917dd927bULL},
+    {4,0x0737,502,25,false,0x757d1398479189b6ULL},
+    {4,0x1796,152,128,false,0xf04a1d702dd55139ULL},
+    {8,0x0050,212,175,false,0x2a4751c14dd42b57ULL},
+    {8,0x0737,526,19,false,0xedd8f1b90e397238ULL},
+    {8,0x1796,146,123,false,0x1e1e0c519b8651dcULL},
+};
+inline std::string ButtonSpan(unsigned offset, bool space, bool physical, bool compact) {
+    std::string out;
+    const auto color=[&](char value) {
+        out.push_back(0x7f);
+        if((offset+out.size())&1)out.push_back(0);
+        out.append("\x3a\0",2);out.push_back(value);out.push_back(0);
+    };
+    if(!compact)color(1);
+    out+=physical?"SELECT":"START";
+    if(space)out.push_back(' ');
+    color(11);
+    return out;
+}
+inline std::optional<std::string> NotebookText(const NotebookButton& recipe, std::string current,bool swap) {
+    const auto at=recipe.offset;
+    const auto logical=ButtonSpan(at,recipe.space,false,false);
+    auto physical=ButtonSpan(at,recipe.space,true,false);
+    if(physical.size()>logical.size())physical=ButtonSpan(at,recipe.space,true,true);
+    if(at+logical.size()>current.size())return {};
+    if(current.compare(at,physical.size(),physical)==0) {
+        current.replace(at,physical.size(),logical);
+        current.resize(recipe.size);
+    }
+    if(Hash(current,recipe.size)!=recipe.hash || current.compare(at,logical.size(),logical)!=0)return {};
+    if(swap)current.replace(at,logical.size(),physical);
+    current.resize(recipe.size,0);
+    return current;
+}
+}

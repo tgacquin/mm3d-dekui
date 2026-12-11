@@ -4,6 +4,9 @@
 
 #pragma once
 
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/control_swap.h"
+#endif
 #include <atomic>
 #include <memory>
 #include "common/bit_field.h"
@@ -89,6 +92,10 @@ private:
     std::shared_ptr<Kernel::SharedMemory> shared_memory;
     u32 next_pad_index{0};
     Core::TimingEventType* update_callback_id;
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::ControlSwap::Reader swap_reader;
+    std::unique_ptr<Input::ButtonDevice> swap_left, swap_right;
+#endif
     std::unique_ptr<Input::ButtonDevice> zl_button;
     std::unique_ptr<Input::ButtonDevice> zr_button;
     std::unique_ptr<Input::AnalogDevice> c_stick;
