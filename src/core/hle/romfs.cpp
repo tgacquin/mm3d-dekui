@@ -5,6 +5,7 @@
 #include <cstring>
 #include "common/swap.h"
 #include "core/hle/romfs.h"
+#include "core/file_sys/romfs_reader.h"
 
 namespace RomFS {
 
@@ -46,6 +47,47 @@ struct FileMetadata {
 };
 
 static_assert(sizeof(FileMetadata) == 0x20, "FileMetadata has incorrect size");
+
+std::vector<u8> ReadFile(FileSys::RomFSReader& reader, std::span<const std::u16string_view> path,
+                         std::size_t max_bytes) {
+    const auto read = [&](u64 offset, std::size_t size, void* dest) {
+        return offset <= reader.GetSize() && size <= reader.GetSize() - offset &&
+               reader.ReadFile(offset, size, static_cast<u8*>(dest)) == size;
+    };
+    Header header;
+    if (path.empty() || !read(0, sizeof(header), &header) || header.header_length != sizeof(header))
+        return {};
+    const auto lookup = [&](auto& entry, u32 table, u32 length, u32 offset, auto sibling,
+                            std::u16string_view name) {
+        for (u32 count = 0; count < length / sizeof(entry); ++count) {
+            if (offset > length || sizeof(entry) > length - offset ||
+                !read(u64(table) + offset, sizeof(entry), &entry)) return false;
+            const u32 bytes = entry.name_length;
+            if (bytes > length - offset - sizeof(entry)) return false;
+            if (bytes == name.size() * sizeof(u16)) {
+                std::vector<u16_le> text(name.size());
+                if (!read(u64(table) + offset + sizeof(entry), bytes, text.data())) return false;
+                if (std::equal(text.begin(), text.end(), name.begin())) return true;
+            }
+            offset = entry.*sibling;
+        }
+        return false;
+    };
+    DirectoryMetadata dir;
+    if (header.dir_table_length < sizeof(dir) ||
+        !read(header.dir_table_offset, sizeof(dir), &dir)) return {};
+    for (auto name : path.first(path.size() - 1))
+        if (!lookup(dir, header.dir_table_offset, header.dir_table_length, dir.first_child_dir_offset,
+                    &DirectoryMetadata::next_dir_offset, name)) return {};
+    FileMetadata file;
+    if (!lookup(file, header.file_table_offset, header.file_table_length, dir.first_file_offset,
+                &FileMetadata::next_file_offset, path.back()) || !file.data_length ||
+        file.data_length > max_bytes || header.data_offset > reader.GetSize() ||
+        file.data_offset > reader.GetSize() - header.data_offset) return {};
+    std::vector<u8> bytes(file.data_length);
+    if (!read(u64(header.data_offset) + file.data_offset, bytes.size(), bytes.data())) return {};
+    return bytes;
+}
 
 static bool MatchName(const u8* buffer, u32 name_length, const std::u16string& name) {
     std::vector<char16_t> name_buffer(name_length / sizeof(char16_t));

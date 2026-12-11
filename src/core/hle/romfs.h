@@ -4,11 +4,19 @@
 
 #pragma once
 
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "common/common_types.h"
 
+namespace FileSys { class RomFSReader; }
+
 namespace RomFS {
+
+// Read a single bounded file without materializing the entire cartridge image.
+std::vector<u8> ReadFile(FileSys::RomFSReader& reader, std::span<const std::u16string_view> path,
+                         std::size_t max_bytes);
 
 class RomFSFile {
 public:
