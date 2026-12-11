@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/hud_adjustments.h"
+#include "mm3d/dialogue_scale.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -37,6 +38,20 @@ template<class Memory> bool CodeMatches(Memory& m) {
 constexpr U32 Count(unsigned q) { return Manager + 0x14 + q*4; }
 constexpr U32 Pointer(unsigned q, unsigned i) { return Manager + 0x578 + q*0x600 + i*4; }
 constexpr U32 Priority(unsigned q, unsigned i) { return Manager + 0x3578 + q*0x600 + i*4; }
+// Restoration advances item_button_g and action_button_g together, including
+// the extra button-only fade at 0x7d41cc. Read the group before individual
+// button availability, so an empty or disabled slot cannot dim other HUD art.
+template<class M> float ButtonGroupOpacity(M& m) {
+    if(m.Read(0x7cff70)!=0x7f8100u || m.Read(0x7d3e38)!=0xe58501f0u)return 1.f;
+    const U32 pane=m.Read(0x7f82f4).value_or(0);
+    if(pane<0x100000 || pane>0x3ffffec0 || (pane&3) ||
+       !DialogueScale::Name(m,m.Read(pane+0x10).value_or(0),"item_button_g"))return 1.f;
+    const auto alpha=m.Read(pane+0x80),flags=m.Read(pane+0x84);
+    if(!alpha || !flags)return 1.f;
+    const float a=std::bit_cast<float>(*alpha);
+    if(!(a>=0 && a<=1))return 1.f;
+    return (*flags&1)?a:0.f;
+}
 // Restoration Hud2 starts at 0x7f8104; heart_group is at +0x1fc.
 // Verified by the heart_g lookup/store at 0x7d3e68..0x7d3e90.
 // Widget::pos is +0x3c: color alpha +0x80, visibility flags +0x84.
@@ -57,7 +72,8 @@ template<class Memory> float HeartsOpacity(Memory& m) {
         const float a=std::bit_cast<float>(*alpha);
         if (!std::isfinite(a) || a<0.f || a>1.f) return 1.f;
         if (!(*flags&1)) return 0.f;
-        opacity*=a;
+        // These sibling groups already share any parent/screen fade.
+        opacity*=depth==0?std::min(a,ButtonGroupOpacity(m)):a;
         if (!*parent) return opacity;
         if (!valid(*parent) || *parent==*widget) return 1.f;
         widget=parent;
@@ -65,10 +81,22 @@ template<class Memory> float HeartsOpacity(Memory& m) {
     return 1.f;
 }
 struct Entry { U32 object, priority; };
+struct Placement {
+    U32 background;
+    float x, y, scale, opacity;
+};
 struct Hook {
+    std::optional<Placement> placement;
     bool armed = false;
     bool suppress_draw = false;
     U32 owner = 0;
+    U32 notice_game = 0;
+    float notice_opacity = 1.f;
+    void UpdateNoticeFade(U32 game,float step) {
+        if(game!=notice_game)notice_opacity=1.f;
+        notice_game=game;
+        notice_opacity=std::clamp(notice_opacity+step,0.f,1.f);
+    }
     std::vector<Entry> before;
     std::vector<std::pair<U32,U32>> zoom_restore;
     template<class Memory> void RestoreZoom(Memory& m){
@@ -137,7 +165,8 @@ struct Hook {
                                      bool suppress=false) {
         RestoreZoom(m);
         armed = false;
-        suppress_draw = suppress;
+        if(game!=notice_game)UpdateNoticeFade(game,0.f);
+        suppress_draw = suppress || notice_opacity==0.f;
         moved_quads.store(0);
         status.store(1);
         owner = screen;
@@ -146,14 +175,15 @@ struct Hook {
     template<class Memory> void End(Memory& m, U32 screen, bool enabled,
                                      float scale, float opacity, float right_edge) {
         RestoreZoom(m);
+        placement.reset();
         const bool run = std::exchange(armed,false) && owner == screen && enabled;
         if (!run) return;
         status.store(3);
         if (!std::isfinite(scale) || !std::isfinite(opacity)) return;
-        scale=std::clamp(scale,.2f,.6f); opacity=std::clamp(opacity,0.f,1.f);
-        opacity *= HeartsOpacity(m)*HudAdjustments::Opacity();
-        const float right=std::clamp(right_margin.load(),-64.f,120.f);
-        const float bottom_inset=std::clamp(bottom_margin.load(),-64.f,120.f)+HudAdjustments::Bottom();
+        scale=std::max(scale,.0001f); opacity=std::clamp(opacity,0.f,1.f);
+        opacity *= HeartsOpacity(m)*HudAdjustments::Opacity()*notice_opacity;
+        const float right=right_margin.load();
+        const float bottom_inset=bottom_margin.load()+HudAdjustments::Bottom();
         if (!std::isfinite(right) || !std::isfinite(bottom_inset)) return;
         std::vector<Entry> bottom, top, selected, retained;
         if (!Queue(m,6,bottom) || !Queue(m,4,top)) return;
@@ -228,7 +258,7 @@ struct Hook {
             return std::isfinite(v)?std::optional<float>(v):std::nullopt;
         };
         for (const auto& e:selected) {
-            if(has_map&&e.object!=*map0&&e.object!=*map1)continue;
+            if(e.object!=*map0&&e.object!=*map1)continue;
             if (!valid(e.object,0x3a8)) return;
             auto n=m.Read(e.object+0x2c8),pos=m.Read(e.object+0x2b8),size=m.Read(e.object+0x2c0),rotation=m.Read(e.object+0x2bc);
             if(!n||!pos||!size||!rotation||!*n||*n>4096||!valid(*pos,*n*12)||
@@ -251,10 +281,23 @@ struct Hook {
                 }
             }
         }
-        const float player_scale=HudAdjustments::Scale(HudAdjustments::Minimap);
-        const float offset_x=right_edge-right-320.f*scale+map_right*scale*(1-player_scale)+HudAdjustments::X(HudAdjustments::Minimap)+HudAdjustments::HorizontalPadding(HudAdjustments::Minimap);
-        const float offset_y=240.f-bottom_inset-240.f*scale+map_bottom*scale*(1-player_scale)+HudAdjustments::Y(HudAdjustments::Minimap);
-        scale*=player_scale;
+        const float local_scale=HudAdjustments::reference_overall.load()*HudAdjustments::LocalScale(HudAdjustments::Minimap);
+        const float zoom=HudAdjustments::LayoutZoom();
+        const float base_x=right_edge-right-320.f*scale+HudAdjustments::X(HudAdjustments::Minimap)+
+                           HudAdjustments::HorizontalPadding(HudAdjustments::Minimap);
+        const float base_y=240.f-bottom_inset-240.f*scale+HudAdjustments::Y(HudAdjustments::Minimap);
+        if(!has_map || map_right==-1e9f || map_bottom==-1e9f) {
+            map_right=240.f;
+            map_bottom=200.f;
+        }
+        const float pivot_weight=scale*(1-local_scale);
+        const float pivot_x=base_x+scale*map_right,pivot_y=base_y+scale*map_bottom;
+        const auto zoom_x=[&](float x){return x*zoom+pivot_x*(1-zoom);};
+        const auto zoom_y=[&](float y){return y*zoom+pivot_y*(1-zoom);};
+        const float offset_x=zoom_x(base_x+map_right*pivot_weight);
+        const float offset_y=zoom_y(base_y+map_bottom*pivot_weight);
+        const float viewport_scale=scale;
+        scale*=local_scale*zoom;
         for (const auto& e:selected) {
             if (!valid(e.object,0x3a8)) return;
             auto n=m.Read(e.object+0x2c8), cap=m.Read(e.object+0x2c4);
@@ -286,6 +329,13 @@ struct Hook {
             m.Write(Count(q),static_cast<U32>(entries.size()));
         };
         save(6,retained); save(4,top);
+        if (has_map && total && opacity>0 && valid(screen,0x44)) {
+            if (const auto layout=m.Read(screen+0x40); layout && valid(*layout,0x16c))
+                // Both HUD and minimap scaling pivot the paper around the fixed
+                // viewport corner. Room geometry only anchors the artwork above it.
+                placement=Placement{*layout,base_x+240.f*(viewport_scale-scale),
+                                    base_y+200.f*(viewport_scale-scale),scale,opacity};
+        }
         moved_quads.store(total); status.store(2);
     }
 };

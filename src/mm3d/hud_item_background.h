@@ -12,9 +12,9 @@ struct Hook {
     // also be used by the real B button, so matching that layout alone is unsafe.
     template<class M> U32 Root(M& m,U32 layout,U32 content,U32 sp) {
         const bool nested=std::any_of(scratch.frames.begin(),scratch.frames.end(),
-            [](const auto& f){return f.sp!=0;});
+            [](const auto& f){return !f.writes.empty();});
         scratch.frames.emplace_back();auto& frame=scratch.frames.back();
-        if(nested||!HudAdjustments::mirror_item_buttons.load())return content;
+        if(nested)return content;
         U32 root=0;
         if(LayoutNamed(m,layout,"HudItemIconSet"))root=layout+8;
         else if(LayoutNamed(m,layout,"Hud2")) {
@@ -29,6 +29,28 @@ struct Hook {
             "icon_item_x_g","icon_item_y_g","icon_item_1_g","icon_item_2_g"};
         constexpr std::array<const char*,4> bases{
             "icon_x_base","icon_y_base","icon_1_base","icon_2_base"};
+        constexpr std::array<const char*,4> items{"icon_x_btn","icon_y_btn","icon_c_btn01","icon_c_btn03"};
+        constexpr std::array<const char*,4> labels{"disp_x_pane","disp_y_pane","disp_1_pane","disp_2_pane"};
+        // The guest visits children in reverse order. Submit circle, item, then
+        // glyph; use the opposite side of the native item/glyph depth separation.
+        for(unsigned i=0;i<groups.size();++i) {
+            const U32 group=scratch.Child(m,all,groups[i]);
+            const U32 list=m.Read(group+0x14).value_or(0);
+            if(m.Read(group+0x18)!=3 || !Pointer(list,12))continue;
+            const U32 item=m.Read(list).value_or(0),glyph=m.Read(list+4).value_or(0);
+            if(!Named(m,item,items[i]) || !Named(m,glyph,labels[i]) ||
+               !Named(m,m.Read(list+8).value_or(0),bases[i]))continue;
+            frame.writes.push_back({list,item,glyph});
+            frame.writes.push_back({list+4,glyph,item});
+            const auto a=m.Read(item+0x10c),b=m.Read(glyph+0x10c);
+            if(a && b) {
+                const float z=std::bit_cast<float>(*a),old=std::bit_cast<float>(*b);
+                if(std::isfinite(z)&&std::isfinite(old)&&z>old)
+                    frame.writes.push_back({glyph+0x10c,*b,std::bit_cast<U32>(z+(z-old))});
+            }
+        }
+        for(auto w:frame.writes)m.Write(w.address,w.after);
+        if(!HudAdjustments::mirror_item_buttons.load())return content;
         constexpr U32 Size=0x1200;
         if(sp<0x100000+Size*2||(sp&7))return content;
         const U32 base=sp-Size;

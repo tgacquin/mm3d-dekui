@@ -3,9 +3,303 @@
 #define main native_inventory_checks_main
 #include "native_inventory_check.cpp"
 #undef main
+#include <map>
 #include "mm3d/player_hud.h"
+#include "mm3d/item_shadow.h"
 namespace P = MM3D::PlayerHud;
 namespace H = MM3D::HudAdjustments;
+// Exercise the calibrated placement at its reference size. Overall zoom of
+// the finished layout is exercised separately below.
+static float StepFactor(float step){return 1.f+.05f*step;}
+static void ApplyNativeLayout(const H::Options& o){
+    const auto layout=H::Compose(o.authored,o.player);
+    H::ApplyResolved(o,layout,layout.overall);
+}
+void ItemShadowChecks() {
+    namespace R=MM3D::ItemShadow;
+    Memory m;R::Hook hook;
+    const auto layout=m.Layout("Hud2"),all=m.Widget("all"),group=m.Widget("non_essential_g");
+    const auto row=m.Widget("rupee_g"),icon=m.Widget("icon_rupy"),digits=m.Widget("num_rupy");
+    m.Children(layout+8,{all});m.Children(all,{group});m.Children(group,{row});m.Children(row,{icon,digits});
+    m.words[row+0x134]=std::bit_cast<U32>(.6f);
+    const auto sprite=[&](const char* name,float width,float height) {
+        const auto pane=m.Widget(name,10,20),geo=m.Alloc(0x7c);
+        m.words[pane+0x28]=geo;m.words[geo+4]=6;m.words[pane+0x134]=std::bit_cast<U32>(.6f);
+        m.words[geo+0x20]=std::bit_cast<U32>(width);m.words[geo+0x24]=std::bit_cast<U32>(height);
+        m.words[geo+0x30]=std::bit_cast<U32>(width/(width==12?128:512));
+        m.words[geo+0x34]=std::bit_cast<U32>(height/(width==12?128:256));
+        return pane;
+    };
+    const auto gem=sprite("icon_rupy_pane",18,18);
+    m.Children(icon,{gem});
+    std::vector<U32> ranks,glyphs;
+    for(const char* name:{"rank_a","rank_ten","rank_hundred"}) {
+        auto rank=m.Widget(name),number=m.Layout("NumAll"),face=m.Widget("number00");
+        m.words[rank+0x20]=number;m.Children(number+8,{face});
+        auto glyph=sprite("num00_pane",12,22);
+        const auto x=std::bit_cast<U32>(48.f-12*ranks.size());
+        m.words[glyph+0xec]=m.words[rank+0xec]=x;
+        m.words[rank+0xfc]=m.words[glyph+0xfc];
+        m.Children(face,{glyph});ranks.push_back(rank);glyphs.push_back(glyph);
+    }
+    m.Children(digits,ranks);
+    const U32 sp=(m.Alloc(0x5000)+0x5000)&~7u;
+    const U32 content=m.Widget("existing_hud_root"); // e.g. the styled magic meter
+    R::Apply({true,2,1,.3f,.5f});MM3D::HudAppearance::renderer_active=true;
+    for(unsigned count=1;count<=3;++count) {
+        for(unsigned i=0;i<3;++i)m.words[ranks[i]+0xd4]=i<count?15:14;
+        const auto before=m.words;
+        const U32 root=hook.Root(m,layout,content,sp);
+        assert(root!=content&&m.words[root+0x18]==2&&m.words[root+0x140]==content);
+        const U32 shadow=m.words[root+0x144],geo=m.words[shadow+0x28];
+        assert(std::bit_cast<float>(m.words[geo+0x28])==R::UVTag);
+        assert(std::bit_cast<float>(m.words[shadow+0xec])==12&&std::bit_cast<float>(m.words[shadow+0xfc])==21);
+        assert(std::bit_cast<float>(m.words[shadow+0x134])==.3f);
+        assert(hook.scratch.End(m)==sp&&m.words==before);
+
+        // Compare to the ordinary shared transform at several HUD and editor scales.
+        const auto f=[&](U32 addr){return std::bit_cast<float>(m.words.at(addr));};
+        for(int steps:{-6,0,8}) {
+            H::Options hud;hud.player.parts[H::Rupees].scale=StepFactor(steps);ApplyNativeLayout(hud);
+            P::ApplyRupeeKeys({2,3,1.25f});P::ApplyRupeeNumber({});
+            P::Hook placement;placement.Begin(m,layout);
+            const float shared=H::Scale(H::Rupees)*1.25f,ux=f(ranks[0]+0xec),uy=f(ranks[0]+0xfc);
+            const float gx=f(gem+0xec),gy=f(gem+0xfc);
+            assert(std::abs(f(gem+0xe0)-shared)<.0001f&&std::abs(f(glyphs[0]+0xe0)-shared)<.0001f);
+            placement.End(m);
+            for(float spacing:{0.f,-2.5f,3.f}) {
+                P::ApplyRupeeNumber({7,-4,1.5f},spacing);
+                placement.Begin(m,layout);
+                assert(f(gem+0xec)==gx&&f(gem+0xfc)==gy&&std::abs(f(gem+0xe0)-shared)<.0001f);
+                for(unsigned i=0;i<count;++i) {
+                    assert(std::abs(f(glyphs[i]+0xec)-(ux+shared*(7-(12.f+spacing)*1.5f*i)))<.0001f);
+                    assert(std::abs(f(glyphs[i]+0xfc)-(uy-shared*4))<.0001f);
+                    assert(std::abs(f(glyphs[i]+0xe0)-shared*1.5f)<.0001f);
+                }
+                placement.End(m);assert(m.words==before);
+            }
+        }
+    }
+    ApplyNativeLayout({});P::ApplyRupeeKeys({});P::ApplyRupeeNumber({});
+    const auto key_row=m.Widget("key_g"),key_icon=m.Widget("icon_key"),key=sprite("icon_key_pane",24,24);
+    const auto key_count=m.Widget("num_key");
+    m.Children(group,{row,key_row});m.Children(key_row,{key_icon,key_count});m.Children(key_icon,{key});
+    const U32 key_geo=m.words[key+0x28],gem_geo=m.words[gem+0x28];
+    const auto set=[&](U32 address,float value){m.words[address]=std::bit_cast<U32>(value);};
+    const auto get=[&](U32 address){return std::bit_cast<float>(m.words.at(address));};
+    set(key_row+0x134,.4f);set(key+0x134,.4f);set(key+0xe0,1.5f);set(key+0xf4,2.f);
+    set(key_geo+0x28,456.f/512);set(key_geo+0x2c,96.f/256);
+    set(gem_geo+0x28,456.f/512);set(gem_geo+0x2c,60.f/256);
+    for (unsigned visible : {3u, 2u, 1u, 0u}) {
+        m.words[row+0xd4]=visible&1?15:14;
+        m.words[key_row+0xd4]=visible&2?15:14;
+        const auto before=m.words;
+        const U32 root=hook.Root(m,layout,content,sp);
+        if (!visible) {
+            assert(root==content && hook.scratch.End(m)==0 && m.words==before);
+            continue;
+        }
+        unsigned child=1;
+        assert(m.words.at(root+0x140)==content);
+        for(auto kind:{R::Rupee,R::Key}) {
+            if(!(visible&(1u<<kind)))continue;
+            const U32 pane=m.words.at(root+0x140+4*child++),geo=m.words.at(pane+0x28);
+            const bool is_key=kind==R::Key;
+            const U32 src=is_key?key_geo:gem_geo;
+            assert(get(geo+0x28)==R::UVTag+float(kind)+get(src+0x28) && get(geo+0x2c)==get(src+0x2c));
+            assert(R::MatchesCell(kind,get(geo+0x30),get(geo+0x34)));
+            assert(get(geo+0x20)==2*get(src+0x20) && get(geo+0x24)==2*get(src+0x24));
+            assert(get(pane+0xec)==(is_key?13:12) && get(pane+0xfc)==(is_key?22:21));
+            assert(get(pane+0x134)==(is_key?.2f:.3f));
+        }
+        assert(m.words.at(root+0x18)==child && hook.scratch.End(m)==sp && m.words==before);
+    }
+    {
+        const U32 carrots=m.Widget("carrot_status"),slot=m.Widget("carrot00"),sub=m.Layout("Carrot");
+        const U32 all_carrot=m.Widget("all"),face_group=m.Widget("carrot_g"),spent_group=m.Widget("carrot_unuseable_g");
+        const U32 face=sprite("carrot_pane",20,20),spent=sprite("carrot_unuseable_pane",20,20);
+        const U32 flash=sprite("carrot_effect_pane",20,20);
+        m.words[slot+0x20]=sub;m.Children(group,{carrots});m.Children(carrots,{slot});
+        m.Children(sub+8,{all_carrot});m.Children(all_carrot,{face_group,spent_group,flash});
+        m.Children(face_group,{face});m.Children(spent_group,{spent});
+        for(U32 source:{face,spent}) {set(source+0xe0,2);set(source+0xf4,2);}
+        R::Apply({false});
+        for(bool on:{false,true})for(bool used:{false,true}) {
+            R::ApplyCarrots({on});
+            m.words[face_group+0xd4]=used?14:15;m.words[spent_group+0xd4]=used?15:14;
+            const auto before=m.words;
+            const U32 root=hook.Root(m,layout,content,sp);
+            if(on) {
+                assert(root!=content&&m.words.at(root+0x18)==2);
+                const U32 n=m.words.at(root+0x144),g=m.words.at(n+0x28);
+                assert(get(n+0xec)==11.5f&&get(n+0xfc)==21.4f&&get(n+0x128)==0);
+                assert(get(n+0xe0)==2&&get(g+0x20)==20&&get(g+0x28)==0);
+                assert(std::abs(get(n+0x134)-.24f)<1e-6f);
+            } else assert(root==content);
+            hook.scratch.End(m);assert(m.words==before);
+        }
+        R::ApplyCarrots({});R::Apply({true,2,1,.3f,.5f});m.Children(group,{row,key_row});
+    }
+    for(const char* non_counter:{"Hud","HudItemIconSet"}) {
+        const auto other=m.Layout(non_counter);
+        assert(hook.Root(m,other,other+8,sp)==other+8&&hook.scratch.End(m)==0);
+    }
+    // The same key geometry uses its resolved UV transform for the Spider House token.
+    m.words[key_row+0xd4]=15;
+    set(key+0x110,1);set(key+0x120,1);set(key+0x118,-24.f/512);
+    const auto token_before=m.words;
+    const auto token_root=hook.Root(m,layout,content,sp);
+    assert(token_root!=content);
+    const auto token=m.words.at(token_root+0x144),token_geo=m.words.at(token+0x28);
+    assert(get(token_geo+0x28)+get(token+0x118)==R::UVTag+1+432.f/512);
+    assert(get(token_geo+0x2c)==96.f/256);
+    assert(hook.scratch.End(m)==sp&&m.words==token_before);
+    m.words[row+0xd4]=m.words[key_row+0xd4]=15;
+    // A never-shown NumAll column starts with an identity matrix. Once drawn,
+    // it keeps its resolved matrix even after the balance drops below 100.
+    {
+        const auto saved=m.words;
+        const float row_scale=2.15f; // Combined scale from the 97 -> 105 capture.
+        H::Options hud;hud.player.parts[H::Rupees].scale=row_scale;ApplyNativeLayout(hud);
+        for(U32 digit:glyphs)set(m.words[digit+0x28]+0x14,-6.f);
+        set(gem+0xec,5.f/12.f);
+        const float expected=get(gem+0xec)*row_scale-6.f*(1.f-row_scale);
+        std::array<float,4> before{};
+        unsigned step=0;
+        for(auto [visible,resolved]:{std::pair{false,false},{true,true},{false,true},{true,true}}) {
+            m.words[ranks[2]+0xd4]=visible?15:14;
+            set(glyphs[2]+0xec,resolved?24.f:0.f);
+            // Fresh draw hook, including starting directly with three digits.
+            P::Hook placement;const auto original=m.words;placement.Begin(m,layout);
+            const std::array<float,4> positions{get(gem+0xec),get(glyphs[0]+0xec),
+                get(glyphs[1]+0xec),get(key+0xec)};
+            assert(std::abs(positions[0]-expected)<.0001f);
+            if(step++==0)before=positions;
+            else assert(positions==before);
+            placement.End(m);assert(m.words==original);
+        }
+        m.words=saved;ApplyNativeLayout({});
+    }
+    const auto key_tens=m.Widget("num_key_rank_ten");
+    m.Children(key_row,{key_tens,key_count,key_icon});
+    const auto key_digit=[&](U32 rank,float x,float y) {
+        const auto number=m.Layout("NumAll"),glyph=sprite("num00_pane",12,22);
+        m.words[rank+0x20]=number;m.Children(number+8,{glyph});
+        set(rank+0xec,x);set(glyph+0xec,x);set(rank+0xfc,y);set(glyph+0xfc,y);
+        return glyph;
+    };
+    const auto units_glyph=key_digit(key_count,53,161),tens_glyph=key_digit(key_tens,42,163);
+    H::Options hud;hud.authored.overall=StepFactor(2);hud.player.parts[H::Rupees].scale=StepFactor(10);ApplyNativeLayout(hud);
+    const float shared=H::Scale(H::Rupees);
+    for(bool show_rupees:{true,false})for(bool show_tens:{true,false}) {
+        m.words[row+0xd4]=show_rupees?15:14;m.words[key_tens+0xd4]=show_tens?15:14;
+        const auto before=m.words;
+        P::Hook placement;P::ApplyRupeeNumber({});placement.Begin(m,layout);
+        const float x=get(key_count+0xec),y=get(key_count+0xfc);
+        if(show_tens)assert(std::abs(get(tens_glyph+0xfc)-get(units_glyph+0xfc))<.0001f);
+        const float icon_x=get(key+0xec),icon_y=get(key+0xfc),icon_scale=get(key+0xe0);
+        placement.End(m);
+        P::ApplyRupeeNumber({-.2f,.4f,.85f},-2.f);placement.Begin(m,layout);
+        assert(std::abs(get(units_glyph+0xe0)-shared*.85f)<.0001f);
+        assert(std::abs(get(units_glyph+0xec)-(x-.2f*shared))<.0001f);
+        assert(std::abs(get(units_glyph+0xfc)-(y+.4f*shared))<.0001f);
+        if(show_tens) {
+            assert(std::abs(get(tens_glyph+0xfc)-get(units_glyph+0xfc))<.0001f);
+            assert(std::abs(get(tens_glyph+0xe0)-shared*.85f)<.0001f);
+            assert(std::abs(get(units_glyph+0xec)-get(tens_glyph+0xec)-9.f*shared*.85f)<.0001f);
+        }
+        if(show_rupees)assert(get(glyphs[0]+0xe0)==get(units_glyph+0xe0));
+        assert(get(key+0xec)==icon_x&&get(key+0xfc)==icon_y&&get(key+0xe0)==icon_scale);
+        placement.End(m);assert(m.words==before);
+    }
+    ApplyNativeLayout({});P::ApplyRupeeNumber({});
+    m.words[row+0xd4]=15;
+    R::Apply({false,2,1,.3f,.5f});
+    assert(hook.Root(m,layout,content,sp)==content && hook.scratch.End(m)==0);
+    R::Apply({});
+    m.words[group+0xd4]&=~1u;
+    assert(hook.Root(m,layout,content,sp)==content&&hook.scratch.End(m)==0);
+    R::Apply({});MM3D::HudAppearance::renderer_active=false;
+}
+void RupeeLeadingZeroChecks() {
+    Memory m;
+    const U32 hud=m.Alloc(0x1f0),tens=m.Widget("rank_ten"),hundreds=m.Widget("rank_hundred");
+    m.words[hud+0x30]=tens;m.words[hud+0x34]=hundreds;
+    const U32 sentinel=0xa5000040,dirty=1u<<17;
+    for(U32 pane:{tens,hundreds})m.words[pane+0x84]=m.words[pane+0x88]=sentinel;
+    const auto check=[&](unsigned amount,unsigned wallet,bool pad,const char* expected) {
+        m.words[hud+0x1e4]=0xffff0000|amount; // Balance shares a word with another field.
+        P::UpdateRupeeColumns(m,hud,wallet,pad);
+        std::string display;
+        const auto append=[&](U32 pane,unsigned digit) {
+            const auto flags=m.words.at(pane+0x84),inherited=m.words.at(pane+0x88);
+            assert((flags&~(dirty|1u))==sentinel && (inherited&~dirty)==sentinel);
+            assert(bool(flags&1)==bool(inherited&dirty));
+            if(flags&1)display+=char('0'+digit);
+        };
+        append(hundreds,amount/100);append(tens,amount/10%10);
+        display+=char('0'+amount%10);
+        assert(display==expected && m.words.at(hud+0x1e4)==(0xffff0000|amount));
+    };
+    check(7,0,false,"7");check(7,0,true,"07");
+    for(unsigned tier:{1u,2u,3u})check(7,tier,true,"007");
+    check(7,1,false,"7");check(0,0,true,"00");check(0,1,true,"000");
+    check(10,0,true,"10");check(99,1,true,"099");check(100,1,true,"100");
+    check(200,1,true,"200");check(500,2,true,"500");
+    check(42,1,false,"42");check(0,0,false,"0");
+}
+void MinigameDigitSpacingChecks() {
+    Memory m;
+    P::Hook hook;
+    const U32 hud=m.Layout("Hud"),all=m.Widget("all"),row=m.Widget("minigame_g");
+    const U32 icon=m.Widget("float");
+    m.Children(hud+8,{all});m.Children(all,{row});
+    std::vector<U32> children{icon},columns,glyphs;
+    for(const char* name:{"num_a","num_b","num_c","num_d"}) {
+        const float x=300.f+11.f*.625f*columns.size();
+        const U32 column=m.Widget(name,x,45),number=m.Layout("NumAll"),glyph=m.Widget("num00_pane",x,45);
+        m.words[column+0x20]=number;m.Children(number+8,{glyph});
+        const U32 geo=m.Alloc(0x80);
+        m.words[glyph+0x28]=geo;m.words[geo+4]=6;
+        m.words[geo+0x20]=std::bit_cast<U32>(12.f);m.words[geo+0x24]=std::bit_cast<U32>(22.f);
+        for(auto pane:{glyph,column,row})m.words[pane+0xe0]=std::bit_cast<U32>(.625f);
+        columns.push_back(column);glyphs.push_back(glyph);children.push_back(column);
+    }
+    m.Children(row,children);
+    const auto x=[&](U32 node){return std::bit_cast<float>(m.words.at(node+0xec));};
+    for(float size:{.5f,1.f,1.5f})for(unsigned count=1;count<=4;++count) {
+        H::Options options;options.player.parts[H::Minigame].scale=size;ApplyNativeLayout(options);
+        for(unsigned i=0;i<4;++i)m.words[columns[i]+0xd4]=i<count?15:14;
+        const auto before=m.words;
+        P::ApplyRupeeNumber({});hook.Begin(m,hud);
+        const float units=x(glyphs[count-1]),icon_x=x(icon);
+        hook.End(m);
+        for(float spacing:{-.7f,0.f,2.f}) {
+            P::ApplyRupeeNumber({5.f,3.f,.9f},spacing);hook.Begin(m,hud);
+            // Rupees advance 11 glyph units at half size, then add the shared spacing.
+            const float pitch=(11.f+spacing/.5f)*.625f*size;
+            for(unsigned i=0;i<count;++i)
+                assert(std::abs(x(glyphs[i])-(units-(count-1-i)*pitch))<.0001f);
+            assert(x(icon)==icon_x);
+            hook.End(m);assert(m.words==before);
+        }
+    }
+    const U32 window=m.Layout("MessageWindow"),game=m.Alloc(4);
+    m.words[0x6b3724]=window;m.words[window+0x444]=game;
+    for(U32 message:{0x10cdu,0x10ceu,0x10d7u,0x10d8u,0x10ebu,0x1109u,0x110au,0x3356u}) {
+        m.words[window+0x3f4]=message;
+        for(U32 phase:{1u,4u,13u,0u}) {
+            m.words[window+0x3dc]=phase;
+            const auto before=m.words;
+            hook.Begin(m,hud);
+            const bool dialog=phase && message>=0x10ce && message<=0x1109;
+            assert(m.words.at(row+0xd4)==(dialog?14u:15u));
+            assert(m.words.at(all+0xd4)==15u);
+            hook.End(m);assert(m.words==before);
+        }
+    }
+    ApplyNativeLayout({});P::ApplyRupeeNumber({});
+}
 void MenuIsolationChecks() {
     for(const char* name:{"MenuMapDungeon","UpWorldMapHud","UpWorldMapBG","MenuQuestlist",
                          "MenuSchedule","UpSchedule","UpQuestlist","UpEventMap","MessageWindow"}) {
@@ -14,27 +308,329 @@ void MenuIsolationChecks() {
         m.Children(layout+8,{widget});m.words[widget+0x28]=geometry;m.words[geometry+4]=6;
         m.words[geometry+0x20]=std::bit_cast<U32>(60.f);m.words[geometry+0x24]=std::bit_cast<U32>(20.f);
         const auto original=m.words;
-        auto options=H::FreshDefaults();options.overall=4;options.magic_width=2;
-        options.opacity=.3f;options.top=7;options.left=23;options.right=-17;options.x[H::Hearts]=31;H::Apply(options);
+        H::Options options;options.player.overall=StepFactor(4);options.player.magic_width=2;
+        options.opacity=.3f;options.player.top=7;options.player.left=23;options.player.right=-17;options.player.parts[H::Hearts].x=31;ApplyNativeLayout(options);
         hook.Begin(m,layout);assert(m.words==original);hook.End(m);assert(m.words==original);
     }
-    H::Apply({});
+    ApplyNativeLayout({});
+}
+void WaterValveFadeChecks() {
+    Memory m;
+    const U32 game=m.Alloc(0x2100),other=m.Alloc(0x150),valve=m.Alloc(0x46c);
+    m.words[game+0x148]=0x49;m.words[game+0x20d0]=other;m.words[other+0x134]=valve;
+    m.words[valve]=0x0901010c;m.words[valve+0x140]=0x4d49d8;
+    const auto expect=[&](bool hiding) {
+        std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
+        P::ApplyFadeSteps(m,game,false,steps);
+        assert(steps[11]==(hiding?-.125f:.125f) && steps[12]==-.125f);
+    };
+    for(U32 action:{0x305650u,0x37f104u,0x305578u,0x305650u,
+                    0x2c84e0u,0x33bc74u,0x2a8ca4u}) {
+        m.words[valve+0x20c]=action;
+        expect(action!=0x305650 && action!=0x2c84e0);
+    }
+    m.words[valve+0x140]=0;expect(false); // One-way valve removed.
+    m.words[valve+0x140]=0x4d49d8;m.words[valve+0x20c]=0x305650;
+    m.words[valve+0x224]=8u<<16;expect(true); // Queued follow-up camera.
+    m.words[valve+0x224]=0;m.words[0x687c24]=game;
+    m.words[0x687c14]=2;m.words[0x687c1c]=valve;expect(true);
+    m.words[game+0x148]=0x48;expect(false);
+    m.words[game+0x148]=0x49;m.words[0x687c1c]=other;expect(false);
+    m.words[0x687c1c]=valve;m.words[0x687c14]=0xffff;expect(false);
+}
+void HoneyDarlingLiftFadeChecks() {
+    Memory m;
+    const U32 game=m.Alloc(0x2100),other=m.Alloc(0x308),host=m.Alloc(0x1078);
+    m.words[game+0x148]=0x11;m.words[game+0x20f4]=other;m.words[other+0x134]=host;
+    m.words[host]=0xff040080;m.words[host+0x140]=0x356c6c;
+    const auto expect=[&](bool hiding) {
+        std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
+        P::ApplyFadeSteps(m,game,false,steps);
+        assert(steps[11]==(hiding?-.125f:.125f) && steps[12]==-.125f);
+    };
+    for(U32 lift:{0x425dc0u,0x425c2cu,0x49ca58u}) {
+        m.words[host+0x304]=lift;expect(true);
+        m.words[host+0x304]=0x243130;expect(false); // First playable frame.
+    }
+    m.words[host+0x304]=0x425dc0;m.words[host+0x140]=0;expect(false);
+    m.words[host+0x140]=0x356c6c;m.words[game+0x148]=0x54;expect(false); // Swordsman's School.
+}
+void MinigameDialogueFadeChecks() {
+    Memory m;
+    const U32 game=m.Alloc(4),other=m.Alloc(4),window=m.Layout("MessageWindow",0,0,0x448);
+    m.words[0x6b3724]=window;
+    const auto expect=[&](U32 message,bool full_fade) {
+        m.words[window+0x3f4]=message;
+        for(U32 owner:{game,other})for(U32 open:{0u,1u,4u,13u}) {
+            m.words[window+0x444]=owner;m.words[window+0x3dc]=open;
+            std::array<float,16> steps{};
+            steps[11]=.125f;steps[12]=-.125f;
+            P::ApplyFadeSteps(m,game,false,steps);
+            const bool hide=full_fade && open && owner==game;
+            assert(steps[11]==(hide?-.125f:.125f) && steps[12]==-.125f);
+        }
+    };
+    expect(0x3f6,true); // "One game is 20 Rupees." Both choices share the textbox.
+    expect(0xa2a,true); // Swamp gallery's "One game's 20 Rupees." OK / No thanks.
+    for(U32 id=0x3fd;id<=0x408;++id)expect(id,true);
+    for(U32 id:{0xa2bu,0xa2cu,0xa32u,0xa33u,0xa34u,0xa35u,0x272du,0x272eu})expect(id,true);
+    for(U32 id:{0x3fcu,0x409u,0xa29u,0xa2du,0xa36u,0x2716u,0x2728u,0x2729u,0x272cu,0x272fu})expect(id,false);
+}
+void MinigameResultFadeChecks() {
+    Memory m;
+    const U32 game=m.Alloc(0xccbc),player=m.Alloc(0x11db4);
+    const U32 window=m.Layout("MessageWindow",0,0,0x448);
+    m.words[game+0x20dc]=player;
+    m.words[0x6b3724]=window;
+    m.words[window+0x444]=game;
+    const auto check=[&](U32 timer,U32 flags,U32 message,bool hiding) {
+        m.words[MM3D::PhotoCapture::ActiveSave+0x3544]=0x07060000|timer;
+        m.words[player+0x11db0]=flags;
+        m.words[window+0x3dc]=message?1:0;
+        m.words[window+0x3f4]=message;
+        std::array<float,16> steps{};
+        steps[11]=.125f;steps[12]=-.125f;
+        P::ApplyFadeSteps(m,game,false,steps);
+        assert(steps[11]==(hiding?-.125f:.125f) && steps[12]==-.125f);
+        for(bool a:{false,true}) {
+            std::array<U32,16> regs{},fp{};
+            regs[a?1:8]=game;fp[1]=std::bit_cast<U32>(1.f);
+            P::ApplyActionOpacity(m,a,regs,fp);
+            assert(std::bit_cast<float>(fp[1])==(hiding?0.f:1.f));
+        }
+    };
+    check(4,0,0,false); // Playing.
+    check(6,0x20,0,true); // Player locked before the host speaks.
+    for(U32 message:{0x27eau,0x27ecu,0x27f8u,0x1234u})
+        check(7,0x20,message,true);
+    check(7,0x20,0,true); // Text closed before the transition.
+    check(7,0,0x1234,false); // Control returned, last time still displayed.
+    check(1,0x20,0,false); // Next round.
+    check(0,0x20,0x1234,false); // Unrelated lock and neighboring timers.
+}
+void BoatCruiseFadeChecks() {
+    Memory m;
+    const U32 game=m.Alloc(4),window=m.Layout("MessageWindow");
+    m.words[0x6b3724]=window;m.words[window+0x444]=game;
+    m.words[0x18901c]=0x68d300;m.words[0x188ca4]=0xe1d110f2;
+    for(bool aboard:{false,true})for(U32 shutter=0;shutter<=6;++shutter)
+    for(U32 message:{0x9e3u,0x9e4u,0xf8u})for(U32 open:{0u,1u})for(bool hidden:{false,true}) {
+        m.words[MM3D::PhotoCapture::ActiveSave+0x2c]=aboard?0x02000000:0;
+        m.words[0x68d300]=shutter<<16;
+        m.words[window+0x3f4]=message;m.words[window+0x3dc]=open;
+        std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
+        P::ApplyFadeSteps(m,game,hidden,steps);
+        bool hide=aboard && (hidden || (open && message==0x9e3) || (shutter>=1 && shutter<=5));
+        assert(steps[11]==(hide?-.125f:.125f) && steps[12]==-.125f);
+    }
+}
+void TimedGameplayNoticeChecks() {
+    Memory m;
+    const U32 game=m.Alloc(0xccbc),player=m.Alloc(0x11db4);
+    const U32 window=m.Layout("MessageWindow",0,0,0x448);
+    m.words[0x6b3724]=window;m.words[window+0x444]=game;m.words[window+0x3dc]=1;
+    m.words[game+0x20dc]=m.words[game+0x408+0xa4]=player;
+    constexpr U32 data=0x6b3738;
+    const U32 base=m.Alloc(128);
+    m.words[data+4]=base;m.words[data+8]=base+16;m.words[data+12]=128;m.words[data+16]=20;
+    m.words[base]=0x47534d47;m.words[base+4]=1;m.words[base+8]=3;
+    // Two alignments and a normal textbox, sorted as the native lookup expects.
+    for(unsigned i=0;i<3;++i) {
+        const U32 row=base+16+20*i,offset=80+16*i;
+        m.words[row]=std::array<U32,3>{0xfa,0x1234,0x1235}[i];
+        m.words[row+12]=offset;m.words[row+16]=12;
+        m.words[base+offset]=i==0?0x7f210000:0x007f2121;
+        m.words[base+offset+4]=i==2?0x290001:0x280029;
+        m.words[base+offset+8]=0x7f;
+    }
+    const auto check=[&](U32 id,bool show,bool fading=false) {
+        m.words[window+0x3f4]=id;
+        const auto message=P::ActiveHudMessage(m,game);
+        assert(P::KeepHudVisibleDuringMessage(m,message)==(show || fading));
+        std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
+        P::ApplyFadeSteps(m,game,true,steps);
+        assert(steps[11]==(fading?-.125f:.125f) && steps[12]==(show?.125f:-.125f));
+        for(bool a:{false,true}) {
+            std::array<U32,16> regs{},fp{};regs[a?1:8]=game;regs[a?14:12]=1;
+            P::ApplyActionOpacity(m,a,regs,fp);
+            assert(std::bit_cast<float>(fp[1])==(show?1.f:0.f));
+        }
+    };
+    check(0xfa,true);check(0x1234,true);check(0x1235,false);check(0x4321,false);
+    m.words[game+0x837c]=player;check(0xfa,false);m.words[game+0x837c]=0;
+    m.words[player+0x11db0]=0x30000000;check(0xfa,false);m.words[player+0x11db0]=0;
+    m.words[game+0x408+0x158]=11;check(0xfa,false);m.words[game+0x408+0x158]=0;
+    m.words[0x687c24]=game;m.words[0x687c14]=3;check(0xfa,false);m.words[0x687c14]=0xffff;
+    m.words[game+0xa78]=1u<<16;check(0xfa,false);
+    m.words[game+0x408+0x198+0x154]=0x1bu<<16;check(0xfa,false,true);
+    m.words[game+0xa78]=0;m.words[game+0xc528]=20u<<8;check(0xfa,false,true);
+    m.words[game+0xc528]=0;check(0xfa,true);
+    m.words[window+0x3dc]=0;check(0xfa,false);m.words[window+0x3dc]=1;
+    // A room-to-room shutter can keep the follow camera and never start a scene fade.
+    m.words[game+0x408+0x198+0x154]=8u<<16; // Inactive door camera.
+    m.words[player+0x914]=2;check(0x52,true); // Open prompt available.
+    m.words[player+0xe14]=0x1faf14;check(0x52,true); // Other scripted walk.
+    m.words[player+0x92c]=2u<<24;
+    for(U32 id:{0x52u,0xfcu,0x11u,0x20d2u,0xfau,0x721u})check(id,false,true);
+    m.words[player+0xe14]=0;check(0x52,true); // Stale accepted type alone.
+    m.words[game+0xa78]=1u<<16;check(0x52,false,true);
+    m.words[window+0x3dc]=0; // The notice expires before the door closes.
+    std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
+    P::ApplyFadeSteps(m,game,false,steps);assert(steps[11]==-.125f);
+    for(bool a:{true,false}) {
+        std::array<U32,16> regs{},fp{};regs[a?1:8]=game;fp[1]=std::bit_cast<U32>(1.f);
+        P::ApplyActionOpacity(m,a,regs,fp);assert(fp[1]==0);
+    }
+    m.words[game+0xa78]=0;m.words[window+0x3dc]=1;check(0xfa,true);
+    m.words[base+16+16]=256;check(0xfa,false);
+}
+void GameplayMessageTransitionChecks() {
+    namespace T=MM3D::NativeStartup;
+    Memory m;
+    P::Hook hook;
+    const U32 game=m.Alloc(0xccbc),window=m.Layout("MessageWindow",0,0,0x448);
+    const U32 text=m.Widget("text"),plate=m.Widget("plate"),front=m.Widget("front");
+    m.Children(window+8,{text,plate,front});
+    m.words[0x6b3724]=window;m.words[window+0x444]=game;m.words[window+0x3dc]=4;
+    const U32 main=game+0x408,sub=main+0x198;
+    m.words[main+0x154]=1u<<16;m.words[sub+0x154]=0x1bu<<16;
+    for(U32 message:{0x11u,0xf3u,0x579u,0x52u,0xfcu,0x20d2u,0xf7u,0x721u,0x72cu,0x1b95u,0x5a00u,0x5a04u,0x5a05u}) {
+        m.words[window+0x3f4]=message;
+        const auto update=[&](bool hide) {
+            std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
+            P::ApplyFadeSteps(m,game,true,steps);
+            assert(steps[11]==steps[12] && steps[11]==(hide?-.125f:.125f));
+            for(bool a:{false,true}) {
+                std::array<U32,16> regs{},fp{};regs[a?1:8]=game;
+                P::ApplyActionOpacity(m,a,regs,fp);
+                assert(std::bit_cast<float>(fp[1])==(hide?0.f:1.f));
+            }
+        };
+        m.words[game+0xa78]=0;update(false); // Stale TRANSFORM camera is inactive.
+        m.words[game+0xa78]=1u<<16;update(true);
+        m.words[game+0xa78]=0;update(false);
+        for(U32 trigger:{20u,0xecu}) {
+            m.words[game+0xc528]=trigger<<8;update(true);
+            m.words[game+0xc858]=3u<<16;m.words[game+0xc528]=0;update(true);
+            m.words[game+0xc858]=0;update(false); // Same popup is still open.
+        }
+    }
+    const U32 hud=m.Layout("Hud2"),hearts=m.Widget("heart_status"),buttons=m.Widget("item_button_g");
+    m.Children(hud+8,{hearts,buttons});
+    m.words[0x7cff70]=0x7f8100;m.words[0x7d3e38]=0xe58501f0;m.words[0x7f82f4]=buttons;
+    m.words[buttons+0x84]=1;
+    for(auto [address,word]:T::FadeGuards)m.words[address]=word;
+    const U32 quad=m.Alloc(0x248);
+    const auto bits=[](float value){return std::bit_cast<U32>(value);};
+    m.words[quad+0xc]=bits(400);m.words[quad+0x10]=bits(240);
+    m.words[T::FadeManager+8]=1;m.words[T::FadeManager+0x338]=quad;
+    for(U32 q=0;q<8;++q)m.words[T::FadeManager+0x14+q*4]=q==2;
+    m.words[T::FadeManager+0x578+2*0x600]=quad;
+    for(U32 node:{text,plate,front,hearts})m.words[node+0x134]=bits(.75f);
+    for(U32 message:{0xf7u,0x52u,0x11u,0x20d2u,0xf8u}) {
+        m.words[window+0x3f4]=message;
+        for(float cover:{0.f,.5f,1.f,.25f,0.f})for(float group:{1.f,.5f,0.f}) {
+            m.words[quad+0x16c]=bits(cover);m.words[buttons+0x80]=bits(group);
+            const auto before=m.words;
+            hook.Begin(m,window);
+            for(U32 node:{text,plate,front})
+                assert(m.words[node+0x134]==bits(.75f*(message==0xf8?1.f:std::min(1.f-cover,group))));
+            hook.End(m);assert(m.words==before);
+            hook.Begin(m,hud);
+            assert(m.words[hearts+0x134]==bits(.75f*(message==0xf8?1.f:1.f-cover)));
+            hook.End(m);assert(m.words==before);
+        }
+    }
 }
 void OpacityChecks() {
+    TimedGameplayNoticeChecks();
+    GameplayMessageTransitionChecks();
+    {
+        Memory m;P::Hook hook;
+        const auto hud=m.Layout("Hud2"),group=m.Widget("heart_status"),window=m.Layout("MessageWindow",0,0,0x448);
+        m.Children(hud+8,{group});
+        const U32 game=m.Alloc(4);
+        m.words[window+0x444]=game;m.words[0x6b3724]=window;m.words[group+0xd4]=15;
+        const U32 hud_clock=m.Layout("Hud"),clock=m.Widget("game_timer_g"),last=m.Widget("last_timer_g");
+        const U32 timer=m.Widget("eventTimer");m.Children(hud_clock+8,{clock,last,timer});
+        // Include the bottled fairy, fountain dialogue and inventory description as controls.
+        for(U32 message:{0x11u,0xf3u,0x579u,0x52u,0xfcu,0xf6u,0xf7u,0xf8u,0x20d1u,0x20d2u,0x20d4u,0x5eu,0x578u,0x17b1u,
+                         0x721u,0x722u,0x723u,0x724u,0x725u,0x72bu,0x72cu,0x72du,0x1b93u,0x1b95u,
+                         0x59d8u,0x5a00u,0x5a04u,0x5a05u,0x5a06u})for(U32 phase:{1u,4u,13u,0u}) {
+            m.words[window+0x3f4]=message;m.words[window+0x3dc]=phase;
+            assert(P::ActiveHudMessage(m,game)==(phase?message:0));
+            assert(!P::ActiveHudMessage(m,game+4));
+            std::array<float,16> steps{};
+            steps[11]=.125f;steps[12]=-.125f;
+            const float map_step=P::ApplyFadeSteps(m,game,true,steps);
+            const bool show_hud=message==0x11 || message==0xf3 || message==0x579 ||
+                              message==0x52 || message==0xfc || message==0x20d2 || message==0xf7 ||
+                              (message>=0x721 && message<=0x724) || message==0x72c || message==0x1b95 ||
+                              message==0x5a00 || message==0x5a04 || message==0x5a05;
+            assert(steps[11]==.125f && steps[12]==(show_hud && phase?.125f:-.125f));
+            assert(map_step==(show_hud && phase?-.125f:.125f));
+            for(bool button_a:{true,false})for(bool hidden:{true,false}) {
+                std::array<U32,16> regs{},fp{};
+                regs[button_a?1:8]=game;
+                regs[button_a?14:12]=hidden;
+                fp[1]=std::bit_cast<U32>(.25f); // Native button target before VMOVNE.
+                P::ApplyActionOpacity(m,button_a,regs,fp);
+                assert(std::bit_cast<float>(fp[1])==(phase && show_hud?1.f:hidden?0.f:.25f));
+                regs[button_a?1:8]=game+4;
+                fp[1]=std::bit_cast<U32>(.25f);
+                P::ApplyActionOpacity(m,button_a,regs,fp);
+                assert(std::bit_cast<float>(fp[1])==(hidden?0.f:.25f));
+            }
+            const auto original=m.words;
+            hook.Begin(m,hud);
+            assert(m.words.at(group+0xd4)==15u);
+            hook.End(m);assert(m.words==original);
+            hook.Begin(m,hud_clock);
+            const bool hide_clock=phase && show_hud;
+            for(U32 node:{clock,last})assert(bool(m.words.at(node+0xd4)&1)==!hide_clock);
+            assert(m.words.at(timer+0xd4)==15u);
+            hook.End(m);assert(m.words==original);
+        }
+    }
+    {
+        Memory m;P::Hook hook;
+        const auto hud=m.Layout("Hud2"),hearts=m.Widget("heart_status"),heart=m.Widget("heart_g");
+        const auto meter=m.Widget("magic_gauge_g"),fill=m.Widget("gauge_pane");
+        const auto outer=m.Widget("non_essential_g"),rupees=m.Widget("rupee_g"),buttons=m.Widget("item_button_g");
+        m.Children(hud+8,{heart,outer,buttons});m.Children(heart,{hearts});
+        m.Children(hearts,{meter});m.Children(meter,{fill});m.Children(outer,{rupees});
+        const auto ctx=m.Alloc(0x170),game=m.Alloc(0x14c);
+        m.words[0x72f5c0]=ctx;m.words[ctx+0x16c]=game;m.words[game+0x13c]=0x402;
+        m.words[0x7cff70]=0x7f8100;m.words[0x7d3e38]=0xe58501f0;m.words[0x7f82f4]=buttons;
+        m.words[buttons+0x84]=1;m.words[buttons+0x80]=0;
+        m.words[outer+0x80]=m.words[rupees+0x134]=std::bit_cast<U32>(1.f);
+        for(U32 scene:{0x25u,0x26u})for(float heart_alpha:{0.f,.5f,1.f})for(bool acquired:{false,true}) {
+            m.words[game+0x148]=scene;
+            m.words[heart+0x80]=m.words[hearts+0x134]=std::bit_cast<U32>(heart_alpha);
+            m.words[meter+0xd4]=acquired?15:14;
+            m.words[fill+0x134]=std::bit_cast<U32>(acquired?heart_alpha:0.f);
+            const auto before=m.words;
+            hook.Begin(m,hud);
+            assert(m.words.at(hearts+0x134)==before.at(hearts+0x134));
+            assert(m.words.at(fill+0x134)==(scene==0x26?before.at(fill+0x134):0u));
+            assert(m.words.at(meter+0xd4)==before.at(meter+0xd4) && !m.words.at(rupees+0x134));
+            hook.End(m);assert(m.words==before);
+        }
+    }
     for(float opacity:{0.f,.5f,1.f}) {
         Memory m;P::Hook hook;auto hud=m.Layout("Hud2"),group=m.Widget("heart_status");
         auto heart=m.Widget("heart00"),cover=m.Widget("unrelated_cover");
         m.Children(hud+8,{group,cover});m.Children(group,{heart});
         for(U32 n:{group,heart,cover})m.words[n+0x134]=std::bit_cast<U32>(.6f);
         const auto original=m.words;
-        H::Options o;o.opacity=opacity;H::Apply(o);hook.Begin(m,hud);
+        H::Options o;o.opacity=opacity;ApplyNativeLayout(o);hook.Begin(m,hud);
         assert(std::abs(std::bit_cast<float>(m.words[heart+0x134])-.6f*opacity)<.0001f);
         assert(m.words[cover+0x134]==original.at(cover+0x134));
         auto adjusted=m.words;hook.Begin(m,hud);hook.End(m);assert(m.words==adjusted);
         hook.End(m);assert(m.words==original);
         auto menu=m.Layout("MenuItem");auto before=m.words;hook.Begin(m,menu);hook.End(m);assert(m.words==before);
     }
-    H::Apply({});
+    ApplyNativeLayout({});
 }
 void MagicHeightChecks() {
     for(float width:{.5f,1.f,3.f})
@@ -52,13 +648,13 @@ void MagicHeightChecks() {
         };
         auto frame=pane("gauge_base",80),fill=pane("gauge_pane",fill_width);
         m.Children(hud+8,{group});m.Children(group,{frame,fill});auto before=m.words;
-        H::Options o;o.overall=steps;o.elements[H::Magic]=steps;o.top=3;o.magic_height_steps=height_steps;o.magic_width=width;H::Apply(o);
+        H::Options o;o.player.overall=StepFactor(steps);o.player.parts[H::Magic].scale=StepFactor(steps);o.player.top=3;o.player.magic_height=StepFactor(height_steps);o.player.magic_width=width;ApplyNativeLayout(o);
         P::ApplyMagicHeight(target);hook.Begin(m,hud);const float scale=H::Scale(H::Magic);
         for(auto n:{frame,fill}) {
-            assert(std::abs(std::bit_cast<float>(m.words[n+0xf4])-target*H::Factor(height_steps)*scale)<.0001f);
+            assert(std::abs(std::bit_cast<float>(m.words[n+0xf4])-target*StepFactor(height_steps)*scale)<.0001f);
             assert(std::abs(std::bit_cast<float>(m.words[n+0xe0])-scale*width)<.0001f);
             assert(std::abs(std::bit_cast<float>(m.words[n+0xec])-10.f)<.0001f);
-            const float top=std::bit_cast<float>(m.words[n+0xfc])-4*target*H::Factor(height_steps)*scale;
+            const float top=std::bit_cast<float>(m.words[n+0xfc])-4*target*StepFactor(height_steps)*scale;
             assert(std::abs(top-(43-4*installed))<.0001f);
             assert(m.words[n+0x134]==before.at(n+0x134));
         }
@@ -66,7 +662,7 @@ void MagicHeightChecks() {
         auto adjusted=m.words;hook.Begin(m,hud);hook.End(m);assert(m.words==adjusted);
         hook.End(m);assert(m.words==before);
     }
-    P::ApplyMagicHeight(0);H::Apply({});
+    P::ApplyMagicHeight(0);ApplyNativeLayout({});
 }
 void TimerAnchorChecks() {
     Memory m;P::Hook hook;
@@ -78,20 +674,40 @@ void TimerAnchorChecks() {
     auto hud=m.Layout("Hud"),clock=m.Widget("game_timer_g");
     auto decoration=quad("timer_decoration_g",150,210,100,20);
     auto countdown=quad("last_timer_g",170,180,60,15);
+    auto counter=m.Widget("last_counter_g");
+    auto digit=quad("ten_minutes_pane",12,30,8,16);
+    auto colon=quad("colon00_pane",22,30,4,16);
+    m.Children(countdown,{counter});m.Children(counter,{digit,colon});
+    for(auto pane:{digit,colon}) {
+        const auto geo=m.words.at(pane+0x28);
+        m.words[geo+0x28]=std::bit_cast<U32>(pane==digit?0.f:80.f/512);
+        m.words[geo+0x2c]=std::bit_cast<U32>(72.f/256);
+        m.words[geo+0x30]=std::bit_cast<U32>((pane==digit?8.f:4.f)/512);
+        m.words[geo+0x34]=std::bit_cast<U32>(16.f/256);
+    }
     auto timer=m.Widget("eventTimer"),embedded=m.Layout("EventTimer");
     auto digits=quad("digits",160,10,80,20);
     // Off-center inactive artwork must not pull the visible timer sideways.
     auto alternate=quad("alternate_language",40,10,40,20);
     m.words[alternate+0x134]=0;
     m.Children(clock,{decoration});m.words[timer+0x20]=embedded;m.Children(embedded+8,{digits,alternate});
+    m.words[clock+0xdc]=0x12340156;
+    m.words[countdown+0xdc]=0x789a01bc;
     m.Children(hud+8,{clock,countdown,timer});const auto original=m.words;
     const auto f=[&](U32 n,U32 off){return std::bit_cast<float>(m.words[n+off]);};
     for(int global:{-10,0,10})for(int local:{-10,0,10})for(bool hidden:{false,true}) {
-        H::Options o;o.overall=global;o.elements[H::Timer]=local;o.elements[H::Clock]=local;
-        o.top=3;o.bottom=7;o.left=19;o.right=-13;o.x[H::Timer]=11;o.y[H::Timer]=5;
-        o.x[H::Clock]=-4;o.y[H::Clock]=2;H::Apply(o);
+        H::Options o;o.player.overall=StepFactor(global);o.player.parts[H::Timer].scale=StepFactor(local);o.player.parts[H::Clock].scale=StepFactor(local);
+        o.player.top=3;o.player.bottom=7;o.player.left=19;o.player.right=-13;o.player.parts[H::Timer].x=11;o.player.parts[H::Timer].y=5;
+        o.player.parts[H::Clock].x=-4;o.player.parts[H::Clock].y=2;ApplyNativeLayout(o);
         m.words[countdown+0x134]=std::bit_cast<U32>(hidden?0.f:.6f);auto before=m.words;
         hook.Begin(m,hud);const float scale=H::Scale(H::Timer);
+        assert(m.words.at(clock+0xdc)==0x12340056 && m.words.at(countdown+0xdc)==0x789a01bc);
+        for(auto pane:{digit,colon}) {
+            const auto geo=m.words.at(pane+0x28);
+            assert(f(geo,0x28)==(pane==digit?.5f:80.5f)/512);
+            assert(f(geo,0x30)==(pane==digit?7.f:3.f)/512);
+            assert(m.words[geo+0x20]==before.at(geo+0x20)&&m.words[geo+0x34]==before.at(geo+0x34));
+        }
         // Timer center remains fixed with explicit position and top padding.
         assert(std::abs(f(digits,0xec)+40*scale-211)<.0001f);
         assert(std::abs(f(digits,0xfc)+10*scale-28)<.0001f);
@@ -104,7 +720,25 @@ void TimerAnchorChecks() {
         auto adjusted=m.words;hook.Begin(m,embedded);hook.End(m);assert(m.words==adjusted);
         hook.End(m);assert(m.words==before);
     }
-    m.words=original;H::Apply({});hook.Begin(m,hud);hook.End(m);assert(m.words==original);
+    m.words=original;
+    const auto stopwatch=quad("icon_timer_pane",148,7,12,18);
+    m.Children(embedded+8,{stopwatch,digits,alternate});
+    m.words[alternate+0xfc]=std::bit_cast<U32>(-40.f);
+    H::Options options;
+    options.authored.parts[H::Timer].y=3.f;
+    options.authored.parts[H::Timer].scale=1.2f;
+    const float reference=options.Resolved().overall;
+    float normal_top=0,normal_digits=0;
+    for(float zoom:{1.f,.3541f,.55f,1.5f}) {
+        options.authored.overall=zoom;
+        H::ApplyResolved(options,options.Resolved(),reference);
+        hook.Begin(m,hud);
+        if(zoom==1.f){normal_top=f(stopwatch,0xfc);normal_digits=f(digits,0xfc);}
+        assert(std::abs(f(stopwatch,0xfc)-normal_top)<.0001f);
+        assert(std::abs(f(digits,0xfc)-(normal_top+zoom*(normal_digits-normal_top)))<.0001f);
+        hook.End(m);
+    }
+    m.words=original;ApplyNativeLayout({});hook.Begin(m,hud);hook.End(m);assert(m.words==original);
 }
 void TatlAnchorChecks() {
     Memory m;P::Hook hook;
@@ -121,13 +755,13 @@ void TatlAnchorChecks() {
     const auto original=m.words;
     const auto f=[&](U32 n,U32 off){return std::bit_cast<float>(m.words[n+off]);};
     // Tatl can be submitted before Hud2 is first observed; no invented pivot.
-    H::Apply({});hook.Begin(m,hud);hook.End(m);assert(m.words==original);
+    ApplyNativeLayout({});hook.Begin(m,hud);hook.End(m);assert(m.words==original);
     hook.Begin(m,hud2);hook.End(m);assert(m.words==original);
     for(bool tatl_first:{false,true})for(int overall:{-10,0,10})for(int local:{-10,0,10})
     for(int above:{0,6}) {
-        H::Options o;o.overall=overall;o.elements[H::Dpad]=local;
-        o.elements[H::Hearts]=above;o.elements[H::Magic]=above;
-        o.top=7;o.x[H::Dpad]=13;o.y[H::Dpad]=-9;H::Apply(o);
+        H::Options o;o.player.overall=StepFactor(overall);o.player.parts[H::Dpad].scale=StepFactor(local);
+        o.player.parts[H::Hearts].scale=StepFactor(above);o.player.parts[H::Magic].scale=StepFactor(above);
+        o.player.top=7;o.player.parts[H::Dpad].x=13;o.player.parts[H::Dpad].y=-9;ApplyNativeLayout(o);
         std::array<float,3> pad{},fairy{};
         const auto draw=[&](bool is_tatl) {
             const auto layout=is_tatl?hud:hud2,node=is_tatl?tatl:dpad;
@@ -146,7 +780,7 @@ void TatlAnchorChecks() {
         assert(std::abs(fairy[1]-pad[1]-10*scale)<.0001f);
         assert(std::abs(fairy[2]-scale)<.0001f&&std::abs(pad[2]-scale)<.0001f);
     }
-    H::Apply({});hook.Begin(m,hud2);hook.End(m);hook.Begin(m,hud);hook.End(m);
+    ApplyNativeLayout({});hook.Begin(m,hud2);hook.End(m);hook.Begin(m,hud);hook.End(m);
     assert(m.words==original);
 }
 void PlayerHudChecks() {
@@ -170,11 +804,89 @@ void PlayerHudChecks() {
     auto rupee_digit=quad("rank_a",40,200,4,10),key_digit=quad("num_key",40,180,4,10);
     m.Children(rupees,{rupee_digit});m.Children(keys,{key_digit});
     auto baseline=m.words;
-    H::Apply({});hook.Begin(m,hud);assert(m.words==baseline);hook.End(m);assert(m.words==baseline);
+    // Resize a positioned HUD, including two separately submitted button
+    // layouts. Compare every corner to the normal-size position on screen.
+    {
+        const U32 primary=m.Layout("Hud"),actions=m.Widget("action_button_g");
+        const U32 action=quad("b_action_button",272,11,18,18);
+        const U32 clock=quad("game_timer_g",135,213,130,16);
+        const U32 timer=quad("eventTimer",185,12,30,8);
+        const U32 counter=quad("minigame_g",320,84,32,16);
+        const U32 carrots=quad("carrot_status",160,170,80,12);
+        m.Children(actions,{action});m.Children(primary+8,{actions,clock,timer,counter});
+        m.Children(all,{hearts,magic,rupees,keys,dpad,buttons,other,carrots});
+        // The diamond places the visible circle with its item icon. The
+        // separate btn_* backing can sit elsewhere in the native layout.
+        const auto x_face=quad("icon_x_base",345,8,20,20);
+        const auto ii_face=quad("icon_2_base",370,30,20,20);
+        const auto x_icon=m.Widget("icon_item_x_g"),ii_icon=m.Widget("icon_item_2_g");
+        m.Children(x_icon,{x_face});m.Children(ii_icon,{ii_face});
+        m.Children(buttons,{circle,hidden,x_icon,ii_icon});
+        H::Options options;
+        options.authored.overall=1.112f;
+        options.authored.parts[H::Magic].y=1.2f;
+        options.authored.parts[H::Buttons].y=1.4f;
+        options.authored.parts[H::Carrots]={-3,17.9f,.85f};
+        options.player.parts[H::Clock]={11,-7,1.2f};
+        options.player.top=-3.2f;
+        const float reference=options.Resolved().overall;
+        const auto pose=[&](U32 node){
+            std::array<float,4> result;
+            for(unsigned i=0;i<4;++i)result[i]=std::bit_cast<float>(m.words.at(node+std::array{0xec,0xfc,0xe0,0xf4}[i]));
+            return result;
+        };
+        options.player.left=7;
+        options.player.right=3;
+        options.player.bottom=-4;
+        options.player.button_y[5]=0;
+        options.player.button_y[0]=-15;
+        H::ApplyResolved(options,options.Resolved(),reference);
+        // A/B and the item circles arrive in separate native draw calls.
+        hook.Begin(m,primary);hook.End(m);
+        using Pose=std::array<float,4>;
+        std::map<U32,Pose> normal;
+        const std::vector<U32> secondary_nodes{hearts,magic,dpad_quad,circle,x_face,ii_face,rupees,rupee_digit,key_digit,carrots};
+        const std::vector<U32> primary_nodes{action,clock,timer,counter};
+        for(const auto layout:{hud,primary}) {
+            hook.Begin(m,layout);
+            for(auto node:(layout==hud?secondary_nodes:primary_nodes))normal[node]=pose(node);
+            hook.End(m);
+        }
+        const auto anchor=[&](U32 node,float x,float y) {
+            const auto& base=normal.at(node);
+            return std::pair{base[0]+x*base[2],base[1]+y*base[3]};
+        };
+        const auto heart_corner=anchor(hearts,0,0),rupee_corner=anchor(rupees,0,20);
+        const std::pair buttons_corner{anchor(ii_face,20,0).first,anchor(x_face,0,0).second};
+        const std::map<U32,std::pair<float,float>> anchors{
+            {hearts,heart_corner},{magic,heart_corner},{dpad_quad,heart_corner},
+            {circle,buttons_corner},{x_face,buttons_corner},{ii_face,buttons_corner},{action,buttons_corner},{rupees,rupee_corner},
+            {rupee_digit,rupee_corner},{key_digit,rupee_corner},{carrots,anchor(clock,65,16)},
+            {clock,anchor(clock,65,16)},{timer,anchor(timer,15,0)},{counter,anchor(counter,32,0)}};
+        for(float zoom:{.55f,1.5f}) {
+            options.player.overall=zoom;
+            H::ApplyResolved(options,options.Resolved(),reference);
+            for(auto layout:{hud,primary}) {
+                const auto original=m.words;hook.Begin(m,layout);
+                for(auto node:(layout==hud?secondary_nodes:primary_nodes)) {
+                    const auto [x,y]=anchors.at(node);
+                    const auto placed=pose(node);
+                    const auto& base=normal.at(node);
+                    assert(std::abs(placed[0]-(x+(base[0]-x)*zoom))<.0002f);
+                    assert(std::abs(placed[1]-(y+(base[1]-y)*zoom))<.0002f);
+                    assert(std::abs(placed[2]-base[2]*zoom)<.0001f);
+                    assert(std::abs(placed[3]-base[3]*zoom)<.0001f);
+                }
+                hook.End(m);assert(m.words==original);
+            }
+        }
+        m.words=baseline;hook={};
+    }
+    ApplyNativeLayout({});hook.Begin(m,hud);assert(m.words==baseline);hook.End(m);assert(m.words==baseline);
     const auto f=[&](U32 n,U32 off){return std::bit_cast<float>(m.words[n+off]);};
     for(int step:{-10,-3,0,2,4,10}) {
-        H::Options o;o.overall=step;o.top=7;o.bottom=9;o.elements[H::Magic]=2;H::Apply(o);
-        hook.Begin(m,hud);const float scale=H::Factor(step);
+        H::Options o;o.player.overall=StepFactor(step);o.player.top=7;o.player.bottom=9;o.player.parts[H::Magic].scale=StepFactor(2);ApplyNativeLayout(o);
+        hook.Begin(m,hud);const float scale=StepFactor(step);
         assert(f(hearts,0xec)==10&&f(hearts,0xfc)==22);
         assert(std::abs(f(hearts,0xe0)-scale)<.0001f);
         assert(std::abs(f(magic,0xe0)-scale*1.1f)<.0001f);
@@ -192,16 +904,16 @@ void PlayerHudChecks() {
         hook.End(m);assert(m.words==baseline);
         // Moving the same scale into the editor baseline must preserve every
         // vertex, anchor, gap, count and unrelated widget exactly.
-        o.base_scale=step;o.overall=0;H::Apply(o);hook.Begin(m,hud);
+        o.authored.overall=StepFactor(step);o.player.overall=StepFactor(0);ApplyNativeLayout(o);hook.Begin(m,hud);
         assert(m.words==adjusted);hook.End(m);assert(m.words==baseline);
         // Signed padding stays in screen pixels at every scale, moves both
         // counter rows together, and is fully restored after each draw.
         for(int padding:{-100,-17,0,23,100}) {
-            o.left=padding;o.right=padding;o.top=padding/3;o.bottom=padding/4;H::Apply(o);hook.Begin(m,hud);
+            o.player.left=padding;o.player.right=padding;o.player.top=padding/3;o.player.bottom=padding/4;ApplyNativeLayout(o);hook.Begin(m,hud);
             for(auto n:{hearts,magic,rupees,keys,rupee_digit,key_digit,dpad_quad}) {
                 assert(std::abs(f(n,0xec)-std::bit_cast<float>(adjusted.at(n+0xec))-padding)<.0001f);
                 const bool bottom=n==rupees||n==keys||n==rupee_digit||n==key_digit;
-                assert(std::abs(f(n,0xfc)-std::bit_cast<float>(adjusted.at(n+0xfc))-(bottom?9-o.bottom:o.top-7))<.0001f);
+                assert(std::abs(f(n,0xfc)-std::bit_cast<float>(adjusted.at(n+0xfc))-(bottom?9-o.player.bottom:o.player.top-7))<.0001f);
                 assert(m.words[n+0xe0]==adjusted.at(n+0xe0));
             }
             for(auto n:{buttons,circle,hidden})
@@ -209,34 +921,16 @@ void PlayerHudChecks() {
             assert(f(other,0xec)==45&&f(other,0xfc)==80);
             hook.End(m);assert(m.words==baseline);
         }
-        o.overall=3;o.x[H::Hearts]=9;H::ResetPlayer(o);
-        assert(o.base_scale==2&&o.overall==0&&o.x[H::Hearts]==-3&&o.layout_version==2&&o.left==0&&o.right==0);
     }
-    // The UI version changes readouts only, never renderer geometry.
-    auto fresh=H::FreshDefaults(),legacy=fresh;legacy.layout_version=0;
-    H::Apply(legacy);hook.Begin(m,hud);const auto authored=m.words;hook.End(m);
-    H::Apply(fresh);hook.Begin(m,hud);assert(m.words==authored);hook.End(m);
-    const auto ui=H::UiDefaults(fresh,true),old_ui=H::UiDefaults(legacy,true);
-    assert(ui.elements==fresh.elements&&ui.x==fresh.x&&ui.y==fresh.y);
-    assert(ui.heart_spacing==fresh.heart_spacing&&ui.magic_height_steps==fresh.magic_height_steps);
-    assert(fresh.magic_width/ui.magic_width==1.f&&old_ui.magic_width==1.f);
-    assert(old_ui.elements==H::Options{}.elements&&H::UiDefaults(fresh,false).x==old_ui.x);
-    auto previous=H::VersionOneDefaults();
-    const auto previous_ui=H::UiDefaults(previous,true);
-    assert(previous_ui.elements==previous.elements&&previous_ui.y==previous.y);
-    assert(previous_ui.heart_spacing==-17&&previous_ui.magic_height_steps==-4);
-    assert(fresh.elements[H::Hearts]==5&&fresh.heart_spacing==-25&&fresh.magic_height_steps==-1);
-    assert(fresh.y[H::Magic]==4&&fresh.elements[H::Rupees]==1&&fresh.mirror_item_buttons);
-    assert(!previous.mirror_item_buttons&&H::DefaultMinimapOpacity(previous)==.75f);
     assert(m.words==baseline);
-    H::Options positioned;positioned.overall=4;positioned.top=7;positioned.bottom=9;
-    H::Apply(positioned);hook.Begin(m,hud);auto scaled=m.words;hook.End(m);
-    for(unsigned i=0;i<H::Count;++i){positioned.x[i]=int(i)+3;positioned.y[i]=-int(i)-2;}
-    H::Apply(positioned);hook.Begin(m,hud);
+    H::Options positioned;positioned.player.overall=StepFactor(4);positioned.player.top=7;positioned.player.bottom=9;
+    ApplyNativeLayout(positioned);hook.Begin(m,hud);auto scaled=m.words;hook.End(m);
+    for(unsigned i=0;i<H::Count;++i){positioned.player.parts[i].x=float(i)+403.125f;positioned.player.parts[i].y=-float(i)-242.75f;}
+    ApplyNativeLayout(positioned);hook.Begin(m,hud);
     for(auto [node,part]:std::array<std::pair<U32,H::Part>,5>{{
         {hearts,H::Hearts},{magic,H::Magic},{rupees,H::Rupees},{dpad_quad,H::Dpad},{buttons,H::Buttons}}}) {
-        assert(std::abs(f(node,0xec)-std::bit_cast<float>(scaled.at(node+0xec))-positioned.x[part])<.0001f);
-        assert(std::abs(f(node,0xfc)-std::bit_cast<float>(scaled.at(node+0xfc))-positioned.y[part])<.0001f);
+        assert(std::abs(f(node,0xec)-std::bit_cast<float>(scaled.at(node+0xec))-positioned.player.parts[part].x)<.0001f);
+        assert(std::abs(f(node,0xfc)-std::bit_cast<float>(scaled.at(node+0xfc))-positioned.player.parts[part].y)<.0001f);
         assert(m.words[node+0xe0]==scaled.at(node+0xe0));
     }
     hook.End(m);assert(m.words==baseline);
@@ -244,9 +938,9 @@ void PlayerHudChecks() {
     // scale/position/padding for both counters, without touching other widgets.
     for(float editor_scale:{.5f,1.f,2.f})for(int user_scale:{-4,0,5}) {
         P::ApplyRupeeKeys({7,-11,editor_scale});
-        H::Options o;o.elements[H::Rupees]=user_scale;o.bottom=3;o.x[H::Rupees]=4;o.y[H::Rupees]=2;H::Apply(o);
+        H::Options o;o.player.parts[H::Rupees].scale=StepFactor(user_scale);o.player.bottom=3;o.player.parts[H::Rupees].x=4;o.player.parts[H::Rupees].y=2;ApplyNativeLayout(o);
         hook.Begin(m,hud);
-        const float scale=editor_scale*H::Factor(user_scale);
+        const float scale=editor_scale*StepFactor(user_scale);
         for(auto [n,x,y]:std::array<std::tuple<U32,float,float>,2>{{{rupees,12,200},{keys,10,180}}}) {
             assert(std::abs(f(n,0xe0)-scale)<.0001f&&std::abs(f(n,0xf4)-scale)<.0001f);
             assert(std::abs(f(n,0xec)-(23+(x-12)*scale))<.0001f);
@@ -257,13 +951,19 @@ void PlayerHudChecks() {
         assert(std::abs(f(rupee_digit,0xfc)-f(key_digit,0xfc)-20*scale)<.0001f);
         assert(f(hearts,0xe0)==1&&f(buttons,0xe0)==1);
         hook.End(m);assert(m.words==baseline);
-        H::Apply({});hook.Begin(m,hud);
+        ApplyNativeLayout({});hook.Begin(m,hud);
         assert(f(rupees,0xe0)==editor_scale&&f(keys,0xe0)==editor_scale);
         assert(std::abs(f(rupees,0xec)-19)<.0001f);
         hook.End(m);assert(m.words==baseline);
     }
-    P::ApplyRupeeKeys({});H::Apply({});hook.Begin(m,hud);assert(m.words==baseline);hook.End(m);
-    H::Options independent;independent.elements[H::Hearts]=10;H::Apply(independent);
+    P::ApplyRupeeKeys({});ApplyNativeLayout({});hook.Begin(m,hud);assert(m.words==baseline);hook.End(m);
+    for(int spacing:{-8,12}) {
+        H::Options o;o.player.rupee_key_spacing=spacing;ApplyNativeLayout(o);hook.Begin(m,hud);
+        assert(f(keys,0xfc)==180-spacing&&f(key_digit,0xfc)==180-spacing);
+        assert(f(rupees,0xfc)==200&&f(rupee_digit,0xfc)==200);
+        hook.End(m);assert(m.words==baseline);
+    }
+    H::Options independent;independent.player.parts[H::Hearts].scale=StepFactor(10);ApplyNativeLayout(independent);
     hook.Begin(m,hud);
     assert(std::abs(f(magic,0xfc)-(f(hearts,0xfc)+30)-5)<.0001f);
     assert(std::abs(f(dpad_quad,0xfc)-70)<.0001f);
@@ -271,7 +971,7 @@ void PlayerHudChecks() {
     // Clock stays centered; the minigame counter keeps its upper-right anchor.
     auto primary=m.Layout("Hud"),clock=quad("game_timer_g",170,200,60,20),counter=quad("minigame_g",340,90,40,20);
     m.Children(primary+8,{clock,counter});auto primary_before=m.words;
-    H::Options settings;settings.overall=-10;settings.top=6;settings.bottom=8;H::Apply(settings);
+    H::Options settings;settings.player.overall=StepFactor(-10);settings.player.top=6;settings.player.bottom=8;ApplyNativeLayout(settings);
     hook.Begin(m,primary);
     assert(f(clock,0xec)+30*.5f==200&&f(clock,0xfc)+10*.5f==202);
     assert(f(counter,0xec)+40*.5f==380&&f(counter,0xfc)==96);
@@ -285,7 +985,7 @@ void PlayerHudChecks() {
         auto a=P::Mapping(b,anchor,.5f,-8);
         assert(x*a.xx+a.tx==x&&y*a.yy+a.ty==y-8);
     }
-    assert(H::Factor(-100)==.5f&&H::Factor(100)==1.5f);H::Apply({});
+    ApplyNativeLayout({});
 }
 void IndividualButtonChecks() {
     constexpr const char* names[]{"icon_item_x_g","icon_item_y_g","icon_item_1_g","icon_item_2_g","a_action_button","b_action_button"};
@@ -302,13 +1002,13 @@ void IndividualButtonChecks() {
         auto other=pane("unrelated");children.push_back(other);m.Children(group,children);auto original=m.words;
         for(bool clicks:{false,true,false})for(int scale:{-5,0,5})for(unsigned selected=0;selected<6;++selected) {
             MM3D::StickControls::Configure(clicks);
-            H::Options o;o.overall=scale;o.x[H::Buttons]=7;o.y[H::Buttons]=-3;H::Apply(o);
+            H::Options o;o.player.overall=StepFactor(scale);o.player.parts[H::Buttons].x=7;o.player.parts[H::Buttons].y=-3;ApplyNativeLayout(o);
             hook.Begin(m,hud);auto scaled=m.words;hook.End(m);assert(m.words==original);
-            o.button_x[selected]=19;o.button_y[selected]=-11;H::Apply(o);hook.Begin(m,hud);
+            o.player.button_x[selected]=19.125f;o.player.button_y[selected]=-11.375f;ApplyNativeLayout(o);hook.Begin(m,hud);
             for(unsigned i=0;i<6;++i)for(auto n:members[i]) {
                 auto f=[&](U32 off){return std::bit_cast<float>(m.words[n+off])-std::bit_cast<float>(scaled.at(n+off));};
-                assert(std::abs(f(0xec)-(MM3D::StickControls::ItemLayoutIndex(i,2)==selected?19:0))<.0001f);
-                assert(std::abs(f(0xfc)-(MM3D::StickControls::ItemLayoutIndex(i,2)==selected?-11:0))<.0001f);
+                assert(std::abs(f(0xec)-(MM3D::StickControls::ItemLayoutIndex(i,2)==selected?19.125f:0))<.0001f);
+                assert(std::abs(f(0xfc)-(MM3D::StickControls::ItemLayoutIndex(i,2)==selected?-11.375f:0))<.0001f);
                 assert(m.words[n+0xe0]==scaled.at(n+0xe0));
             }
             assert(m.words[other+0xec]==scaled.at(other+0xec));auto adjusted=m.words;
@@ -316,7 +1016,7 @@ void IndividualButtonChecks() {
             hook.End(m);assert(m.words==original);
         }
     }
-    H::Apply({});
+    ApplyNativeLayout({});
 }
 void HideMinimapChecks() {
     namespace N=MM3D::NativeMinimap;
@@ -327,7 +1027,7 @@ void HideMinimapChecks() {
     m.words[0x6890ec]=map;m.words[0x6890f0]=0;m.words[0x727970+0x828]=radar;
     m.words[N::Count(4)]=1;m.words[N::Pointer(4,0)]=top;m.words[N::Priority(4,0)]=5;
     m.words[N::Count(6)]=1;m.words[N::Pointer(6,0)]=other;m.words[N::Priority(6,0)]=7;
-    H::Options o;o.hide_minimap=!pause_capture;H::Apply(o);hook.Begin(m,0,true,0,pause_capture);
+    H::Options o;o.hide_minimap=!pause_capture;ApplyNativeLayout(o);hook.Begin(m,0,true,0,pause_capture);
     m.words[N::Count(6)]=3;
     m.words[N::Pointer(6,0)]=map;m.words[N::Priority(6,0)]=1;
     m.words[N::Pointer(6,1)]=other;m.words[N::Priority(6,1)]=7;
@@ -355,15 +1055,16 @@ void HideMinimapChecks() {
     m.words=before;m.words[radar+0x2c8]=65;const auto invalid=m.words;
     hook.armed=true;hook.End(m,0,true,.36f,.85f,400);assert(m.words==invalid);
     hook.Begin(m,0,true);assert(!hook.suppress_draw); // normal gameplay resumes immediately
-    H::Apply({});assert(!H::hide_minimap);
+    ApplyNativeLayout({});assert(!H::hide_minimap);
     }
 }
 void PlayerMinimapChecks() {
     namespace N=MM3D::NativeMinimap;
     for(float inset:{0.f,65.f})for(int steps:{-10,0,10})for(int local:{-10,0,10})
     for(float angle:{0.f,.785398163f,1.570796327f})for(float origin:{0.f,-.5f})for(float opacity:{0.f,.5f,1.f})for(float map_opacity:{0.f,.1f,.85f}) {
-        Memory m;N::Hook hook;H::Options o;o.opacity=opacity;o.overall=steps;o.elements[H::Minimap]=local;
-        o.bottom=steps;o.right=steps*10;o.left=23;o.x[H::Minimap]=7;o.y[H::Minimap]=-3;H::Apply(o);
+        Memory m;N::Hook hook;H::Options o;o.opacity=opacity;o.player.overall=StepFactor(steps);o.player.parts[H::Minimap].scale=StepFactor(local);
+        o.player.bottom=steps;o.player.right=steps*10;o.player.left=23;o.player.parts[H::Minimap].x=7;o.player.parts[H::Minimap].y=-3;
+        H::ApplyResolved(o,H::Compose(o.authored,o.player));
         for(unsigned q=0;q<8;++q){m.words[N::Count(q)]=0;for(unsigned i=0;i<2;++i){m.words[N::Pointer(q,i)]=0;m.words[N::Priority(q,i)]=0;}}
         auto map=m.Alloc(0x3a8),pos=m.Alloc(12),size=m.Alloc(12),rotation=m.Alloc(48);
         auto marker=m.Alloc(0x3a8),marker_pos=m.Alloc(12),marker_size=m.Alloc(12);
@@ -387,8 +1088,10 @@ void PlayerMinimapChecks() {
         }
         // A moving marker beyond the map must not change the map's pivot.
         set(marker_pos,500);set(marker_pos+4,350);
-        hook.Begin(m,0,true);m.words[N::Count(6)]=2;m.words[N::Pointer(6,0)]=map;m.words[N::Pointer(6,1)]=marker;
-        auto before=m.words;hook.End(m,0,true,.36f,map_opacity,400);
+        const auto screen=m.Alloc(0x44),background=m.Alloc(0x16c);
+        m.words[screen+0x40]=background;
+        hook.Begin(m,screen,true);m.words[N::Count(6)]=2;m.words[N::Pointer(6,0)]=map;m.words[N::Pointer(6,1)]=marker;
+        auto before=m.words;hook.End(m,screen,true,.36f,map_opacity,400);
         auto f=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
         for(U32 object:{map,marker})for(unsigned v=0;v<4;++v)
             assert(std::abs(f(m.words[object+0x398]+v*16+12)-.6f*map_opacity*opacity)<.0001f);
@@ -399,16 +1102,49 @@ void PlayerMinimapChecks() {
             actual_right=std::max(actual_right,f(pos)+c*x*f(size)-sn*y*f(size+4));
             actual_bottom=std::max(actual_bottom,f(pos+4)+sn*x*f(size)+c*y*f(size+4));
         }
-        assert(std::abs(actual_right-(399+(right-320)*.36f-o.right))<.0001f);
-        assert(std::abs(actual_bottom-(229-o.bottom+(bottom-240)*.36f))<.0001f);
+        const float anchor_right=399+(right-320)*.36f-o.player.right;
+        assert(std::abs(actual_right-anchor_right)<.0001f);
+        const float anchor_bottom=229-o.player.bottom+(bottom-240)*.36f;
+        assert(std::abs(actual_bottom-anchor_bottom)<.0001f);
         const float factor=H::Scale(H::Minimap);
+        assert(bool(hook.placement)==(opacity*map_opacity>0));
+        if (hook.placement) {
+            const auto& paper=*hook.placement;
+            assert(paper.background==background);
+            // The paper's viewport corner stays at the same HUD coordinates for
+            // every room footprint, map rotation, local scale and overall zoom.
+            assert(std::abs(paper.x+240.f*paper.scale-(399-o.player.right+(240-320)*.36f))<.0001f);
+            assert(std::abs(paper.y+200.f*paper.scale-(229-o.player.bottom+(200-240)*.36f))<.0001f);
+        }
         assert(std::abs(f(size)-40*.36f*factor)<.0001f);
         assert(std::abs(f(marker_pos)-f(pos)-(500-(280-inset))*.36f*factor)<.0001f);
+        if(inset==0 && steps==0 && local==0 && angle==0 && origin==0 && opacity==.5f && map_opacity==.85f) {
+            // Reverse a partial fade, hold through a full popup, then dismiss it.
+            const U32 game=screen;
+            float expected=1.f;
+            for(int ticks:{-3,2,-9,9})for(int i=0;i<std::abs(ticks);++i) {
+                const float step=ticks<0?-.125f:.125f;
+                hook.UpdateNoticeFade(game,step);
+                expected=std::clamp(expected+step,0.f,1.f);
+                for(unsigned draw=0;draw<2;++draw) {
+                    m.words=before;m.words[N::Count(6)]=0;
+                    hook.Begin(m,screen,true,game);
+                    m.words[N::Count(6)]=2;hook.End(m,screen,true,.36f,map_opacity,400);
+                    assert(m.words[N::Count(4)]==(expected>0?2u:0u));
+                    assert(bool(hook.placement)==(expected>0));
+                    if(expected==0)continue;
+                    const float alpha=expected*map_opacity*opacity;
+                    assert(std::abs(hook.placement->opacity-alpha)<.0001f);
+                    for(U32 object:{map,marker})for(unsigned v=0;v<4;++v)
+                        assert(std::abs(f(m.words[object+0x398]+v*16+12)-.6f*alpha)<.0001f);
+                }
+            }
+        }
         // Invalid rotation data must leave all geometry and queues untouched.
         m.words=before;hook.armed=true;set(rotation,std::numeric_limits<float>::quiet_NaN());
-        const auto invalid=m.words;hook.End(m,0,true,.36f,.85f,400);assert(m.words==invalid);
+        const auto invalid=m.words;hook.End(m,screen,true,.36f,.85f,400);assert(m.words==invalid);
     }
-    H::Apply({});
+    ApplyNativeLayout({});
 }
 void PlayerMagicShadowChecks() {
     namespace B=MM3D::MagicBorder;Memory m;B::Hook h;
@@ -431,53 +1167,62 @@ void PlayerMagicShadowChecks() {
     m.words[group+0x4c]=m.words[group+0xf4]=std::bit_cast<U32>(2.f);
     auto sp=(m.Alloc(0x6000)+0x6000)&~7u;auto before=m.words;
     P::Hook player;
-    std::array<float,4> original{};
-    for(float width:{.5f,1.f,3.f})for(float height:{.5f,1.f,2.f})for(int step:{0,10}) {
+    MM3D::HudAppearance::renderer_active=true;
+    for(float width:{.5f,1.f,3.f})for(float height:{.5f,1.f,2.f})for(int step:{-10,0,10}) {
         P::ApplyMagicHeight(height);
-        H::Options o;o.overall=step;o.top=step?7:0;o.magic_width=width;H::Apply(o);player.Begin(m,hud);
+        H::Options o;o.player.overall=StepFactor(step);o.player.top=step?7:0;o.player.magic_width=width;
+        H::ApplyResolved(o,H::Compose(o.authored,o.player));player.Begin(m,hud);
         const auto root=h.Root(m,hud,sp);assert(root!=hud+8);
         const auto f=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
-        for(auto pane:panes)assert(std::abs(f(pane+0x134)-.42f)<.0001f);
-        assert(std::abs(f(root+0x200+0x134)-.6f)<.0001f);
-        // Both horizontal border strips span the same extended background.
-        for(U32 node:{root+0x400,root+0x600}) {
-            assert(std::abs(f(node+0xec)-10.f)<.0001f);
-            assert(std::abs(f(node+0x140+0x20)-80.f*width*H::Factor(step))<.0001f);
-        }
-        // No shadow geometry lies inside the now-translucent meter.
-        const float bar_bottom=f(panes[1]+0xfc)+9*f(panes[1]+0xf4);
-        for(unsigned layer=0;layer<4;++layer) {
-            const auto bottom_node=root+0xa00+layer*0x400;
-            assert(std::abs(f(bottom_node+0xfc)-bar_bottom)<.0001f);
-        }
-        const auto node=root+0xa00,geo=node+0x140;
-        if(!step)original={f(node+0xec),f(node+0xfc),f(geo+0x20)*f(node+0xe0),f(geo+0x24)*f(node+0xf4)};
-        else {
-            assert(std::abs(f(node+0xec)-(10+(original[0]-10)*1.5f))<.0001f);
-            assert(std::abs(f(node+0xfc)-(20+(original[1]-20)*1.5f+7))<.0001f);
-            assert(std::abs(f(geo+0x20)*f(node+0xe0)-original[2]*1.5f)<.0001f);
-            assert(std::abs(f(geo+0x24)*f(node+0xf4)-original[3]*1.5f)<.0001f);
-        }
+        for(auto pane:panes)assert(f(pane+0x134)==0);
+        const U32 track=root+0x400,ring=root+0x200,shadow=root+0x600;
+        const float zoom=StepFactor(step);
+        assert(std::abs(f(track+0xec)-(10.f-.5f*zoom))<.0001f);
+        assert(std::abs(f(track+0x160)-(80.f*width+1)*zoom)<.0001f);
+        assert(std::abs(f(track+0x164)-(5.f*height+1)*zoom)<.0001f);
+        assert(std::abs(f(ring+0xec)-f(track+0xec)+options.thickness*zoom)<.0001f);
+        assert(std::abs(f(ring+0x164)-f(track+0x164)-2*options.thickness*zoom)<.0001f);
+        assert(std::abs(f(shadow+0xfc)-f(ring+0xfc)-(options.shadow_y-options.shadow_softness)*zoom)<.0001f);
         h.End(m);player.End(m);assert(m.words==before);
     }
-    P::ApplyMagicHeight(0);H::Apply({});
+    MM3D::HudAppearance::renderer_active=false;
+    P::ApplyMagicHeight(0);ApplyNativeLayout({});
 }
 void HeartSpacingChecks() {
+    {
+        namespace A=MM3D::HudAppearance;
+        const auto saved=A::Snapshot();
+        auto style=saved;
+        for(auto& layer:style.layers) {
+            layer.enabled=true;layer.x=-1;layer.y=2;layer.width=3;layer.height=4;layer.opacity=.7f;
+        }
+        A::Apply(style);
+        for(float zoom:{.25f,.5f,1.f,2.f}) {
+            H::Options options;options.player.overall=zoom;H::Apply(options);
+            const auto drawn=A::DrawStyle();
+            for(const auto& layer:drawn.layers)
+                assert(layer.x==-zoom && layer.y==2*zoom && layer.width==3*zoom &&
+                       layer.height==4*zoom && layer.opacity==.7f);
+            assert((A::Padding(drawn)==std::array{4*zoom,6*zoom}));
+        }
+        assert(A::Snapshot()==style);
+        A::Apply(saved);ApplyNativeLayout({});
+    }
     Memory m;P::Hook hook;
     auto hud=m.Layout("Hud2"),group=m.Widget("heart_status");m.Children(hud+8,{group});
     std::vector<U32> hearts,quads;
     for(unsigned i=0;i<20;++i) {
         char name[]="heart00";name[5]='0'+i/10;name[6]='0'+i%10;
         const float x=10+15*(i%10),y=15+13*(i/10);
-        auto node=m.Widget(name,x,y),embedded=m.Layout("Heart",x,y),quad=m.Widget("fill",x,y),geo=m.Alloc(0x80);
+        auto node=m.Widget(name,x,y),embedded=m.Layout("Heart",x,y),quad=m.Widget("heart_pane",x,y),geo=m.Alloc(0x80);
         m.words[node+0x20]=embedded;m.Children(embedded+8,{quad});m.words[quad+0x28]=geo;
         m.words[geo+4]=6;m.words[geo+0x20]=std::bit_cast<U32>(12.f);m.words[geo+0x24]=std::bit_cast<U32>(12.f);
         m.words[quad+0x134]=std::bit_cast<U32>(.6f);hearts.push_back(node);quads.push_back(quad);
     }
     m.Children(group,hearts);const auto original=m.words;
-    for(int size:{0,4})for(int spacing:{-H::HeartSpacingLimit,-10,-1,0,1,10,H::HeartSpacingLimit}) {
-        H::Options options;options.overall=size;options.elements[H::Hearts]=size;
-        options.heart_spacing=spacing;H::Apply(options);hook.Begin(m,hud);
+    for(int size:{0,4})for(int spacing:{-40,-10,-1,0,1,10,40}) {
+        H::Options options;options.player.overall=StepFactor(size);options.player.parts[H::Hearts].scale=StepFactor(size);
+        options.player.heart_spacing=1.f+.005f*spacing;ApplyNativeLayout(options);hook.Begin(m,hud);
         const float scale=H::Scale(H::Hearts);
         for(unsigned i=0;i<20;++i) {
             const auto f=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
@@ -488,7 +1233,145 @@ void HeartSpacingChecks() {
         }
         hook.End(m);assert(m.words==original);
     }
-    H::Apply({});hook.Begin(m,hud);assert(m.words==original);hook.End(m);
+    H::Options scaled;
+    scaled.authored.overall=1.1f;
+    scaled.player.parts[H::Hearts]={3.f,-2.f,1.45f};
+    scaled.player.left=5.f;scaled.player.top=4.f;
+    for(float zoom:{.55f,1.f,1.5f})for(unsigned owned:{3u,10u,11u,19u,20u})for(float pulse:{1.f,1.4f}) {
+        scaled.player.overall=zoom;
+        H::ApplyResolved(scaled,H::Compose(scaled.authored,scaled.player),scaled.authored.overall);
+        m.words=original;
+        for(unsigned i=0;i<quads.size();++i) {
+            const U32 face=quads[i],geo=m.words.at(face+0x28);
+            m.words.at(geo+0x14)=m.words.at(geo+0x18)=std::bit_cast<U32>(-6.f);
+            if(i>=owned)m.words.at(face+0xec)=m.words.at(face+0xfc)=0;
+        }
+        m.words.at(quads.front()+0xe0)=m.words.at(quads.front()+0xf4)=std::bit_cast<U32>(pulse);
+        const auto before=m.words;
+        hook.Begin(m,hud);
+        const auto value=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        // The resting corner is the center minus half the unanimated face.
+        const float half=6*H::Scale(H::Hearts);
+        assert(std::abs(value(quads.front()+0xec)-half-(4+3+5))<.0001f);
+        assert(std::abs(value(quads.front()+0xfc)-half-(9-2+4))<.0001f);
+        for(auto axis:{0xe0,0xf4})
+            assert(std::abs(value(quads.front()+axis)-pulse*H::Scale(H::Hearts))<.0001f);
+        hook.End(m);assert(m.words==before);
+    }
+    m.words=original;
+    ApplyNativeLayout({});hook.Begin(m,hud);assert(m.words==original);hook.End(m);
+    const U32 list=m.words.at(group+0x14),beat_name=m.String("heart_beat");
+    std::array<U32,20> tracks{};
+    for(unsigned i=0;i<hearts.size();++i) {
+        tracks[i]=m.Alloc(0x18);
+        m.words.at(m.words.at(hearts[i]+0x20)+0x188)=tracks[i];
+        m.words.at(tracks[i]+4)=beat_name;
+    }
+    for(unsigned pulse:{0u,2u,10u,19u}) {
+        m.words.at(tracks[pulse]+8)=0x10101;
+        const auto before=m.words;
+        hook.Begin(m,hud);
+        assert(m.words.at(list)==hearts[pulse]);
+        for(unsigned i=1;i<hearts.size();++i)
+            assert(m.words.at(list+i*4)==hearts[i<=pulse?i-1:i]);
+        hook.End(m);assert(m.words==before);
+        m.words.at(tracks[pulse]+8)=0x100;
+    }
+    const U32 meter=m.Widget("magic_gauge_g");
+    auto children=hearts;children.push_back(meter);m.Children(group,children);
+    const U32 context=m.Alloc(0x170),game=m.Alloc(0x20e0),player=m.Alloc(0xe18);
+    m.words[0x72f5c0]=context;m.words[context+0x16c]=game;
+    m.words[game+0x13c]=0x402;m.words[game+0x20dc]=player;
+    m.words[hearts.back()+0xd4]=14;
+    for(U32 action:{0x1e6d6cu,0u}) {
+        m.words[player+0xe14]=action;
+        const auto before=m.words;
+        hook.Begin(m,hud);
+        for(U32 slot:hearts)
+            assert(m.words.at(slot+0xd4)==(action?14:before.at(slot+0xd4)));
+        assert(m.words.at(meter+0xd4)==15 && m.words.at(group+0xd4)==15);
+        hook.End(m);assert(m.words==before);
+    }
+}
+void MagicCostPlacementChecks() {
+    Memory m;P::Hook hook;
+    const auto hud=m.Layout("Hud2"),hearts=m.Widget("heart_status"),meter=m.Widget("magic_gauge_g");
+    const auto quad=[&](const char* name,float x,float y,float w,float h) {
+        const auto node=m.Widget(name,x,y),geo=m.Alloc(0x80);
+        m.words[node+0x28]=geo;m.words[geo+4]=6;
+        m.words[geo+0x20]=std::bit_cast<U32>(w);m.words[geo+0x24]=std::bit_cast<U32>(h);
+        return node;
+    };
+    const auto first=quad("heart00",6,9,6,6),second=quad("heart10",6,15.5f,6,6);
+    const auto frame=quad("gauge_base",5,24,80,9),pad=quad("hud_dpad",8,55,20,20);
+    const auto cost=quad("gauge_yellow_pane",0,0,1,8);
+    const auto eleventh=m.Layout("Heart");m.words[second+0x20]=eleventh;
+    const U32 cost_name=m.words[cost+0x10],reference_name=m.String("resting_reference");
+    m.Children(hud+8,{hearts,pad});m.Children(hearts,{first,second,meter});m.Children(meter,{frame,cost});
+    const auto set=[&](U32 at,float value){m.words[at]=std::bit_cast<U32>(value);};
+    const auto get=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
+    set(meter+0x4c,2);
+    for(float width:{.8f,1.f,1.2f})for(float height:{1.f,2.f}) {
+        H::Options settings;settings.authored=H::Baseline();settings.player.magic_width=width;
+        settings.player.parts[H::Hearts].y=3;ApplyNativeLayout(settings);P::ApplyMagicHeight(height);
+        const auto placement=[&]{
+            return std::array{get(first+0xfc),get(second+0xfc),get(first+0xec),get(frame+0xfc),get(pad+0xfc)};
+        };
+        // Measure the original idle geometry through the ordinary bounds path.
+        m.words[cost+0x10]=reference_name;set(cost+0xec,0);set(cost+0xfc,0);
+        set(cost+0xe0,1);set(cost+0xf4,1);
+        hook.Begin(m,hud);const auto idle=placement();hook.End(m);
+        m.words[cost+0x10]=cost_name;
+        for(float amount:{1.f,8.f,23.f})for(bool visible:{true,false}) {
+            // The game retains the final matrix when hiding the yellow strip.
+            set(cost+0xec,85-amount);set(cost+0xfc,24);set(cost+0xe0,amount);
+            m.words[cost+0xd4]=visible?15:14;
+            const auto before=m.words;hook.Begin(m,hud);
+            assert(placement()==idle);
+            assert(std::abs(get(cost+0xe0)-amount*H::magic_width.load()*H::Scale(H::Magic))<.0001f);
+            assert(m.words[cost+0xd4]==before.at(cost+0xd4));
+            hook.End(m);assert(m.words==before);
+        }
+        hook.Begin(m,hud);const float cost_y=get(cost+0xfc);hook.End(m);
+        settings.authored.magic_one_row_y=-4;settings.player.magic_one_row_y=1;
+        settings.authored.magic_two_row_y=6;settings.player.magic_two_row_y=2;
+        ApplyNativeLayout(settings);
+        for(bool owns_eleventh:{false,true,false}) {
+            m.words[eleventh+8+0x84]=owns_eleventh?1:0;
+            const auto before=m.words;hook.Begin(m,hud);const auto placed=placement();
+            const float delta=(owns_eleventh?8.f:-3.f)*H::Scale(H::Hearts);
+            assert(std::abs(placed[3]-idle[3]-delta)<.0001f);
+            assert(std::abs(get(cost+0xfc)-cost_y-delta)<.0001f);
+            for(unsigned i:{0u,1u,2u,4u})assert(placed[i]==idle[i]);
+            hook.End(m);assert(m.words==before);
+        }
+    }
+    P::ApplyMagicHeight(0);ApplyNativeLayout({});
+}
+void CarrotFadeChecks() {
+    Memory m;
+    const U32 row=m.Widget("carrot_status"),player=0x08080000;
+    std::array<U32,16> regs{};
+    m.words[row+0x84]=0;
+    m.words[row+0x88]=0;
+    m.words[row+0x80]=std::bit_cast<U32>(1.f);
+    const auto tick=[&](bool riding,U32 action,float expected) {
+        regs[0]=player+0x11000;regs[1]=row;regs[2]=riding?0x800000:0;
+        regs[12]=riding;
+        m.words[player+0xe14]=action;
+        P::UpdateCarrotVisibility(m,regs);
+        assert(std::bit_cast<float>(m.words.at(row+0x80))==expected);
+        assert(regs[12]==(expected>0) && bool(regs[2])==(expected>0));
+        assert(regs[3]==m.words.at(row+0x84));
+        m.words[row+0x84]=(regs[3]&~1u)|regs[12]; // native SetVisible
+    };
+    tick(false,0,0);
+    for(int i=1;i<=8;++i)tick(true,0x21d510,i*.125f);
+    tick(true,0x21d510,1);
+    for(int i=7;i>=0;--i)tick(true,P::DismountAction,i*.125f);
+    tick(true,P::DismountAction,0);
+    tick(false,0,0);
+    tick(true,0x21d510,.125f);
 }
 void CarrotChecks() {
     Memory m;P::Hook hook;auto hud=m.Layout("Hud2"),group=m.Widget("carrot_status");
@@ -512,9 +1395,9 @@ void CarrotChecks() {
     m.Children(group,carrots);auto original=m.words;
     const auto f=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
     for(float editor:{.5f,1.f,2.f})for(int user:{-10,0,10})for(int global:{-5,0,5}) {
-        P::ApplyCarrots({7,-11,editor});H::Options o;o.overall=global;
-        o.elements[H::Carrots]=user;o.x[H::Carrots]=3;o.y[H::Carrots]=2;o.bottom=4;H::Apply(o);
-        hook.Begin(m,hud);const float scale=editor*H::Factor(user)*H::Factor(global);
+        P::ApplyCarrots({7,-11,editor});H::Options o;o.player.overall=StepFactor(global);
+        o.player.parts[H::Carrots].scale=StepFactor(user);o.player.parts[H::Carrots].x=3;o.player.parts[H::Carrots].y=2;o.player.bottom=4;ApplyNativeLayout(o);
+        hook.Begin(m,hud);const float scale=editor*StepFactor(user)*StepFactor(global);
         for(unsigned i=0;i<6;++i) {
             assert(std::abs(f(faces[i]+0xec)-(210+(140+20*int(i)-200)*scale))<.0001f);
             assert(std::abs(f(faces[i]+0xfc)-(157-10*scale))<.0001f);
@@ -524,10 +1407,10 @@ void CarrotChecks() {
         assert(f(sibling+0xec)==20&&f(sibling+0xfc)==30);
         auto adjusted=m.words;hook.Begin(m,*m.Read(carrots[0]+0x20));assert(m.words==adjusted);hook.End(m);
         hook.End(m);assert(m.words==original);
-        H::Apply({});hook.Begin(m,hud);
+        ApplyNativeLayout({});hook.Begin(m,hud);
         assert(std::abs(f(faces[0]+0xec)-(207-60*editor))<.0001f);
         hook.End(m);assert(m.words==original);
     }
-    P::ApplyCarrots({});H::Apply({});hook.Begin(m,hud);assert(m.words==original);hook.End(m);
+    P::ApplyCarrots({});ApplyNativeLayout({});hook.Begin(m,hud);assert(m.words==original);hook.End(m);
 }
-int main(){MenuIsolationChecks();BannerChecks();OpacityChecks();MagicHeightChecks();TimerAnchorChecks();TatlAnchorChecks();CarrotChecks();IndividualButtonChecks();HideMinimapChecks();HeartSpacingChecks();PlayerHudChecks();PlayerMagicShadowChecks();PlayerMinimapChecks();SmallGameplayMapChecks();std::cout<<"Player HUD checks passed\n";}
+int main(){CarrotFadeChecks();RupeeLeadingZeroChecks();MinigameDigitSpacingChecks();MinigameDialogueFadeChecks();MinigameResultFadeChecks();HoneyDarlingLiftFadeChecks();BoatCruiseFadeChecks();WaterValveFadeChecks();ItemShadowChecks();MenuIsolationChecks();BannerChecks();OpacityChecks();MagicHeightChecks();TimerAnchorChecks();TatlAnchorChecks();CarrotChecks();IndividualButtonChecks();HideMinimapChecks();HeartSpacingChecks();MagicCostPlacementChecks();PlayerHudChecks();PlayerMagicShadowChecks();PlayerMinimapChecks();SmallGameplayMapChecks();std::cout<<"Player HUD checks passed\n";}

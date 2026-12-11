@@ -2,13 +2,15 @@
 #pragma once
 #include "mm3d/song_list.h"
 #include "mm3d/hud_adjustments.h"
+#include "mm3d/native_startup.h"
 namespace MM3D::Banners {
 using namespace NativeInventory;
 struct Banner {float height=1,y=0,text_scale=1,text_x=40,text_y=0,brightness=1;};
-struct Options {std::array<Banner,2> parts;Options(){parts[1].text_x=200;}};
+struct Options {bool settled_location_text=false;std::array<Banner,2> parts;Options(){parts[1].text_x=200;}};
 struct AtomicBanner {std::atomic<float> height{1},y{0},text_scale{1},text_x{40},text_y{0},brightness{1};};
 inline std::array<AtomicBanner,2> parts;
-inline void Apply(const Options& o){for(unsigned i=0;i<2;++i){const auto& p=o.parts[i];auto& a=parts[i];
+inline std::atomic<bool> settled_location_text{false};
+inline void Apply(const Options& o){settled_location_text=o.settled_location_text;for(unsigned i=0;i<2;++i){const auto& p=o.parts[i];auto& a=parts[i];
     a.height=p.height;a.y=p.y;a.text_scale=p.text_scale;a.text_x=p.text_x;a.text_y=p.text_y;a.brightness=p.brightness;}}
 struct Hook {
     SongList::Hook helper;
@@ -69,6 +71,7 @@ struct Hook {
         auto all=helper.Child(m,layout+8,"all");
         auto text=helper.Child(m,all,"text"),plate=helper.Child(m,all,"plate");
         if(!text||!plate)return;
+        const float visibility=NativeStartup::TopVisibility(m,NativeStartup::CoverColors::BlackOrWhite);
         std::vector<Write> writes;
         constexpr const char* text_names[]{"e_map_telop_text_anim","e_time_telop_text_anim"};
         constexpr const char* pane_names[]{"mapTelop_pane00","timeTelop_pane00"};
@@ -76,7 +79,7 @@ struct Hook {
         for(unsigned i=0;i<2;++i){
             const auto& a=parts[i];const Banner p{a.height.load(),a.y.load(),a.text_scale.load(),a.text_x.load(),a.text_y.load(),a.brightness.load()};
             for(float v:{p.height,p.y,p.text_scale,p.text_x,p.text_y,p.brightness})if(!std::isfinite(v))return;
-            if(p.height<.25f||p.height>3||p.text_scale<.25f||p.text_scale>3||p.brightness<0||p.brightness>1)return;
+            if(p.height<=0||p.text_scale<=0||p.brightness<0||p.brightness>1)return;
             const auto anim=helper.Child(m,plate,anim_names[i]),pane=helper.Child(m,anim,pane_names[i]);
             const auto letters=helper.Child(m,text,text_names[i]);if(!pane||!letters)return;
             const float sx=wide?16.f/15.f:1.f,anchor_y=i?72.f:66.f;
@@ -90,8 +93,25 @@ struct Hook {
                 if(!helper.helper.Stage(m,writes,pane+offset,std::bit_cast<U32>(c*p.brightness*(i==0?HudAdjustments::BannerBrightness():1.f))))return;
             }
             seen.clear();const float text_anchor_x=i?200.f:40.f,text_anchor_y=i?120.f:66.f;
-            if(!helper.helper.Transform(m,letters,writes,seen,{p.text_scale,0,0,p.text_scale,
-                p.text_x-text_anchor_x*p.text_scale,text_anchor_y*(1-p.text_scale)+y+p.text_y}))return;
+            float tx=p.text_x-text_anchor_x*p.text_scale,ty=text_anchor_y*(1-p.text_scale)+y+p.text_y;
+            if(i==0 && settled_location_text) {
+                // mapTelop_display moves the text group from (5,5) to (0,0).
+                // Remove that displacement in world space, keeping glyph layout
+                // and the editor's position and scale on the child text pane.
+                const auto position=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(~0u));};
+                tx+=p.text_scale*(position(text+0xec)-position(letters+0xec));
+                ty+=p.text_scale*(position(text+0xfc)-position(letters+0xfc));
+            }
+            if(!helper.helper.Transform(m,letters,writes,seen,{p.text_scale,0,0,p.text_scale,tx,ty}))return;
+            if(i==0 && visibility<1.f) {
+                seen.push_back(pane);
+                for(U32 node:seen) {
+                    const auto alpha=m.Read(node+0x134);
+                    if(!alpha)return;
+                    const float faded=std::bit_cast<float>(*alpha)*visibility;
+                    if(!std::isfinite(faded) || !helper.helper.Stage(m,writes,node+0x134,std::bit_cast<U32>(faded)))return;
+                }
+            }
         }
         for(auto w:writes)m.Write(w.address,w.after);frames.back()=std::move(writes);
     }

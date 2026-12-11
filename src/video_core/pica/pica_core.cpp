@@ -2,6 +2,8 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <bit>
+#include <cmath>
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -15,6 +17,8 @@
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "common/hash.h"
+#include "mm3d/control_swap.h"
 #include "mm3d/trace.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/camera_midpoint.h"
@@ -22,6 +26,8 @@
 #include "mm3d/cpu_interpolation_capture.h"
 #include "mm3d/gpu_interpolation_inputs.h"
 #include "mm3d/link_pose_capture.h"
+#include "mm3d/native_menu_rate.h"
+#include "mm3d/notebook_portrait.h"
 #endif
 
 namespace Pica {
@@ -86,6 +92,14 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
     const auto submit_vertex = [this](const AttributeBuffer& buffer) {
         const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
                                          const OutputVertex& v2) {
+#ifdef ENABLE_MM3D_PRESENTATION
+            if (boss_title_draw.card) {
+                std::array triangle{v0, v1, v2};
+                boss_title_draw.Resize(triangle);
+                rasterizer->AddTriangle(triangle[0], triangle[1], triangle[2]);
+                return;
+            }
+#endif
             rasterizer->AddTriangle(v0, v1, v2);
         };
         const auto vertex = OutputVertex(regs.internal.rasterizer, buffer);
@@ -1051,8 +1065,71 @@ void PicaCore::SubmitImmediate(u32 value) {
     DrawImmediate();
 }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+u32 PicaCore::LayoutPixelSnapMask() {
+    using Format = TexturingRegs::TextureFormat;
+    using Scene = MM3D::NativeMenuRate::Scene;
+    const auto scene = MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed);
+    if (scene != Scene::FileSelect && scene != Scene::Notebook) return 0;
+    const auto& tex = regs.internal.texturing;
+    const auto& config = tex.texture0;
+    const unsigned count = regs.internal.pipeline.num_vertices;
+    if (!tex.main_config.texture0_enable || !count || count > 96 || count % 6 ||
+        config.type != TexturingRegs::TextureConfig::TextureType::Texture2D)
+        return 0;
+    const bool letters = config.width == 256 && (config.height == 256 || config.height == 128) &&
+                         (tex.texture0_format == Format::I4 || tex.texture0_format == Format::A4);
+    const bool timestamp = config.width == 128 && config.height == 128 && tex.texture0_format == Format::RGB5A1;
+    const bool file_badge = config.width == 512 && config.height == 256 && tex.texture0_format == Format::RGBA8;
+    const bool portrait_sheet = config.width == 512 && config.height == 512 && tex.texture0_format == Format::ETC1A4;
+    if (!(scene == Scene::Notebook ? portrait_sheet : (letters || timestamp || file_badge)) ||
+        !MM3D::FileSelectInterpolation::Layout(vs_setup.GetProgramCodeHash(), vs_setup.GetSwizzleDataHash(), count))
+        return 0;
+
+    const auto& rows = vs_setup.uniforms.f;
+    u32 mask = 0;
+    for (unsigned q = 0; q < count / 6; ++q) {
+        const auto& desc = rows[10 + 4*q];
+        const float uv = desc.z.ToFloat32();
+        if (desc.x.ToFloat32() != 1 || desc.y.ToFloat32() != 3 ||
+            !(uv >= 10 + 4*(count/6) && uv <= 94) || uv != std::floor(uv)) continue;
+        const auto& u = rows[unsigned(uv)];
+        const auto& v = rows[unsigned(uv)+1];
+        const float w = std::abs(u.w.ToFloat32()) * config.width;
+        const float h = std::abs(v.z.ToFloat32()) * config.height;
+        const float x = u.y.ToFloat32()*config.width, y = v.y.ToFloat32()*config.height;
+        const auto near = [](float a, float b) { return std::abs(a-b) < .02f; };
+        if ((portrait_sheet && MM3D::NotebookPortrait::IsCell(x, y, w, h)) ||
+            (letters && near(w,16) && near(h,18)) ||
+            (timestamp && near(w,8) && near(h,16)) ||
+            (file_badge && near(w,20) && near(h,20) && near(y,176) &&
+             (near(x,448) || near(x,468) || near(x,488))))
+            mask |= 1u << q;
+    }
+    return mask;
+}
+
+MM3D::BossTitles::Draw PicaCore::ReadBossTitleDraw() {
+    const float scale = MM3D::BossTitles::scale.load(std::memory_order_relaxed);
+    if (scale == 1.f || !MM3D::ControlSwap::game_active.load(std::memory_order_relaxed)) return {};
+    const auto& textures = regs.internal.texturing;
+    const auto& config = textures.texture0;
+    if (!textures.main_config.texture0_enable || textures.texture0_format != TexturingRegs::TextureFormat::ETC1A4 ||
+        config.type != TexturingRegs::TextureConfig::Texture2D || config.height != 64 ||
+        (config.width != 256 && config.width != 512)) return {};
+    const auto ref = memory.GetPhysicalRef(config.GetPhysicalAddress());
+    const u32 size = config.width * config.height;
+    if (!ref || ref.GetSize() < size) return {};
+    const auto hash = Common::ComputeHash64(ref.GetPtr(), size);
+    for (const auto& card : MM3D::BossTitles::Cards)
+        if (card.hash == hash) return {&card, scale};
+    return {};
+}
+#endif
+
 void PicaCore::DrawImmediate() {
 #ifdef ENABLE_MM3D_PRESENTATION
+    boss_title_draw = ReadBossTitleDraw();
     cpu_vertex_replay.Begin(0, primitive_assembler.GetTopology());
 #endif
     // Compile the vertex shader.
@@ -1095,7 +1172,18 @@ void PicaCore::DrawImmediate() {
 void PicaCore::DrawArrays(bool is_indexed) {
     MICROPROFILE_SCOPE(GPU_Drawing);
 #ifdef ENABLE_MM3D_PRESENTATION
-    const bool cpu_interpolation = MM3D::CameraMidpoint::enabled.load() &&
+    // Preserve fractional transforms for the matched sprites in this draw.
+    // LayoutShader otherwise floors their corners to native pixels.
+    const u32 snap_mask = LayoutPixelSnapMask();
+    const auto set_snap = [&](float value) {
+        for (u32 bits = snap_mask; bits; bits &= bits-1)
+            vs_setup.uniforms.f[10 + 4*std::countr_zero(bits)].x = f24::FromFloat32(value);
+        vs_setup.uniforms_dirty = true;
+    };
+    if (snap_mask) set_snap(0);
+    SCOPE_EXIT({ if (snap_mask) set_snap(1); });
+    boss_title_draw = ReadBossTitleDraw();
+    const bool cpu_interpolation = !boss_title_draw.card && MM3D::CameraMidpoint::ReplayEnabled() &&
         (MM3D::CpuInterpolation::Enabled() ||
          MM3D::GpuInterpolation::NeedsShadedVertices(regs.internal, vs_setup,
              MM3D::guest_frames.load(),MM3D::LinkPoseCapture::interpolation_generation.load()));
@@ -1122,7 +1210,7 @@ void PicaCore::DrawArrays(bool is_indexed) {
 
         bool accelerate_draw = Settings::values.use_hw_shader && primitive_assembler.IsEmpty();
 #ifdef ENABLE_MM3D_PRESENTATION
-        if (cpu_interpolation)
+        if (cpu_interpolation || boss_title_draw.card)
             accelerate_draw = false;
 #endif
         const auto topology = primitive_assembler.GetTopology();

@@ -17,6 +17,7 @@
 #include "video_core/pica/shader_unit.h"
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "video_core/pica/cpu_vertex_replay.h"
+#include "mm3d/boss_titles.h"
 #endif
 
 namespace Memory {
@@ -430,6 +431,9 @@ private:
     PrimitiveAssembler primitive_assembler;
     CommandList cmd_list;
 #ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::BossTitles::Draw ReadBossTitleDraw();
+    u32 LayoutPixelSnapMask();
+    MM3D::BossTitles::Draw boss_title_draw;
     PAddr camera_upload_word_address{};
     PAddr camera_upload_list_address{};
     bool camera_upload_source_valid{};

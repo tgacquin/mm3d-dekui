@@ -721,15 +721,23 @@ void RasterizerOpenGL::SyncTextureUnits(const Framebuffer* framebuffer) {
             }
         }
 
-        // Sync texture unit sampler
-        Sampler& sampler = res_cache.GetSampler(texture.config);
-        state.texture_units[texture_index].sampler = sampler.Handle();
-
-        // Bind the texture provided by the rasterizer cache
         Surface& surface = res_cache.GetTextureSurface(texture);
+        std::optional<Pica::TexturingRegs::TextureConfig::TextureFilter> filter;
+#ifdef ENABLE_MM3D_PRESENTATION
+        auto* corner = res_cache.GetOcarinaVignette(texture, texture_index, pica.vs_setup);
+        filter = corner ? Pica::TexturingRegs::TextureConfig::Linear :
+                          res_cache.GetHudFilter(surface, texture, texture_index, pica.vs_setup);
+#endif
+        state.texture_units[texture_index].sampler = res_cache.GetSampler(texture.config, filter).Handle();
         if (!IsFeedbackLoop(texture_index, framebuffer, surface)) {
             BindMaterial(texture_index, surface);
             state.texture_units[texture_index].texture_2d = surface.Handle();
+#ifdef ENABLE_MM3D_PRESENTATION
+            if (corner)
+                state.texture_units[texture_index].texture_2d = corner->Handle();
+            else if (auto* font = res_cache.GetHDFontSurface(surface, texture, texture_index, pica.vs_setup, filter))
+                state.texture_units[texture_index].texture_2d = font->Handle();
+#endif
             state.texture_units[texture_index].target = GL_TEXTURE_2D;
         }
     }

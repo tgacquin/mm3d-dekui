@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -13,6 +14,9 @@
 #include <boost/icl/interval_map.hpp>
 #include <tsl/robin_map.h>
 
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/counter_font.h"
+#endif
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/sampler_params.h"
 #include "video_core/rasterizer_cache/surface_params.h"
@@ -24,6 +28,7 @@ class MemorySystem;
 
 namespace Pica {
 struct RegsInternal;
+struct ShaderSetup;
 struct DisplayTransferConfig;
 struct MemoryFillConfig;
 } // namespace Pica
@@ -97,9 +102,26 @@ public:
     Surface& GetSurface(SurfaceId surface_id);
 
     /// Returns a reference to the sampler object matching the provided configuration
-    Sampler& GetSampler(const Pica::TexturingRegs::TextureConfig& config);
+    using TextureFilter = Pica::TexturingRegs::TextureConfig::TextureFilter;
+    static TextureFilter ResolveFilter(TextureFilter filter);
+    Sampler& GetSampler(const Pica::TexturingRegs::TextureConfig& config,
+                        std::optional<TextureFilter> filter_override = {});
     Sampler& GetSampler(SamplerId sampler_id);
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    // The HUD may detach the world's depth attachment before a host post-process.
+    Surface* FindCachedSurface(const SurfaceParams& params);
+    std::optional<TextureFilter> GetHudFilter(Surface& surface,
+        const Pica::TexturingRegs::FullTextureConfig& texture, u32 unit, Pica::ShaderSetup& shader,
+        bool* lettering = nullptr);
+    Surface* GetOcarinaVignette(const Pica::TexturingRegs::FullTextureConfig& texture,
+                                u32 unit, Pica::ShaderSetup& shader);
+    Surface* GetHDFontSurface(Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
+                              u32 unit, Pica::ShaderSetup& shader, std::optional<TextureFilter> filter);
+    Surface* GetDawnCardSurface(Surface& source);
+    Surface* GetHDCounterSurface(Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
+                                 Pica::ShaderSetup& shader, u32 unit, bool linear);
+#endif
     /// Copy one surface's region to another
     void CopySurface(Surface& src_surface, Surface& dst_surface, SurfaceInterval copy_interval);
 
@@ -223,6 +245,25 @@ private:
     tsl::robin_pg_map<u64, std::vector<SurfaceId>, Common::IdentityHash<u64>> page_table;
     std::unordered_map<FramebufferParams, FramebufferId> framebuffers;
     std::unordered_map<SamplerParams, SamplerId> samplers;
+#ifdef ENABLE_MM3D_PRESENTATION
+    // Keep sampled image handles alive through submitted GPU work and midpoint replay.
+    std::array<std::array<std::unique_ptr<Surface>, 3>, 2> font_pages;
+    std::array<std::unique_ptr<Surface>, 3> file_name_pages;
+    std::unique_ptr<Surface> ocarina_vignette;
+    struct DawnPage {
+        std::unique_ptr<Surface> surface;
+        unsigned revision = 0;
+    };
+    std::unordered_map<int,DawnPage> dawn_pages;
+    struct CounterPage {
+        std::unique_ptr<Surface> surface;
+        int border_radius = 0;
+        unsigned ink_revision = 0;
+    };
+    std::array<CounterPage, MM3D::CounterFont::PictogramVariants> swapped_prompt_pages;
+    std::array<CounterPage,2> menu_clock_pages;
+    std::array<std::array<CounterPage, MM3D::CounterFont::Variants>, 2> counter_pages;
+#endif
     std::list<std::pair<SurfaceId, u64>> sentenced;
     Common::SlotVector<Surface> slot_surfaces;
     Common::SlotVector<Sampler> slot_samplers;

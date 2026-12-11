@@ -52,6 +52,14 @@ public:
         return addr < overlap_end && overlap_addr < end;
     }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    u64 hud_atlas_check_tick{};
+    bool is_minigame_lettering_atlas{};
+    bool is_hud_atlas{};
+    bool is_minimap_atlas{};
+    u64 font_check_tick{};
+    int font_page = -1;
+#endif
     u64 ModificationTick() const noexcept {
         return modification_tick;
     }

@@ -110,7 +110,7 @@ struct Hook {
             auto base=actions?0:helper.helper.Child(m,all,bases[i]);if(!icon||(!actions&&!base))return;
             const unsigned slot=StickControls::ItemLayoutIndex(i,4);
             const auto& a=buttons[slot];const GearMenu::Pose p{a.x.load(),a.y.load(),scale.load()};
-            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<.1f||p.scale>3)return;
+            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<=0)return;
             auto x=m.Read(icon+0xec),y=m.Read(icon+0xfc);if(!x||!y)return;
             const float cx=std::bit_cast<float>(*x),cy=std::bit_cast<float>(*y);
             if(!std::isfinite(cx)||!std::isfinite(cy))return;
@@ -126,7 +126,6 @@ struct Hook {
             if(!actions&&diamond_enabled){
                 const Diamond d{true,center_x.load(),center_y.load(),spacing.load(),rotation.load()};
                 for(float v:{d.x,d.y,d.spacing,d.rotation})if(!std::isfinite(v))return;
-                if(d.spacing<0||d.spacing>160)return;
                 const auto target=DiamondPoint(slot,d);
                 // Common root translation retains native HUD entrance/exit motion.
                 auto ax=m.Read(all+0xec),ay=m.Read(all+0xfc);if(!ax||!ay)return;

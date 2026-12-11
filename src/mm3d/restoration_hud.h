@@ -10,12 +10,12 @@
 
 namespace MM3D::RestorationHud {
 inline QString Install(float scale, float magic_y=0.f, float magic_height=1.f, float dpad_y=0.f) {
-    if(!std::isfinite(scale) || scale<.5f || scale>1.5f) return "Invalid HUD scale.";
-    if(!std::isfinite(magic_y) || magic_y < -64.f || magic_y > 64.f) return "Invalid magic bar Y offset.";
-    if(!std::isfinite(magic_height) || magic_height < .5f || magic_height > 2.f) return "Invalid magic bar height.";
-    if(!std::isfinite(dpad_y) || dpad_y < -120.f || dpad_y > 120.f) return "Invalid D-pad Y offset.";
+    if(!std::isfinite(scale) || scale<=0 || scale>1.e6f) return "Invalid HUD scale.";
+    if(!std::isfinite(magic_y) || std::abs(magic_y)>1.e6f) return "Invalid magic bar Y offset.";
+    if(!std::isfinite(magic_height) || magic_height <= 0 || magic_height > 1.e6f) return "Invalid magic bar height.";
+    if(!std::isfinite(dpad_y) || std::abs(dpad_y)>1.e6f) return "Invalid D-pad Y offset.";
     const QString path=QtUserPath(FileUtil::UserPath::LoadDir)+
-        "mods/0004000000125500/romfs/layout/Joker.Main.New.gar";
+        "mods/" + TitleDirectory() + "/romfs/layout/Joker.Main.New.gar";
     QFile source(path+".mm3d-hud-source");
     if(!source.open(QIODevice::ReadOnly)) return "HUD source backup missing; scale was not applied.";
     auto bytes=source.readAll();

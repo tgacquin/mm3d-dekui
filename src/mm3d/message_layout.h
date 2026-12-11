@@ -29,8 +29,7 @@ template<class M> std::vector<Panel> ReadBranches(M& m,U32 layout,
         if(*geometry) {
             const auto kind=m.Read(*geometry+4);if(!kind)return false;
             // Textured pane's shared base geometry. This includes the plate,
-            // waitIcon and branchArrow; glyphs use another type and remain
-            // native so text reveal timing is unchanged.
+            // waitIcon and branchArrow. Text geometry is read separately.
             if((*kind&65535)==6) {
                 Panel p;p.source={layout,node,*geometry,tag};
                 std::array<float,5> box{};
@@ -91,7 +90,43 @@ template<class M> std::vector<Panel> ReadBranches(M& m,U32 layout,
     if(valid)*valid=true;
     return panels;
 }
-template<class M> std::vector<Panel> Read(M& m,U32 layout,bool indicators=true) {
+// The native MessageWindow copies its reveal count to the text geometry immediately
+// before drawing. Read the same visible glyph records for matching submitted batches.
+template<class M> std::shared_ptr<const DialogueReveal::Page> ReadPage(M& m, U32 layout) {
+    const U32 engine = layout + 0x368;
+    const auto state = m.Read(engine + 0x50), fast = m.Read(engine + 0x58);
+    if (!state || (*state & 0xffff00ff) != 1 || !fast || (*fast & 255)) return {};
+    const auto geo = m.Read(layout + 0x364), index = m.Read(layout + 0x404);
+    if (!geo || !Pointer(*geo, 0x30c) || !index || (m.Read(*geo + 4).value_or(0) & 65535) != 3)
+        return {};
+    const auto records = m.Read(*geo + 0x2fc), total = m.Read(*geo + 0x300);
+    const auto visible = m.Read(*geo + 0x308), time = m.Read(engine + 0x18);
+    if (!records || !total || *total > 512 || !visible || *visible > *total ||
+        !Pointer(*records, *total * 60) || !time || m.Read(engine + 0x28) != visible) return {};
+    const float clock = std::bit_cast<float>(*time) * 30.f;
+    if (!std::isfinite(clock) || clock < 0) return {};
+    auto page = std::make_shared<DialogueReveal::Page>();
+    page->index = *index;
+    page->geometry = *geo;
+    page->records = *records;
+    page->total = *total;
+    page->clock = clock;
+    page->visible.reserve(*visible);
+    for (unsigned i = 0; i < *visible; ++i) {
+        DialogueReveal::Cell cell{};
+        for (unsigned j = 0; j < cell.size(); ++j) {
+            const auto word = m.Read(*records + 60 * i + 40 + 4 * j);
+            if (!word) return {};
+            cell[j] = std::bit_cast<float>(*word);
+            if (!(cell[j] >= 0 && cell[j] <= 1)) return {};
+        }
+        if (!cell[2] || !cell[3]) return {};
+        page->visible.push_back(cell);
+    }
+    return page;
+}
+template<class M> std::vector<Panel> Read(M& m,U32 layout,bool indicators=true,
+        std::shared_ptr<const DialogueReveal::Page>* page=nullptr) {
     if(!LayoutNamed(m,layout,"MessageWindow"))return {};
     DialogueScale::Hook finder;std::array<U32,64> searched{};unsigned used=0;
     // The native composition puts plate directly under all. Avoid exhausting
@@ -112,15 +147,26 @@ template<class M> std::vector<Panel> Read(M& m,U32 layout,bool indicators=true) 
     if(!plate||!message)return {};
     bool valid=false;
     auto panels=ReadBranches(m,layout,{plate},*message,64,16,&valid);
+    if(valid && page && !panels.empty()) *page=ReadPage(m,layout);
     if(!valid||!indicators)return panels;
     for(const char* name:{"waitIcon","branchArrow"}) {
         searched.fill(0);used=0;
         const U32 icon=finder.Find(m,layout+8,name,searched,used);
         if(!icon)continue;
-        for(const auto& p:ReadBranches(m,layout,{icon},*message)) {
-            if(panels.size()<16&&std::none_of(panels.begin(),panels.end(),[&](const auto& old){
-                return old.source==p.source;
-            }))panels.push_back(p);
+        // The native up/down handlers place the arrow directly on the row
+        // selected by MessageWindow+0x430. Start a new pose history at that row.
+        const bool choice = std::string_view{name} == "branchArrow";
+        const auto row = choice ? m.Read(layout+0x430) : std::optional<U32>{0};
+        if(!row)continue;
+        for(auto p:ReadBranches(m,layout,{icon},*message)) {
+            const auto existing=std::find_if(panels.begin(),panels.end(),[&](const auto& old){
+                return old.source[1]==p.source[1];
+            });
+            if(existing!=panels.end())existing->source[4]=*row;
+            else if(panels.size()<16) {
+                p.source[4]=*row;
+                panels.push_back(p);
+            }
         }
     }
     return panels;

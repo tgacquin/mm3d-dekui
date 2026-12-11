@@ -2,14 +2,22 @@
 #pragma once
 #include "mm3d/native_inventory.h"
 #include "mm3d/classic_saving.h"
+#include "mm3d/pause_quit.h"
+#include "mm3d/counter_font.h"
 
 namespace MM3D::NativeStartup {
 using namespace NativeInventory;
-struct Options { GearMenu::Pose logo{0,0,1}, copyright{0,0,1}, press_start{0,0,1}, loading_icon{0,0,1}; };
+struct Options { GearMenu::Pose logo{0,0,1}, copyright{0,0,1}, press_start{0,0,1}, loading_icon{0,0,1};
+    int press_glow_percent = 100;
+    std::array<float,3> press_color{1,1,1};
+};
 inline GearMenu::AtomicPose logo, copyright, press_start, loading_icon;
+inline std::array<std::atomic<float>,3> press_color{1.f,1.f,1.f};
 inline std::atomic<unsigned> status{0}, press_status{0};
 inline void Apply(const Options& o) {
+    CounterFont::press_glow_percent.store(o.press_glow_percent, std::memory_order_relaxed);
     press_start.x=o.press_start.x;press_start.y=o.press_start.y;press_start.scale=o.press_start.scale;
+    for (unsigned i=0;i<3;++i) press_color[i]=o.press_color[i];
     loading_icon.x=o.loading_icon.x;loading_icon.y=o.loading_icon.y;loading_icon.scale=o.loading_icon.scale;
     logo.x=o.logo.x;logo.y=o.logo.y;logo.scale=o.logo.scale;
     copyright.x=o.copyright.x;copyright.y=o.copyright.y;copyright.scale=o.copyright.scale;
@@ -63,7 +71,7 @@ struct Hook {
                GearMenu::Pose{copyright.x.load(),copyright.y.load(),copyright.scale.load()}};
         for(const auto& p:poses)
             if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||
-               std::abs(p.x)>400||std::abs(p.y)>240||p.scale<.1f||p.scale>3)return;
+               p.scale<=0)return;
         skeleton=candidate;matrices=*out;status=1;
     }
     template<class M> void Matrix(M& m,U32 candidate,U32 index) {
@@ -76,8 +84,11 @@ struct Hook {
         }
         // This verified title-logo skeleton is being submitted by the guest.
         // A queued MenuStartup alone can exist while the destination is loading.
-        if(index==3&&ClassicSaving::exit_fade.load()==ClassicSaving::ExitFade::In)
-            ClassicSaving::exit_title_ready=true;
+        if(index==3) {
+            PauseQuit::prompt.DestinationAudioReady();
+            if(ClassicSaving::exit_fade.load()==ClassicSaving::ExitFade::In)
+                ClassicSaving::exit_title_ready=true;
+        }
         if(index==0){anchor_x=v[3];anchor_y=v[7];return;}
         const auto& p=poses[index==1?1:0];
         if(p.x==0&&p.y==0&&p.scale==1)return;
@@ -104,32 +115,40 @@ template<class M> bool FadeCodeMatches(M& m) {
     for(auto [at,word]:FadeGuards)if(m.Read(at)!=std::optional<U32>(word))return false;
     return true;
 }
-template<class M> float BottomVisibility(M& m) {
+enum class CoverColors { Black, BlackOrWhite };
+template<class M> float CoverVisibility(M& m,unsigned first_queue,unsigned last_queue,float width,CoverColors colors) {
     if(!FadeCodeMatches(m))return 1.f;
-    auto count=m.Read(FadeManager+0x30),used=m.Read(FadeManager+8);
-    if(!count||*count>0x180||!used||*used>48)return 1.f;
+    const auto used=m.Read(FadeManager+8);
+    if(!used || *used>48 || !*used)return 1.f;
+    std::array<U32,48> pool;
+    for(unsigned i=0;i<*used;++i) {
+        auto quad=m.Read(FadeManager+0x338+4*i);
+        if(!quad)return 1.f;
+        pool[i]=*quad;
+    }
     float visibility=1.f;
-    for(unsigned i=0;i<*count;++i) {
-        auto entry=m.Read(FadeManager+0x2f78+4*i);if(!entry)return 1.f;
-        bool pooled=false;
-        for(unsigned j=0;j<*used;++j) {
-            auto quad=m.Read(FadeManager+0x338+4*j);if(!quad)return 1.f;
-            pooled|=*quad==*entry;
+    // Native 0x179c3c indexes the count by queue and the object list by queue*0x600.
+    for(unsigned q=first_queue;q<=last_queue;++q) {
+        auto count=m.Read(FadeManager+0x14+4*q);
+        if(!count || *count>0x180)return 1.f;
+        for(unsigned i=0;i<*count;++i) {
+            auto entry=m.Read(FadeManager+0x578+0x600*q+4*i);
+            if(!entry)return 1.f;
+            if(std::find(pool.begin(),pool.begin()+*used,*entry)==pool.begin()+*used || !Pointer(*entry,0x170))continue;
+            if(m.Read(*entry+0xc)!=std::bit_cast<U32>(width) || m.Read(*entry+0x10)!=std::bit_cast<U32>(240.f))continue;
+            const auto red=m.Read(*entry+0x160);
+            if(!red || (*red!=0u && !(colors==CoverColors::BlackOrWhite && *red==std::bit_cast<U32>(1.f))))continue;
+            if(m.Read(*entry+0x164)!=red || m.Read(*entry+0x168)!=red)continue;
+            const float alpha=std::bit_cast<float>(m.Read(*entry+0x16c).value_or(~0u));
+            if(!std::isfinite(alpha)||alpha<0||alpha>1)return 1.f;
+            visibility*=1.f-alpha;
         }
-        if(!pooled||!Pointer(*entry,0x170))continue;
-        // Only full-screen black covers, not icons, models or partial dimmers.
-        if(m.Read(*entry+0xc)!=std::optional<U32>(std::bit_cast<U32>(320.f))||
-           m.Read(*entry+0x10)!=std::optional<U32>(std::bit_cast<U32>(240.f)))continue;
-        bool black=true;
-        for(unsigned c=0;c<3;++c)black&=m.Read(*entry+0x160+4*c)==std::optional<U32>(0);
-        if(!black)continue;
-        auto bits=m.Read(*entry+0x16c);if(!bits)return 1.f;
-        const float alpha=std::bit_cast<float>(*bits);
-        if(!std::isfinite(alpha)||alpha<0||alpha>1)return 1.f;
-        visibility*=1.f-alpha;
     }
     return visibility;
 }
+template<class M> float BottomVisibility(M& m) {return CoverVisibility(m,7,7,320.f,CoverColors::Black);}
+// 0x179af4 chooses a 400x240 cover for the six upper-screen queues.
+template<class M> float TopVisibility(M& m,CoverColors colors=CoverColors::Black) {return CoverVisibility(m,0,5,400.f,colors);}
 // Joker.gar / Throbber.mfl has root > all > activity_pane (32x32).
 // Apply a reversible screen-space affine during its native layout emission.
 struct LoadingIconHook {
@@ -141,7 +160,7 @@ struct LoadingIconHook {
         if(!LayoutNamed(m,layout,"Throbber"))return;
         const GearMenu::Pose p{loading_icon.x.load(),loading_icon.y.load(),loading_icon.scale.load()};
         if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||
-           std::abs(p.x)>400||std::abs(p.y)>240||p.scale<.1f||p.scale>3.f)return;
+           p.scale<=0)return;
         const U32 root=layout+8;
         auto xb=m.Read(root+0xec),yb=m.Read(root+0xfc);
         if(!xb||!yb)return;
@@ -167,6 +186,7 @@ struct PressHook {
     bool active=false;
     GearMenu::Pose frame{0,0,1};
     float visibility=1.f;
+    std::array<float,3> tint{1,1,1};
     using Write=NativeInventory::Hook::Write;
     std::vector<std::vector<Write>> frames;
     template<class M> bool Prepare(M& m,U32 layout,U32 screen,std::vector<Write>& writes) {
@@ -192,12 +212,12 @@ struct PressHook {
             } else if(screen==3&&!helper.Transform(m,*child,writes,seen,
                 {frame.scale,0,0,frame.scale,200+frame.x-160*frame.scale,190+frame.y-128*frame.scale}))return false;
         }
-        if(screen==3&&visibility!=1.f)for(auto node:seen) {
+        if(screen==3 && (visibility!=1.f || tint!=std::array{1.f,1.f,1.f}))for(auto node:seen) {
             for(U32 offset:{0x128u,0x12cu,0x130u,0x134u}) {
                 auto bits=m.Read(node+offset);if(!bits)return false;
                 const float alpha=std::bit_cast<float>(*bits);
                 if(!std::isfinite(alpha)||alpha<0||alpha>1)return false;
-                if(!helper.Stage(m,writes,node+offset,std::bit_cast<U32>(alpha*visibility)))return false;
+                if(!helper.Stage(m,writes,node+offset,std::bit_cast<U32>(alpha*visibility*(offset==0x134 ? 1.f : tint[(offset-0x128)/4]))))return false;
             }
         }
         return found==7;
@@ -205,9 +225,10 @@ struct PressHook {
     template<class M> void Pass(M& m,U32 manager,U32 screen) {
         pass=screen;if(screen!=5)return;
         active=false;panel=0;press_status=0;
+        for (unsigned i=0;i<3;++i) tint[i]=press_color[i].load();
         frame={press_start.x.load(),press_start.y.load(),press_start.scale.load()};
         if(!std::isfinite(frame.x)||!std::isfinite(frame.y)||!std::isfinite(frame.scale)||
-           std::abs(frame.x)>400||std::abs(frame.y)>240||frame.scale<.1f||frame.scale>3||!Pointer(manager,32))return;
+           frame.scale<=0||!Pointer(manager,32))return;
         auto bottom=m.Read(manager+28),top=m.Read(manager+20);
         NativeInventory::Hook::Buckets from,to;
         if(!bottom||!top||*bottom==*top||!helper.ReadQueue(m,*bottom,from)||!helper.ReadQueue(m,*top,to))return;

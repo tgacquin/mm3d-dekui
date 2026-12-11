@@ -18,7 +18,7 @@ struct Hook {
         auto node=all?helper.Child(m,all,"minigame_g"):0;
         if(!node)return;
         const float dx=x.load(),dy=y.load(),s=scale.load();
-        if(!std::isfinite(dx)||!std::isfinite(dy)||!std::isfinite(s)||s<.25f||s>3)return;
+        if(!std::isfinite(dx)||!std::isfinite(dy)||!std::isfinite(s)||s<=0)return;
         auto xb=m.Read(node+0xec),yb=m.Read(node+0xfc);if(!xb||!yb)return;
         const float cx=std::bit_cast<float>(*xb),cy=std::bit_cast<float>(*yb);
         if(!std::isfinite(cx)||!std::isfinite(cy))return;

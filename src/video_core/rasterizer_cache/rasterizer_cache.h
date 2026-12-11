@@ -13,6 +13,17 @@
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/memory.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/hd_font.h"
+#include "mm3d/dawn_cards.h"
+#include "common/hash.h"
+#include "mm3d/counter_font.h"
+#include "mm3d/control_swap.h"
+#include "mm3d/hud_sampling.h"
+#include "mm3d/ocarina_vignette.h"
+#include "mm3d/native_menu_rate.h"
+#include "video_core/pica/shader_setup.h"
+#endif
 #include "video_core/custom_textures/custom_tex_manager.h"
 #include "video_core/pica/regs_external.h"
 #include "video_core/pica/regs_internal.h"
@@ -384,6 +395,14 @@ bool RasterizerCache<T>::AccelerateFill(const Pica::MemoryFillConfig& config) {
     return true;
 }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+template <class T>
+typename RasterizerCache<T>::Surface* RasterizerCache<T>::FindCachedSurface(const SurfaceParams& params) {
+    const auto id = FindMatch<MatchFlags::Exact>(params, ScaleMatch::Exact);
+    return id ? &slot_surfaces[id] : nullptr;
+}
+#endif
+
 template <class T>
 typename T::Surface& RasterizerCache<T>::GetSurface(SurfaceId surface_id) {
     return slot_surfaces[surface_id];
@@ -395,27 +414,25 @@ typename T::Sampler& RasterizerCache<T>::GetSampler(SamplerId sampler_id) {
 }
 
 template <class T>
-typename T::Sampler& RasterizerCache<T>::GetSampler(
-    const Pica::TexturingRegs::TextureConfig& config) {
-    using TextureFilter = Pica::TexturingRegs::TextureConfig::TextureFilter;
+typename RasterizerCache<T>::TextureFilter RasterizerCache<T>::ResolveFilter(TextureFilter filter) {
+    switch (Settings::values.texture_sampling.GetValue()) {
+    case Settings::TextureSampling::NearestNeighbor:
+        return TextureFilter::Nearest;
+    case Settings::TextureSampling::Linear:
+        return TextureFilter::Linear;
+    default:
+        return filter;
+    }
+}
 
-    const auto get_filter = [](TextureFilter filter) {
-        switch (Settings::values.texture_sampling.GetValue()) {
-        case Settings::TextureSampling::GameControlled:
-            return filter;
-        case Settings::TextureSampling::NearestNeighbor:
-            return TextureFilter::Nearest;
-        case Settings::TextureSampling::Linear:
-            return TextureFilter::Linear;
-        default:
-            return filter;
-        }
-    };
+template <class T>
+typename T::Sampler& RasterizerCache<T>::GetSampler(
+    const Pica::TexturingRegs::TextureConfig& config, std::optional<TextureFilter> filter_override) {
 
     const SamplerParams params = {
-        .mag_filter = get_filter(config.mag_filter),
-        .min_filter = get_filter(config.min_filter),
-        .mip_filter = get_filter(config.mip_filter),
+        .mag_filter = filter_override.value_or(ResolveFilter(config.mag_filter)),
+        .min_filter = filter_override.value_or(ResolveFilter(config.min_filter)),
+        .mip_filter = ResolveFilter(config.mip_filter),
         .wrap_s = config.wrap_s,
         .wrap_t = config.wrap_t,
         .border_color = config.border_color.raw,
@@ -551,6 +568,485 @@ typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetSurfaceSub
     return std::make_pair(surface_id, slot_surfaces[surface_id].GetScaledSubRect(params));
 }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+template <class T>
+std::optional<typename RasterizerCache<T>::TextureFilter> RasterizerCache<T>::GetHudFilter(
+    Surface& surface, const Pica::TexturingRegs::FullTextureConfig& texture, u32 unit,
+    Pica::ShaderSetup& shader, bool* lettering) {
+    namespace Hud = MM3D::HudSampling;
+    const auto mode = Hud::active.load(std::memory_order_relaxed);
+    const bool check_lettering = lettering && unit == 0 && Hud::MinigameLettering(
+        texture.config.width,texture.config.height,unsigned(texture.format));
+    if (mode == Hud::Mode::GameDefault && !check_lettering) return {};
+    namespace Menu = MM3D::NativeMenuRate;
+    const auto page = Menu::scene.load(std::memory_order_relaxed);
+    const bool pause = Menu::PauseLayout(page);
+    const bool full_layout = pause || page == Menu::Scene::Notebook;
+    const bool menu_layout = full_layout || page == Menu::Scene::FileSelect;
+    const bool day_card = Hud::DayCardShape(surface.width, surface.height, unsigned(texture.format));
+    const bool dialogue = Hud::DialogueShape(surface.width, surface.height, unsigned(texture.format));
+    const bool minimap = unit == 0 && Hud::MatchesMinimap(surface.width, surface.height, unsigned(texture.format));
+    if ((!full_layout && unit != 0 && (menu_layout || !dialogue)) ||
+        (!menu_layout && !minimap && !Hud::MatchesAtlas(texture.config.width, texture.config.height, unsigned(texture.format))) ||
+        texture.config.type != Pica::TexturingRegs::TextureConfig::TextureType::Texture2D ||
+        surface.addr != texture.config.GetPhysicalAddress() ||
+        surface.width != texture.config.width || surface.height != texture.config.height) return {};
+    const bool layout_shader = shader.GetProgramCodeHash() == 0x9b343fea686d98e0ULL &&
+                               shader.GetSwizzleDataHash() == 0xac22b79e29209c01ULL;
+    if (!layout_shader && !day_card && !minimap) return {};
+
+    const auto filter = mode == Hud::Mode::Linear ? TextureFilter::Linear : TextureFilter::Nearest;
+    if (menu_layout && layout_shader && !check_lettering) {
+        // Pause panels, tab cards, button glyphs and localized banner lettering
+        // share the layout shader. Font materials can sample secondary units.
+        // The 512x256 RGB565 pause/photo capture holds the rendered scene.
+        if (full_layout && texture.format == Pica::TexturingRegs::TextureFormat::RGB565 &&
+            surface.width == 512 && surface.height == 256) return {};
+        return filter;
+    }
+
+    if (surface.hud_atlas_check_tick != surface.ModificationTick()) {
+        // Never stall rendering to identify a GPU-authored surface from guest memory.
+        if (dirty_regions.find(surface.GetInterval()) != dirty_regions.end()) return {};
+        const auto ref = memory.GetPhysicalRef(surface.addr);
+        if (surface.pixel_format != PixelFormatFromTextureFormat(texture.format)) return {};
+        const u32 size = surface.BytesInPixels(surface.width * surface.height);
+        if (!ref || ref.GetSize() < size) return {};
+        const auto bytes = ref.template GetReadBytes<u8>(size);
+        const std::uint64_t hash = Common::ComputeHash64(bytes.data(), bytes.size());
+        surface.is_minigame_lettering_atlas = Hud::MinigameLettering(surface.width,surface.height,unsigned(texture.format),hash);
+        surface.is_minimap_atlas = Hud::MatchesMinimap(surface.width, surface.height, unsigned(texture.format), hash);
+        surface.is_hud_atlas = Hud::MatchesAtlas(surface.width, surface.height, unsigned(texture.format), hash);
+        surface.hud_atlas_check_tick = surface.ModificationTick();
+    }
+    if (check_lettering) *lettering = surface.is_minigame_lettering_atlas;
+    if (mode == Hud::Mode::GameDefault) return {};
+    if ((menu_layout && layout_shader) || (minimap && surface.is_minimap_atlas) || ((layout_shader || day_card) && surface.is_hud_atlas))
+        return filter;
+    return {};
+}
+
+template <class T>
+typename T::Surface* RasterizerCache<T>::GetOcarinaVignette(
+    const Pica::TexturingRegs::FullTextureConfig& texture, u32 unit, Pica::ShaderSetup& shader) {
+    using namespace MM3D::OcarinaVignette;
+    if (unit != 0 || texture.config.width != 32 || texture.config.height != 32 ||
+        texture.format != Pica::TexturingRegs::TextureFormat::RGBA4 ||
+        texture.config.type != Pica::TexturingRegs::TextureConfig::TextureType::Texture2D ||
+        regs.pipeline.num_vertices != 6 || shader.GetProgramCodeHash() != 0x9b343fea686d98e0ULL ||
+        shader.GetSwizzleDataHash() != 0xac22b79e29209c01ULL) return nullptr;
+    const auto& rows = shader.uniforms.f;
+    const float row = rows[10].z.ToFloat32();
+    if (!(row >= 0 && row < 95 && row == std::floor(row))) return nullptr;
+    const auto& u = rows[unsigned(row)];
+    const auto& v = rows[unsigned(row)+1];
+    const std::array uv{u.y.ToFloat32(),v.y.ToFloat32(),u.w.ToFloat32(),v.z.ToFloat32()};
+    if (uv != UV && uv != LeftUV) return nullptr;
+    if (!ocarina_vignette) {
+        SurfaceParams params{};
+        params.width = params.stride = 256;
+        params.height = 128;
+        params.pixel_format = PixelFormat::IA4; // RGBA8 host upload on GL and Vulkan.
+        params.UpdateParams();
+        const u32 size = params.width * params.height * 4;
+        auto staging = runtime.FindStaging(size,true);
+        for (u32 y=0; y<params.height; ++y) {
+            auto* dst = staging.mapped.data() + (params.height-1-y)*params.width*4;
+            for (u32 x=0; x<params.width; ++x, dst+=4) {
+                dst[0]=dst[1]=dst[2]=0;
+                dst[3]=u8(std::lround(255*Alpha((x+.5f)/params.width,(y+.5f)/params.height)));
+            }
+        }
+        ocarina_vignette = std::make_unique<Surface>(runtime,params);
+        ocarina_vignette->Upload({staging.offset,size,params.GetRect(),0},staging);
+    }
+    return ocarina_vignette.get();
+}
+
+template <class T>
+typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
+    Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
+    Pica::ShaderSetup& shader, u32 unit, bool linear) {
+    namespace Counter = MM3D::CounterFont;
+    namespace Font = MM3D::HDFont;
+    using Format = Pica::TexturingRegs::TextureFormat;
+    if (source.pixel_format != PixelFormatFromTextureFormat(texture.format)) return nullptr;
+    Counter::Sheet sheet;
+    if (MM3D::HudSampling::MinigameLettering(source.width, source.height, unsigned(texture.format))) {
+        if (!(Font::types.load(std::memory_order_relaxed) & Font::MinigameLettering)) return nullptr;
+        sheet = source.width == 128 ? Counter::Sheet::Countdown : Counter::Sheet::Perfect;
+    } else if (texture.format == Format::IA4 && source.width == 128 && source.height == 128) {
+        sheet = Counter::Sheet::Numbers;
+    } else if (texture.format == Format::ETC1A4 && source.width == 256 && source.height == 128) {
+        if (MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed) != MM3D::NativeMenuRate::Scene::PressStart)
+            return nullptr;
+        sheet = Counter::Sheet::PressStart;
+    } else if (texture.format == Format::RGBA4 && source.width == 256 && source.height == 128) {
+        sheet = Counter::Sheet::Pictogram;
+    } else if (texture.format == Format::ETC1A4 && source.width == 128 && source.height == 32) {
+        sheet = Counter::Sheet::MenuDay; // The entire verified strip is the three header ordinals.
+    } else if (texture.format == Format::ETC1A4 && source.width == 512 && source.height == 128) {
+        sheet = Counter::Sheet::MenuTitle;
+    } else if (texture.format == Format::ETC1A4 && source.width == 512 && source.height == 256) {
+        // The map samples its label atlas through both model and layout draws.
+        // Identify the tiled pixels once per modification before testing HUD UVs.
+        if (source.font_check_tick != source.ModificationTick()) {
+            if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return nullptr;
+            const auto ref = memory.GetPhysicalRef(source.addr);
+            const u32 size = source.BytesInPixels(source.width * source.height);
+            if (!ref || ref.GetSize() < size) return nullptr;
+            source.font_page = Counter::IdentifyHudMapOrPhoto(ref.template GetReadBytes<u8>(size));
+            source.font_check_tick = source.ModificationTick();
+        }
+        if (source.font_page < 0) return nullptr;
+        if (source.font_page >= Counter::NoPictureFirst) sheet = Counter::Sheet::NoPicture;
+        else sheet = source.font_page >= Counter::WorldMapFirst ? Counter::Sheet::WorldMap : Counter::Sheet::HudClock;
+    } else {
+        if (MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed) !=
+            MM3D::NativeMenuRate::Scene::FileSelect) return nullptr;
+        if (texture.format == Format::RGB5A1 && source.width == 128 && source.height == 128)
+            sheet = Counter::Sheet::Timestamp;
+        else if (texture.format == Format::RGBA8 && source.width == 512 && source.height == 256)
+            sheet = Counter::Sheet::FileDetails;
+        else return nullptr;
+    }
+    const unsigned types = Font::types.load(std::memory_order_relaxed);
+    using Sheet = Counter::Sheet;
+    if ((sheet == Sheet::Timestamp && !(types & Font::Timestamp)) ||
+        (sheet == Sheet::MenuDay && !(types & Font::MenuDays)) ||
+        (sheet == Sheet::MenuTitle && !(types & Font::MenuTitles)) ||
+        (sheet == Sheet::NoPicture && !(types & Font::NoPicture)) ||
+        (sheet == Sheet::WorldMap && !(types & Font::WorldMap))) return nullptr;
+    if (sheet != Counter::Sheet::WorldMap &&
+        (unit != 0 || shader.GetProgramCodeHash() != 0x9b343fea686d98e0ULL ||
+         shader.GetSwizzleDataHash() != 0xac22b79e29209c01ULL)) return nullptr;
+    // The banner and regular counters share NumAll. The banner has its own
+    // 12x24 digit and 8x20 separator UVs. Keep separate cached pages so that
+    // another draw from the same source still gets its normal counter style.
+    const bool swap_glyphs = sheet == Counter::Sheet::Pictogram &&
+        MM3D::ControlSwap::game_active && MM3D::ControlSwap::shoulders;
+    bool native_glyph_page = false;
+    const bool numbers = sheet == Counter::Sheet::Numbers;
+    const bool hud = sheet == Counter::Sheet::HudClock;
+    const bool hd_clock = hud && Counter::hd_hud_clock.load(std::memory_order_relaxed);
+    const bool prompt_digits = (types & Font::PromptNumbers) && Font::enabled.load();
+    // NumAll's item digit strip is used for the Fishing Hole Pass on Gear and ammo elsewhere.
+    const bool gear = MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed) == MM3D::NativeMenuRate::Scene::Gear;
+    const bool ammo = numbers && (gear ? Counter::fishing_pass_enabled : Counter::ammo_enabled).load(std::memory_order_relaxed);
+    bool samples_hud_number = false;
+    bool menu_clock = false;
+    if (numbers || sheet == Counter::Sheet::FileDetails || sheet == Counter::Sheet::Pictogram ||
+        sheet == Counter::Sheet::HudClock || sheet == Counter::Sheet::MenuTitle || sheet == Sheet::NoPicture) {
+        const auto matches = numbers ? Counter::MenuClockCell :
+            sheet == Sheet::NoPicture ? +[](float x,float y,float w,float h) {
+                return Counter::SamplesCell(Counter::NoPictureLabel,x,y,w,h);
+            } : sheet == Counter::Sheet::MenuTitle ? Counter::MenuTitleCell :
+            hud ? Counter::ActionPromptCell :
+            sheet == Counter::Sheet::Pictogram ? Counter::PictogramDigit : Counter::FileDetailCounter;
+        const auto count = u32(regs.pipeline.num_vertices);
+        bool found = false;
+        bool overlaps_clock = false;
+        bool samples_ammo = false, samples_counter = false;
+        bool unknown_uv = count == 0 || count > 16*6 || count%6 != 0;
+        const auto& rows = shader.uniforms.f;
+        if (count <= 16*6 && count%6 == 0) {
+            for (unsigned q=0; q<count/6; ++q) {
+                const float row = rows[10+q*4].z.ToFloat32();
+                if (!(row >= 0 && row < 95) || row != std::floor(row)) {
+                    overlaps_clock = true;
+                    unknown_uv = true;
+                    continue;
+                }
+                const auto& u = rows[unsigned(row)];
+                const auto& v = rows[unsigned(row)+1];
+                const float x=u.y.ToFloat32()*source.width, y=v.y.ToFloat32()*source.height;
+                const float w=u.w.ToFloat32()*source.width, h=v.z.ToFloat32()*source.height;
+                if (numbers) {
+                    const bool event_separator = Counter::SamplesCell(Counter::EventPeriod,x,y,w,h) ||
+                                                 Counter::SamplesCell(Counter::EventComma,x,y,w,h);
+                    samples_ammo |= !event_separator && std::min(y,y+h) < 12 && std::max(y,y+h) > 0;
+                    samples_counter |= event_separator;
+                    samples_counter |= std::min(y,y+h) < 72 && std::max(y,y+h) > 30;
+                }
+                if (hud && (((types & Font::ActionNumbers) && Counter::ActionDigitCell(x,y,w,h)) || (hd_clock && Counter::HudClockCell(x,y,w,h))))
+                    samples_hud_number = true;
+                if (hud && (types & Font::WorldMap) && Counter::SamplesCell(Counter::NoMapLabel,x,y,w,h))
+                    found = true;
+                bool eligible = true;
+                if (hud) eligible = types & Font::ActionLabels;
+                if (sheet == Sheet::FileDetails) {
+                    const bool label = Counter::FileDetailLabel(x,y,w,h);
+                    eligible = types & (label ? Font::FileLabels : Font::FileNumbers);
+                }
+                if (sheet == Sheet::Pictogram) {
+                    eligible = prompt_digits;
+                    if (Font::enabled.load() && (types & Font::MenuDays) && (Counter::SamplesCell({0,96,192,16},x,y,w,h) ||
+                                                    Counter::SamplesCell({0,112,192,16},x,y,w,h)))
+                        found = true;
+                }
+                if (eligible && matches(x,y,w,h)) found = true;
+                else if (numbers && std::min(y,y+h)<72 && std::max(y,y+h)>50)
+                    overlaps_clock = true;
+            }
+        }
+        native_glyph_page = swap_glyphs && !found;
+        if (source.IsCustom() && native_glyph_page) return nullptr;
+        if (!numbers && !found && !samples_hud_number && !swap_glyphs) return nullptr;
+        menu_clock = numbers && found && !overlaps_clock;
+        if (menu_clock && !(types & Font::MenuClock)) return nullptr;
+        // NumAll can also arrive in an unclassified batch during transitions.
+        // Its generated page preserves all disabled banks and native gaps.
+        if (unknown_uv && !source.IsCustom()) samples_ammo = samples_counter = true;
+        if (numbers && !menu_clock && !(samples_ammo && ammo) &&
+            !(samples_counter && (types & Font::Counters))) return nullptr;
+    }
+    const auto cached_page = [&]() -> auto& {
+        if (native_glyph_page) return swapped_prompt_pages[source.font_page - Counter::PictogramFirst];
+        return menu_clock ? menu_clock_pages[linear] : counter_pages[linear][source.font_page];
+    };
+    const int border = Counter::BorderRadius(sheet);
+    const bool changed = source.font_check_tick != source.ModificationTick();
+    if (!changed && source.font_page < 0) return nullptr;
+    const auto native_prompt_sheet = [&] {
+        return hud && !samples_hud_number && source.font_page == Counter::NativeHud;
+    };
+    if (!changed && native_prompt_sheet()) return nullptr;
+    const int glow_percent = sheet == Sheet::PressStart ? Counter::press_glow_percent.load(std::memory_order_relaxed) : 100;
+    const unsigned revision = (sheet == Sheet::PressStart ? unsigned(glow_percent) : numbers ? types & Font::Counters :
+        sheet == Sheet::Pictogram ? types & (Font::MenuDays | Font::PromptNumbers) :
+        hud ? types & (Font::ActionLabels | Font::ActionNumbers | Font::WorldMap) :
+        sheet == Sheet::FileDetails ? types & (Font::FileLabels | Font::FileNumbers) : 0u) << 3 |
+        (unsigned(ammo) << 2) | (unsigned(swap_glyphs) << 1) | unsigned(hd_clock);
+    const float scale = native_glyph_page ? 1.f : MM3D::HDFont::text_scale.load(std::memory_order_relaxed);
+    const auto needs_upload = [&](const CounterPage& page) {
+        return !page.surface || page.surface->width != source.width * scale || page.ink_revision != revision ||
+               (page.border_radius != border && ((numbers && !(types & Font::Counters)) ||
+                (sheet == Sheet::FileDetails && !(types & Font::FileNumbers)) ||
+                (sheet == Sheet::Pictogram && !prompt_digits)));
+    };
+    if (changed || needs_upload(cached_page())) {
+        if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return nullptr;
+        const auto ref = memory.GetPhysicalRef(source.addr);
+        const u32 size = source.BytesInPixels(source.width * source.height);
+        if (!ref || ref.GetSize() < size) return nullptr;
+        const auto bytes = ref.template GetReadBytes<u8>(size);
+        if (changed) {
+            source.font_page = Counter::Identify(sheet, bytes);
+            source.font_check_tick = source.ModificationTick();
+        }
+        if (source.font_page < 0 || native_prompt_sheet()) return nullptr;
+        auto& page = cached_page();
+        if (needs_upload(page)) {
+            SurfaceParams params{};
+            params.width = params.stride = source.width * scale;
+            params.height = source.height * scale;
+            // IA4 uses a host RGBA8 upload on both OpenGL and Vulkan.
+            params.pixel_format = PixelFormat::IA4;
+            params.UpdateParams();
+            const u32 size = params.width * params.height * 4;
+            const auto staging = runtime.FindStaging(size, true);
+            if (!Counter::MakeImage(sheet, bytes, linear, staging.mapped.first(size), border,
+                                    ammo, menu_clock, hd_clock, scale, swap_glyphs, native_glyph_page, types, glow_percent)) return nullptr;
+            if (!page.surface || page.surface->width != params.width)
+                page.surface = std::make_unique<Surface>(runtime, params);
+            page.surface->Upload({staging.offset, size, params.GetRect(), 0}, staging);
+            page.ink_revision = revision;
+            page.border_radius = border;
+        }
+    }
+
+    auto& page = cached_page();
+    if (!native_glyph_page && page.border_radius != border) {
+        // Update only fully painted strips. Native artwork occupies the gaps.
+        constexpr std::array number_regions{Counter::CounterDigits, Counter::EventPeriod, Counter::EventComma, Counter::ItemDigits};
+        constexpr std::array detail_regions{Counter::MaskSuffix, Counter::SlotBadges};
+        std::span<const Counter::Region> regions = detail_regions;
+        if (sheet == Counter::Sheet::Numbers)
+            regions = std::span(number_regions).first(ammo ? number_regions.size() : number_regions.size()-1);
+        else if (sheet == Counter::Sheet::Pictogram)
+            regions = std::span(&Counter::PictogramDigits, 1);
+        for(const auto& region : regions) {
+            using MM3D::HDFont::PixelBoundary;
+            const Common::Rectangle<u32> rect{PixelBoundary(region.x, scale),
+                page.surface->height - PixelBoundary(region.y, scale),
+                PixelBoundary(region.x + region.width, scale),
+                page.surface->height - PixelBoundary(region.y + region.height, scale)};
+            const u32 size = rect.GetWidth() * rect.GetHeight() * 4;
+            const auto staging = runtime.FindStaging(size, true);
+            if (!Counter::PaintArtwork(sheet, region, border, staging.mapped.first(size), ammo, menu_clock, scale, types)) return nullptr;
+            page.surface->Upload({staging.offset, size, rect, 0}, staging);
+        }
+        page.border_radius = border;
+    }
+    return page.surface.get();
+}
+
+template <class T>
+typename T::Surface* RasterizerCache<T>::GetDawnCardSurface(Surface& source) {
+    namespace Dawn = MM3D::DawnCards;
+    if (source.font_check_tick != source.ModificationTick()) {
+        if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return nullptr;
+        const auto ref = memory.GetPhysicalRef(source.addr);
+        const u32 size = source.BytesInPixels(source.width*source.height);
+        if (!ref || ref.GetSize()<size) return nullptr;
+        const auto bytes = ref.template GetReadBytes<u8>(size);
+        source.font_page = Dawn::Identify(Common::ComputeHash64(bytes.data(),bytes.size()),source.height);
+        source.font_check_tick = source.ModificationTick();
+    }
+    if (source.font_page<0) return nullptr;
+    const auto revision = Dawn::revision.load();
+    auto& page = dawn_pages[source.font_page];
+    const unsigned scale = Dawn::Scale * MM3D::HDFont::text_scale.load(std::memory_order_relaxed) / MM3D::HDFont::Scale;
+    if (page.revision==revision && page.surface && page.surface->width==source.width*scale)
+        return page.surface.get();
+    const auto options = Dawn::Current();
+    if (!options.enabled) return nullptr;
+    SurfaceParams params{};
+    params.width=params.stride=source.width*scale;
+    params.height=source.height*scale;
+    params.pixel_format=PixelFormat::IA4; // RGBA8 upload on both host backends.
+    params.UpdateParams();
+    const u32 size=params.width*params.height*4;
+    const auto staging=runtime.FindStaging(size,true);
+    if (!Dawn::Render(source.font_page,options,staging.mapped.first(size),scale)) return nullptr;
+    if (!page.surface || page.surface->width != params.width) page.surface=std::make_unique<Surface>(runtime,params);
+    page.surface->Upload({staging.offset,size,params.GetRect(),0},staging);
+    page.revision=revision;
+    return page.surface.get();
+}
+
+template <class T>
+typename T::Surface* RasterizerCache<T>::GetHDFontSurface(
+    Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
+    u32 unit, Pica::ShaderSetup& shader, std::optional<TextureFilter> filter) {
+    namespace Font = MM3D::HDFont;
+    using Format = Pica::TexturingRegs::TextureFormat;
+    const bool intensity = texture.format == Format::I4;
+    const bool swap_pictogram = MM3D::ControlSwap::game_active && MM3D::ControlSwap::shoulders &&
+        texture.format == Format::RGBA4 && source.width == 256 && source.height == 128;
+    const bool title_prompt = texture.format == Format::ETC1A4 && source.width == 256 && source.height == 128 &&
+        MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed) == MM3D::NativeMenuRate::Scene::PressStart;
+    if ((!Font::enabled.load(std::memory_order_relaxed) && !swap_pictogram && !title_prompt) ||
+        texture.config.type != Pica::TexturingRegs::TextureConfig::TextureType::Texture2D ||
+        source.addr != texture.config.GetPhysicalAddress() ||
+        source.width != texture.config.width || source.height != texture.config.height ||
+        source.levels != 1) return nullptr;
+    if (source.IsCustom() && Font::custom_overrides.load(std::memory_order_relaxed)) {
+        if (texture.format == Format::A4 && source.width == Font::Width) {
+            const void* address = memory.GetPhysicalPointer(source.addr);
+            for (auto& entry : Font::outline_sources) {
+                if (entry.load(std::memory_order_relaxed) == address) entry.store(nullptr, std::memory_order_relaxed);
+            }
+        }
+        return nullptr;
+    }
+    if (!intensity && texture.format != Format::A4) {
+        if (unit == 0 && MM3D::HudSampling::DayCardShape(source.width,source.height,unsigned(texture.format)) &&
+            source.pixel_format==PixelFormatFromTextureFormat(texture.format))
+            return GetDawnCardSurface(source);
+        return GetHDCounterSurface(source, texture, shader, unit,
+            filter.value_or(texture.config.mag_filter.Value()) == TextureFilter::Linear);
+    }
+    if (texture.config.width != Font::Width ||
+        (texture.config.height != 256 && texture.config.height != 128) ||
+        source.pixel_format != PixelFormatFromTextureFormat(texture.format)) return nullptr;
+
+    using MenuScene=MM3D::NativeMenuRate::Scene;
+    const auto scene=MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed);
+    const bool outline_page=!intensity && unit==0 && Font::smooth_file_names.load(std::memory_order_relaxed) &&
+        (scene==MenuScene::FileSelect || scene==MenuScene::Items || scene==MenuScene::Masks || scene==MenuScene::Map);
+    const bool basic = Font::types.load(std::memory_order_relaxed) & Font::Basic;
+    if (!basic && !outline_page) return nullptr;
+    const bool changed=source.font_check_tick != source.ModificationTick();
+    const float scale = Font::text_scale.load(std::memory_order_relaxed);
+    const auto needs_image = [&](int page) {
+        const auto& image = font_pages[intensity][page];
+        return basic && (!image || image->width != source.width * scale);
+    };
+    const unsigned outline_width = source.width * Font::OutlineScale * scale / Font::Scale;
+    const auto needs_outline = [&](int page) {
+        const auto& image = file_name_pages[page];
+        return outline_page && (!image || image->width != outline_width);
+    };
+    if (changed || (source.font_page >= 0 && (needs_image(source.font_page) || needs_outline(source.font_page)))) {
+        if (changed) source.font_page = -1;
+        // A GPU-authored surface can have stale CPU bytes. Never stall the GPU
+        // or select replacement lettering from those bytes.
+        if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return nullptr;
+        const auto ref = memory.GetPhysicalRef(source.addr);
+        const u32 size = source.width * source.height / 2;
+        if (!ref || ref.GetSize() < size) return nullptr;
+        const auto bytes = ref.template GetReadBytes<u8>(size);
+        const int page = changed ? Font::Identify(bytes) : source.font_page;
+        if (page >= 0) {
+            auto& image = font_pages[intensity][page];
+            const bool make_outline=needs_outline(page);
+            const bool make_image = needs_image(page);
+            const auto alpha = make_image ? Font::MakeAlpha(page, bytes, scale) : std::vector<u8>{};
+            if (make_image && alpha.empty()) return nullptr;
+            if (make_outline) {
+                SurfaceParams params{};
+                params.width=params.stride=outline_width;
+                params.height=source.height*Font::OutlineScale*scale/Font::Scale;
+                params.pixel_format=PixelFormat::IA4; // Host RGBA8 on GL and Vulkan.
+                params.UpdateParams();
+                const u32 size=params.width*params.height*4;
+                const auto staging=runtime.FindStaging(size,true);
+                // Build the stroke at full detail before reducing its coverage.
+                const bool reuse_alpha = make_image && scale == Font::Scale;
+                const auto outline_alpha = reuse_alpha ? std::vector<u8>{} : Font::MakeAlpha(page, bytes);
+                const auto& face = reuse_alpha ? alpha : outline_alpha;
+                if (!Font::MakeNameOutline(page,face,staging.mapped.first(size),scale)) return nullptr;
+                auto surface=std::make_unique<Surface>(runtime,params);
+                surface->Upload({staging.offset,size,params.GetRect(),0},staging);
+                file_name_pages[page]=std::move(surface);
+            }
+            if (make_image) {
+                SurfaceParams params{};
+                params.width = params.stride = source.width * scale;
+                params.height = source.height * scale;
+                params.pixel_format = source.pixel_format;
+                params.UpdateParams();
+                auto surface = std::make_unique<Surface>(runtime, params);
+                const auto staging = runtime.FindStaging(u32(alpha.size() * 4), true);
+                for (u32 y = 0; y < params.height; ++y) {
+                    // Match the bottom-up host buffer produced by MortonCopy.
+                    auto* row = staging.mapped.data() + (params.height - y - 1) * params.width * 4;
+                    for (u32 x = 0; x < params.width; ++x) {
+                        const u8 value = alpha[y * params.width + x];
+                        row[0] = row[1] = row[2] = intensity ? value : 0;
+                        row[3] = intensity ? 255 : value;
+                        row += 4;
+                    }
+                }
+                surface->Upload({staging.offset, staging.size, params.GetRect(), 0}, staging);
+                image = std::move(surface);
+                LOG_INFO(Render, "Loaded HD RocknRoll One font page {} ({}x{})", page, params.width, params.height);
+            }
+        }
+        source.font_page = page;
+        source.font_check_tick = source.ModificationTick();
+    }
+    if (!intensity && unit==0 && source.font_page>=0 && file_name_pages[source.font_page]) {
+        if (outline_page) Font::outline_sources[source.font_page].store(memory.GetPhysicalPointer(source.addr),
+                                                      std::memory_order_relaxed);
+        const auto& stage=regs.texturing.tev_stage1;
+        // Outlined lettering asks the guest glyph emitter for its full-color
+        // material (13). Ordinary A4 lettering uses texture alpha (material 12).
+        if (stage.sources_raw==0x0e3f0e3f && stage.ops_raw==0x10001 && !stage.modifiers_raw &&
+            shader.GetProgramCodeHash()==0x9b343fea686d98e0ULL) {
+            // Outlined glyphs request mirrored cells. The padded atlas mirrors
+            // each cell back, retaining the original character orientation.
+            const auto& rows=shader.uniforms.f;
+            const float row=rows[10].z.ToFloat32();
+            if (row>=0 && row<95 && row==std::floor(row) && rows[unsigned(row)].w.ToFloat32()==-1.f/16)
+                return file_name_pages[source.font_page].get();
+        }
+    }
+    return basic && source.font_page >= 0 ? font_pages[intensity][source.font_page].get() : nullptr;
+}
+#endif
+
 template <class T>
 typename T::Surface& RasterizerCache<T>::GetTextureSurface(
     const Pica::TexturingRegs::FullTextureConfig& config) {
@@ -598,10 +1094,9 @@ SurfaceId RasterizerCache<T>::GetTextureSurface(const Pica::Texture::TextureInfo
         }
         const auto [src_surface_id, rect] =
             GetSurfaceSubRect(params, ScaleMatch::Ignore, true, initial_flags);
-        Surface& src_surface = slot_surfaces[src_surface_id];
-
-        params.res_scale = src_surface.res_scale;
+        params.res_scale = slot_surfaces[src_surface_id].res_scale;
         SurfaceId tmp_surface_id = CreateSurface(params, initial_flags);
+        Surface& src_surface = slot_surfaces[src_surface_id];
         Surface& tmp_surface = slot_surfaces[tmp_surface_id];
         sentenced.emplace_back(tmp_surface_id, runtime.GetResourceTick());
 
@@ -769,18 +1264,15 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
         fb_rect = depth_rect;
     }
 
-    Surface* color_surface = color_id ? &slot_surfaces[color_id] : nullptr;
-    Surface* depth_surface = depth_id ? &slot_surfaces[depth_id] : nullptr;
-
     if (color_id) {
-        color_level = color_surface->LevelOf(color_params.addr);
-        color_surface->flags |= SurfaceFlagBits::RenderTarget;
+        color_level = slot_surfaces[color_id].LevelOf(color_params.addr);
+        slot_surfaces[color_id].flags |= SurfaceFlagBits::RenderTarget;
         ValidateSurface(color_id, boost::icl::first(color_vp_interval),
                         boost::icl::length(color_vp_interval));
     }
     if (depth_id) {
-        depth_level = depth_surface->LevelOf(depth_params.addr);
-        depth_surface->flags |= SurfaceFlagBits::RenderTarget;
+        depth_level = slot_surfaces[depth_id].LevelOf(depth_params.addr);
+        slot_surfaces[depth_id].flags |= SurfaceFlagBits::RenderTarget;
         ValidateSurface(depth_id, boost::icl::first(depth_vp_interval),
                         boost::icl::length(depth_vp_interval));
     }
@@ -795,6 +1287,8 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
 
     auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
     if (new_framebuffer) {
+        Surface* color_surface = color_id ? &slot_surfaces[color_id] : nullptr;
+        Surface* depth_surface = depth_id ? &slot_surfaces[depth_id] : nullptr;
         it->second = slot_framebuffers.insert(runtime, fb_params, color_surface, depth_surface);
     }
 
@@ -1057,6 +1551,26 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     DecodeTexture(load_info, load_info.addr, load_info.end, upload_data, staging.mapped,
                   runtime.NeedsConversion(surface));
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::ControlSwap::game_active.load(std::memory_order_relaxed) && !surface.IsCustom() &&
+        surface.pixel_format == PixelFormat::ETC1A4 && surface.width == 512 && surface.height == 256 &&
+        surface.stride == 512 && surface.is_tiled && surface.LevelOf(load_info.addr) == 0) {
+        const auto rect = surface.GetSubRect(load_info);
+        const u32 top = surface.height - rect.top;
+        if (rect.left < 192 && rect.right > 136 && top < 80) {
+            const auto base = memory.GetPhysicalRef(surface.addr);
+            constexpr u32 bytes = 512 * 256;
+            if (base && base.GetSize() >= bytes &&
+                Common::ComputeHash64(base.GetPtr(), bytes) == MM3D::HudSampling::RestorationHudHash) {
+                MM3D::HudSampling::CleanMinigameIconEdges(rect.left, top, load_info.width, load_info.height,
+                    [&](unsigned x, unsigned y) {
+                        return staging.mapped.data() + ((load_info.height - 1 - y) * load_info.width + x) * 4;
+                    });
+            }
+        }
+    }
+#endif
+
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);
     if (dump_textures && should_dump) {
@@ -1259,6 +1773,9 @@ bool RasterizerCache<T>::ValidateByReinterpretation(Surface& surface, SurfacePar
 
 template <class T>
 void RasterizerCache<T>::ClearAll(bool flush) {
+#ifdef ENABLE_MM3D_PRESENTATION
+    for (auto& page:MM3D::HDFont::outline_sources) page.store(nullptr,std::memory_order_relaxed);
+#endif
     const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);
     // Force flush all surfaces from the cache
     if (flush) {
