@@ -11,8 +11,7 @@
 using namespace MM3D::PhotoCapture;
 struct Memory {
     std::map<U32,U32> words;
-    unsigned reads=0;
-    std::optional<U32> Read(U32 at){++reads;auto i=words.find(at);return i==words.end()?std::nullopt:std::optional<U32>{i->second};}
+    std::optional<U32> Read(U32 at){auto i=words.find(at);return i==words.end()?std::nullopt:std::optional<U32>{i->second};}
 };
 struct Fake : Backend {
     unsigned captures=0,bindings=0,resets=0,keeps=0,loads=0,eye=0;
@@ -20,9 +19,13 @@ struct Fake : Backend {
     std::vector<std::uint8_t> saved;
     void ResetPhoto()override{++resets;}
     void CapturePhoto(U32 p,unsigned e)override{++captures;address=p;eye=e;}
-    bool BindPhoto(U32 p,unsigned e,const Probes&)override{++bindings;address=p;eye=e;return available;}
+    bool BindPhoto(U32,U32 p,unsigned e,const Probes&)override{++bindings;address=p;eye=e;return available;}
     void KeepPhoto(std::span<const std::uint8_t> bytes)override{++keeps;saved.assign(bytes.begin(),bytes.end());}
-    void LoadPhoto(std::span<const std::uint8_t> bytes)override{++loads;saved.assign(bytes.begin(),bytes.end());}
+    unsigned preloads=0;
+    void LoadPhoto(std::span<const std::uint8_t> bytes,LoadPurpose purpose)override{
+        if(purpose==LoadPurpose::Preload)++preloads;else ++loads;
+        saved.assign(bytes.begin(),bytes.end());
+    }
 };
 int main(int argc,char** argv) {
     assert(!HasPhotoBinding({0,0,0,0}));
@@ -53,6 +56,7 @@ int main(int argc,char** argv) {
     m.words[0x120658]=0xe3550000;m.words[0x141d94]=0xec800a07;m.words[0x19886c]=0xe5900000;
     m.words[0x180074]=0x6754;m.words[0x180058]=0x8363;
     m.words[0x188fac]=0xeb05dc68;m.words[0x609fc4]=0xe8820060;m.words[0x17dafc]=0xe585004c;
+    m.words[0x18901c]=0x68d300;m.words[0x188ca4]=0xe1d110f2;
     if(argc>1) {
         std::ifstream file(argv[1],std::ios::binary);assert(file);
         for(auto& [pc,word]:m.words) {
@@ -61,6 +65,10 @@ int main(int argc,char** argv) {
         }
     }
     assert(CodeMatches(m));m.words[PCs[0]]^=1;assert(!CodeMatches(m));m.words[PCs[0]]^=1;
+    for(U32 phase:{0u,1u,2u,3u,4u,5u,1u,0u,6u,0xffffu}) {
+        m.words[0x68d300]=(phase<<16)|0x9876;
+        assert(TakingPhoto(m)==(phase>=2 && phase<=5));
+    }
     for(unsigned i=0;i<PCs.size();++i) {
         assert(Instruction(PCs[i],Words[i])==(0xef000000|(FirstSVC+i)));
         assert(Instruction(PCs[i],Words[i]^1)==(Words[i]^1));
@@ -94,7 +102,15 @@ int main(int argc,char** argv) {
     static_assert(SurfaceOrientation==2 && TextureBinding==4);
     // Keep/reload uses the complete native JPEG identity, without touching saves.
     m.words[0x7788a4]=5;m.words[0x7788a8]=0x1234d8ff;m.words[0x7788ac]=0xab;
-    const auto saved=m.words;h.Keep(m);
+    const auto saved=m.words;
+    PreloadSavedPhoto(m,ActiveSave+4);assert(!fake.preloads);
+    PreloadSavedPhoto(m,ActiveSave);
+    assert(fake.preloads==1 && !fake.loads && fake.saved==std::vector<std::uint8_t>({255,216,52,18,171}));
+    m.words[0x7788ac]=0xac;PreloadSavedPhoto(m,ActiveSave);
+    assert(fake.preloads==2 && fake.saved.back()==0xac);
+    m.words[0x7788a8]=0;PreloadSavedPhoto(m,ActiveSave);
+    assert(fake.preloads==3 && fake.saved.empty());
+    m.words=saved;h.Keep(m);
     assert(fake.keeps==1 && fake.saved==std::vector<std::uint8_t>({255,216,52,18,171}) && m.words==saved);
     h.Keep(m);assert(fake.keeps==1);
     h.Destroy(owner+4);assert(h.owner==owner);
@@ -105,26 +121,5 @@ int main(int argc,char** argv) {
     m.words[0x7788a8]=0;h.Import(m,owner,0x7788a8,5);assert(!h.owner && fake.loads==1);
     // Rejecting a shutter capture cannot commit it later.
     h.Begin(owner);h.Destroy(owner);h.Keep(m);assert(fake.keeps==1);
-    // Disabled sessions never inspect photo pixels/JPEGs or enter the HD
-    // capture, binding, PNG loading or save pipeline. Guest state is unchanged.
-    enabled=false;
-    const auto native=m.words;
-    const auto captures=fake.captures,bindings=fake.bindings,keeps=fake.keeps,loads=fake.loads;
-    m.reads=0;
-    h.Begin(owner);
-    h.Convert(m,manager,0,0,0);
-    h.Bind(m,photo_layout,pair,pair+0x58);
-    h.Keep(m);
-    h.Import(m,owner,0x7788a8,5);
-    // Even stale ownership must not reach an HD backend while disabled.
-    h.owner=owner;h.pending=true;
-    h.Convert(m,manager,0,0,0);
-    h.Bind(m,photo_layout,pair,pair+0x58);
-    h.Keep(m);h.Reset();
-    assert(!m.reads && m.words==native && !layout);
-    assert(fake.captures==captures && fake.bindings==bindings && fake.keeps==keeps && fake.loads==loads);
-    enabled=true;
-    h.Begin(owner);h.Convert(m,manager,0,0,0);
-    assert(fake.captures==captures+1);h.Reset();
     backend=nullptr;
 }

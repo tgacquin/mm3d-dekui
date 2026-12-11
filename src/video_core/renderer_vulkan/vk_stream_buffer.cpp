@@ -114,6 +114,28 @@ StreamBuffer::~StreamBuffer() {
     device.freeMemory(memory);
 }
 
+bool StreamBuffer::CanMapImmediately(u32 size, u64 alignment) const {
+    if (!is_coherent && type == BufferType::Stream)
+        size = Common::AlignUp(size, instance.NonCoherentAtomSize());
+    if (size > stream_buffer_size)
+        return false;
+    const u64 start = alignment ? Common::AlignUp(u64(offset), alignment) : offset;
+    const bool wrap = start + size > stream_buffer_size;
+    const u64 end = wrap ? size : start + size;
+    if (!wrap && (!invalidation_mark || end <= wait_bound))
+        return true;
+    const auto& watches = wrap ? current_watches : previous_watches;
+    const auto begin = wrap ? 0 : wait_cursor;
+    const auto count = wrap ? current_watch_cursor : *invalidation_mark;
+    for (auto i = begin; i < count; ++i) {
+        if (!scheduler.IsFree(watches[i].tick))
+            return false;
+        if (watches[i].upper_bound >= end)
+            break;
+    }
+    return true;
+}
+
 std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment) {
     if (!is_coherent && type == BufferType::Stream) {
         size = Common::AlignUp(size, instance.NonCoherentAtomSize());

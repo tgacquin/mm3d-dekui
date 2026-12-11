@@ -320,6 +320,12 @@ void TextureRuntime::QueueVisibilityDepth(Surface& surface, vk::Buffer buffer) {
 }
 #endif
 
+std::optional<VideoCore::StagingData> TextureRuntime::TryUploadStaging(u32 size) {
+    if (!upload_buffer.CanMapImmediately(size, 16))
+        return std::nullopt;
+    return FindStaging(size, true);
+}
+
 VideoCore::StagingData TextureRuntime::FindStaging(u32 size, bool upload) {
     StreamBuffer& buffer = upload ? upload_buffer : download_buffer;
     const auto [data, offset, invalidate] = buffer.Map(size, 16);
@@ -1069,13 +1075,17 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
         runtime.download_buffer.Commit(staging.size);
     });
 
-    runtime.renderpass_cache.EndRendering();
-
     if (pixel_format == PixelFormat::D24S8) {
+        runtime.renderpass_cache.EndRendering();
         runtime.blit_helper.DepthToBuffer(*this, runtime.download_buffer.Handle(), download);
         return;
     }
 
+    QueueColorDownload(download,runtime.download_buffer.Handle());
+}
+
+void Surface::QueueColorDownload(const VideoCore::BufferTextureCopy& download, vk::Buffer buffer) {
+    runtime.renderpass_cache.EndRendering();
     if (res_scale != 1) {
         const VideoCore::TextureBlit blit = {
             .src_level = download.texture_level,
@@ -1095,7 +1105,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
     };
 
     scheduler.Record(
-        [buffer = runtime.download_buffer.Handle(), params, download](vk::CommandBuffer cmdbuf) {
+        [buffer, params, download](vk::CommandBuffer cmdbuf) {
             const auto rect = download.texture_rect;
             const vk::BufferImageCopy buffer_image_copy = {
                 .bufferOffset = download.buffer_offset,
@@ -1133,7 +1143,8 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             };
             const vk::MemoryBarrier memory_write_barrier = {
                 .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
-                .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite,
+                .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite |
+                                 vk::AccessFlagBits::eHostRead,
             };
 
             cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
@@ -1142,7 +1153,8 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
             cmdbuf.copyImageToBuffer(params.src_image, vk::ImageLayout::eTransferSrcOptimal, buffer,
                                      buffer_image_copy);
 
-            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                                   params.pipeline_flags | vk::PipelineStageFlagBits::eHost,
                                    vk::DependencyFlagBits::eByRegion, memory_write_barrier, {},
                                    image_write_barrier);
         });

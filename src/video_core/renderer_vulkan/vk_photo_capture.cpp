@@ -8,6 +8,7 @@
 #include "core/memory.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_photo_transfer.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
 namespace {
@@ -23,12 +24,25 @@ std::string PhotoPath(std::span<const u8> native,unsigned eye) {
 }
 void RasterizerVulkan::ResetPhoto() {
     photo_textures={};photo_orientation={};MM3D::PhotoCapture::layout=0;
-    // Private surfaces may still be sampled by queued draws.
-    if(photo_images[0] || photo_images[1]){runtime.Finish();photo_images={};}
+    photo_active=false;
+    pending_photo_layout=0;
+    MM3D::PhotoCapture::loading_layout=0;
+}
+
+void RasterizerVulkan::DiscardPhoto() {
+    ResetPhoto();
+    for (auto& image : photo_images) {
+        if (image) retired_photos.emplace_back(scheduler.CurrentTick(), std::move(image));
+    }
+    photo_key.clear();
+    photo_decode={};
+    photo_upload={};
+    photo_eye=photo_row=0;
+    photo_ready=false;
 }
 void RasterizerVulkan::CapturePhoto(u32 address,unsigned eye) {
-    if(!MM3D::PhotoCapture::enabled.load() || eye>1)return;
-    if(eye==0)ResetPhoto();
+    if(eye>1)return;
+    if(eye==0)DiscardPhoto();
     if(!MM3D::Widescreen::Active())return;
     VideoCore::SurfaceParams params;
     params.addr=address;params.width=params.stride=240;params.height=400;
@@ -45,10 +59,11 @@ void RasterizerVulkan::CapturePhoto(u32 address,unsigned eye) {
         .src_rect=rect,.dst_rect={0,params.height,params.width,0}};
     if(!runtime.BlitTextures(source,*image,copy)){runtime.Finish();return;}
     photo_images[eye]=std::move(image);
+    photo_active=photo_ready=true;
     LOG_INFO(Render_Vulkan,"Pictograph captured eye {} at {}x{}",eye,400*scale,240*scale);
 }
-bool RasterizerVulkan::BindPhoto(u32 texture,unsigned eye,const MM3D::PhotoCapture::Probes& probes) {
-    if(!MM3D::PhotoCapture::enabled.load() || eye>1 || !MM3D::Widescreen::Active() || !(photo_images[eye] || photo_images[0]))return false;
+bool RasterizerVulkan::BindPhoto(u32 layout,u32 texture,unsigned eye,const MM3D::PhotoCapture::Probes& probes) {
+    if(eye>1 || !MM3D::Widescreen::Active() || !photo_active)return false;
     const auto data=memory.GetPhysicalRef(texture);
     if(!data || data.GetSize()<0x40000)return false;
     const auto bytes=data.GetReadBytes<u8>(0x40000);
@@ -62,12 +77,14 @@ bool RasterizerVulkan::BindPhoto(u32 texture,unsigned eye,const MM3D::PhotoCaptu
     // validates ownership above, but must not choose the private image's flip.
     photo_textures[eye]=texture;
     photo_orientation[eye]=MM3D::PhotoCapture::SurfaceOrientation;
-    return true;
+    pending_photo_layout=layout;
+    if(!photo_ready && (photo_decode.valid() || photo_upload[0] || photo_upload[1]))
+        MM3D::PhotoCapture::loading_layout=layout;
+    return photo_ready && (photo_images[eye] || photo_images[0]);
 }
 void RasterizerVulkan::KeepPhoto(std::span<const u8> native) {
-    if(!MM3D::PhotoCapture::enabled.load())return;
     auto codec=Core::System::GetInstance().GetImageInterface();
-    if(!codec || !photo_images[0] || native.empty())return;
+    if(!codec || !photo_active || !photo_ready || !photo_images[0] || native.empty())return;
     std::array<std::shared_ptr<const PhotoTransfer::Pixels>,2> snapshots;
     const std::array paths{PhotoPath(native,0),PhotoPath(native,1)};
     for(unsigned eye=0;eye<2;++eye) {
@@ -79,9 +96,7 @@ void RasterizerVulkan::KeepPhoto(std::span<const u8> native) {
         if(pixels->bytes.empty())return;
         snapshots[eye]=std::move(pixels);
     }
-    // Keep immutable pixels available for an immediate Gear reopen while the
-    // PNG writer is still running. No guest/GPU objects enter the worker.
-    photo_saved_key=paths[0];photo_saved_pixels=snapshots;
+    photo_key=paths[0];
     photo_saves.Submit([codec=std::move(codec),snapshots=std::move(snapshots),paths] {
       try {
         for(unsigned eye=0;eye<2;++eye) {
@@ -111,47 +126,104 @@ void RasterizerVulkan::KeepPhoto(std::span<const u8> native) {
       }
     });
 }
-void RasterizerVulkan::LoadPhoto(std::span<const u8> native) {
-    ResetPhoto();if(!MM3D::PhotoCapture::enabled.load())return;
-    auto codec=Core::System::GetInstance().GetImageInterface();if(!codec)return;
-    if(photo_saved_key==PhotoPath(native,0) && photo_saved_pixels[0] && photo_saved_pixels[1]) {
-        for(unsigned eye=0;eye<2;++eye) {
-            const auto& pixels=*photo_saved_pixels[eye];
-            VideoCore::SurfaceParams params;
-            params.width=params.stride=pixels.width;params.height=pixels.height;params.res_scale=1;
-            params.pixel_format=VideoCore::PixelFormat::RGBA8;params.is_tiled=false;params.UpdateParams();
-            auto image=std::make_unique<Surface>(runtime,params);
-            const auto staging=runtime.FindStaging(u32(pixels.bytes.size()),true);
-            std::copy(pixels.bytes.begin(),pixels.bytes.end(),staging.mapped.begin());
-            image->Upload({.buffer_offset=staging.offset,.buffer_size=staging.size,
-                .texture_rect={0,params.height,params.width,0},.texture_level=0},staging);
-            photo_images[eye]=std::move(image);
+namespace {
+std::shared_ptr<const PhotoTransfer::Pixels> DecodePhoto(Frontend::ImageInterface& codec,
+                                                        const std::string& path) {
+    FileUtil::IOFile file(path,"rb");
+    if(!file.IsOpen() || file.GetSize()<24 || file.GetSize()>128*1024*1024)return {};
+    std::vector<u8> png(file.GetSize());
+    if(file.ReadBytes(png.data(),png.size())!=png.size())return {};
+    // Bound dimensions before invoking the decoder, including corrupt files.
+    constexpr std::array<u8,8> signature{137,80,78,71,13,10,26,10};
+    if(!std::equal(signature.begin(),signature.end(),png.begin()))return {};
+    const auto be=[&](unsigned at){return (u32(png[at])<<24)|(u32(png[at+1])<<16)|(u32(png[at+2])<<8)|png[at+3];};
+    const u32 expected_w=be(16),expected_h=be(20);
+    if(!expected_h || expected_h>3840 || expected_w!=(expected_h*16+4)/9 || expected_h%240)return {};
+    u32 w=0,h=0;std::vector<u8> rgba;
+    if(!codec.DecodePNG(rgba,w,h,png) || w!=expected_w || h!=expected_h || rgba.size()!=std::size_t(w)*h*4)return {};
+    auto result=std::make_shared<PhotoTransfer::Pixels>();
+    result->width=h;
+    result->height=w;
+    result->bytes.resize(rgba.size());
+    for (u32 x=0;x<w;++x) {
+        for (u32 y=0;y<h;++y) {
+            std::copy_n(rgba.data()+(std::size_t(y)*w+x)*4,4,
+                        result->bytes.data()+(std::size_t(x)*h+(h-1-y))*4);
         }
+    }
+    return result;
+}
+}
+
+void RasterizerVulkan::LoadPhoto(std::span<const u8> native,MM3D::PhotoCapture::LoadPurpose purpose) {
+    if(native.empty()) {
+        DiscardPhoto();
         return;
     }
-    for(unsigned eye=0;eye<2;++eye) {
-        const auto path=PhotoPath(native,eye);FileUtil::IOFile file(path,"rb");
-        if(!file.IsOpen() || file.GetSize()<24 || file.GetSize()>128*1024*1024)continue;
-        std::vector<u8> png(file.GetSize());
-        if(file.ReadBytes(png.data(),png.size())!=png.size())continue;
-        // Bound dimensions before invoking the decoder, including corrupt files.
-        constexpr std::array<u8,8> signature{137,80,78,71,13,10,26,10};
-        if(!std::equal(signature.begin(),signature.end(),png.begin()))continue;
-        const auto be=[&](unsigned at){return (u32(png[at])<<24)|(u32(png[at+1])<<16)|(u32(png[at+2])<<8)|png[at+3];};
-        const u32 expected_w=be(16),expected_h=be(20);
-        if(!expected_h || expected_h>3840 || expected_w!=(expected_h*16+4)/9 || expected_h%240)continue;
-        u32 w=0,h=0;std::vector<u8> rgba;
-        if(!codec->DecodePNG(rgba,w,h,png) || w!=expected_w || h!=expected_h || rgba.size()!=std::size_t(w)*h*4)continue;
-        VideoCore::SurfaceParams params;
-        params.width=params.stride=h;params.height=w;params.res_scale=1;
-        params.pixel_format=VideoCore::PixelFormat::RGBA8;params.is_tiled=false;params.UpdateParams();
-        auto image=std::make_unique<Surface>(runtime,params);
-        const auto staging=runtime.FindStaging(u32(rgba.size()),true);
-        for(u32 y=0;y<h;++y)for(u32 x=0;x<w;++x)
-            std::copy_n(rgba.data()+(std::size_t(y)*w+x)*4,4,staging.mapped.data()+(std::size_t(x)*h+(h-1-y))*4);
-        image->Upload({.buffer_offset=staging.offset,.buffer_size=u32(rgba.size()),
-            .texture_rect={0,w,h,0},.texture_level=0},staging);
-        photo_images[eye]=std::move(image);
+    const bool display=purpose==MM3D::PhotoCapture::LoadPurpose::Display;
+    const auto left=PhotoPath(native,0);
+    if(photo_key==left) {
+        if(!display)ResetPhoto();
+        photo_active=display;
+        // Consume a preloaded miss once. A subsequent import can retry if
+        // the player has since restored a sidecar or a pending save completed.
+        if(display && !photo_ready && !photo_decode.valid() && !photo_upload[0] && !photo_upload[1])
+            photo_key.clear();
+        return;
+    }
+    DiscardPhoto();
+    auto codec=Core::System::GetInstance().GetImageInterface();
+    if(!codec)return;
+    photo_key=left;
+    photo_active=display;
+    // A packaged task's future can be discarded without joining the decoder.
+    auto task=std::make_shared<std::packaged_task<PhotoPixels()>>(
+        [codec=std::move(codec),left,right=PhotoPath(native,1)] {
+            return PhotoPixels{DecodePhoto(*codec,left),DecodePhoto(*codec,right)};
+        });
+    photo_decode=task->get_future();
+    photo_loader.Submit([task]{ (*task)(); });
+}
+
+void RasterizerVulkan::TickPhoto() {
+    std::erase_if(retired_photos,[this](const auto& retired){return scheduler.IsFree(retired.first);});
+    if(photo_decode.valid()) {
+        if(photo_decode.wait_for(std::chrono::seconds(0))!=std::future_status::ready)return;
+        try {
+            photo_upload=photo_decode.get();
+            if(!photo_upload[0] && !photo_upload[1]) {
+                if(photo_active)photo_key.clear();
+                MM3D::PhotoCapture::loading_layout=0;
+            }
+        } catch(const std::exception& e) {
+            photo_key.clear();
+            MM3D::PhotoCapture::loading_layout=0;
+            LOG_WARNING(Render_Vulkan,"Could not load high-resolution pictograph: {}",e.what());
+            return;
+        }
+    }
+    if(photo_eye>=2 || (!photo_upload[0] && !photo_upload[1]))return;
+    if(const auto& pixels=photo_upload[photo_eye]) {
+        auto& image=photo_images[photo_eye];
+        if(!image) {
+            VideoCore::SurfaceParams params;
+            params.width=params.stride=pixels->width;
+            params.height=pixels->height;
+            params.res_scale=1;
+            params.pixel_format=VideoCore::PixelFormat::RGBA8;
+            params.is_tiled=false;
+            params.UpdateParams();
+            image=std::make_unique<Surface>(runtime,params);
+        }
+        if(!PhotoTransfer::UploadRows(runtime,*image,*pixels,photo_row))return;
+    }
+    photo_row=0;
+    if(++photo_eye==2) {
+        photo_upload={};
+        if(!photo_images[0])photo_images[0]=std::move(photo_images[1]);
+        photo_ready=bool(photo_images[0]);
+        if(photo_active && photo_ready)MM3D::PhotoCapture::layout=pending_photo_layout;
+        MM3D::PhotoCapture::loading_layout=0;
     }
 }
 }

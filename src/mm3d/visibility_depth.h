@@ -11,7 +11,6 @@ using U64 = std::uint64_t;
 constexpr U32 EntryPC = 0x183d90, LoadPC = 0x183e98;
 constexpr U32 EntryWord = 0xe3a00000, LoadWord = 0xe7920100;
 constexpr U32 FirstSVC = 0xfffa90;
-constexpr U64 Title = 0x0004000000125500ULL;
 
 inline U32 Instruction(U32 pc, U32 word) {
     if (pc == EntryPC && word == EntryWord) return 0xef000000U | FirstSVC;

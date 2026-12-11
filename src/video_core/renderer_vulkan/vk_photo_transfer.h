@@ -9,6 +9,20 @@ struct Pixels {
     u32 width{},height{};
     std::vector<u8> bytes;
 };
+// Advance by at most one MiB. A busy staging ring leaves next_row untouched
+// until a later frame, and the caller publishes the surface only after completion.
+inline bool UploadRows(TextureRuntime& runtime, Surface& image, const Pixels& pixels, u32& next_row) {
+    const u32 row_bytes=pixels.width*4;
+    const u32 rows=std::min(pixels.height-next_row,(1024u*1024)/row_bytes);
+    const u32 bytes=rows*row_bytes;
+    const auto staging=runtime.TryUploadStaging(bytes);
+    if(!staging)return false;
+    std::copy_n(pixels.bytes.data()+std::size_t(next_row)*row_bytes,bytes,staging->mapped.data());
+    image.Upload({.buffer_offset=staging->offset,.buffer_size=bytes,
+        .texture_rect={0,next_row+rows,pixels.width,next_row},.texture_level=0},*staging);
+    next_row+=rows;
+    return next_row==pixels.height;
+}
 // Private photos store their full GPU dimensions at res_scale=1. Unlike native
 // framebuffer downloads, they can exceed TextureRuntime's 16 MiB staging ring.
 // Copy complete rows in bounded batches and consume each before reusing staging.

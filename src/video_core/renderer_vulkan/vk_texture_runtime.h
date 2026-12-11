@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <optional>
+
 #include <span>
 #include <atomic>
 #include "video_core/rasterizer_cache/framebuffer_base.h"
@@ -137,6 +139,7 @@ public:
     void Finish();
 
     /// Maps an internal staging buffer of the provided size for pixel uploads/downloads
+    std::optional<VideoCore::StagingData> TryUploadStaging(u32 size);
     VideoCore::StagingData FindStaging(u32 size, bool upload);
 
 #ifdef ENABLE_MM3D_PRESENTATION
@@ -269,6 +272,9 @@ public:
     /// Downloads pixel data to staging from a rectangle region of the surface texture
     void Download(const VideoCore::BufferTextureCopy& download,
                   const VideoCore::StagingData& staging);
+
+    // The caller owns the buffer through submission and completion.
+    void QueueColorDownload(const VideoCore::BufferTextureCopy& download, vk::Buffer buffer);
 
     /// Scales up the surface to match the new resolution scale.
     void ScaleUp(u32 new_scale);

@@ -40,6 +40,9 @@ public:
     /// Ensures that "size" bytes of memory are available to the GPU, potentially recording a copy.
     void Commit(u32 size);
 
+    /// Check whether Map can reserve this region without waiting for a GPU submission.
+    bool CanMapImmediately(u32 size, u64 alignment) const;
+
     vk::Buffer Handle() const noexcept {
         return buffer;
     }

@@ -304,8 +304,18 @@ private:
     std::array<std::unique_ptr<Surface>,2> photo_images;
     std::array<u32,2> photo_textures{};
     std::array<unsigned,2> photo_orientation{};
-    std::string photo_saved_key;
-    std::array<std::shared_ptr<const PhotoTransfer::Pixels>,2> photo_saved_pixels;
+    // Logical guest bindings expire independently of the one resident HD photograph.
+    std::string photo_key;
+    bool photo_active{}, photo_ready{};
+    u32 pending_photo_layout{};
+    using PhotoPixels = std::array<std::shared_ptr<const PhotoTransfer::Pixels>, 2>;
+    std::future<PhotoPixels> photo_decode;
+    PhotoPixels photo_upload;
+    unsigned photo_eye{}, photo_row{};
+    std::vector<std::pair<u64, std::unique_ptr<Surface>>> retired_photos;
+    void DiscardPhoto();
+    void TickPhoto();
+    MM3D::PhotoCapture::SaveQueue photo_loader;
     MM3D::PhotoCapture::SaveQueue photo_saves;
 #endif
 
