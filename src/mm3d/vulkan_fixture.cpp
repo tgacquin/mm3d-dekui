@@ -9,6 +9,8 @@
 #include <thread>
 #include <QCoreApplication>
 #include <QTemporaryDir>
+#include <QDir>
+#include "mm3d/settings.h"
 #include "common/file_util.h"
 #include "common/logging/backend.h"
 #include "core/frontend/emu_window.h"
@@ -17,6 +19,9 @@
 #include "mm3d/pass_switch_fixture.h"
 #include "mm3d/overlay.h"
 #include "mm3d/texture_picker.h"
+#include "mm3d/item_cursor_art.h"
+#include "mm3d/pause_quit.h"
+#include "mm3d/player_settings.h"
 #include "mm3d/prompt_layer.h"
 #include "mm3d/atlas_render.h"
 #include "mm3d/pause_capture.h"
@@ -35,6 +40,7 @@
 #include "video_core/renderer_vulkan/vk_photo_transfer.h"
 #include "video_core/renderer_vulkan/vk_stream_buffer.h"
 
+namespace MM3D { void RunBloomFixture(const Vulkan::Instance&, Vulkan::Scheduler&); }
 namespace MM3D { void RunSceneEffectsFixture(const Vulkan::Instance&, Vulkan::Scheduler&); }
 namespace MM3D { void RunGpuInterpolationFixture(const Vulkan::Instance&, Vulkan::Scheduler&); }
 namespace MM3D { void RunVisibilityDepthFixture(const Vulkan::Instance&, Vulkan::Scheduler&); }
@@ -404,12 +410,20 @@ void main() {
 layout(location=0) in vec2 texcoord0;
 layout(location=0) out vec4 color;
 layout(binding=2,std140) uniform fs_data { vec4 padding[82]; vec4 blend_color; };
-void main() { color=vec4(1,0,0,1); }
+vec4 byteround(vec4 value) { return round(value*255.)/255.; }
+#define primary_color vec4(float(gl_FragCoord.x >= 8.))
+void main() {
+    vec4 combiner_output=vec4(1,0,0,1);
+    combiner_output = byteround(combiner_output);
+    color=combiner_output;
+}
 )";
     if(photo_only) {
         const auto at=fragment_source.find("void main()");
         fragment_source.replace(at,std::string::npos,R"(
 // Sample a real rotated display surface with a known upright image.
+#undef primary_color
+const vec4 primary_color=vec4(1); // White vertex tint for the shared layout shader.
 layout(binding=0) uniform sampler2D tex0;
 vec4 sampleTexUnit0() { return vec4(1,0,1,1); }
 void main() { color=sampleTexUnit0(); }
@@ -508,11 +522,20 @@ void main() { color=sampleTexUnit0(); }
         device.updateDescriptorSets(vk::WriteDescriptorSet{.dstSet=set,.dstBinding=0,.descriptorCount=1,
             .descriptorType=vk::DescriptorType::eCombinedImageSampler,.pImageInfo=&texture},{});
     }
-    for(int test=0;test<(photo_only?2:4);++test) {
+    for(int test=0;test<(photo_only?2:6);++test) {
         MM3D::Atlas::Uniforms mask;
         if(photo_only)mask.pause[0]=MM3D::PhotoCapture::TextureBinding;
         else {
-            if(test!=3) MM3D::Atlas::Add(mask,{.125f,.125f,.375f,.375f});
+            if(test==5) {
+                mask.info[3]=MM3D::Atlas::PhotoFrameMask;
+                mask.hud.shape[0]={2,3,14,13};
+            }
+            if(test==4) {
+                mask.info[3]=16384;
+                mask.hud.shape[0]={1,2,13,15};
+                mask.hud.shape[1]={.25f,.5f,0,0};
+            }
+            if(test<3) MM3D::Atlas::Add(mask,{.125f,.125f,.375f,.375f});
             mask.info[1]=test==1;
         }
         auto* bytes=static_cast<unsigned char*>(device.mapMemory(*uniform_mem,0,info.range));
@@ -546,6 +569,13 @@ void main() { color=sampleTexUnit0(); }
                 Require(std::abs(int(pixels[at])-red)<=1 && std::abs(int(pixels[at+1])-green)<=1 &&
                         pixels[at+2]==255 && pixels[at+3]==255,
                         "photo is upright and fills its entire UV rectangle with no padding bars");
+            } else if(test==5) {
+                const bool cut=x>=8 && x<14 && y>=3 && y<13;
+                Require(pixels[(y*16+x)*4+3]==(cut?0:255),"photo interior clears only the gradient, preserving its rim and black backdrop");
+            } else if(test==4) {
+                const float edge=std::clamp(std::min({(x-.5f)/4,(12.5f-x)/4,(y-1.5f)/2,(14.5f-y)/2}),0.f,1.f);
+                const int expected=std::lround(255*edge*edge*(3-2*edge));
+                Require(std::abs(int(pixels[(y*16+x)*4+3])-expected)<=1,"room alpha across all four parchment edges");
             } else Require(pixels[(y*16+x)*4+3]==(visible?255:0),"atlas mask orientation/isolation/scale/reset");
         }
         device.unmapMemory(*read_mem);
@@ -571,11 +601,18 @@ static void PhotoReadbackFixture(const Vulkan::Instance& instance, Vulkan::Sched
         params.width=params.stride=width;params.height=height;params.res_scale=1;
         params.pixel_format=VideoCore::PixelFormat::RGBA8;params.is_tiled=false;params.UpdateParams();
         Vulkan::Surface image(runtime,params);
-        const auto staging=runtime.FindStaging(width*height*4,true);
+        Vulkan::PhotoTransfer::Pixels source{width,height,std::vector<u8>(std::size_t(width)*height*4)};
         for(u32 y=0;y<height;++y)for(u32 x=0;x<width;++x)for(unsigned c=0;c<4;++c)
-            staging.mapped[(std::size_t(y)*width+x)*4+c]=pixel(x,y,c);
-        image.Upload({.buffer_offset=staging.offset,.buffer_size=staging.size,
-            .texture_rect={0,height,width,0},.texture_level=0},staging);
+            source.bytes[(std::size_t(y)*width+x)*4+c]=pixel(x,y,c);
+        u32 row=0;
+        while(row<height) {
+            const u32 before=row;
+            const bool complete=Vulkan::PhotoTransfer::UploadRows(runtime,image,source,row);
+            Require(row>=before && (row-before)*width*4<=1024*1024,"bounded photo upload per frame");
+            Require(complete==(row==height),"publish the photo only after the last row");
+            scheduler.Flush();
+            if(row==before)scheduler.Finish(); // The fixture drives the GPU between simulated frames.
+        }
         const auto check=[&](Common::Rectangle<u32> rect) {
             const auto result=Vulkan::PhotoTransfer::Read(runtime,image,rect);
             Require(result.size()==std::size_t(rect.GetWidth())*rect.GetHeight()*4,"photo readback has full extent");
@@ -639,6 +676,10 @@ int main(int argc, char** argv) {
         }
         if (argc > 1 && std::string_view(argv[1]) == "--skipped-frames") {
             SkippedFrameFixture(instance, scheduler);
+            return 0;
+        }
+        if (argc > 1 && std::string_view(argv[1]) == "--bloom") {
+            MM3D::RunBloomFixture(instance, scheduler);
             return 0;
         }
         if (argc > 1 && std::string_view(argv[1]) == "--scene-effects") {
@@ -825,6 +866,36 @@ void main() { color=vec4(pc.params.y,0,pc.params.z,1); }
             AtlasFixture(device,queue,command,*renderpass,allocate,true);return 0;
         }
         MM3D::ResetGuestFrames();
+        const bool filter_check=argc>2 && std::string_view(argv[1])=="--keyboard-filter";
+        const bool keyboard_check=filter_check || (argc>1 && std::string_view(argv[1])=="--name-keyboard");
+        const bool quit_check=argc>1 && std::string_view(argv[1])=="--pause-quit";
+        if(keyboard_check) {
+            const auto config=QString::fromStdString(FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir))+"mm3d-local/";
+            MM3D::Settings settings;
+            if(filter_check) {
+                std::ifstream file(argv[2],std::ios::binary);
+                const std::vector<u8> bytes{std::istreambuf_iterator<char>(file),{}};
+                auto font=MM3D::HDFont::DecodeNativeFont(bytes);
+                Require(bool(font),"load native keyboard font");
+                std::atomic_store(&MM3D::HDFont::keyboard_source,std::move(font));
+                settings.hd_font=false;
+                settings.show_startup_settings_hint=false;
+            }
+            settings.file_select.keyboard.cursor_x=20.f;
+            settings.file_select.keyboard.cursor_y=5.f;
+            settings.file_select.keyboard_shadow_color={0.f,1.f,0.f};
+            settings.file_select.keyboard_caret_color={1.f,0.f,0.f};
+            settings.file_select.keyboard_line_color={0.f,0.f,1.f};
+            if(argc>3) {
+                // Optional encoded base level of btn_return from a local game dump.
+                std::array<u8,128*64*2> sheet{};
+                std::ifstream in(argv[3],std::ios::binary);
+                Require(bool(in.read(reinterpret_cast<char*>(sheet.data()),sheet.size())),"read cursor sheet");
+                MM3D::ItemCursorArt::Observe(sheet);
+                Require(MM3D::ItemCursorArt::available,"recognize native cursor cells");
+            }
+            Require(QDir().mkpath(config) && settings.Save(config+"presentation.json"),"save keyboard shadow color");
+        }
         MM3D::Overlay overlay(instance, format, 3);
         for (const auto extent : {vk::Extent2D{1280, 720}, vk::Extent2D{2560, 1080}, vk::Extent2D{640, 480}}) {
             vk::UniqueDeviceMemory texture_memory;
@@ -845,20 +916,46 @@ void main() { color=vec4(pc.params.y,0,pc.params.z,1); }
             buffer_memory = allocate(device.getBufferMemoryRequirements(*buffer),
                 vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent);
             device.bindBufferMemory(*buffer, *buffer_memory, 0);
-            std::size_t indicator_pixels{};
+            std::size_t indicator_pixels{},dim_cursor_light{};
+            std::vector<u8> nearest_pixels;
             for (int frame = 0; frame < 11; ++frame) {
-                if (frame == 2) Require(MM3D::ToggleOverlay(), "open overlay");
+                if (!keyboard_check && !quit_check && frame == 2) Require(MM3D::ToggleOverlay(), "open overlay");
                 // Exercise GPU capture lifetime without assuming a tab's screen coordinates.
                 // Pointer capture/release routing is checked independently below.
                 if (extent.width == 1280 && frame == 9)
                     MM3D::Textures::Clear();
                 command.reset();
                 command.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-                const vk::ClearValue clear{vk::ClearColorValue{std::array<float, 4>{0, 0, 0, 1}}};
+                const float bg=(keyboard_check || quit_check)?.5f:0.f;
+                const vk::ClearValue clear{vk::ClearColorValue{std::array<float, 4>{bg,bg,bg,1}}};
                 command.beginRenderPass({.renderPass = *renderpass, .framebuffer = *framebuffer,
                     .renderArea = {{0, 0}, extent}, .clearValueCount = 1, .pClearValues = &clear}, vk::SubpassContents::eInline);
                 command.endRenderPass();
-                overlay.Draw(command, *framebuffer, extent.width, extent.height);
+                MM3D::NameKeyboard::View keyboard;
+                if(keyboard_check) {
+                    keyboard.name={u'L',u'i',u'n',u'k'};
+                    keyboard.length=4;
+                    keyboard.fade=frame>=3?0.f:frame==0?.5f:1.f;
+                    keyboard.saving=frame==3;
+                    keyboard.accented=frame==2;
+                    keyboard.glow_time=frame==2?16.f/30.f:0;
+                    keyboard.caret_time=frame==2?.5f:0;
+                    keyboard.growth[keyboard.focus]=1;
+                    if(filter_check) {
+                        keyboard.fade=1;keyboard.accented=false;keyboard.caret_time=keyboard.glow_time=0;
+                        MM3D::HudSampling::active=frame==1?MM3D::HudSampling::Mode::Linear:MM3D::HudSampling::Mode::Nearest;
+                    }
+                }
+                if(quit_check) {
+                    using namespace MM3D::PauseQuit;
+                    const auto past=Clock::now()-std::chrono::seconds(1);
+                    constexpr unsigned buttons[]{0,0,8,16,2,0,8,16,1,0};
+                    if (frame==3 || frame==7) prompt.EnableChoices();
+                    prompt.Pad(true,false,buttons[frame],0,0,frame==8?Clock::now():past);
+                    if(frame==9) std::this_thread::sleep_for(std::chrono::milliseconds(460));
+                }
+                overlay.Draw(command, *framebuffer, extent.width, extent.height,
+                             {0,0,extent.width,extent.height}, keyboard);
                 const vk::BufferImageCopy copy{0, 0, 0, {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
                     {0, 0, 0}, {extent.width, extent.height, 1}};
                 command.copyImageToBuffer(*texture, vk::ImageLayout::eTransferSrcOptimal, *buffer, copy);
@@ -868,8 +965,99 @@ void main() { color=vec4(pc.params.y,0,pc.params.z,1); }
                 command.end();
                 queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &command});
                 queue.waitIdle();
-                overlay.Presented();
+                overlay.Presented(true);
                 const auto* pixels = static_cast<const unsigned char*>(device.mapMemory(*buffer_memory, 0, size));
+                if(filter_check) {
+                    if(frame==0)nearest_pixels.assign(pixels,pixels+size);
+                    else {
+                        // Compare the name field, tab labels, and regular keys at a fixed pose.
+                        for(auto [top,bottom]:{std::pair{135u,178u},{220u,260u},{280u,465u}}) {
+                            unsigned changed=0;
+                            for(unsigned y=top;y<bottom;++y)for(unsigned x=200;x<1100;++x) {
+                                const auto i=4*(y*extent.width+x);
+                                changed+=nearest_pixels[i]!=pixels[i];
+                            }
+                            Require(frame==1?changed>20:changed==0,"keyboard glyphs respond to live filter changes");
+                        }
+                    }
+                    device.unmapMemory(*buffer_memory);
+                    if(frame==2){std::cout<<"PASS native keyboard filtering\n";return 0;}
+                    continue;
+                }
+                if(quit_check) {
+                    const auto* corner=pixels+4*(20*extent.width+20);
+                    if(frame==4 || frame==5)
+                        Require(corner[0]==128 && pixels[4*(360*extent.width+640)]==128,"cancel reveals pause");
+                    Require(!MM3D::PlayerSettings::quit.load(),"pause quit leaves the application open");
+                    Require((MM3D::PauseQuit::prompt.Snapshot().phase==MM3D::PauseQuit::Phase::Black)==(frame==9),
+                            "title restart waits for the presented fade");
+                    if(frame==9) {
+                        for(std::size_t i=0;i<size;i+=4) Require(pixels[i]==0 && pixels[i+1]==0 && pixels[i+2]==0,"quit frame fully black");
+                        device.unmapMemory(*buffer_memory);
+                        std::cout<<"PASS pause quit cancellation and full-screen fade before title restart\n";
+                        return 0;
+                    }
+                    device.unmapMemory(*buffer_memory);
+                    continue;
+                }
+                if(keyboard_check) {
+                    const auto sample=[&](unsigned x,unsigned y){return pixels+4*(y*extent.width+x);};
+                    if(frame>=3) {
+                        const int expected=128;
+                        for(auto xy:{std::pair{20u,20u},std::pair{640u,360u},std::pair{1250u,700u}}) {
+                            const auto* pixel=sample(xy.first,xy.second);
+                            for(unsigned c=0;c<3;++c)
+                                Require(std::abs(int(pixel[c])-expected)<=1,"keyboard releases the native save screen");
+                        }
+                        device.unmapMemory(*buffer_memory);
+                        if(frame==5) {std::cout<<"PASS name keyboard and save handoff\n";return 0;}
+                        continue;
+                    }
+                    // The reference pose at 720p centers the first key near (205,304).
+                    Require(sample(20,360)[0]==128 && std::abs(int(sample(640,350)[0])-
+                            (frame==0?83:38))<=2, "keyboard shadow coverage and opacity");
+                    const auto* center=sample(640,350);
+                    const auto* feather=sample(82,360);
+                    Require(std::abs(center[0]+center[1]-255)<=2 && center[2]==center[0] &&
+                            feather[0]>center[0] && feather[0]<128 && feather[2]==feather[0] &&
+                            std::abs(feather[0]+feather[1]-255)<=2,"keyboard shadow hue across feather and fade");
+                    if(frame>0) {
+                        const auto* caret=sample(657,179);
+                        Require(frame==1?(caret[0]>245 && caret[1]<12):caret[0]==center[0],
+                                "name underline pulses and uses its selected color");
+                        for(unsigned y:{123u,193u}) {
+                            const auto* line=sample(637,y);
+                            Require(line[2]>line[0]+100,"both name field lines use their selected color");
+                        }
+                        Require(!MM3D::Pointer(205,304) && !MM3D::Pointer(205,304,0,true) &&
+                                !MM3D::Pointer(205,304,0,false),"name keyboard ignores pointer input");
+                        if(MM3D::ItemCursorArt::available) {
+                            unsigned light=0;
+                            // Cursor offsets are +48,+12 pixels at this keyboard scale.
+                            for(unsigned y=301;y<330;++y) for(unsigned x=217;x<229;++x)
+                                light+=sample(x,y)[0];
+                            if(frame==1) dim_cursor_light=light;
+                            else Require(light>dim_cursor_light+1000,"native square cursor glow brightens");
+                        }
+                    }
+                    unsigned yellow=0, text=0;
+                    for(unsigned y=250;y<355;++y)for(unsigned x=160;x<250;++x) {
+                        const auto* pixel=sample(x,y);
+                        if(pixel[0]>140 && pixel[1]>125 && pixel[0]>pixel[2]+60) ++yellow;
+                    }
+                    for(unsigned y=270;y<348;++y)for(unsigned x=290;x<1040;++x) {
+                        const auto* pixel=sample(x,y);
+                        if(pixel[0]>140 && pixel[0]==pixel[2]) ++text;
+                    }
+                    Require(yellow>20 && text>250,"selected cursor and keyboard glyphs visible");
+                    if(argc>2 && frame==1) {
+                        std::ofstream out(argv[2],std::ios::binary);
+                        out<<"P6\n"<<extent.width<<' '<<extent.height<<"\n255\n";
+                        for(std::size_t i=0;i<size;i+=4)out.write(reinterpret_cast<const char*>(pixels+i),3);
+                    }
+                    device.unmapMemory(*buffer_memory);
+                    continue;
+                }
                 std::size_t colored{};
                 for (std::size_t i = 0; i < size; i += 4)
                     if (pixels[i] || pixels[i + 1] || pixels[i + 2]) ++colored;

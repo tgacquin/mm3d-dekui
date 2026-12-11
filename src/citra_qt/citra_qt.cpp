@@ -1,16 +1,19 @@
-#ifdef ENABLE_MM3D_GAME_FOLDER
-#include "mm3d/game_folder.h"
+#ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/game_setup.h"
+#endif
+#ifdef ENABLE_MM3D_GAME_FOLDER
 #include "mm3d/controller_autoconfig.h"
 #endif
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/rumble.h"
+#include "mm3d/interpolation_rate.h"
 #include "mm3d/player_settings.h"
 #include "mm3d/shader_cache_reset.h"
+#include "mm3d/qt_user_path.h"
 #include "mm3d/translation.h"
 #include "mm3d/player_settings_bridge.h"
 #include "citra_qt/configuration/configure_cheats.h"
 #include "citra_qt/configuration/configure_input.h"
-#include <QScopedValueRollback>
 #include <QDialogButtonBox>
 #include <QDesktopServices>
 #endif
@@ -279,6 +282,121 @@ static int GetMajorVersion(const std::string& version) {
 }
 #endif
 
+#if defined(ENABLE_MM3D_PRESENTATION)
+namespace {
+QSettings DevBootSettings() {
+    return QSettings(QStringLiteral("DekUI"), QStringLiteral("DeveloperBoot"));
+}
+QString DevConfigKey(const QString& user) {
+    const auto path = QFileInfo(user).canonicalFilePath().toUtf8();
+    return QStringLiteral("editorProfiles/") +
+           QString::fromLatin1(QCryptographicHash::hash(path, QCryptographicHash::Sha256).toHex());
+}
+void SetTestConfig(const QString& config) {
+    if (!config.isEmpty() && QDir(config).exists())
+        FileUtil::UpdateUserPath(FileUtil::UserPath::ConfigDir, config.toStdString());
+}
+#ifndef ENABLE_MM3D_GAME_FOLDER
+QString DevCartridgeKey(MM3D::DevBoot region) {
+    return region == MM3D::DevBoot::PAL ? QStringLiteral("palCartridge") : QStringLiteral("usaCartridge");
+}
+QString UserBesideCartridge(const QString& path) {
+    auto dir = QFileInfo(path).absoluteDir();
+    if (dir.dirName() == QStringLiteral("game") && !dir.exists(QStringLiteral("user/setup/ready.json")))
+        dir.cdUp();
+    return dir.exists(QStringLiteral("user/setup/ready.json"))
+        ? dir.absoluteFilePath(QStringLiteral("user/")) : QString{};
+}
+QString PreparedDevUser(const QString& path) {
+    const auto user = UserBesideCartridge(path);
+    if (!user.isEmpty()) return user;
+    const auto target = QFileInfo(path).canonicalFilePath();
+    if (target.isEmpty()) return {};
+    // Opening the original dump should resolve the same setup as its portable alias.
+    auto settings = DevBootSettings();
+    for (const auto region : {MM3D::DevBoot::USA, MM3D::DevBoot::PAL}) {
+        const auto known = settings.value(DevCartridgeKey(region)).toString();
+        if (!known.isEmpty() && QFileInfo(known).canonicalFilePath() == target)
+            return UserBesideCartridge(known);
+    }
+    return {};
+}
+QString CheckDevCartridge(const QString& path, MM3D::DevBoot expected, QString& user,
+                          MM3D::DevBoot* detected = nullptr) {
+    QByteArray digest;
+    if (auto error = MM3D::GameFolder::VerifyCartridge(path, digest); !error.isEmpty()) return error;
+    const auto region = digest == MM3D::GameFolder::EuropeHash ? MM3D::DevBoot::PAL : MM3D::DevBoot::USA;
+    if (expected != MM3D::DevBoot::Normal && region != expected)
+        return QObject::tr("This cartridge belongs to the other region.");
+    if (detected) *detected = region;
+    user = PreparedDevUser(path);
+    if (user.isEmpty()) return {};
+    bool needs_upgrade = false;
+    const auto status = MM3D::GameFolder::ValidateSetup(user, digest, &needs_upgrade);
+    if (!needs_upgrade) return status;
+    // Only prepared cartridge profiles reach here. The editor keeps its own config directory.
+    const auto root = QFileInfo(QDir::cleanPath(user)).absolutePath();
+    if (auto error = MM3D::GameFolder::Prepare(root, QFileInfo(path).absoluteFilePath(),
+                                               QStringLiteral(MM3D_SOURCE_ROOT)); !error.isEmpty())
+        return error;
+    return MM3D::GameFolder::ValidateSetup(user, digest);
+}
+QString dev_startup_rom;
+void ConfigureDevBoot(QWidget* parent, MM3D::DevBoot region, const QString& current) {
+    auto settings = DevBootSettings();
+    if (region != MM3D::DevBoot::Normal) {
+        const auto key = DevCartridgeKey(region);
+        QString path = settings.value(key).toString(), user;
+        if (!QFileInfo(path).isFile()) {
+            if (QFileInfo(current).isFile() && MM3D::Region::active_title ==
+                (region == MM3D::DevBoot::PAL ? MM3D::Region::Europe : MM3D::Region::USA)) path = current;
+        }
+        if (!QFileInfo(path).isFile() || !CheckDevCartridge(path, region, user).isEmpty()) {
+            path = QFileDialog::getOpenFileName(parent, region == MM3D::DevBoot::PAL ?
+                QObject::tr("Choose the PAL Rev 1 cartridge") : QObject::tr("Choose the USA Rev 1 cartridge"),
+                QFileInfo(current).absolutePath(), QObject::tr("3DS cartridges (*.cci *.3ds)"), nullptr,
+                QFileDialog::DontResolveSymlinks);
+            if (path.isEmpty()) return;
+            if (const auto error = CheckDevCartridge(path, region, user); !error.isEmpty()) {
+                QMessageBox::warning(parent, QObject::tr("Developer boot region"), error);
+                return;
+            }
+        }
+        settings.setValue(key, QFileInfo(path).absoluteFilePath());
+    }
+    settings.setValue(QStringLiteral("region"), static_cast<int>(region));
+    MM3D::dev_boot.store(region);
+}
+QString LoadDevBoot(const QStringList& args) {
+    auto settings = DevBootSettings();
+    const int saved = settings.value(QStringLiteral("region"), 0).toInt();
+    const bool selected = saved == int(MM3D::DevBoot::USA) || saved == int(MM3D::DevBoot::PAL);
+    auto region = selected ? static_cast<MM3D::DevBoot>(saved) : MM3D::DevBoot::Normal;
+    MM3D::dev_boot.store(region);
+    const bool default_cartridge = args.size() == 2 && args[1] == QStringLiteral("mm3d.cci") &&
+        QFileInfo(args[1]) == QFileInfo(QDir(MM3D::GameFolder::PortableRoot()).filePath(args[1]));
+    const bool use_selection = selected && (args.size() == 1 || default_cartridge);
+    if (!use_selection && (args.size() != 2 || !QFileInfo(args[1]).isFile() ||
+                           PreparedDevUser(args[1]).isEmpty())) return {};
+    const QString path = use_selection ? settings.value(DevCartridgeKey(region)).toString() : args[1];
+    QString user;
+    if (const auto error = CheckDevCartridge(path, use_selection ? region : MM3D::DevBoot::Normal,
+                                             user, &region); !error.isEmpty())
+        return error;
+    if (!user.isEmpty()) {
+        const auto config = QString::fromStdString(FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir));
+        FileUtil::SetUserPath(user.toStdString());
+        SetTestConfig(config);
+        settings.setValue(DevConfigKey(user), config);
+    }
+    MM3D::Region::active_title = region == MM3D::DevBoot::PAL ? MM3D::Region::Europe : MM3D::Region::USA;
+    dev_startup_rom = path;
+    return {};
+}
+#endif
+} // namespace
+#endif
+
 GMainWindow::GMainWindow(Core::System& system_)
     : ui{std::make_unique<Ui::MainWindow>()}, system{system_}, movie{system.Movie()},
       user_data_migrator{this}, config{std::make_unique<QtConfig>()}, emu_thread{nullptr} {
@@ -296,6 +414,12 @@ GMainWindow::GMainWindow(Core::System& system_)
     args = QStringList{args.first()};
 #endif
     QString game_path;
+#if defined(ENABLE_MM3D_PRESENTATION) && !defined(ENABLE_MM3D_GAME_FOLDER)
+    if (!dev_startup_rom.isEmpty()) {
+        game_path = dev_startup_rom;
+        args = QStringList{args.first()};
+    }
+#endif
     std::optional<bool> fullscreen_override;
     for (int i = 1; i < args.size(); ++i) {
         // Preserves drag/drop functionality
@@ -1122,7 +1246,7 @@ bool GApplicationEventFilter::eventFilter(QObject* object, QEvent* event) {
     // F2 is normally Azahar's Load Amiibo shortcut. Reserve it only while
     // the developer presentation overlay is available.
     if(event->type()==QEvent::ShortcutOverride && MM3D::presentation_available.load() &&
-       static_cast<QKeyEvent*>(event)->key()==Qt::Key_F2 && !QApplication::activeModalWidget()) {
+       (static_cast<QKeyEvent*>(event)->key()==Qt::Key_F2 || static_cast<QKeyEvent*>(event)->key()==Qt::Key_F3) && !QApplication::activeModalWidget()) {
         event->accept();return true;
     }
 #endif
@@ -1132,7 +1256,7 @@ bool GApplicationEventFilter::eventFilter(QObject* object, QEvent* event) {
     const bool editor_focused = MM3D::text_input_active.load() && !QApplication::activeModalWidget();
     if (keyboard_event && (static_cast<QKeyEvent*>(event)->key() == Qt::Key_F1
 #ifndef ENABLE_MM3D_GAME_FOLDER
-        || static_cast<QKeyEvent*>(event)->key() == Qt::Key_F2
+        || static_cast<QKeyEvent*>(event)->key() == Qt::Key_F2 || static_cast<QKeyEvent*>(event)->key() == Qt::Key_F3
 #endif
         ))
         return false;
@@ -1269,8 +1393,23 @@ void GMainWindow::ConnectWidgetEvents() {
 
     connect(&status_bar_update_timer, &QTimer::timeout, this, &GMainWindow::UpdateStatusBar);
 #ifdef ENABLE_MM3D_PRESENTATION
+    auto* rumble_timer = new QTimer(this);
+    rumble_timer->setTimerType(Qt::PreciseTimer);
+    connect(rumble_timer, &QTimer::timeout, this, [this, vibrating = false]() mutable {
+        const bool playing = emulation_running && emu_thread && emu_thread->IsRunning() &&
+                             !system.frame_limiter.IsFrameAdvancing() && !MM3D::inspection_paused.load();
+        if (!playing && emulation_running) MM3D::Rumble::Clear();
+        const auto amplitude = playing ? MM3D::Rumble::Sample() : 0;
+        if (amplitude || vibrating) InputCommon::SetControllerRumble(amplitude, amplitude, amplitude ? 80 : 0);
+        vibrating = amplitude != 0;
+    });
+    rumble_timer->start(16);
     auto* inspection_timer = new QTimer(this);
     connect(inspection_timer, &QTimer::timeout, this, [this, controller_ticks=0u]() mutable {
+        if (const auto* display=render_window->screen()) {
+            const float hz=float(display->refreshRate());
+            if (std::isfinite(hz)&&hz>=30&&hz<=1000) MM3D::InterpolationRate::display_hz=hz;
+        }
 #ifdef ENABLE_MM3D_GAME_FOLDER
         // Retry hotplug and saved automatic profiles; preserve custom bindings.
         if(controller_ticks++%15==0 && !QApplication::activeModalWidget() &&
@@ -1305,6 +1444,10 @@ void GMainWindow::ConnectWidgetEvents() {
         (void)controller_ticks;
 #endif
         using namespace MM3D::PlayerSettings;
+#ifndef ENABLE_MM3D_GAME_FOLDER
+        const int boot_request = MM3D::dev_boot_request.exchange(-1);
+        if (boot_request >= 0) ConfigureDevBoot(this, static_cast<MM3D::DevBoot>(boot_request), this->game_path);
+#endif
         ApplyPending(Settings::values, [&] { system.ApplySettings(); },
                      [&] { config->Save(); });
         if(MM3D::Translation::import_requested.exchange(false)) {
@@ -1314,14 +1457,14 @@ void GMainWindow::ConnectWidgetEvents() {
                     FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir)+"mm3d-local/");
                 if(error.empty())
                     QMessageBox::information(this,tr("Translation imported"),
-                        tr("Restart the game to use the translation. Messages changed by enabled DekUI features use English fallback; other text stays translated. You can disable the pack under Controls."));
+                        tr("Restart the game to use the translation. Messages changed by enabled DekUI features use English fallback; other text stays translated. You can disable the pack under General → Fan translation."));
                 else QMessageBox::warning(this,tr("Translation import failed"),QString::fromStdString(error));
             }
             render_window->setFocus();
         }
         if(open_textures.exchange(false)) {
             const auto path=QString::fromStdString(FileUtil::GetUserPath(FileUtil::UserPath::LoadDir))+
-                QStringLiteral("textures/0004000000125500");
+                QStringLiteral("textures/") + MM3D::TitleDirectory();
             if(!QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
                 QMessageBox::warning(this,tr("Texture folder"),
                     tr("Could not open the texture folder. You can find it at:\n%1").arg(path));
@@ -1380,6 +1523,9 @@ void GMainWindow::ConnectWidgetEvents() {
                 }
                 if(sequence.count()!=1) {message->setText(tr("Choose one key or key combination."));return;}
                 const auto key=sequence[0].key();
+#ifndef ENABLE_MM3D_GAME_FOLDER
+                if(key==Qt::Key_F3) {message->setText(tr("F3 opens player defaults. Choose another key."));return;}
+#endif
                 if(key==Qt::Key_F1||key==Qt::Key_F2||key==Qt::Key_Escape) {
                     message->setText(tr("F1, F2 and Escape are reserved. Choose another key."));return;
                 }
@@ -1416,11 +1562,7 @@ void GMainWindow::ConnectWidgetEvents() {
             OnMenuAboutCitra();
 #endif
         }
-        if(quit.exchange(false)) {
-            // The ImGui Quit button already confirmed this specific close.
-            const QScopedValueRollback<bool> confirmed{close_already_confirmed,true};
-            close();
-        }
+        if (quit.exchange(false)) close();
         if (MM3D::step_requested.exchange(false) && system.IsPoweredOn() &&
             system.frame_limiter.IsFrameAdvancing()) {
             for (unsigned i = 0; i < MM3D::inspection_step_count.load(); ++i)
@@ -1995,6 +2137,10 @@ void GMainWindow::BootGame(const QString& filename) {
 }
 
 void GMainWindow::ShutdownGame() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::Rumble::Clear();
+    InputCommon::SetControllerRumble(0, 0, 0);
+#endif
     if (!emulation_running) {
         return;
     }
@@ -3017,6 +3163,10 @@ void GMainWindow::OnRestartGame() {
 }
 
 void GMainWindow::OnPauseGame() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::Rumble::Clear();
+    InputCommon::SetControllerRumble(0, 0, 0);
+#endif
     system.frame_limiter.SetFrameAdvancing(true);
     qt_cameras->PauseCameras();
 
@@ -3343,6 +3493,10 @@ void GMainWindow::OnSaveState() {
 }
 
 void GMainWindow::OnLoadState() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::Rumble::Clear();
+    InputCommon::SetControllerRumble(0, 0, 0);
+#endif
     if (!system.IsPoweredOn()) {
         return;
     }
@@ -4073,7 +4227,12 @@ void GMainWindow::UpdateStatusBar() {
                                      .arg(results.emulation_speed * 100.0, 0, 'f', 0)
                                      .arg(Settings::GetFrameLimit()));
     }
-    game_fps_label->setText(tr("App: %1 FPS").arg(results.game_fps, 0, 'f', 0));
+    double fps = results.game_fps;
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::presentation_available.load())
+        fps = MM3D::output_fps.load(std::memory_order_relaxed);
+#endif
+    game_fps_label->setText(tr("App: %1 FPS").arg(fps, 0, 'f', 0));
     if (UISettings::values.show_advanced_frametime_info) {
         emu_frametime_label->setText(
             tr("Frame: %1 ms (GPU: [CMD: %2 ms, SWP: %3 ms], IPC: %4 ms, SVC: %5 ms, Rem: %6 ms)")
@@ -4409,7 +4568,7 @@ void GMainWindow::OnMenuAboutCitra() {
 }
 
 bool GMainWindow::ConfirmClose() {
-    if (close_already_confirmed || !emu_thread || !UISettings::values.confirm_before_closing) {
+    if (!emu_thread || !UISettings::values.confirm_before_closing) {
         return true;
     }
 
@@ -4420,10 +4579,12 @@ bool GMainWindow::ConfirmClose() {
 }
 
 void GMainWindow::closeEvent(QCloseEvent* event) {
+#ifndef ENABLE_MM3D_PRESENTATION
     if (!ConfirmClose()) {
         event->ignore();
         return;
     }
+#endif
 
     UpdateUISettings();
     game_list->SaveInterfaceLayout();
@@ -4956,25 +5117,45 @@ int LaunchQtFrontend(int argc, char* argv[]) {
         return 0;
     }
 #ifdef ENABLE_MM3D_GAME_FOLDER
+    const auto show_setup_message = [](QMessageBox::Icon icon, const QString& title, const QString& text) {
+        QMessageBox message(icon, title, text, QMessageBox::Ok);
+        message.setTextFormat(Qt::PlainText); // Game filenames can contain markup characters.
+        message.exec();
+    };
     if (const auto error = MM3D::GameFolder::Configure(app.arguments(), invocation_dir); !error.isEmpty()) {
-        QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
+        show_setup_message(QMessageBox::Critical, QStringLiteral("DekUI setup"), error);
         return 1;
     }
     if (MM3D::GameFolder::Rom().isEmpty()) {
-        QMessageBox::information(nullptr, QStringLiteral("Game required"), MM3D::GameFolder::MissingGameMessage());
+        show_setup_message(QMessageBox::Information, QStringLiteral("Game selection"),
+                           MM3D::GameFolder::MissingGameMessage());
         return 1;
     }
+    // The launcher's done marker can belong to an older release.
+    bool needs_upgrade = false;
+    QString setup_error;
+    if (MM3D::GameFolder::LauncherManaged())
+        setup_error = MM3D::GameFolder::Validate(&needs_upgrade);
+    if (!MM3D::GameFolder::LauncherManaged() || needs_upgrade) {
+        setup_error = MM3D::GameFolder::Prepare();
+        if (setup_error.isEmpty())
+            setup_error = MM3D::GameFolder::Validate();
+    }
+    if (!setup_error.isEmpty()) {
+        show_setup_message(QMessageBox::Critical, QStringLiteral("DekUI setup"), setup_error);
+        return 1;
+    }
+    const auto user = MM3D::GameFolder::User();
+    FileUtil::SetUserPath(user.toStdString());
     if (!MM3D::GameFolder::LauncherManaged()) {
-        if (const auto error = MM3D::GameFolder::Prepare(); !error.isEmpty()) {
-            QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
-            return 1;
-        }
+        const auto config = DevBootSettings().value(DevConfigKey(user)).toString();
+        if (!config.isEmpty()) SetTestConfig(config);
     }
-    if (const auto error=MM3D::GameFolder::Validate(); !error.isEmpty()) {
-        QMessageBox::critical(nullptr, QStringLiteral("Dekui setup"), error);
+#elif defined(ENABLE_MM3D_PRESENTATION)
+    if (const auto error = LoadDevBoot(app.arguments()); !error.isEmpty()) {
+        QMessageBox::warning(nullptr, QObject::tr("Developer boot region"), error);
         return 1;
     }
-    FileUtil::SetUserPath(MM3D::GameFolder::User().toStdString());
 #endif
 
     // Required when using .qrc resources from within a static library.

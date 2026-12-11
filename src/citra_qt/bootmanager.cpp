@@ -24,6 +24,9 @@
 #include "input_common/keyboard.h"
 #include "input_common/main.h"
 #ifdef ENABLE_MM3D_PRESENTATION
+#include <QTimer>
+#include "citra_qt/util/relative_aim_mouse.h"
+#include "mm3d/first_person_aim.h"
 #include "mm3d/texture_picker.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/input_latency.h"
@@ -117,6 +120,7 @@ void EmuThread::run() {
 #ifdef ENABLE_MM3D_PRESENTATION
     auto game_language_config = Service::CFG::GetModule(system);
     MM3D::PlayerSettings::game_language.store(game_language_config->GetSystemLanguage());
+    MM3D::PlayerSettings::boot_text_language = MM3D::PlayerSettings::BootTextLanguage(game_language_config->GetSystemLanguage());
     MM3D::PlayerSettings::game_language_status.store(0);
     const auto apply_game_language = [&] {
         using namespace MM3D::PlayerSettings;
@@ -458,7 +462,7 @@ static Frontend::EmuWindow::WindowSystemInfo GetWindowSystemInfo(QWindow* window
         // Our Win32 Qt external doesn't have the private API.
         wsi.render_surface = reinterpret_cast<void*>(window->winId());
 #elif defined(__APPLE__)
-        wsi.render_surface = MetalUtil::CreateMetalLayer(window->winId());
+        wsi.render_surface = MetalUtil::CreateMetalLayer(window->winId(),window);
 #else
         QPlatformNativeInterface* pni = QGuiApplication::platformNativeInterface();
         wsi.display_connection = pni->nativeResourceForWindow("display", window);
@@ -487,6 +491,18 @@ GRenderWindow::GRenderWindow(QWidget* parent_, EmuThread* emu_thread_, Core::Sys
     layout->setContentsMargins(0, 0, 0, 0);
     setLayout(layout);
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (!is_secondary_) {
+        auto* mouse_timer = new QTimer(this);
+        connect(mouse_timer, &QTimer::timeout, this, [this, mouse_timer] {
+            UpdateAimMouse();
+            // Only poll relative events at high frequency while the pointer is captured.
+            const int interval = aim_mouse ? 8 : MM3D::FirstPersonAim::mouse_enabled.load() ? 16 : 250;
+            if (mouse_timer->interval() != interval) mouse_timer->setInterval(interval);
+        });
+        mouse_timer->start(250);
+    }
+#endif
     this->setMouseTracking(true);
     strict_context_required = QGuiApplication::platformName() == QStringLiteral("wayland") ||
                               QGuiApplication::platformName() == QStringLiteral("wayland-egl");
@@ -495,7 +511,44 @@ GRenderWindow::GRenderWindow(QWidget* parent_, EmuThread* emu_thread_, Core::Sys
     connect(this, &GRenderWindow::FirstFrameDisplayed, parent, &GMainWindow::OnLoadComplete);
 }
 
-GRenderWindow::~GRenderWindow() = default;
+GRenderWindow::~GRenderWindow() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    ReleaseAimMouse();
+#endif
+}
+
+#ifdef ENABLE_MM3D_PRESENTATION
+void GRenderWindow::UpdateAimMouse() {
+    namespace Aim = MM3D::FirstPersonAim;
+    const auto aim_us = Aim::last_aim_us.load();
+    const auto frame_us = MM3D::guest_frame_time_us.load();
+    if (!Aim::mouse_enabled.load() || MM3D::overlay_visible.load() || !emu_thread ||
+        !emu_thread->IsRunning() || !isActiveWindow() || QApplication::activePopupWidget() ||
+        QApplication::activeModalWidget() ||
+        !child_widget || !child_widget->isVisible() || aim_us < 0 ||
+        std::abs(frame_us - aim_us) > Aim::SessionGapUs) {
+        ReleaseAimMouse();
+        return;
+    }
+    if (!attempted_aim_mouse) {
+        attempted_aim_mouse = true;
+        aim_mouse = RelativeAimMouse::Capture(*child_widget, window_info.display_connection, window_info.render_surface);
+        if (aim_mouse) {
+            Aim::mouse.Capture(true);
+            child_widget->setCursor(Qt::BlankCursor);
+        } else LOG_WARNING(Input, "Could not capture relative mouse input for first-person aiming");
+    }
+    if (aim_mouse) aim_mouse->Poll();
+}
+
+void GRenderWindow::ReleaseAimMouse() {
+    attempted_aim_mouse = false;
+    if (!aim_mouse) return;
+    MM3D::FirstPersonAim::mouse.Capture(false);
+    aim_mouse.reset();
+    if (child_widget) child_widget->unsetCursor();
+}
+#endif
 
 void GRenderWindow::MakeCurrent() {
     main_context->MakeCurrent();
@@ -570,11 +623,11 @@ void GRenderWindow::keyPressEvent(QKeyEvent* event) {
 #ifdef ENABLE_MM3D_PRESENTATION
     if (!is_secondary && (event->key() == Qt::Key_F1
 #ifndef ENABLE_MM3D_GAME_FOLDER
-        || event->key() == Qt::Key_F2
+        || event->key() == Qt::Key_F2 || event->key() == Qt::Key_F3
 #endif
         ) && MM3D::presentation_available.load()) {
         if (!event->isAutoRepeat()) {
-            MM3D::ToggleOverlayView(event->key()==Qt::Key_F2);
+            MM3D::ToggleOverlayView(event->key()==Qt::Key_F2, event->key()==Qt::Key_F3);
             TouchReleased();
             InputCommon::GetMotionEmu()->EndTilt();
         }
@@ -583,7 +636,7 @@ void GRenderWindow::keyPressEvent(QKeyEvent* event) {
     }
 #ifndef ENABLE_MM3D_GAME_FOLDER
     if (!is_secondary && event->key() == Qt::Key_C && MM3D::presentation_available.load() &&
-        MM3D::overlay_visible.load() && !MM3D::PlayerOverlay() && !event->isAutoRepeat()) {
+        MM3D::overlay_visible.load() && MM3D::overlay_view == MM3D::OverlayView::Editor && !event->isAutoRepeat()) {
         MM3D::Textures::Start();
         event->accept();
         return;
@@ -600,7 +653,7 @@ void GRenderWindow::keyReleaseEvent(QKeyEvent* event) {
 #ifdef ENABLE_MM3D_PRESENTATION
     if (!is_secondary && (event->key() == Qt::Key_F1
 #ifndef ENABLE_MM3D_GAME_FOLDER
-        || event->key() == Qt::Key_F2
+        || event->key() == Qt::Key_F2 || event->key() == Qt::Key_F3
 #endif
         ) && MM3D::presentation_available.load()) {
         event->accept();
@@ -644,6 +697,10 @@ void GRenderWindow::mousePressEvent(QMouseEvent* event) {
 
 void GRenderWindow::mouseMoveEvent(QMouseEvent* event) {
 #ifdef ENABLE_MM3D_PRESENTATION
+    if (aim_mouse && !MM3D::overlay_visible.load()) {
+        event->accept();
+        return;
+    }
     if (!is_secondary) {
         const auto [x, y] = ScaleTouch(event->position());
         if (MM3D::Pointer(x, y)) {
@@ -777,6 +834,9 @@ void GRenderWindow::focusOutEvent(QFocusEvent* event) {
     if (auto* keyboard = InputCommon::GetKeyboard(); keyboard) {
         keyboard->ReleaseAllKeys();
     }
+#ifdef ENABLE_MM3D_PRESENTATION
+    ReleaseAimMouse();
+#endif
     has_focus = false;
 }
 
@@ -855,6 +915,10 @@ bool GRenderWindow::InitRenderTarget() {
 }
 
 void GRenderWindow::ReleaseRenderTarget() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    ReleaseAimMouse();
+    if (!is_secondary) MM3D::FirstPersonAim::last_aim_us.store(-1);
+#endif
     if (child_widget) {
         layout()->removeWidget(child_widget);
         child_widget->deleteLater();
@@ -977,6 +1041,10 @@ void GRenderWindow::OnEmulationStarting(EmuThread* emu_thread) {
 }
 
 void GRenderWindow::OnEmulationStopping() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    ReleaseAimMouse();
+    if (!is_secondary) MM3D::FirstPersonAim::last_aim_us.store(-1);
+#endif
     emu_thread = nullptr;
 }
 

@@ -202,8 +202,6 @@ private:
 
     void UpdateSaveStates();
 
-    bool close_already_confirmed = false;
-
     /**
      * If the emulation is running,
      * asks the user if he really want to close the emulator

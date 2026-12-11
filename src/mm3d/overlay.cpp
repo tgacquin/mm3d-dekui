@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <limits>
 #include <stdexcept>
@@ -22,11 +23,13 @@
 #include "common/file_util.h"
 #include "common/logging/log.h"
 #include "common/scm_rev.h"
+#include "common/settings.h"
 #ifdef ANDROID
 #include "common/android_utils.h"
 #endif
 #include "mm3d/diagnostics.h"
-#include "mm3d/layout_reset.h"
+#include "mm3d/boss_titles.h"
+#include "mm3d/qt_user_path.h"
 #include "mm3d/shader_cache_reset.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_double_time.h"
@@ -36,20 +39,32 @@
 #include "mm3d/interpolation_performance.h"
 #include "mm3d/draw_probe.h"
 #include "mm3d/pause_control.h"
+#include "mm3d/pause_quit.h"
 #include "mm3d/prompt_layer.h"
 #include "mm3d/difficulty.h"
 #include "mm3d/actor_draw_distance.h"
 #include "mm3d/prop_draw_distance.h"
 #include "mm3d/death_penalties.h"
 #include "mm3d/fast_time.h"
+#include "mm3d/target_recenter.h"
 #include "mm3d/prices.h"
 #include "mm3d/single_screen_text.h"
+#include "mm3d/rumble.h"
+#include "mm3d/hd_font.h"
+#include "mm3d/counter_font.h"
 #include "mm3d/stick_controls.h"
+#include "mm3d/menu_page_switch.h"
 #include "mm3d/notebook.h"
 #include "mm3d/notebook_inspector.h"
 #include "mm3d/profiles.h"
 #include "mm3d/texture_picker.h"
 #include "mm3d/overlay.h"
+#include "mm3d/first_person_aim.h"
+#include "mm3d/player_defaults_editor.h"
+#if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
+#include "player_parchment.h"
+#endif
+#include "mm3d/layout_units.h"
 #include "mm3d/bloom_sampling.h"
 #include "mm3d/fog.h"
 #include "mm3d/bottle_healing.h"
@@ -63,6 +78,7 @@
 #include "mm3d/inventory_menu.h"
 #include "mm3d/widescreen.h"
 #include "mm3d/widescreen_probe.h"
+#include "mm3d/control_swap.h"
 #include "mm3d/trace.h"
 #include "mm3d/camera_writer.h"
 #include "mm3d/camera_live.h"
@@ -70,6 +86,7 @@
 #include "mm3d/link_pose_capture.h"
 #include "mm3d/effect_capture.h"
 #include "mm3d/form_camera.h"
+#include "mm3d/camera_distance.h"
 #include "mm3d/music.h"
 #include "mm3d/tatl_reminders.h"
 #include "mm3d/owl_sword.h"
@@ -79,6 +96,8 @@
 #include "mm3d/bomber_approach.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include <imgui.h>
+#include "mm3d/name_keyboard_draw.h"
+#include "mm3d/item_cursor_art.h"
 #include <backends/imgui_impl_vulkan.h>
 #include "mm3d/cpu_interpolation.h"
 
@@ -109,11 +128,78 @@ void ApplyFrameInterpolation(bool enabled, bool cpu_vertices) {
     LOG_INFO(Render_Vulkan, "Interpolation settings: enabled={} vertex_processing={}",
              enabled, cpu_vertices ? "CPU" : "GPU");
 }
+static void ApplyHDText(const Settings& settings) {
+    HDFont::types.store(settings.hd_text_types);
+    HDFont::custom_overrides.store(settings.hd_custom_overrides);
+    CounterFont::hd_hud_clock.store(settings.hd_hud_clock);
+    CounterFont::extra_border.store(settings.hd_counter_extra_border);
+    CounterFont::prompt_digit_border.store(settings.hd_prompt_digit_border);
+    HDFont::text_scale.store(settings.hd_text_scale);
+    HDFont::enabled.store(settings.hd_font);
+    DawnCards::Configure(settings.dawn_cards);
+    HDFont::smooth_file_names.store(settings.hd_file_name_outline);
+}
+
+static void ApplyHudLayout(const Settings& settings) {
+    const auto layout=settings.player_hud.Resolved();
+    HudAdjustments::ApplyResolved(settings.player_hud,layout,settings.HudReferenceScale());
+    const auto& digits=layout.counter;
+    PlayerHud::ApplyRupeeNumber({digits.x,digits.y,digits.scale},layout.digit_spacing);
+    PlayerHud::rupee_leading_zeros.store(settings.rupee_leading_zeros);
+    auto ammo=settings.ammo_numbers;
+    ammo.hud={layout.ammo.x,layout.ammo.y,layout.ammo.scale};
+    ammo.hud_spacing=layout.ammo_spacing;
+    CounterFont::Apply(ammo);
+}
+// Read the pose that this installation already renders. Older editors applied
+// the header to the archive independently of the sliders in presentation.json.
+static SubmenuHeader::Options InstalledSubmenuHeader() {
+    QFile file(QtUserPath(FileUtil::UserPath::LoadDir) +
+               "mods/" + TitleDirectory() + "/romfs/layout/Joker.Main.gar");
+    if (!file.open(QIODevice::ReadOnly) || !file.seek(0xb2b8)) return SubmenuHeader::Original();
+    const auto data = file.read(0x1a30);
+    if (data.size()!=0x1a30 || !data.startsWith("MFL ") || !data.contains("SubMenuTitle"))
+        return SubmenuHeader::Original();
+    const auto number=[&](int at) { float value; std::memcpy(&value,data.constData()+at,4); return value; };
+    SubmenuHeader::Options o;
+    o.width=number(0x1138); o.height=number(0x113c); o.y=number(0xcec);
+    o.title_scale=number(0x7e8); o.time_scale=number(0x870);
+    o.title_x=number(0x7dc)-6.f*(1-o.title_scale);
+    o.title_y=number(0x7e0)-o.y-4.f*(1-o.title_scale);
+    o.time_x=number(0x864)-400.f*(1-o.time_scale);
+    o.time_y=number(0x868)-o.y-14.f*(1-o.time_scale);
+    for(const auto& field:SubmenuHeader::Fields)
+        if(!std::isfinite(o.*field.member) || o.*field.member<field.lo || o.*field.member>field.hi)
+            return SubmenuHeader::Original();
+    return o;
+}
+void ApplyMinimapParchment(const MinimapParchment::Options& parchment) {
+#if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
+    MinimapParchment::Apply(MinimapParchment::PlayerPreset(parchment.enabled));
+#else
+    MinimapParchment::Apply(parchment);
+#endif
+}
+
+static void ApplyFirstPersonSettings(const Settings& settings) {
+    FirstPersonAim::sensitivity.store(settings.first_person_sensitivity);
+    FirstPersonAim::acceleration.store(settings.first_person_acceleration);
+    FirstPersonAim::deceleration.store(settings.first_person_deceleration);
+    FirstPersonAim::mouse_sensitivity.store(settings.first_person_mouse_sensitivity);
+    FirstPersonAim::mouse_enabled.store(settings.first_person_mouse);
+}
+
 void ApplyPresentationSettings(const Settings& settings) {
+    SubmenuHeader::ConfigureClock(settings.header_clock);
+    const auto header = InstalledSubmenuHeader();
+    SubmenuHeader::Configure(header,settings.live_submenu_header ? settings.submenu_header : header);
+    InterpolationRate::target = settings.target_fps;
+    InterpolationRate::match_display = settings.match_refresh_rate;
     ApplyFrameInterpolation(settings.interpolation_60fps, settings.interpolation_cpu_vertices);
-    HudAdjustments::Apply(settings.player_hud);
+    ApplyHudLayout(settings);
     PlayerHud::ApplyRupeeKeys(settings.rupee_keys);
     PlayerHud::ApplyCarrots(settings.carrots);
+    ItemShadow::ApplyCarrots(settings.carrot_shadow);
     PlayerHud::ApplyDpadPosition(settings.dpad_offset_x,settings.dpad_offset_y);
     PlayerHud::ApplyMagicHeight(settings.magic_bar_height);
     AudioCore::HLE::accuracy_mode.store(static_cast<AudioCore::HLE::AccuracyMode>(settings.hle_audio_accuracy));
@@ -121,8 +207,22 @@ void ApplyPresentationSettings(const Settings& settings) {
     Music::disable_low_health_beep.store(settings.disable_low_health_beep);
     TatlReminders::disabled.store(settings.disable_tatl_reminders);
     SingleScreenText::enabled.store(settings.single_screen_text);
+    Rumble::strength.store(settings.rumble_strength);
+    Rumble::enabled.store(settings.controller_rumble);
+    GameControls::Configure(settings.game_controls);
+    ControlSwap::start_select=settings.swap_start_select;
+    ControlSwap::shoulders=settings.swap_shoulders;
+    StickControls::shoulder_fire = settings.shoulder_fire;
+    MenuPageSwitch::right_stick_tabs = settings.right_stick_tabs;
     StickControls::Configure(settings.stick_click_controls);
-    BloomSampling::enabled.store(settings.fix_bloom);
+    Fxaa::enabled = settings.fxaa;
+#if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
+    Bloom::sky_only = true;
+#else
+    Bloom::sky_only = settings.bloom_sky_only;
+#endif
+    Bloom::effective_intensity = settings.bloom ? settings.bloom_intensity : 0;
+    ApplyHDText(settings);
     Fog::disabled.store(settings.disable_fog);
     DepthOfField::Apply(settings.depth_of_field);
     AmbientOcclusion::Apply(settings.ambient_occlusion);
@@ -148,12 +248,16 @@ void ApplyPresentationSettings(const Settings& settings) {
     DeathPenalties::world_ends.store(settings.world_ends_on_death);
     DeathPenalties::advance_six_hours.store(settings.advance_six_hours_on_death);
     FastTime::enabled.store(settings.fast_time);
+    FastTime::stop_in_dungeons.store(settings.stop_time_in_dungeons);
+    TargetRecenter::enabled.store(settings.fast_target_recenter);
     InventoryMenu::Apply(settings.inventory_menu);
     NativeNotebook::Apply(settings.notebook_live);
     NativeFileSelect::Apply(settings.file_select);
     OcarinaPrompt::Apply(settings.ocarina_prompt);
     FileSelectPrompt::Apply(settings.file_select_prompt);
     MagicBorder::Apply(settings.magic_border);
+    ItemShadow::Apply(settings.item_shadow);
+    HudAppearance::Apply(settings.hearts);
     SongList::Apply(settings.song_list);
     OptionsMenu::Apply(settings.options_menu);
     DoubleTime::Apply(settings.double_time);
@@ -161,20 +265,36 @@ void ApplyPresentationSettings(const Settings& settings) {
     HudButtons::Apply(settings.hud_buttons);
     MinigameHud::Apply(settings.minigame_hud);
     Banners::Apply(settings.banners);
+    BossTitles::scale=settings.boss_title_scale;
     DungeonMap::Apply(settings.dungeon_map);
     ItemsMapPrompt::ApplyReturn(settings.map_items_prompt);
     WorldMapPrompt::Apply(settings.world_map_zoom_prompt);
     WorldMapPrompt::ApplyNative(settings.world_map_native_zoom);
+    WorldMapPrompt::ApplyBanner(settings.world_map_banner);
+    WorldMapPrompt::ApplySelect(settings.soaring_native_select,settings.soaring_select_prompt);
+    ShowPictograph::Apply(settings.show_pictograph,settings.show_pictograph_dimness,
+                         settings.show_pictograph_fade_ms,settings.show_pictograph_move_ms,
+                         settings.show_pictograph_speed,settings.show_pictograph_ease_out);
     NativeItemPresent::Apply(settings.item_present);
     NativeItemPresent::ApplyMask(settings.mask_present);
     NativeStartup::Apply(settings.startup);
+    DialogueScale::fractional_text.store(settings.fractional_dialogue_text);
     DialogueScale::scale.store(settings.dialogue_scale);
     DialogueScale::y_offset.store(settings.dialogue_y);
     DialogueScale::background_width.store(settings.dialogue_background_width);
+    TextboxIndicator::Set(settings.textbox_indicator);
     DialogueScale::indicator_x.store(settings.dialogue_indicator_x);
     DialogueScale::indicator_y.store(settings.dialogue_indicator_y);
     CameraLive::SetFov(settings.game_camera_fov);
+    CameraDistance::multiplier.store(settings.camera_distance);
+    for (unsigned i = 0; i < CameraDistance::Forms.size(); ++i)
+        CameraDistance::form_percent[i].store(settings.form_camera_distance_percent[i]);
+    FormCamera::use_c_stick_distance.store(settings.use_c_stick_distance);
+    CameraDistance::smooth_pullback.store(settings.smooth_camera_pullback);
+    CameraResponse::Apply(settings.camera_response);
+    ApplyFirstPersonSettings(settings);
     CameraLive::SetCutsceneFov(settings.cutscene_camera_fov);
+    ApplyMinimapParchment(settings.minimap_parchment);
     Minimap::enabled.store(settings.minimap);
     Minimap::scale.store(settings.minimap_scale);
     Minimap::opacity.store(settings.minimap_opacity);
@@ -242,10 +362,28 @@ bool Pointer(float x, float y, int button, bool down) {
         input.push_back({x, y, button, down});
     return consumed;
 }
+// Printing a rounded delta must never feed it back into the stored absolute pose.
+static bool RelativeValue(const char* label,float& value,float origin,LayoutUnit unit=LayoutUnit::Pixels,
+                          float minimum=-LayoutLimit,float maximum=LayoutLimit) {
+    const bool scale=unit==LayoutUnit::Scale;
+    float delta=LayoutDelta(value,origin,unit);
+    const char* format=scale || unit==LayoutUnit::ScreenPercent ? "%+.2f%%" :
+                       unit==LayoutUnit::Model ? "%+.2f units" : "%+.2f px";
+    const bool edited=ImGui::DragFloat(label,&delta,.1f,0,0,format);
+    if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("Zero restores your original layout. Ctrl-click to enter a value.");
+    if(!edited || !std::isfinite(delta))return false;
+    if(scale && minimum<0)minimum=HudAdjustments::MinScale;
+    const float next=LayoutAbsolute(delta,origin,unit,minimum,maximum);
+    if(next==value)return false;
+    value=next;
+    return true;
+}
+
 static bool EditTransform(Profiles::Profile& p) {
-    bool changed = ImGui::SliderFloat("Scale", &p.scale, .1f, 2.f, "%.2fx");
-    changed |= ImGui::SliderFloat("Position X", &p.x, -.5f, .5f, "%.3f");
-    changed |= ImGui::SliderFloat("Position Y", &p.y, -.5f, .5f, "%.3f");
+    bool changed = RelativeValue("Scale",p.scale,p.layout_origin[2],LayoutUnit::Scale,HudAdjustments::MinScale,p.presentation?LayoutLimit:2.f);
+    changed |= RelativeValue("Position X",p.x,p.layout_origin[0],LayoutUnit::ScreenPercent,p.presentation?-LayoutLimit:-1.f,p.presentation?LayoutLimit:1.f);
+    changed |= RelativeValue("Position Y",p.y,p.layout_origin[1],LayoutUnit::ScreenPercent,p.presentation?-LayoutLimit:-1.f,p.presentation?LayoutLimit:1.f);
     ImGui::TextWrapped(p.presentation ? "Crop masks the copied layer, not the atlas thumbnail."
                                     : "Crop masks the transformed draw viewport.");
     if (ImGui::Button("Reset crop")) { p.crop = {0,0,1,1}; changed = true; }
@@ -397,10 +535,19 @@ struct Overlay::Impl {
     const Vulkan::Instance& instance;
     vk::RenderPass renderpass;
     ImGuiContext* context{};
+    std::array<ImFont*, HDFont::TextScales.size()> keyboard_fonts{};
+    ImFont native_keyboard;
+    int native_keyboard_rect = -1;
+    std::shared_ptr<const HDFont::NativeFont> uploaded_keyboard;
+    ImFont* measured_keyboard_font=nullptr;
+    unsigned measured_keyboard_language=0;
     Settings settings;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    std::optional<PlayerDefaultsDraft> defaults;
+#endif
     ImGuiStyle base_style;
     bool resize_settings_window=false;
-    int settings_size_step=0;
+    float pending_settings_scale=1;
     bool editing_settings_size=false;
     Notebook::Settings notebook;
     Timing timing;
@@ -415,13 +562,27 @@ struct Overlay::Impl {
     int group_folder = 0;
     int atlas_index = -1;
     bool atlas_editor_open = false;
+    std::optional<SongList::Options> song_draft;
+    int song_profile=0;
     float atlas_zoom = 2.f;
+    bool quit_black_drawn=false;
+    int cursor_rect=-1;
+    bool cursor_uploaded=false;
     double previous = Now();
     double startup_hint_start = -1;
     bool startup_hint_shown = false;
     bool backend_ready{};
     std::mutex* submit_mutex{};
-    vk::Sampler thumbnail_sampler{};
+    vk::Sampler nearest_sampler{};
+    VkDescriptorSet nearest_font_set{};
+    bool UploadFonts() {
+        // Rebuilding waits for prior draws and replaces the atlas image view.
+        if(!ImGui_ImplVulkan_CreateFontsTexture())return false;
+        if(nearest_font_set)ImGui_ImplVulkan_RemoveTexture(nearest_font_set);
+        nearest_font_set=ImGui_ImplVulkan_AddTexture(nearest_sampler,ImGui_ImplVulkan_GetFontImageView(),
+                                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        return true;
+    }
     std::vector<VkDescriptorSet> thumbnail_sets;
     std::vector<std::shared_ptr<Textures::Thumbnail>> thumbnails;
     std::shared_ptr<Textures::Thumbnail> atlas_detail;
@@ -441,13 +602,14 @@ struct Overlay::Impl {
         if (context) {
             ImGui::SetCurrentContext(context);
             if (backend_ready) {
+                if(nearest_font_set)ImGui_ImplVulkan_RemoveTexture(nearest_font_set);
                 for (auto set : thumbnail_sets) ImGui_ImplVulkan_RemoveTexture(set);
                 if(atlas_detail_set) ImGui_ImplVulkan_RemoveTexture(atlas_detail_set);
                 ImGui_ImplVulkan_Shutdown();
             }
             ImGui::DestroyContext(context);
         }
-        instance.GetDevice().destroySampler(thumbnail_sampler);
+        instance.GetDevice().destroySampler(nearest_sampler);
         Textures::Clear(); thumbnails.clear();
         instance.GetDevice().destroyRenderPass(renderpass);
     }
@@ -481,6 +643,19 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
     ImGui::SetCurrentContext(state.context);
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().LogFilename = nullptr;
+    ImGui::GetIO().Fonts->AddFontDefault();
+    const auto font_data=HDFont::RocknRollData();
+    ImFontConfig font_config;
+    font_config.FontDataOwnedByAtlas=false;
+    static constexpr ImWchar keyboard_ranges[]{0x20,0xff,0x152,0x153,0x20ac,0x20ac,0};
+    state.native_keyboard_rect = ImGui::GetIO().Fonts->AddCustomRectRegular(
+        HDFont::NativeFont::Width, HDFont::NativeFont::Height);
+    for (unsigned i = 0; i < state.keyboard_fonts.size(); ++i) {
+        font_config.RasterizerDensity = HDFont::TextScales[i] / HDFont::Scale;
+        state.keyboard_fonts[i] = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
+            const_cast<std::uint8_t*>(font_data.data()),int(font_data.size()),64.f,&font_config,keyboard_ranges);
+    }
+    state.cursor_rect=ImGui::GetIO().Fonts->AddCustomRectRegular(ItemCursorArt::Width,ItemCursorArt::Height);
     ImGui::StyleColorsDark();
     state.base_style=ImGui::GetStyle();
     const auto loader = [](const char* name, void* data) -> PFN_vkVoidFunction {
@@ -505,12 +680,12 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
     info.CheckVkResultFn = CheckResult;
     if (!ImGui_ImplVulkan_Init(&info)) throw std::runtime_error("MM3D ImGui initialization failed");
     state.backend_ready = true;
-    state.thumbnail_sampler = instance.GetDevice().createSampler({
+    state.nearest_sampler = instance.GetDevice().createSampler({
         .magFilter = vk::Filter::eNearest, .minFilter = vk::Filter::eNearest,
         .addressModeU = vk::SamplerAddressMode::eClampToEdge,
         .addressModeV = vk::SamplerAddressMode::eClampToEdge,
         .addressModeW = vk::SamplerAddressMode::eClampToEdge});
-    ImGui_ImplVulkan_CreateFontsTexture();
+    state.UploadFonts();
 #ifdef ANDROID
     // FileUtil's Android paths are virtual; QFile/QDir need the physical path.
     state.directory = QString::fromStdString(AndroidUtils::TranslateFilePath(
@@ -526,7 +701,6 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
 #endif
     }
     HudAdjustments::minimap_visibility_request.store(-1);
-    PhotoCapture::enabled.store(state.settings.hd_pictograph_photos);
     PhotoCapture::layout.store(0);
     ApplyPresentationSettings(state.settings);
     const auto inventory_restore=InventoryMenu::RestoreLegacy();
@@ -555,13 +729,21 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
                   state.notebook.source_archive.c_str());
     std::snprintf(state.notebook_output, sizeof(state.notebook_output), "%s",
                   state.notebook.output_archive.c_str());
+#ifndef ENABLE_MM3D_GAME_FOLDER
+    // Desktop releases use native layouts. Old editor draw profiles can override them.
     Profiles::Load(state.directory.toStdString());
+#endif
     host_present_attempts.store(0);
+    output_fps.store(0, std::memory_order_relaxed);
     overlay_visible.store(false);
     presentation_available.store(true);
     if (state.startup_trace) Trace::Start();
 }
 Overlay::~Overlay() {
+    {std::scoped_lock lock(SongList::layout_mutex);SongList::preview.reset();}
+    PauseQuit::prompt.Reset();
+    NameKeyboard::ready=false;
+    NameKeyboard::Reset();
     Fog::disabled.store(false);
     WidescreenProbe::Stop();
     Widescreen::enabled.store(false);
@@ -584,7 +766,8 @@ Overlay::~Overlay() {
     text_input.clear(); key_input.clear(); text_input_active.store(false);
 }
 void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
-                   unsigned width, unsigned height) {
+                   unsigned width, unsigned height, const Common::Rectangle<u32>& top,
+                   const NameKeyboard::View& keyboard) {
     auto& state = *impl;
     if(const int hidden=HudAdjustments::minimap_visibility_request.exchange(-1);hidden>=0) {
         state.settings.player_hud.hide_minimap=hidden!=0;
@@ -596,10 +779,26 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     const double now = Now();
     io.DeltaTime = static_cast<float>(std::clamp(now - state.previous, .00001, .25));
     state.previous = now;
-    io.FontGlobalScale = state.settings.scale;
+    Settings* target = &state.settings;
+    QJsonObject* frontend_defaults = nullptr;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    const auto view = overlay_view.load();
+    const bool player_menu = view != OverlayView::Editor;
+    const bool authoring = overlay_visible.load() && view == OverlayView::Defaults;
+    if (authoring) {
+        if (!state.defaults) state.defaults.emplace().Load();
+        target = &state.defaults->presentation;
+        frontend_defaults = &state.defaults->frontend;
+    }
+#else
+    constexpr bool player_menu = true;
+    constexpr bool authoring = false;
+#endif
+    auto& menu = *target;
+    io.FontGlobalScale = menu.scale;
     // Always scale from the original style so repeated adjustments do not drift.
     ImGui::GetStyle()=state.base_style;
-    ImGui::GetStyle().ScaleAllSizes(state.settings.scale);
+    ImGui::GetStyle().ScaleAllSizes(menu.scale);
     {
         std::scoped_lock lock{input_mutex};
         for (const auto& event : input) {
@@ -619,8 +818,55 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         io.AddMouseButtonEvent(0, false);
         io.ClearInputKeys();
     }
+    auto* cursor=io.Fonts->GetCustomRectByIndex(state.cursor_rect);
+    const auto quit_prompt=PauseQuit::prompt.Snapshot();
+    const bool add_cursor=keyboard.fade>0 && !state.cursor_uploaded && ItemCursorArt::available.load();
+    const bool hd_keyboard = state.settings.hd_font && (state.settings.hd_text_types & HDFont::Keyboard);
+    const auto native = !hd_keyboard ? std::atomic_load(&HDFont::keyboard_source) : nullptr;
+    const bool add_native = native && native != state.uploaded_keyboard;
+    if (add_cursor || add_native) {
+        unsigned char* atlas;
+        int atlas_width,atlas_height;
+        io.Fonts->GetTexDataAsRGBA32(&atlas,&atlas_width,&atlas_height);
+        if (add_native) {
+            NameKeyboard::FillNativeFont(state.native_keyboard, *io.Fonts, *io.Fonts->GetCustomRectByIndex(state.native_keyboard_rect),
+                               atlas, *native);
+            state.measured_keyboard_font = nullptr;
+        }
+        if (add_cursor) for(unsigned y=0;y<ItemCursorArt::Height;++y)
+            std::copy_n(ItemCursorArt::rgba.data()+4*y*ItemCursorArt::Width,4*ItemCursorArt::Width,
+                        atlas+4*((cursor->Y+y)*atlas_width+cursor->X));
+        std::unique_lock<std::mutex> queue_lock;
+        if(state.submit_mutex) queue_lock=std::unique_lock(*state.submit_mutex);
+        if(state.UploadFonts()) {
+            if (add_native) state.uploaded_keyboard = native;
+            state.cursor_uploaded|=add_cursor;
+        }
+    }
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
+    bool editing_songs=false;
+    auto* keyboard_font = hd_keyboard ? state.keyboard_fonts[HDFont::ScaleIndex(state.settings.hd_text_scale)]
+                                      : native && native == state.uploaded_keyboard ? &state.native_keyboard : state.keyboard_fonts.front();
+    const auto keyboard_language=PlayerSettings::boot_text_language.load();
+    if(keyboard_font && (keyboard_font!=state.measured_keyboard_font || keyboard_language!=state.measured_keyboard_language)) {
+        NameKeyboard::SetModifierLayout(NameKeyboard::MeasureModifiers(*keyboard_font,keyboard_language));
+        state.measured_keyboard_font=keyboard_font;
+        state.measured_keyboard_language=keyboard_language;
+    }
+    NameKeyboard::ready=keyboard_font && top.GetWidth() && top.GetHeight() &&
+                        state.settings.file_select.enabled;
+    if(NameKeyboard::ready && keyboard.fade>0) {
+        const auto filtering=HudSampling::active.load(std::memory_order_relaxed);
+        const bool nearest=filtering==HudSampling::Mode::Nearest || (filtering==HudSampling::Mode::GameDefault &&
+            ::Settings::values.texture_sampling.GetValue()==::Settings::TextureSampling::NearestNeighbor);
+        const ImTextureID font_texture=nearest && state.nearest_font_set ?
+            (ImTextureID)state.nearest_font_set : io.Fonts->TexID;
+        NameKeyboard::Draw(keyboard,state.settings.file_select.keyboard,
+                           state.settings.file_select.keyboard_caret_color,
+                           state.settings.file_select.keyboard_line_color,top,*keyboard_font,
+                           font_texture,state.cursor_uploaded?cursor:nullptr);
+    }
 #ifndef __ANDROID__
     if(PlayerSettings::startup_hint_requested.exchange(false) && !state.startup_hint_shown) {
         state.startup_hint_shown=true;
@@ -632,7 +878,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         const float fade=std::clamp(float((now-state.startup_hint_start-2.0)/2.0),0.f,1.f);
         const float alpha=1.f-fade*fade*(3.f-2.f*fade);
         if(alpha>0) {
-            constexpr const char* label="Press F1 to access settings";
+            constexpr PromptText::Entry hint{
+                "Press F1 to access settings", "Appuyez sur F1 pour ouvrir les paramètres",
+                "Pulsa F1 para abrir los ajustes", "Drücke F1, um die Einstellungen zu öffnen",
+                "Premi F1 per aprire le impostazioni"};
+            const char* label=PromptText::Translate(PlayerSettings::boot_text_language.load(),hint).data();
             const float scale=std::clamp(float(height)/720.f,.8f,3.f);
             const float font_size=18.f*scale,margin=16.f*scale,padding=8.f*scale;
             const auto size=ImGui::GetFont()->CalcTextSizeA(font_size,FLT_MAX,0,label);
@@ -644,14 +894,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         } else state.startup_hint_start=-1;
     }
 #endif
-    if(PlayerOverlay()&&state.settings.show_performance) {
+    if(player_menu&&menu.show_performance) {
         ImGui::SetNextWindowPos({8,8});
         ImGui::SetNextWindowBgAlpha(.6f);
         ImGui::Begin("Performance",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoInputs);
-        ImGui::Text("%.1f FPS",state.timing.guest_fps);ImGui::End();
+        ImGui::Text("%.1f FPS",state.timing.rendered_fps);ImGui::End();
     }
     #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
-    if (state.settings.indicator&&!PlayerOverlay()) {
+    if (state.settings.indicator&&!player_menu) {
         const auto label = std::string("MM3D DEV | #") +
             std::to_string(state.timing.host_frames + 1) + " | F1";
         const auto text_size = ImGui::CalcTextSize(label.c_str());
@@ -666,7 +916,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     }
     #endif
     if (overlay_visible.load()) {
-        const float ui_scale=state.settings.scale;
+        const auto installed_header=SubmenuHeader::InstalledPose();
+        const auto reference=menu.LayoutOrigin(&installed_header);
+        const auto& origin=*reference;
+        const float ui_scale=menu.scale;
         const ImVec2 size{std::min(850.f*ui_scale,float(width)),std::min(680.f*ui_scale,float(height))};
         const auto sizing=state.resize_settings_window?ImGuiCond_Always:ImGuiCond_FirstUseEver;
         ImGui::SetNextWindowPos({std::min(20.f,std::max(0.f,float(width)-size.x)),
@@ -680,31 +933,59 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 #elif defined(ENABLE_MM3D_GAME_FOLDER)
         ImGui::Begin("Dekui settings (F1)");
 #else
-        ImGui::Begin(PlayerOverlay()?"Dekui settings (F2)":"MM3D editor (F1)");
+        ImGui::Begin(authoring ? "Dekui settings (F1)###Player defaults (F3)" : player_menu?"Dekui settings (F2)":"MM3D editor (F1)");
 #endif
         {
             std::scoped_lock lock{input_mutex};
             panel_position = ImGui::GetWindowPos();
             panel_size = ImGui::GetWindowSize();
         }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (!authoring || state.defaults->ready)
+#endif
+        {
+        QString draft_status;
+        auto& menu_status = authoring ? draft_status : state.status;
+        const auto edit_profile = [&] {
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            if (authoring) state.defaults->ShowProfileActionHint();
+#endif
+            return !authoring;
+        };
+        const auto save_settings = [&] {
+            return authoring || menu.Save(state.directory + "presentation.json");
+        };
+        const auto frontend_checkbox = [&](const char* label, const char* key,
+                                           const std::atomic<int>& live, std::atomic<int>& request) {
+            bool value = authoring ? frontend_defaults->value(key).toBool() : live.load() != 0;
+            if (ImGui::Checkbox(label, &value)) {
+                if (authoring) frontend_defaults->insert(key, value);
+                else request.store(value);
+            }
+        };
         [[maybe_unused]] const auto settings_size_control=[&]() {
-            if(!state.editing_settings_size)
-                state.settings_size_step=std::clamp(int(std::lround((state.settings.scale-1.f)*10.f)),-5,10);
-            ImGui::SliderInt("Settings size",&state.settings_size_step,-5,10,"%+d",ImGuiSliderFlags_AlwaysClamp);
-            // Keep the slider's geometry fixed while dragging. Rescaling it
-            // under the pointer feeds a new value back into the next frame.
+            if(!state.editing_settings_size)state.pending_settings_scale=menu.scale;
+            RelativeValue("Settings size",state.pending_settings_scale,origin.scale,LayoutUnit::Scale,.5f,2.f);
+            // Apply on release so the widget stays in place throughout the drag.
             state.editing_settings_size=ImGui::IsItemActive();
             bool apply=ImGui::IsItemDeactivatedAfterEdit();
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("0 is the default size. Each step changes the size by one tenth. Release to apply.");
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Zero restores your original editor size. Release to apply.");
             ImGui::SameLine();
-            if(ImGui::Button("Reset size")){state.settings_size_step=0;apply=true;}
+            if(ImGui::Button("Reset size")){state.pending_settings_scale=origin.scale;apply=true;}
             if(apply) {
-                state.settings.scale=1.f+state.settings_size_step*.1f;
+                menu.scale=state.pending_settings_scale;
                 state.resize_settings_window=true;
-                state.status=state.settings.Save(state.directory+"presentation.json")?
+                menu_status=save_settings()?
                     "Settings size saved":"Settings size save FAILED";
             }
         };
+        constexpr std::array<const char*,4> shoulder{"L","R","ZL","ZR"};
+        const auto zl=shoulder[menu.swap_shoulders?0:2];
+        const auto zr=shoulder[menu.swap_shoulders?1:3];
+        const std::string minimap_help = menu.stick_click_controls ?
+            "Click the left stick during gameplay to hide or show the minimap." :
+            std::string("Hold ") + zr + " and press " +
+                (menu.swap_start_select?"START":"SELECT") + " during gameplay to hide or show the minimap.";
         const auto hover_help=[](const char* text) {
             if(ImGui::IsItemHovered()) {
                 ImGui::BeginTooltip();
@@ -715,67 +996,174 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
         };
         const auto help_text=[&](const char* text) {
-            if(!PlayerOverlay()){ImGui::TextWrapped("%s",text);return;}
+            if(!player_menu){ImGui::TextWrapped("%s",text);return;}
             hover_help(text);
         };
         const auto startup_hint_control=[&]() {
 #ifndef __ANDROID__
-            if(ImGui::Checkbox("Show F1 settings hint",&state.settings.show_startup_settings_hint))
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Settings hint saved":"Settings hint save FAILED";
+            if(ImGui::Checkbox("Show F1 settings hint",&menu.show_startup_settings_hint))
+                menu_status=save_settings()?"Settings hint saved":"Settings hint save FAILED";
 #endif
         };
         const auto audio_accuracy_controls=[&]() {
-            int audio_mode=state.settings.hle_audio_accuracy==2?1:0;
+            int audio_mode=menu.hle_audio_accuracy==2?1:0;
             if(ImGui::Combo("Audio mode",&audio_mode,"Balanced\0Accurate HLE\0")) {
-                state.settings.hle_audio_accuracy=audio_mode+1;
-                AudioCore::HLE::accuracy_mode.store(static_cast<AudioCore::HLE::AccuracyMode>(state.settings.hle_audio_accuracy));
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Audio settings saved":"Audio settings save FAILED";
+                menu.hle_audio_accuracy=audio_mode+1;
+                if (!authoring) AudioCore::HLE::accuracy_mode.store(static_cast<AudioCore::HLE::AccuracyMode>(menu.hle_audio_accuracy));
+                menu_status=save_settings()?"Audio settings saved":"Audio settings save FAILED";
             }
             hover_help("Balanced keeps the usual audio processing, with accurate decoding and resampling for rupee pickup, counter and falling tones. Effects reusing those samples also receive the correction. Accurate HLE applies accurate decoding and resampling to all audio. Changes apply as each sound starts its next buffer.");
         };
         const auto mute_music_control=[&]() {
-            if(ImGui::Checkbox("Mute music",&state.settings.mute_music)) {
-                Music::muted.store(state.settings.mute_music);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Audio settings saved":"Audio settings save FAILED";
+            if(ImGui::Checkbox("Mute music",&menu.mute_music)) {
+                if (!authoring) Music::muted.store(menu.mute_music);
+                menu_status=save_settings()?"Audio settings saved":"Audio settings save FAILED";
             }
             help_text("Mutes background and battle music. Keeps sound effects, short jingles and playable songs. Applies immediately.");
         };
         const auto interpolation_control=[&]() {
             ImGui::TextUnformatted("Frame rate");
-            int method = !state.settings.interpolation_60fps ? 0 :
-                state.settings.interpolation_cpu_vertices ? 1 : 2;
+            int method = !menu.interpolation_60fps ? 0 :
+                menu.interpolation_cpu_vertices ? 1 : 2;
             bool changed = ImGui::RadioButton("Original", &method, 0);
-            hover_help("The original game's 30fps");
-            changed |= ImGui::RadioButton("60FPS CPU interpolation", &method, 1);
+            hover_help("Gameplay runs at 30 FPS. Items, Masks and Gear use the selected input rate. Bomber's Notebook updates and reads input at the selected rate. Gear previews and the Map run at a minimum of 60 FPS. Map input follows that rate too.");
+            changed |= ImGui::RadioButton("CPU interpolation", &method, 1);
             hover_help("Recommended interpolation option to avoid stutter");
-            changed |= ImGui::RadioButton("60FPS GPU interpolation", &method, 2);
+            changed |= ImGui::RadioButton("GPU interpolation", &method, 2);
             hover_help("Better performance but worse stuttering, not recommended.");
+            changed |= ImGui::Checkbox("Match Refresh Rate",&menu.match_refresh_rate);
+            ImGui::BeginDisabled(menu.match_refresh_rate);
+            changed |= ImGui::SliderInt("Target FPS",&menu.target_fps,30,120,"%d FPS",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            ImGui::Text("Display %.1f Hz",InterpolationRate::display_hz.load());
             if (changed) {
-                state.settings.interpolation_60fps = method != 0;
-                if (method != 0) state.settings.interpolation_cpu_vertices = method == 1;
-                ApplyFrameInterpolation(state.settings.interpolation_60fps, state.settings.interpolation_cpu_vertices);
-                state.status = state.settings.Save(state.directory + "presentation.json")
+                menu.interpolation_60fps = method != 0;
+                if (method != 0) menu.interpolation_cpu_vertices = method == 1;
+                if (authoring) {
+                    if (method != 0) {
+                        frontend_defaults->insert("Renderer/use_vsync", true);
+                        frontend_defaults->insert("Renderer/use_hw_shader", method == 2);
+                    }
+                } else {
+                    InterpolationRate::match_display = menu.match_refresh_rate;
+                    InterpolationRate::target = menu.target_fps;
+                    ApplyFrameInterpolation(menu.interpolation_60fps, menu.interpolation_cpu_vertices);
+                }
+                menu_status = save_settings()
                     ? "Frame rate saved" : "Frame rate save FAILED";
             }
         };
+        const auto font_control = [&]() {
+            auto& settings = menu;
+            bool updated = ImGui::Checkbox("Enable HD text", &settings.hd_font);
+            ImGui::BeginDisabled(!settings.hd_font);
+            int resolution = HDFont::ScaleIndex(settings.hd_text_scale);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.0f);
+            if (ImGui::Combo("HD text resolution", &resolution, "1×\0" "1.5×\0" "2×\0" "3×\0" "4×\0")) {
+                settings.hd_text_scale = HDFont::TextScales[resolution];
+                updated = true;
+            }
+            updated |= ImGui::Checkbox("Allow custom textures to override HD text", &settings.hd_custom_overrides);
+            ImGui::SeparatorText("Apply HD text to");
+            ImGui::Indent();
+            if (player_menu) {
+                // CheckboxFlags shows a mixed state for profiles with different legacy choices.
+                const auto group = [&](const char* label, unsigned mask, bool* extra = nullptr) {
+                    constexpr unsigned extra_bit = 1u << 31;
+                    static_assert(!(HDFont::AllTypes & extra_bit));
+                    unsigned flags = settings.hd_text_types;
+                    if (extra && *extra) flags |= extra_bit;
+                    if (!ImGui::CheckboxFlags(label, &flags, extra ? mask | extra_bit : mask)) return false;
+                    settings.hd_text_types = flags & ~extra_bit;
+                    if (extra) *extra = (flags & extra_bit) != 0;
+                    return true;
+                };
+                updated |= group("Standard game text", HDFont::Group::Standard, &settings.hd_file_name_outline);
+                hover_help("Dialogue, the name keyboard, and outlined names and navigation labels.");
+                updated |= group("Green banner text", HDFont::Group::Banner);
+                hover_help("Titles, day labels, and time on green banners, including the Notebook and song screens.");
+                updated |= group("Map and pictograph text", HDFont::Group::Map);
+                hover_help("World map lettering, including No Map, and the pictograph's No Picture label.");
+                updated |= group("Counters", HDFont::Group::Counts, &settings.ammo_numbers.fishing_pass_enabled);
+                hover_help("Rupees, keys, Skulltulas, bank and prompt digits, and the Fishing Hole Pass count.");
+                updated |= group("Action buttons", HDFont::Group::Actions, &settings.ammo_numbers.enabled);
+                hover_help("Action labels, button numbers, and item ammo counts.");
+                updated |= ImGui::Checkbox("Gameplay clock", &settings.hd_hud_clock);
+                hover_help("The HUD clock and the yellow final-hours countdown.");
+                updated |= ImGui::Checkbox("Dawn cards", &settings.dawn_cards.enabled);
+                hover_help("Day-transition titles and hours remaining.");
+                updated |= group("Minigame lettering", HDFont::MinigameLettering);
+                hover_help("Countdown digits and the Go! and Perfect! messages.");
+                updated |= group("File select", HDFont::Group::Files);
+                hover_help("File timestamps, day labels, slot numbers, and the mask total.");
+            } else {
+                for (const auto& choice : HDFont::Choices) {
+                    bool selected = (settings.hd_text_types & choice.type) != 0;
+                    if (ImGui::Checkbox(choice.label, &selected)) {
+                        if (selected) settings.hd_text_types |= choice.type;
+                        else settings.hd_text_types &= ~choice.type;
+                        updated = true;
+                    }
+                }
+                updated |= ImGui::Checkbox("Outlined file names, locations and page-switch text", &settings.hd_file_name_outline);
+                updated |= ImGui::Checkbox("Fishing Hole Pass count", &settings.ammo_numbers.fishing_pass_enabled);
+                updated |= ImGui::Checkbox("Item and ammo counts", &settings.ammo_numbers.enabled);
+                updated |= ImGui::Checkbox("Gameplay clock", &settings.hd_hud_clock);
+                updated |= ImGui::Checkbox("Dawn cards", &settings.dawn_cards.enabled);
+            }
+            ImGui::Unindent();
+            if (updated) {
+                if (!authoring) {
+                    ApplyHDText(settings);
+                    ApplyHudLayout(settings);
+                }
+                menu_status = save_settings() ? "HD text saved" : "HD text save FAILED";
+                if (!authoring && inspection_paused.load()) step_requested.store(true);
+            }
+            if (!player_menu && ImGui::TreeNode("Dawn card styling")) {
+                auto& o=menu.dawn_cards;
+                bool changed=false;
+                ImGui::BeginDisabled(!o.enabled);
+                const auto weight_slider=[](const char* label,int& weight,int low) {
+                    int step=(weight-low)/25;
+                    const std::string format=std::to_string(weight);
+                    if (!ImGui::SliderInt(label,&step,0,12,format.c_str(),ImGuiSliderFlags_NoInput)) return false;
+                    weight=low+step*25;
+                    return true;
+                };
+                changed |= ImGui::Checkbox("Archivo Black day presets",&o.archivo_headings);
+                ImGui::BeginDisabled(o.archivo_headings);
+                changed |= ImGui::Combo("Heading font",&o.heading_face,"Nunito Sans\0Noto Sans\0");
+                changed |= weight_slider("Heading weight",o.heading_weight,600);
+                changed |= RelativeValue("Letter width",o.heading_width,origin.dawn_cards.heading_width,LayoutUnit::Scale,1,400);
+                changed |= RelativeValue("Letter spacing",o.heading_spacing,origin.dawn_cards.heading_spacing,LayoutUnit::Pixels,-256,256);
+                ImGui::EndDisabled();
+                changed |= ImGui::Combo("Hours font",&o.hours_face,"STIX Two Text\0Alegreya\0");
+                changed |= weight_slider("Hours weight",o.hours_weight,400);
+                ImGui::EndDisabled();
+                if (ImGui::Button("Restore dawn preset")) {o=DawnCards::Options{};changed=true;}
+                if (changed) {
+                    if (!authoring) DawnCards::Configure(o);
+                    menu_status=save_settings()?
+                        "Dawn card settings saved":"Dawn card settings save FAILED";
+                    if (!authoring && inspection_paused.load()) step_requested.store(true);
+                }
+                ImGui::TreePop();
+            }
+            ImGui::EndDisabled();
+        };
         const auto fog_control = [&]() {
-            if (ImGui::Checkbox("Disable fog", &state.settings.disable_fog)) {
-                Fog::disabled.store(state.settings.disable_fog);
-                state.status = state.settings.Save(state.directory + "presentation.json") ?
+            if (ImGui::Checkbox("Disable fog", &menu.disable_fog)) {
+                if (!authoring) Fog::disabled.store(menu.disable_fog);
+                menu_status = save_settings() ?
                     "Graphics settings saved" : "Graphics settings save FAILED";
-                if (inspection_paused.load()) step_requested.store(true);
+                if (!authoring && inspection_paused.load()) step_requested.store(true);
             }
             hover_help("Removes distance fog. As fog is used for atmospheric effect, it is not recommended to disable it.");
         };
-        const auto photo_control = [&]() {
-            if(ImGui::Checkbox("HD Pictograph photos (restart required)",&state.settings.hd_pictograph_photos)) {
-                state.status=state.settings.Save(state.directory+"presentation.json")?
-                    "Photo setting saved. Restart the game to apply.":"Photo setting save FAILED";
-            }
-        };
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         const auto depth_of_field_control = [&]() {
-            auto& o=state.settings.depth_of_field;
+            auto& o=menu.depth_of_field;
             bool changed=ImGui::Checkbox("Depth of field",&o.enabled);
             hover_help("Softens distant scenery while keeping nearby objects and the HUD sharp. Requires Vulkan. May reduce performance, especially at high resolutions.");
             if(o.enabled) {
@@ -788,13 +1176,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             if(changed) {
                 DepthOfField::Apply(o);
-                state.status=state.settings.Save(state.directory+"presentation.json")?
+                menu_status=save_settings()?
                     "Graphics settings saved":"Graphics settings save FAILED";
-                if(inspection_paused.load())step_requested.store(true);
+                if(!authoring && inspection_paused.load())step_requested.store(true);
             }
         };
         const auto ambient_occlusion_control = [&]() {
-            auto& o=state.settings.ambient_occlusion;
+            auto& o=menu.ambient_occlusion;
             bool changed=ImGui::Checkbox("Ambient occlusion",&o.enabled);
             hover_help("Adds soft contact shading where visible surfaces meet. Requires Vulkan. May reduce performance; screen-space shading can change near screen edges.");
             if(o.enabled) {
@@ -805,64 +1193,235 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             if(changed) {
                 AmbientOcclusion::Apply(o);
-                state.status=state.settings.Save(state.directory+"presentation.json")?
+                menu_status=save_settings()?
                     "Graphics settings saved":"Graphics settings save FAILED";
-                if(inspection_paused.load())step_requested.store(true);
+                if(!authoring && inspection_paused.load())step_requested.store(true);
             }
         };
 #endif
-        const auto bloom_control = [&]() {
-            if (ImGui::Checkbox("Fix bloom", &state.settings.fix_bloom)) {
-                BloomSampling::enabled.store(state.settings.fix_bloom);
-                BloomSampling::bindings.store(0);
-                state.status = state.settings.Save(state.directory + "presentation.json") ?
-                    "Graphics settings saved" : "Graphics settings save FAILED";
-                if (inspection_paused.load()) step_requested.store(true);
+        const auto scene_color_controls = [&]() {
+            auto& settings=menu;
+            bool changed = ImGui::Checkbox("Anti-aliasing (FXAA)", &settings.fxaa);
+            hover_help("Smooths jagged edges in the 3D scene before the HUD is drawn. Requires Vulkan.");
+            if (player_menu) {
+                if (ImGui::Checkbox("Sky bloom", &settings.bloom)) {
+                    settings.bloom_sky_only = true;
+                    changed = true;
+                }
+                hover_help("Adds a soft glow to visible sky highlights, including the sun. Requires Vulkan.");
+            } else {
+                changed |= ImGui::Checkbox("Bloom", &settings.bloom);
+                hover_help("Adds a soft glow around bright scenery before the HUD is drawn. Requires Vulkan.");
+                if (settings.bloom) {
+                    changed |= ImGui::Checkbox("Sky-only bloom", &settings.bloom_sky_only);
+                    hover_help("Only visible sky highlights, including the sun, produce a glow.");
+                    changed |= ImGui::SliderInt("Bloom intensity", &settings.bloom_intensity, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                }
             }
-            help_text("Fixes inaccurate bloom at higher resolutions");
+            if(changed) {
+                if (!authoring) {
+                    Fxaa::enabled = settings.fxaa;
+                    Bloom::sky_only = player_menu || settings.bloom_sky_only;
+                    Bloom::effective_intensity=settings.bloom?settings.bloom_intensity:0;
+                }
+                menu_status=save_settings()?"Graphics settings saved":"Graphics settings save FAILED";
+                if(!authoring && inspection_paused.load())step_requested.store(true);
+            }
         };
         const auto apply_camera_zoom=[&]() {
-            CameraLive::SetFov(state.settings.game_camera_fov);
+            if (!authoring) CameraLive::SetFov(menu.game_camera_fov);
             // Avoid stacking the old projection zoom with the native camera FOV.
-            state.settings.camera_zoom_out=1.f;
-            Widescreen::camera_zoom_out.store(1.f);
+            menu.camera_zoom_out=1.f;
+            if (!authoring) Widescreen::camera_zoom_out.store(1.f);
         };
-        const auto camera_zoom_control=[&]() {
-            bool changed=ImGui::SliderFloat("Camera zoom (FOV)",&state.settings.game_camera_fov,
+        const auto game_control_choices=[&](bool camera_axes) {
+            for(unsigned i=0;i<GameControls::Fields.size();++i) {
+                const auto& f=GameControls::Fields[i];
+                if (f.camera_axes != camera_axes) continue;
+                int& preference=menu.game_controls[i];
+                const int selected = preference;
+                const char* preview = f.choices[selected];
+                if(ImGui::BeginCombo(f.label,preview)) {
+                    for(int choice=0;choice<f.count;++choice) {
+                        if(ImGui::Selectable(f.choices[choice],choice==selected)) {
+                            preference=choice;
+                            if (!authoring) GameControls::Configure(menu.game_controls);
+                            menu_status=save_settings()?"Controls saved":"Controls save FAILED";
+                        }
+                        if(choice==selected)ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+            }
+        };
+        const auto camera_controls=[&]() {
+            bool changed=ImGui::SliderFloat("Gameplay FOV",&menu.game_camera_fov,
                 45.f,70.f,"%.1f deg",ImGuiSliderFlags_AlwaysClamp);
             hover_help("45 degrees is the original camera FOV. Higher values show a wider view.");
             ImGui::SameLine();
-            if(ImGui::Button("Reset camera zoom")){state.settings.game_camera_fov=65.f;changed=true;}
+            if(ImGui::Button("Reset gameplay FOV")){menu.game_camera_fov=65.f;changed=true;}
             if(changed){apply_camera_zoom();
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Camera zoom saved":"Camera zoom save FAILED";}
-            bool cutscene_changed=ImGui::SliderFloat("Cutscene camera (FOV)",&state.settings.cutscene_camera_fov,
+                menu_status=save_settings()?"Camera zoom saved":"Camera zoom save FAILED";}
+            if (!player_menu) {
+                bool distance_changed = ImGui::SliderFloat("Camera distance", &menu.camera_distance,
+                    CameraDistance::Minimum, CameraDistance::Maximum, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                hover_help("Moves the gameplay camera closer to or farther from Link. Walls can bring it closer, and targeting can pull farther back to keep the target in view.");
+                ImGui::SameLine();
+                if (ImGui::Button("Reset distance")) {
+                    menu.camera_distance = 1.f;
+                    distance_changed = true;
+                }
+                if (distance_changed) {
+                    if (!authoring) CameraDistance::multiplier.store(menu.camera_distance);
+                    menu_status = save_settings() ?
+                        "Camera distance saved" : "Camera distance save FAILED";
+                }
+                if (ImGui::TreeNode("Distance by form")) {
+                    ImGui::TextWrapped("Adjust distance by a percentage of Auto in every gameplay view. Negative brings the camera closer.");
+                    for (unsigned i : {4u, 3u, 1u, 2u, 0u}) {
+                        const auto& form = CameraDistance::Forms[i];
+                        int& saved = menu.form_camera_distance_percent[i];
+                        int percent = saved;
+                        ImGui::PushID(form.key);
+                        bool edited = ImGui::SliderInt(form.label, &percent, -CameraDistance::MaxFormPercent,
+                            CameraDistance::MaxFormPercent, saved ? "%+d%%" : "Auto", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SameLine();
+                        if (ImGui::Button("Reset")) { percent = 0; edited = true; }
+                        if (edited) {
+                            saved = percent;
+                            if (!authoring) CameraDistance::form_percent[i].store(saved);
+                            menu_status = save_settings() ? "Form distance saved" : "Form distance save FAILED";
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::TreePop();
+                }
+            }
+            bool cutscene_changed=ImGui::SliderFloat("Cutscene camera (FOV)",&menu.cutscene_camera_fov,
                 45.f,70.f,"%.1f deg",ImGuiSliderFlags_AlwaysClamp);
             hover_help("45 degrees is the original game's FOV. Default: 49 degrees.\n\n"
                 "NOTE: Higher values than default may reveal missing geometry and NPC's on standby");
             ImGui::SameLine();
-            if(ImGui::Button("Reset cutscene camera")){state.settings.cutscene_camera_fov=49.f;cutscene_changed=true;}
+            if(ImGui::Button("Reset cutscene camera")){menu.cutscene_camera_fov=49.f;cutscene_changed=true;}
             if(cutscene_changed) {
-                CameraLive::SetCutsceneFov(state.settings.cutscene_camera_fov);
-                state.status=state.settings.Save(state.directory+"presentation.json")?
+                if (!authoring) CameraLive::SetCutsceneFov(menu.cutscene_camera_fov);
+                menu_status=save_settings()?
                     "Cutscene camera saved":"Cutscene camera save FAILED";
             }
+            ImGui::Separator();
+            ImGui::TextUnformatted("First-person view");
+            ImGui::PushID("first-person");
+            bool aim_changed = ImGui::SliderFloat("Stick sensitivity", &menu.first_person_sensitivity,
+                CameraResponse::MinimumSensitivity, CameraResponse::MaximumSensitivity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            aim_changed |= ImGui::SliderFloat("Stick acceleration smoothing", &menu.first_person_acceleration,
+                0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
+            hover_help("50% is stock. Lower values respond sooner as you push either stick. Higher values ease into a turn.");
+            aim_changed |= ImGui::SliderFloat("Stick deceleration smoothing", &menu.first_person_deceleration,
+                0.f, 100.f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp);
+            hover_help("50% is stock. Lower values respond sooner as you release either stick. Higher values ease to a stop.");
+#ifndef __ANDROID__
+            aim_changed |= ImGui::Checkbox("Enable mouse aiming", &menu.first_person_mouse);
+            hover_help("Adds relative mouse motion to stick aiming. On Steam Deck, set Gyro Behavior to Gyro to Mouse in Steam Input.");
+            if (menu.first_person_mouse)
+                aim_changed |= ImGui::SliderFloat("Mouse sensitivity", &menu.first_person_mouse_sensitivity,
+                    .05f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+#endif
+            if (ImGui::Button("Reset first-person sliders")) {
+                menu.first_person_sensitivity = 1.f;
+                menu.first_person_acceleration = FirstPersonAim::StockSmoothing;
+                menu.first_person_deceleration = FirstPersonAim::StockSmoothing;
+                menu.first_person_mouse_sensitivity = 1.f;
+                aim_changed = true;
+            }
+            if (aim_changed) {
+                if (!authoring) ApplyFirstPersonSettings(menu);
+                menu_status = save_settings() ? "First-person settings saved" : "First-person settings save FAILED";
+            }
+            ImGui::PopID();
+            ImGui::Separator();
+            ImGui::TextUnformatted("Free camera");
+            if (!player_menu) {
+                if (ImGui::Checkbox("Use C-stick distance during follow", &menu.use_c_stick_distance)) {
+                    if (!authoring) FormCamera::use_c_stick_distance.store(menu.use_c_stick_distance);
+                    menu_status = save_settings() ? "Camera setting saved" : "Camera setting save FAILED";
+                }
+                hover_help("Keep each form at its C-stick camera distance while following Link.");
+                if(ImGui::Checkbox("Smooth camera pullback",&menu.smooth_camera_pullback)) {
+                    if (!authoring) CameraDistance::smooth_pullback.store(menu.smooth_camera_pullback);
+                    menu_status=save_settings()?"Camera setting saved":"Camera setting save FAILED";
+                }
+                hover_help("Ease back to your free-camera distance after a wall pushes the camera closer.");
+            }
+            auto& response = menu.camera_response;
+            bool response_changed = ImGui::SliderFloat("Sensitivity", &response.sensitivity,
+                CameraResponse::MinimumSensitivity, CameraResponse::MaximumSensitivity, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            hover_help("Maximum rotation speed at full stick tilt.");
+            response_changed |= ImGui::SliderFloat("Acceleration time", &response.acceleration,
+                0.f, 1.f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+            hover_help("Time to approach the requested speed when pushing the stick or reversing direction. Zero responds immediately.");
+            response_changed |= ImGui::SliderFloat("Deceleration time", &response.deceleration,
+                0.f, 1.f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+            hover_help("Time to slow down when easing off the stick. Zero stops immediately on release.");
+            if (ImGui::Button("Reset camera response")) {
+                response = {};
+                response_changed = true;
+            }
+            if (response_changed) {
+                if (!authoring) CameraResponse::Apply(response);
+                menu_status = save_settings() ?
+                    "Camera response saved" : "Camera response save FAILED";
+            }
+            ImGui::Separator();
+            game_control_choices(true);
+        };
+        const auto parchment_controls=[&]() {
+            if (player_menu)
+                return ImGui::Checkbox("Show parchment behind minimap", &menu.minimap_parchment.enabled);
+            bool changed=false;
+            if (ImGui::TreeNode("Map parchment")) {
+                auto& parchment=menu.minimap_parchment;
+                const auto& initial=origin.minimap_parchment;
+                changed |= ImGui::Checkbox("Show behind minimap",&parchment.enabled);
+                changed |= ImGui::SliderFloat("Opacity",&parchment.opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed |= ImGui::SliderFloat("Brightness",&parchment.brightness,0,2,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed |= ImGui::SliderFloat("Edge fade",&parchment.fade,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed |= RelativeValue("X offset",parchment.x,initial.x);
+                changed |= RelativeValue("Y offset",parchment.y,initial.y);
+                changed |= RelativeValue("Scale",parchment.scale,initial.scale,LayoutUnit::Scale);
+                ImGui::TreePop();
+            }
+            return changed;
+        };
+        const auto reset_parchment=[&]() {
+            if (player_menu) menu.minimap_parchment.enabled = origin.minimap_parchment.enabled;
+            else menu.minimap_parchment = origin.minimap_parchment;
         };
         const auto hud_controls=[&]() {
-            auto& hud=state.settings.player_hud;
+            auto& hud=menu.player_hud;
             bool changed=false;
-            const auto defaults=HudAdjustments::UiDefaults(hud,PlayerOverlay());
-            const auto int_control=[&](const char* label,int& value,int low,int high,int base) {
-                int displayed=value-base;
-                if(ImGui::SliderInt(label,&displayed,low-base,high-base,"%+d",ImGuiSliderFlags_AlwaysClamp)) {
-                    value=displayed+base;changed=true;
+            auto& layout=player_menu?hud.player:hud.authored;
+            const auto& initial=player_menu?origin.player_hud.player:origin.player_hud.authored;
+            const auto reset_hearts=[&] {
+                auto& hearts=menu.hearts;
+                hearts={};
+                for (unsigned i=0;i<hearts.layers.size();++i) {
+                    auto& layer=hearts.layers[i];
+                    const auto& base=origin.hearts.layers[i];
+                    layer.x=base.x; layer.y=base.y; layer.width=base.width; layer.height=base.height;
                 }
             };
-            const auto scale_control=[&](const char* label,int& steps,int base=0) {
+            const auto reset_meter=[&] {
+                auto& border=menu.magic_border;
+                border={};
+                border.x=origin.magic_border.x; border.y=origin.magic_border.y;
+                border.shadow_x=origin.magic_border.shadow_x; border.shadow_y=origin.magic_border.shadow_y;
+                MagicBorder::Apply(border);
+            };
+            const auto scale_control=[&](const char* label,float& factor,float base) {
                 ImGui::PushID(label);
-                int_control(label,steps,-10,10,base);
-                help_text("0 is the default size. Each step changes size by 5%. Overall and individual adjustments combine.");
+                changed|=RelativeValue(label,factor,base,LayoutUnit::Scale);
                 ImGui::SameLine();
-                if(ImGui::Button("Reset")){steps=base;changed=true;}
+                if(ImGui::Button("Reset")){factor=base;changed=true;}
                 ImGui::PopID();
             };
             const auto percent_control=[&](const char* label,float& value,float fallback,const char* help) {
@@ -874,122 +1433,401 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if(ImGui::Button("Reset")){value=fallback;changed=true;}
                 ImGui::PopID();
             };
-            changed|=ImGui::Checkbox("Mirror item button backgrounds",&hud.mirror_item_buttons);
-            hover_help("Mirrors the lower half of the X/Y/I/II backgrounds to hide the original B lettering. A and B stay unchanged.\n\nNOTE: May not look good with texture packs since button textures may not be vertically symmetrical.");
-            if(PlayerOverlay())scale_control("Overall HUD scale",hud.overall);
-            else {
-                scale_control("Base HUD scale",hud.base_scale);
-                ImGui::TextWrapped("Defines the size at F2 scale 0. F2 changes a separate relative adjustment.");
+            int filtering = int(hud.filtering);
+            if (ImGui::Combo("HUD texture filtering", &filtering, "Game default\0Linear\0Nearest neighbor\0")) {
+                hud.filtering = HudSampling::FromSetting(filtering);
+                changed = true;
             }
+            hover_help("Game default keeps the existing mix of filters. Linear smooths HUD and menu artwork, including Bomber's Notebook rows and portraits, the minimap and its markers, file-select keyboard lettering, textbox symbols and backgrounds, and day-transition titles. Nearest neighbor keeps individual pixels sharp.");
+            if(!player_menu && ImGui::TreeNode("Item shadows")) {
+                auto& shadow=menu.item_shadow;
+                changed|=ImGui::Checkbox("Item shadows##enabled",&shadow.enabled);
+                hover_help("Adds shadows to the bottom-left rupee, key and Skulltula token icons.");
+                ImGui::BeginDisabled(!shadow.enabled);
+                changed|=RelativeValue("Shadow X offset",shadow.x,origin.item_shadow.x);
+                changed|=RelativeValue("Shadow Y offset",shadow.y,origin.item_shadow.y);
+                changed|=ImGui::SliderFloat("Shadow blur",&shadow.blur,0,2,"%.2f px",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Shadow strength",&shadow.strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                ImGui::EndDisabled();
+                if(ImGui::Button("Reset item shadows")){shadow={};shadow.x=origin.item_shadow.x;shadow.y=origin.item_shadow.y;changed=true;}
+                ImGui::TreePop();
+            }
+            scale_control(player_menu?"Overall HUD scale":"Base HUD scale",layout.overall,initial.overall);
             percent_control("Overall HUD opacity",hud.opacity,1.f,"Adjusts all gameplay HUD elements, including the minimap. Combines with minimap opacity and the game's own fades.");
-            if(!PlayerOverlay()) {
+            if(!player_menu) {
                 changed|=ImGui::Checkbox("Hide minimap",&hud.hide_minimap);
-                help_text(state.settings.stick_click_controls?"Click the left stick during gameplay to hide or show the minimap.":"Hold ZR and press SELECT during gameplay to hide or show the minimap.");
+                help_text(minimap_help.c_str());
             }
             if(ImGui::BeginTabBar("HUD options")) {
                 if(ImGui::BeginTabItem("Elements")) {
+                    if(player_menu && ImGui::TreeNode("Textboxes")) {
+                        scale_control("Scale",layout.textbox_scale,initial.textbox_scale);
+                        changed|=RelativeValue("Y position",layout.textbox_y,initial.textbox_y);
+                        if(ImGui::Button("Reset element")) {
+                            layout.textbox_y=initial.textbox_y;
+                            layout.textbox_scale=initial.textbox_scale;
+                            changed=true;
+                        }
+                        ImGui::TreePop();
+                    }
                     if(ImGui::TreeNode("Location banner")) {
                         ImGui::PushID("location_banner");
-                        changed|=ImGui::SliderInt("Y position",&hud.banner_y,-240,240,"%+d",ImGuiSliderFlags_AlwaysClamp);
+                        changed|=RelativeValue("Y position",layout.banner_y,initial.banner_y);
                         hover_help("Moves the location banner and its text vertically. 0 is the default placement.");
                         percent_control("Darkness",hud.banner_darkness,0.f,"Darkens the location banner background. Text and the game's fades stay unchanged.");
-                        if(ImGui::Button("Reset element")){hud.banner_y=0;hud.banner_darkness=0.f;changed=true;}
+                        if(ImGui::Button("Reset element")){layout.banner_y=initial.banner_y;hud.banner_darkness=0.f;changed=true;}
                         ImGui::PopID();
                         ImGui::TreePop();
                     }
                     for(unsigned i=0;i<HudAdjustments::Count;++i) {
                         ImGui::PushID(int(i));
                         if(ImGui::TreeNode(HudAdjustments::Labels[i])) {
-                            scale_control("Scale",hud.elements[i],defaults.elements[i]);
-                            if(i==HudAdjustments::Hearts) {
-                                int_control("Heart spacing",hud.heart_spacing,
-                                    -HudAdjustments::HeartSpacingLimit,HudAdjustments::HeartSpacingLimit,defaults.heart_spacing);
-                                help_text("Left brings hearts closer; right spreads them out. Each step changes spacing by 0.5%; heart size stays the same.");
-                                ImGui::SameLine();
-                                if(ImGui::Button("Reset heart spacing")){hud.heart_spacing=defaults.heart_spacing;changed=true;}
+                            auto& pose=layout.parts[i];
+                            const auto& initial_pose=initial.parts[i];
+                            if(i==HudAdjustments::Buttons) {
+                                changed|=ImGui::Checkbox("Mirror item button backgrounds",&hud.mirror_item_buttons);
+                                hover_help("Mirrors the lower half of the X/Y/I/II backgrounds to hide the original B lettering. A and B stay unchanged.\n\nNOTE: May not look good with texture packs since button textures may not be vertically symmetrical.");
                             }
-                            if(i==HudAdjustments::Minimap)
-                                percent_control("Opacity",state.settings.minimap_opacity,HudAdjustments::DefaultMinimapOpacity(hud),"Controls minimap transparency. Combines with overall HUD opacity.");
-                            if(i==HudAdjustments::Magic) {
-                                float width=hud.magic_width/defaults.magic_width;
-                                if(ImGui::SliderFloat("Width",&width,.5f/defaults.magic_width,3.f/defaults.magic_width,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
-                                    hud.magic_width=width*defaults.magic_width;changed=true;
+                            if(i==HudAdjustments::Minimap) changed |= parchment_controls();
+                            scale_control("Scale",pose.scale,initial_pose.scale);
+                            if(i==HudAdjustments::Rupees) {
+                                if(!player_menu) {
+                                    changed|=ImGui::Checkbox("Show leading zeros",&menu.rupee_leading_zeros);
+                                    hover_help("With 7 rupees, the kid wallet shows 07 and upgraded wallets show 007.");
                                 }
-                                hover_help("Extends the fill, black background and border to the right while keeping the left edge fixed. 1.00x is the default width.");
-                                ImGui::SameLine();
-                                if(ImGui::Button("Reset width")){hud.magic_width=defaults.magic_width;changed=true;}
-                                int_control("Height",hud.magic_height_steps,-10,10,defaults.magic_height_steps);
-                                help_text("Changes height live while keeping the top edge fixed. Each step is 5% of the default height; width stays unchanged.");
-                                ImGui::SameLine();
-                                if(ImGui::Button("Reset height")){hud.magic_height_steps=defaults.magic_height_steps;changed=true;}
+                                changed|=RelativeValue("Row spacing",layout.rupee_key_spacing,initial.rupee_key_spacing);
+                                hover_help("Positive values move the key row up. Negative values bring it closer to the rupees.");
+
                             }
-                            int_control("X position",hud.x[i],-400,400,defaults.x[i]);
-                            int_control("Y position",hud.y[i],-240,240,defaults.y[i]);
-                            if(ImGui::Button("Reset position")){hud.x[i]=defaults.x[i];hud.y[i]=defaults.y[i];changed=true;}
+                            if(i==HudAdjustments::Hearts) {
+                                if(!player_menu) {
+                                    auto& appearance=menu.hearts;
+                                    changed|=ImGui::ColorEdit3("Heart color",appearance.pigment.data(),ImGuiColorEditFlags_NoOptions);
+                                    changed|=ImGui::SliderFloat("Brightness",&appearance.brightness,0,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+                                    constexpr std::array labels{"Colored outline","Custom Double Defense hearts","Shadow contour"};
+                                    for(auto n:{HudAppearance::Shadow,HudAppearance::Regular,HudAppearance::Defense}) {
+                                        auto& layer=appearance.layers[n];
+                                        ImGui::PushID(HudAppearance::Keys[n]);
+                                        changed|=ImGui::Checkbox(labels[n],&layer.enabled);
+                                        if(layer.enabled) {
+                                            changed|=ImGui::ColorEdit3("Color",layer.color.data(),ImGuiColorEditFlags_NoOptions);
+                                            changed|=RelativeValue("Width",layer.width,origin.hearts.layers[n].width,LayoutUnit::Pixels,0,3);
+                                            changed|=RelativeValue("Height",layer.height,origin.hearts.layers[n].height,LayoutUnit::Pixels,0,3);
+                                            changed|=RelativeValue("Horizontal offset",layer.x,origin.hearts.layers[n].x);
+                                            changed|=RelativeValue("Vertical offset",layer.y,origin.hearts.layers[n].y);
+                                            changed|=ImGui::SliderFloat("Softness",&layer.softness,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                                            changed|=ImGui::SliderFloat("Opacity",&layer.opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                                        }
+                                        ImGui::PopID();
+                                    }
+                                }
+                                scale_control("Heart spacing",layout.heart_spacing,initial.heart_spacing);
+                                hover_help("Adjusts the distance between heart centers while keeping the first heart in each row fixed.");
+                            }
+                            if(i==HudAdjustments::Minimap) {
+                                percent_control("Opacity",menu.minimap_opacity,.75f,"Controls minimap transparency. Combines with overall HUD opacity.");
+                            }
+                            if(i==HudAdjustments::Magic) {
+                                if(!player_menu) {
+                                    auto& border=menu.magic_border;
+                                    bool border_changed=ImGui::Checkbox("Custom magic border",&border.enabled);
+                                    border_changed|=ImGui::SliderFloat("Outer border thickness",&border.thickness,0.f,8.f,"%.2f px",ImGuiSliderFlags_AlwaysClamp);
+                                    border_changed|=ImGui::SliderFloat("Border softness",&border.softness,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                                    border_changed|=RelativeValue("Border X offset",border.x,origin.magic_border.x);
+                                    border_changed|=RelativeValue("Border Y offset",border.y,origin.magic_border.y);
+                                    border_changed|=ImGui::ColorEdit3("Magic border color",border.color.data());
+                                    border_changed|=ImGui::SliderFloat("Corner roundness",&border.roundness,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                                    border_changed|=ImGui::SliderFloat("Border opacity",&border.opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                                    if(ImGui::Button("White magic border")){border.color={1,1,1};border.enabled=true;border_changed=true;}
+                                    border_changed|=ImGui::Checkbox("Magic bar drop shadow",&border.shadow_enabled);
+                                    border_changed|=ImGui::SliderFloat("Shadow softness",&border.shadow_softness,0,12,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+                                    border_changed|=RelativeValue("Shadow X offset",border.shadow_x,origin.magic_border.shadow_x);
+                                    border_changed|=RelativeValue("Shadow Y offset",border.shadow_y,origin.magic_border.shadow_y);
+                                    border_changed|=ImGui::SliderFloat("Magic shadow opacity",&border.shadow_opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                                    if(border_changed){MagicBorder::Apply(border);menu_status=save_settings()?"Magic border saved":"Magic border save FAILED";}
+                                }
+                                changed|=RelativeValue("One heart row Y offset",layout.magic_one_row_y,initial.magic_one_row_y);
+                                hover_help("Moves the meter vertically with up to 10 heart containers. The offset scales with the hearts.");
+                                changed|=RelativeValue("Two heart rows Y offset",layout.magic_two_row_y,initial.magic_two_row_y);
+                                hover_help("Moves the meter vertically with 11 or more heart containers, including empty ones.");
+                                scale_control("Width",layout.magic_width,initial.magic_width);
+                                scale_control("Height",layout.magic_height,initial.magic_height);
+                            }
+                            changed|=RelativeValue("X position",pose.x,initial_pose.x);
+                            changed|=RelativeValue("Y position",pose.y,initial_pose.y);
+                            if(ImGui::Button("Reset position")){pose.x=initial_pose.x;pose.y=initial_pose.y;changed=true;}
                             ImGui::SameLine();
-                            if(ImGui::Button("Reset element")){hud.elements[i]=defaults.elements[i];hud.x[i]=defaults.x[i];hud.y[i]=defaults.y[i];
-                                if(i==HudAdjustments::Buttons){hud.button_x={};hud.button_y={};}
-                                if(i==HudAdjustments::Hearts)hud.heart_spacing=defaults.heart_spacing;
-                                if(i==HudAdjustments::Magic){hud.magic_height_steps=defaults.magic_height_steps;hud.magic_width=defaults.magic_width;}
-                                if(i==HudAdjustments::Minimap)state.settings.minimap_opacity=HudAdjustments::DefaultMinimapOpacity(hud);changed=true;}
+                            if(ImGui::Button("Reset element")){
+                                pose=initial_pose;
+                                if(i==HudAdjustments::Buttons){layout.button_x=initial.button_x;layout.button_y=initial.button_y;}
+                                if(i==HudAdjustments::Rupees){
+                                    layout.rupee_key_spacing=initial.rupee_key_spacing;layout.counter=initial.counter;layout.digit_spacing=initial.digit_spacing;
+                                    if(!player_menu)menu.rupee_leading_zeros=false;
+                                }
+                                if(i==HudAdjustments::Hearts){
+                                    layout.heart_spacing=initial.heart_spacing;
+                                    if(!player_menu)reset_hearts();
+                                }
+                                if(i==HudAdjustments::Magic){
+                                    layout.magic_one_row_y=initial.magic_one_row_y;layout.magic_two_row_y=initial.magic_two_row_y;
+                                    layout.magic_height=initial.magic_height;layout.magic_width=initial.magic_width;
+                                    if(!player_menu){reset_meter();}
+                                }
+                                if(i==HudAdjustments::Minimap) {
+                                    menu.minimap_opacity=.75f;
+                                    reset_parchment();
+                                }
+                                changed=true;
+                            }
                             if(i==HudAdjustments::Buttons) {
                                 for(unsigned b=0;b<6;++b)if(ImGui::TreeNode(HudAdjustments::ButtonLabels[b])) {
                                     const auto slot=StickControls::ItemLayoutIndex(b,2);
-                                    changed|=ImGui::SliderInt("X position",&hud.button_x[slot],-400,400,"%+d",ImGuiSliderFlags_AlwaysClamp);
-                                    changed|=ImGui::SliderInt("Y position",&hud.button_y[slot],-240,240,"%+d",ImGuiSliderFlags_AlwaysClamp);
-                                    if(ImGui::Button("Reset button")){hud.button_x[slot]=hud.button_y[slot]=0;changed=true;}
+                                    changed|=RelativeValue("X position",layout.button_x[slot],initial.button_x[slot]);
+                                    changed|=RelativeValue("Y position",layout.button_y[slot],initial.button_y[slot]);
+                                    if(ImGui::Button("Reset button")){layout.button_x[slot]=initial.button_x[slot];layout.button_y[slot]=initial.button_y[slot];changed=true;}
                                     ImGui::TreePop();
                                 }
-                                if(ImGui::Button("Reset all button positions")){hud.button_x={};hud.button_y={};changed=true;}
+                                if(ImGui::Button("Reset all button positions")){layout.button_x=initial.button_x;layout.button_y=initial.button_y;changed=true;}
                             }
                             ImGui::TreePop();
                         }
                         ImGui::PopID();
                     }
+                    if (ImGui::TreeNode("HD Text")) {
+                        font_control();
+                        ImGui::TreePop();
+                    }
+                    ImGui::EndTabItem();
+                }
+                if(!player_menu && ImGui::BeginTabItem("HD Numbers")) {
+                    ImGui::BeginDisabled(!menu.hd_font);
+                    changed|=ImGui::SliderInt("Extra border thickness",&menu.hd_counter_extra_border,
+                        0,CounterFont::MaxExtraBorder,"%d HD px",ImGuiSliderFlags_AlwaysClamp);
+                    hover_help("Thickens the outlines on HD rupees, keys, item counts, and file counters.");
+                    changed|=ImGui::SliderInt("Prompt and clock border thickness",&menu.hd_prompt_digit_border,
+                        0,CounterFont::MaxStrokeRadius,"%d HD px",ImGuiSliderFlags_AlwaysClamp);
+                    hover_help("Adjusts the bank amount, wager, code, lottery, Schedule, and Double Time digits. Zero removes their outline.");
+                    auto& ammo=menu.ammo_numbers;
+                    ImGui::BeginDisabled(!ammo.enabled && !ammo.fishing_pass_enabled);
+                    const auto placement=[&](const char* label,CounterFont::Pose& pose) {
+                        if(ImGui::TreeNode(label)) {
+                            changed|=RelativeValue("Number scale",pose.scale,origin.ammo_numbers.menu.scale,LayoutUnit::Scale);
+                            changed|=RelativeValue("X offset",pose.x,origin.ammo_numbers.menu.x);
+                            changed|=RelativeValue("Y offset",pose.y,origin.ammo_numbers.menu.y);
+                            ImGui::TreePop();
+                        }
+                    };
+                    if(ImGui::TreeNode("HUD item counts")) {
+                        scale_control("Number scale",layout.ammo.scale,initial.ammo.scale);
+                        changed|=RelativeValue("X offset",layout.ammo.x,initial.ammo.x);
+                        changed|=RelativeValue("Y offset",layout.ammo.y,initial.ammo.y);
+                        changed|=RelativeValue("Digit spacing",layout.ammo_spacing,initial.ammo_spacing);
+                        ImGui::TreePop();
+                    }
+                    placement("Items and Gear counts",ammo.menu);
+                    changed|=RelativeValue("Items and Gear digit spacing",ammo.spacing,origin.ammo_numbers.spacing);
+                    ImGui::EndDisabled();
+                    if(ImGui::Button("Reset item numbers")) {ammo={};ammo.menu=origin.ammo_numbers.menu;ammo.spacing=origin.ammo_numbers.spacing;layout.ammo=initial.ammo;layout.ammo_spacing=initial.ammo_spacing;changed=true;}
+                    ImGui::EndDisabled();
+                    if(ImGui::TreeNode("Rupee, key and Skulltula numbers")) {
+                        scale_control("Number scale",layout.counter.scale,initial.counter.scale);
+                        changed|=RelativeValue("Number X offset",layout.counter.x,initial.counter.x);
+                        changed|=RelativeValue("Number Y offset",layout.counter.y,initial.counter.y);
+                        changed|=RelativeValue("Digit spacing",layout.digit_spacing,initial.digit_spacing);
+                        hover_help("Applies to rupees, keys, Skulltulas and the minigame counter. Negative values bring digits closer together. The units digit stays in place.");
+                        if(ImGui::Button("Reset number placement")){layout.counter=initial.counter;layout.digit_spacing=initial.digit_spacing;changed=true;}
+                        ImGui::TreePop();
+                    }
                     ImGui::EndTabItem();
                 }
                 if(ImGui::BeginTabItem("Padding")) {
-                    changed|=ImGui::SliderInt("Top padding",&hud.top,-HudAdjustments::VerticalPaddingLimit,HudAdjustments::VerticalPaddingLimit,"%+d",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=RelativeValue("Top padding",layout.top,initial.top);
                     help_text("Moves the upper HUD down with positive values or up with negative values. 0 keeps the default placement.");
-                    changed|=ImGui::SliderInt("Bottom padding",&hud.bottom,-HudAdjustments::VerticalPaddingLimit,HudAdjustments::VerticalPaddingLimit,"%+d",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=RelativeValue("Bottom padding",layout.bottom,initial.bottom);
                     help_text("Moves the lower HUD up with positive values or down with negative values. 0 keeps the default placement.");
-                    changed|=ImGui::SliderInt("Left padding",&hud.left,-HudAdjustments::SidePaddingLimit,HudAdjustments::SidePaddingLimit,"%+d",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=RelativeValue("Left padding",layout.left,initial.left);
                     help_text("Moves the hearts, magic meter, D-pad and rupee/key counter. Positive moves right (inward); negative moves left (outward). 0 keeps the default placement.");
-                    changed|=ImGui::SliderInt("Right padding",&hud.right,-HudAdjustments::SidePaddingLimit,HudAdjustments::SidePaddingLimit,"%+d",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=RelativeValue("Right padding",layout.right,initial.right);
                     help_text("Moves the buttons, minigame counter and minimap. Positive moves left (inward); negative moves right (outward). 0 keeps the default placement.");
-                    if(ImGui::Button("Reset padding")){hud.top=0;hud.bottom=0;hud.left=0;hud.right=0;changed=true;}
+                    if(ImGui::Button("Reset padding")){layout.top=initial.top;layout.bottom=initial.bottom;layout.left=initial.left;layout.right=initial.right;changed=true;}
                     ImGui::EndTabItem();
                 }
                 ImGui::EndTabBar();
             }
             ImGui::Separator();
-            if(ImGui::Button("Reset all HUD settings")){HudAdjustments::ResetPlayer(hud);state.settings.minimap_opacity=HudAdjustments::DefaultMinimapOpacity(hud);changed=true;}
+            if(ImGui::Button("Reset HUD layout")){layout=initial;changed=true;}
+            ImGui::SameLine();
+            if(ImGui::Button("Reset all HUD settings")){
+                HudAdjustments::Reset(hud,player_menu);layout=initial;
+                if (player_menu) hud.filtering=HudSampling::FromSetting(MM3D_PLAYER_HUD_FILTER);
+                if (!player_menu) {
+                    menu.rupee_leading_zeros=false;
+                    menu.item_shadow={};menu.item_shadow.x=origin.item_shadow.x;menu.item_shadow.y=origin.item_shadow.y;
+                    menu.ammo_numbers={};menu.ammo_numbers.menu=origin.ammo_numbers.menu;menu.ammo_numbers.spacing=origin.ammo_numbers.spacing;
+                    menu.hd_counter_extra_border=0;
+                    menu.hd_prompt_digit_border=HDFont::BaseStrokeRadius;
+                }
+                menu.ammo_numbers.enabled=true;
+                menu.ammo_numbers.fishing_pass_enabled=true;
+                menu.hd_font=true;
+                menu.hd_text_types=HDFont::AllTypes;
+                menu.hd_custom_overrides=true;
+                menu.hd_file_name_outline=true;
+                menu.dawn_cards.enabled=true;
+                menu.hd_text_scale=HDFont::Scale;
+                menu.hd_hud_clock=true;
+                if(!player_menu){
+                    reset_hearts();reset_meter();
+                }menu.minimap_opacity=.75f;reset_parchment();changed=true;}
             hover_help("Restores the latest default HUD layout, including size, spacing and positions. Map and Notebook layouts are unchanged.");
             if(changed) {
-                HudAdjustments::Apply(hud);
-                Minimap::opacity.store(state.settings.minimap_opacity);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"HUD settings saved":"HUD settings save FAILED";
+                if (!authoring) {
+                    ApplyHudLayout(menu);
+                    ApplyHDText(menu);
+                    if(inspection_paused.load())step_requested.store(true);
+                    ItemShadow::Apply(menu.item_shadow);
+                    if(!player_menu)HudAppearance::Apply(menu.hearts);
+                    ApplyMinimapParchment(menu.minimap_parchment);
+                    Minimap::opacity.store(menu.minimap_opacity);
+                }
+                menu_status=save_settings()?"HUD settings saved":"HUD settings save FAILED";
             }
         };
         const auto text_controls=[&]() {
-            if(ImGui::Checkbox("Use stick-click controls",&state.settings.stick_click_controls)) {
-                StickControls::Configure(state.settings.stick_click_controls);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Controls saved":"Controls save FAILED";
+            game_control_choices(false);
+            ImGui::Spacing();
+            const bool toggled = ImGui::Checkbox("Enable rumble", &menu.controller_rumble);
+            if (toggled) {
+                if (!authoring) {
+                    Rumble::enabled.store(menu.controller_rumble);
+                    if (!menu.controller_rumble) Rumble::Clear();
+                }
             }
-            help_text("ZL: Item I. ZR: Item II. Right stick click: first-person / pictograph. Left stick click: hide / show minimap. Bind stick clicks in the controller configuration.");
-            if(ImGui::Checkbox("Hide item menu button prompts",&state.settings.player_hud.hide_menu_prompts)) {
-                HudAdjustments::hide_menu_prompts.store(state.settings.player_hud.hide_menu_prompts);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Controls saved":"Controls save FAILED";
+            ImGui::BeginDisabled(!menu.controller_rumble);
+            if (ImGui::SliderInt("Rumble strength", &menu.rumble_strength, 0, 100,
+                                 "%d%%", ImGuiSliderFlags_AlwaysClamp) && !authoring)
+                Rumble::strength.store(menu.rumble_strength);
+            const bool strength_edited = ImGui::IsItemDeactivatedAfterEdit();
+            ImGui::EndDisabled();
+            if (toggled || strength_edited)
+                menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+            const bool swap_start = ImGui::Checkbox("Swap Start and Select", &menu.swap_start_select);
+            hover_help("Exchanges Start and Select during gameplay and pause. The title screen and ocarina keep Start.");
+            const bool swap_shoulders = ImGui::Checkbox("Swap L/R with ZL/ZR###swap_shoulders", &menu.swap_shoulders);
+            if (swap_start || swap_shoulders) {
+                if (!authoring) {
+                    ControlSwap::start_select = menu.swap_start_select;
+                    ControlSwap::shoulders = menu.swap_shoulders;
+                }
+                menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+            }
+            if(ImGui::Checkbox("Use stick-click controls",&menu.stick_click_controls)) {
+                if (!authoring) StickControls::Configure(menu.stick_click_controls);
+                menu_status=save_settings()?"Controls saved":"Controls save FAILED";
+            }
+            help_text((std::string(zl)+": Item I. "+zr+": Item II." + " Right stick click: first-person / pictograph. Left stick click: hide / show minimap. Bind stick clicks in the controller configuration.").c_str());
+            const auto fire_label = std::string("Fire with ") + shoulder[menu.swap_shoulders ? 3 : 1] +
+                                    " while aiming###shoulder_fire";
+            if (ImGui::Checkbox(fire_label.c_str(), &menu.shoulder_fire)) {
+                if (!authoring) StickControls::shoulder_fire = menu.shoulder_fire;
+                menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+            }
+            hover_help("Hold the firing shoulder to draw the equipped bow or Hookshot and release to fire. Press it to take a pictograph. The other right shoulder keeps its item shortcuts while aiming.");
+            if(ImGui::Checkbox("Switch pause tabs with right stick",&menu.right_stick_tabs)) {
+                if (!authoring) MenuPageSwitch::right_stick_tabs = menu.right_stick_tabs;
+                menu_status=save_settings()?"Controls saved":"Controls save FAILED";
+            }
+            hover_help("Flick left or right to move one tab. Return the stick toward center before the next flick.");
+            if(ImGui::Checkbox("Hide item menu button prompts",&menu.player_hud.hide_menu_prompts)) {
+                if (!authoring) HudAdjustments::hide_menu_prompts.store(menu.player_hud.hide_menu_prompts);
+                menu_status=save_settings()?"Controls saved":"Controls save FAILED";
             }
             hover_help("Hides the bottom button hints on Items, Masks and Gear. Tabs and Items / Map navigation remain visible.");
-            if(ImGui::Checkbox("Single-screen game instructions",&state.settings.single_screen_text)) {
-                SingleScreenText::enabled.store(state.settings.single_screen_text);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Text setting saved":"Text setting save FAILED";
+            if(ImGui::Checkbox("Single-screen game instructions",&menu.single_screen_text)) {
+                if (!authoring) SingleScreenText::enabled.store(menu.single_screen_text);
+                menu_status=save_settings()?"Text setting saved":"Text setting save FAILED";
             }
-            help_text("Updates English, French and Spanish game instructions for the selected controls and a single screen. Applies when a message is next opened.");
+            help_text("Updates game instructions for the selected controls and a single screen. Applies when a message is next opened.");
+        };
+        const auto brown_panel_darkness = [&]() {
+            auto& darkness = menu.inventory_menu.background_darkness;
+            float percent = darkness * 100.f;
+            const bool changed = ImGui::SliderFloat("Brown panel darkness",&percent,0.f,100.f,"%.0f%%",ImGuiSliderFlags_AlwaysClamp);
+            hover_help("Darkens the brown Majora panel on Items, Masks and Gear.");
+            if (changed) darkness = percent / 100.f;
+            return changed;
+        };
+        const auto general_controls=[&]() {
+            if(!player_menu && ImGui::TreeNode("Pause menu")) {
+                if (brown_panel_darkness()) {
+                    if (!authoring) NativeInventory::background_darkness = menu.inventory_menu.background_darkness;
+                    menu_status = save_settings() ? "Pause settings saved" : "Pause settings save FAILED";
+                }
+                if(ImGui::TreeNode("Bottom vignette")) {
+                    auto& v=menu.inventory_menu.help.vignette;
+                    bool changed=ImGui::Checkbox("Enabled",&v.enabled);
+                    changed|=RelativeValue("Width",v.width,origin.inventory_menu.help.vignette.width,LayoutUnit::Scale,0,100);
+                    changed|=RelativeValue("Height",v.height,origin.inventory_menu.help.vignette.height,LayoutUnit::Scale,1,240);
+                    changed|=ImGui::SliderFloat("Opacity",&v.opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                    if(ImGui::Button("Reset vignette")){v={};v.width=origin.inventory_menu.help.vignette.width;v.height=origin.inventory_menu.help.vignette.height;changed=true;}
+                    if(changed) {
+                        if (!authoring) MenuHelp::ApplyVignette(v);
+                        menu_status=save_settings()?"Pause settings saved":"Pause settings save FAILED";
+                    }
+                    ImGui::TreePop();
+                }
+                auto& duration=menu.inventory_menu.selection_grow_seconds;
+                if(ImGui::SliderFloat("2D selection grow duration",&duration,0.f,1.f,"%.3f s",ImGuiSliderFlags_AlwaysClamp)) {
+                    if (!authoring) PauseIconFocus::seconds=duration;
+                    menu_status=save_settings()?"Pause settings saved":"Pause settings save FAILED";
+                }
+                hover_help("Time for a highlighted 2D icon on Items, Masks or Gear to grow or shrink. Zero restores native selection.");
+                auto& speed=menu.inventory_menu.equip_speed;
+                if(ImGui::SliderFloat("Item and mask equip speed",&speed,NativeMenuRate::MinEquipSpeed,NativeMenuRate::MaxEquipSpeed,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
+                    if (!authoring) NativeMenuRate::equip_speed=speed;
+                    menu_status=save_settings()?"Pause settings saved":"Pause settings save FAILED";
+                }
+                hover_help("How fast an item or mask travels to its button. The cursor becomes available when the equip finishes. 1x uses the original speed.");
+                ImGui::TreePop();
+            }
+            static QString shader_reset_error;
+            if(ImGui::Button("Reset shader cache (restart required)") && edit_profile()) {
+                const auto error=ShaderCacheReset::Request(state.directory);
+                shader_reset_error=error;
+                menu_status=error.isEmpty()?"Shader cache reset scheduled. Close and reopen Dekui to apply.":error;
+            }
+            hover_help("Clears this game's shader and pipeline caches on the next launch. Shaders will rebuild as you play, which may temporarily increase stuttering. Saves, settings and texture packs are kept.");
+            if(!shader_reset_error.isEmpty())
+                ImGui::TextWrapped("%s",shader_reset_error.toUtf8().constData());
+            else if(ShaderCacheReset::Pending(state.directory))
+                ImGui::TextWrapped("Shader cache reset scheduled. Close and reopen Dekui to apply.");
+            else if(ShaderCacheReset::completed.load())
+                ImGui::TextWrapped("Shader cache reset complete. Shaders will rebuild as you play.");
+            startup_hint_control();
+            if(ImGui::Checkbox("Show frame rate",&menu.show_performance))
+                save_settings();
+            settings_size_control();
+            constexpr int languages[]={1,2,5,3,4}; // Native CFG language IDs.
+            const bool european = Region::active_title == Region::Europe;
+            int selected=0;
+            for(int i=0;i<(european ? 5 : 3);++i)if(PlayerSettings::game_language.load()==languages[i])selected=i;
+            if(ImGui::Combo("Game language",&selected,european ? "English\0Français\0Español\0Deutsch\0Italiano\0" : "English\0Français\0Español\0") && edit_profile()) {
+                PlayerSettings::game_language.store(languages[selected]);
+                PlayerSettings::game_language_status.store(1);
+                PlayerSettings::set_game_language.store(languages[selected]);
+            }
+            hover_help("Changes the game's text language. Restart Dekui to apply. Settings menus remain in English.");
+            if(PlayerSettings::game_language_status.load()==2)
+                ImGui::TextWrapped("Game language saved. Restart Dekui to apply.");
+            else if(PlayerSettings::game_language_status.load()==3)
+                ImGui::TextWrapped("Could not save the game language. Try selecting it again.");
             ImGui::SeparatorText("Fan translation");
+            if (european) {
+                ImGui::TextWrapped("Imported translation packs currently require the USA cartridge.");
+                return;
+            }
 #ifndef ANDROID
-            if(ImGui::Button("Import translation folder...")) Translation::import_requested.store(true);
+            if(ImGui::Button("Import translation folder...") && edit_profile()) Translation::import_requested.store(true);
 #endif
             static unsigned translation_revision=0;
             static bool translation_enabled=false, translation_installed=false;
@@ -1001,118 +1839,88 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 translation_revision=revision;
             }
             ImGui::BeginDisabled(!translation_installed && !translation_enabled);
-            if(ImGui::Checkbox("Use imported translation (restart required)",&translation_enabled)) {
+            bool requested = translation_enabled;
+            if(ImGui::Checkbox("Use imported translation (restart required)",&requested) && edit_profile()) {
+                translation_enabled = requested;
                 if(Translation::SetEnabled(directory,translation_enabled))
-                    state.status="Translation preference saved. Restart the game to apply.";
+                    menu_status="Translation preference saved. Restart the game to apply.";
                 else {
                     translation_enabled=Translation::Requested(directory);
-                    state.status="Translation could not be enabled. Import the folder again.";
+                    menu_status="Translation could not be enabled. Import the folder again.";
                 }
             }
             ImGui::EndDisabled();
             help_text("Imports USA-compatible translation packs in any language. Only messages changed by enabled DekUI features use English fallback: controls, classic save/time dialogue and multiplied shop prices. Other text stays translated. Importing or toggling takes effect when you restart the game.");
             ImGui::TextUnformatted(Translation::active.load() ? "Imported translation active this session" : "Standard resources active this session");
         };
-        const auto general_controls=[&]() {
-            static QString shader_reset_error;
-            if(ImGui::Button("Reset shader cache (restart required)")) {
-                const auto error=ShaderCacheReset::Request(state.directory);
-                shader_reset_error=error;
-                state.status=error.isEmpty()?"Shader cache reset scheduled. Close and reopen Dekui to apply.":error;
-            }
-            hover_help("Clears this game's shader and pipeline caches on the next launch. Shaders will rebuild as you play, which may temporarily increase stuttering. Saves, settings and texture packs are kept.");
-            if(!shader_reset_error.isEmpty())
-                ImGui::TextWrapped("%s",shader_reset_error.toUtf8().constData());
-            else if(ShaderCacheReset::Pending(state.directory))
-                ImGui::TextWrapped("Shader cache reset scheduled. Close and reopen Dekui to apply.");
-            else if(ShaderCacheReset::completed.load())
-                ImGui::TextWrapped("Shader cache reset complete. Shaders will rebuild as you play.");
-#ifdef ENABLE_MM3D_GAME_FOLDER
-            static QString menu_reset_status;
-            if(ImGui::Button("Reset menu layouts")) {
-                const auto error=ResetMenuLayouts(state.directory+"presentation.json",
-                    QString::fromStdString(FileUtil::GetUserPath(FileUtil::UserPath::UserDir)));
-                if(!error.isEmpty()) menu_reset_status=error;
-                else if(state.settings.Load(state.directory+"presentation.json")) {
-                    ApplyPresentationSettings(state.settings);
-                    menu_reset_status="Menu layouts reset. Previous settings backed up.";
-                } else menu_reset_status="Could not reload reset settings. Restart Dekui.";
-            }
-            hover_help("Restores the Songs, file-select, item-selection, mask-selection and Gear photo layouts to this release's defaults. Keeps gameplay settings, controls and HUD preferences. Backs up your previous settings.");
-            if(!menu_reset_status.isEmpty())ImGui::TextWrapped("%s",menu_reset_status.toUtf8().constData());
-#endif
-            startup_hint_control();
-            if(ImGui::Checkbox("Show frame rate",&state.settings.show_performance))
-                state.settings.Save(state.directory+"presentation.json");
-            settings_size_control();
-            constexpr int languages[]={1,2,5}; // Native English, French, Spanish.
-            int selected=0;
-            for(int i=0;i<3;++i)if(PlayerSettings::game_language.load()==languages[i])selected=i;
-            if(ImGui::Combo("Game language",&selected,"English\0Français\0Español\0")) {
-                PlayerSettings::game_language.store(languages[selected]);
-                PlayerSettings::game_language_status.store(1);
-                PlayerSettings::set_game_language.store(languages[selected]);
-            }
-            hover_help("Changes the game's text language. Restart Dekui to apply. Settings menus remain in English.");
-            if(PlayerSettings::game_language_status.load()==3)
-                ImGui::TextWrapped("Could not save the game language. Try selecting it again.");
-        };
         const auto qol_controls=[&]() {
-            if(ImGui::Checkbox("Disable low-heart beeping",&state.settings.disable_low_health_beep)) {
-                Music::disable_low_health_beep.store(state.settings.disable_low_health_beep);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"QOL setting saved":"QOL save FAILED";
+            if(ImGui::Checkbox("Faster Z-target recenter",&menu.fast_target_recenter)) {
+                if (!authoring) TargetRecenter::enabled.store(menu.fast_target_recenter);
+                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
             }
-            if(ImGui::Checkbox("Disable Tatl reminders",&state.settings.disable_tatl_reminders)) {
-                TatlReminders::disabled.store(state.settings.disable_tatl_reminders);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"QOL setting saved":"QOL save FAILED";
+            hover_help("Press Z-target with no target to swing the camera behind Link at OoT3D speed.");
+            if(ImGui::Checkbox("Disable low-heart beeping",&menu.disable_low_health_beep)) {
+                if (!authoring) Music::disable_low_health_beep.store(menu.disable_low_health_beep);
+                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
+            }
+            if(ImGui::Checkbox("Disable Tatl reminders",&menu.disable_tatl_reminders)) {
+                if (!authoring) TatlReminders::disabled.store(menu.disable_tatl_reminders);
+                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
             }
             hover_help("Disables regular Tatl reminders on the D-pad. Alarms you set in the notebook still appear.");
         };
         const auto difficulty_controls=[&]() {
-            int multiplier=state.settings.damage_multiplier;
+            int multiplier=menu.damage_multiplier;
             bool changed=ImGui::SliderInt("Damage taken",&multiplier,1,16,"%dx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderInt("Red potion healing",&state.settings.red_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderInt("Red potion healing",&menu.red_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
             help_text("Hearts restored, up to your maximum health.");
-            changed|=ImGui::SliderInt("Blue potion healing",&state.settings.blue_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderInt("Blue potion healing",&menu.blue_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
             help_text("Hearts restored, up to your maximum health. Blue potions still refill magic.");
-            changed|=ImGui::SliderInt("Bottled fairy healing",&state.settings.bottled_fairy_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderInt("Bottled fairy healing",&menu.bottled_fairy_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
             help_text("Hearts restored, up to your maximum health, when a bottled fairy is released or revives you.");
-            changed|=ImGui::Checkbox("Weaker enhanced defense",&state.settings.weaker_enhanced_defense);
+            changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
             hover_help("Once earned, enhanced defense reduces incoming damage by one-third instead of one-half (about 1.5x effective health). Hits round consistently to the nearest health unit. Combines with Damage taken.");
-            changed|=ImGui::Checkbox("Disable heart drops",&state.settings.disable_heart_drops);
-            changed|=ImGui::Checkbox("Disable rupee drops",&state.settings.disable_rupee_drops);
-            changed|=ImGui::Checkbox("Disable fairy drops",&state.settings.disable_fairy_drops);
-            changed|=ImGui::Checkbox("Disable magic drops",&state.settings.disable_magic_drops);
-            changed|=ImGui::Checkbox("Disable ammo pickups",&state.settings.disable_ammo_pickups);
+            changed|=ImGui::Checkbox("Disable heart drops",&menu.disable_heart_drops);
+            changed|=ImGui::Checkbox("Disable rupee drops",&menu.disable_rupee_drops);
+            changed|=ImGui::Checkbox("Disable fairy drops",&menu.disable_fairy_drops);
+            changed|=ImGui::Checkbox("Disable magic drops",&menu.disable_magic_drops);
+            changed|=ImGui::Checkbox("Disable ammo pickups",&menu.disable_ammo_pickups);
             help_text("Removes loose arrows, bombs, Deku sticks and Deku nuts.");
-            changed|=ImGui::Checkbox("Lose rupees on death",&state.settings.lose_rupees_on_death);
+            changed|=ImGui::Checkbox("Lose rupees on death",&menu.lose_rupees_on_death);
             help_text("Lose all carried rupees when you die. Bank savings are unaffected.");
-            changed|=ImGui::Checkbox("Dying moves time forward 6 hours",&state.settings.advance_six_hours_on_death);
+            changed|=ImGui::Checkbox("Dying moves time forward 6 hours",&menu.advance_six_hours_on_death);
             help_text("Advances time by six hours when you continue after dying. Reaching or passing the end of the final day ends the world. Fairy revivals, pit falls and deaths on the Moon are unaffected. World ends on death takes priority if both are enabled.");
-            changed|=ImGui::Checkbox("Fast time",&state.settings.fast_time);
+            changed|=ImGui::Checkbox("Fast time",&menu.fast_time);
             help_text("Uses the first-cycle clock speed (50% faster than normal), including faster time with Inverted Song of Time. Song of Double Time is unchanged.");
-            changed|=ImGui::Checkbox("World ends on death",&state.settings.world_ends_on_death);
-            changed|=ImGui::Checkbox("Increase purchase prices and fees",&state.settings.double_prices);
-            ImGui::BeginDisabled(!state.settings.double_prices);
-            changed|=ImGui::SliderInt("Price multiplier",&state.settings.price_multiplier,2,3,"%dx",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::Checkbox("Stop time in dungeons",&menu.stop_time_in_dungeons);
+            hover_help("Pauses the three-day clock inside the four main temples and their boss rooms. Time resumes when you leave.");
+            changed|=ImGui::Checkbox("World ends on death",&menu.world_ends_on_death);
+            changed|=ImGui::Checkbox("Increase purchase prices and fees",&menu.double_prices);
+            ImGui::BeginDisabled(!menu.double_prices);
+            changed|=ImGui::SliderInt("Price multiplier",&menu.price_multiplier,2,3,"%dx",ImGuiSliderFlags_AlwaysClamp);
             help_text("Multiplies purchase prices and fees. All-Night Mask, Biggest Bomb Bag upgrade and Chateau Romani cost at most 500 rupees. Restart Dekui after changing these settings.");
             ImGui::EndDisabled();
-            if(ImGui::Button("Reset difficulty")){multiplier=1;state.settings.weaker_enhanced_defense=false;state.settings.red_potion_hearts=20;state.settings.blue_potion_hearts=20;state.settings.bottled_fairy_hearts=10;state.settings.disable_heart_drops=false;state.settings.disable_rupee_drops=false;state.settings.disable_fairy_drops=false;state.settings.disable_magic_drops=false;state.settings.disable_ammo_pickups=false;state.settings.double_prices=false;state.settings.price_multiplier=2;state.settings.lose_rupees_on_death=false;state.settings.world_ends_on_death=false;state.settings.advance_six_hours_on_death=false;state.settings.fast_time=false;changed=true;}
-            if(changed){state.settings.damage_multiplier=multiplier;Difficulty::damage_multiplier.store(multiplier);
-                Difficulty::weaker_enhanced_defense.store(state.settings.weaker_enhanced_defense);
-                BottleHealing::red_hearts.store(state.settings.red_potion_hearts);
-                BottleHealing::blue_hearts.store(state.settings.blue_potion_hearts);
-                BottleHealing::fairy_hearts.store(state.settings.bottled_fairy_hearts);
-                Difficulty::disable_heart_drops.store(state.settings.disable_heart_drops);
-                Difficulty::disable_rupee_drops.store(state.settings.disable_rupee_drops);
-                Difficulty::disable_fairy_drops.store(state.settings.disable_fairy_drops);
-                Difficulty::disable_magic_drops.store(state.settings.disable_magic_drops);
-                Difficulty::disable_ammo_pickups.store(state.settings.disable_ammo_pickups);
-                DeathPenalties::lose_rupees.store(state.settings.lose_rupees_on_death);
-                DeathPenalties::world_ends.store(state.settings.world_ends_on_death);
-                DeathPenalties::advance_six_hours.store(state.settings.advance_six_hours_on_death);
-                FastTime::enabled.store(state.settings.fast_time);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Difficulty saved":"Difficulty save FAILED";}
+            if(ImGui::Button("Reset difficulty")){multiplier=1;menu.weaker_enhanced_defense=false;menu.red_potion_hearts=20;menu.blue_potion_hearts=20;menu.bottled_fairy_hearts=10;menu.disable_heart_drops=false;menu.disable_rupee_drops=false;menu.disable_fairy_drops=false;menu.disable_magic_drops=false;menu.disable_ammo_pickups=false;menu.double_prices=false;menu.price_multiplier=2;menu.lose_rupees_on_death=false;menu.world_ends_on_death=false;menu.advance_six_hours_on_death=false;menu.fast_time=false;menu.stop_time_in_dungeons=false;changed=true;}
+            if(changed){
+                menu.damage_multiplier=multiplier;
+                if (!authoring) {
+                    Difficulty::damage_multiplier.store(multiplier);
+                    Difficulty::weaker_enhanced_defense.store(menu.weaker_enhanced_defense);
+                    BottleHealing::red_hearts.store(menu.red_potion_hearts);
+                    BottleHealing::blue_hearts.store(menu.blue_potion_hearts);
+                    BottleHealing::fairy_hearts.store(menu.bottled_fairy_hearts);
+                    Difficulty::disable_heart_drops.store(menu.disable_heart_drops);
+                    Difficulty::disable_rupee_drops.store(menu.disable_rupee_drops);
+                    Difficulty::disable_fairy_drops.store(menu.disable_fairy_drops);
+                    Difficulty::disable_magic_drops.store(menu.disable_magic_drops);
+                    Difficulty::disable_ammo_pickups.store(menu.disable_ammo_pickups);
+                    DeathPenalties::lose_rupees.store(menu.lose_rupees_on_death);
+                    DeathPenalties::world_ends.store(menu.world_ends_on_death);
+                    DeathPenalties::advance_six_hours.store(menu.advance_six_hours_on_death);
+                    FastTime::enabled.store(menu.fast_time);
+                    FastTime::stop_in_dungeons.store(menu.stop_time_in_dungeons);
+                }
+                menu_status=save_settings()?"Difficulty saved":"Difficulty save FAILED";}
         };
         const auto cheats_controls=[&] {
 #ifndef __ANDROID__
@@ -1123,7 +1931,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             using namespace SimpleCheats;
             const bool available=ready.load();
             ImGui::TextWrapped("Buttons apply once. Infinite cheats last for this session. Changes to your inventory can be saved with the game.");
-            if(!available)ImGui::TextWrapped("Load a save in the supported USA Restoration build to use cheats.");
+            if(!available)ImGui::TextWrapped("Load a save in the supported Restoration build to use cheats.");
             ImGui::BeginDisabled(!available);
             for(unsigned i=0;i<Count;++i) {
                 if(i==0)ImGui::SeparatorText("Health, magic and rupees");
@@ -1163,88 +1971,106 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             else if(result.load()==-2)ImGui::TextUnformatted("Not applied: enter a temple first.");
         };
         const auto restoration_controls=[&] {
-            if(ImGui::Checkbox("Bombers don't approach automatically",&state.settings.disable_bomber_approach)) {
-                BomberApproach::disabled.store(state.settings.disable_bomber_approach);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Restoration setting saved":"Restoration save FAILED";
+            if(ImGui::Checkbox("Bombers don't approach automatically",&menu.disable_bomber_approach)) {
+                if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
+                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
             }
             hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
-            if(ImGui::Checkbox("Activate owl statues with a sword or stick",&state.settings.sword_activate_owls)) {
-                OwlSword::enabled.store(state.settings.sword_activate_owls);
-                OwlIntro::disabled.store(state.settings.sword_activate_owls);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Restoration setting saved":"Restoration save FAILED";
+            if(ImGui::Checkbox("Activate owl statues with a sword or stick",&menu.sword_activate_owls)) {
+                if (!authoring) {
+                    OwlSword::enabled.store(menu.sword_activate_owls);
+                    OwlIntro::disabled.store(menu.sword_activate_owls);
+                }
+                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
             }
             hover_help("Stops automatic activation when you approach and skips Tatl's statue hint. Strike an inactive owl statue with a sword or Deku Stick to activate it, then press A to talk. Striking it does not open dialogue.");
-            if(ImGui::Checkbox("Classic Song of Double Time",&state.settings.classic_double_time)) {
-                ClassicDoubleTime::enabled=state.settings.classic_double_time;
-                state.settings.Save(state.directory+"presentation.json");
+            if(ImGui::Checkbox("Classic Song of Double Time",&menu.classic_double_time)) {
+                if (!authoring) ClassicDoubleTime::enabled=menu.classic_double_time;
+                save_settings();
             }
             hover_help("Replace the time selector with a Yes/No question to advance to the next dawn (6 AM) or night (6 PM). On the final night, time cannot advance further.");
-            if(ImGui::Checkbox("Classic saving",&state.settings.classic_saving)) {
-                ClassicSaving::enabled=state.settings.classic_saving;
-                state.settings.Save(state.directory+"presentation.json");
+            if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {
+                if (!authoring) ClassicSaving::enabled=menu.classic_saving;
+                save_settings();
             }
             hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. You cannot save at feather statues. Disable to use Restoration saving.");
             if(ImGui::Button("Reset Restoration")) {
-                state.settings.classic_saving=false;
-                state.settings.classic_double_time=false;
-                state.settings.sword_activate_owls=false;
-                state.settings.disable_bomber_approach=false;
-                ClassicSaving::enabled=false;
-                ClassicDoubleTime::enabled=false;
-                OwlSword::enabled=false;
-                OwlIntro::disabled=false;
-                BomberApproach::disabled=false;
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Restoration reset":"Restoration reset save FAILED";
+                menu.classic_saving=false;
+                menu.classic_double_time=false;
+                menu.sword_activate_owls=false;
+                menu.disable_bomber_approach=false;
+                if (!authoring) {
+                    ClassicSaving::enabled=false;
+                    ClassicDoubleTime::enabled=false;
+                    OwlSword::enabled=false;
+                    OwlIntro::disabled=false;
+                    BomberApproach::disabled=false;
+                }
+                menu_status=save_settings()?"Restoration reset":"Restoration reset save FAILED";
             }
             hover_help("Turns off every option in this tab.");
             const auto saving_status=ClassicSaving::Status();
             if(!saving_status.empty())ImGui::TextWrapped("%s",saving_status.c_str());
         };
         const auto actor_distance_control=[&] {
-            if(ImGui::SliderFloat("Enemy / NPC draw distance",&state.settings.actor_draw_distance,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
-                ActorDrawDistance::multiplier.store(ActorDrawDistance::Clamp(state.settings.actor_draw_distance));
-                state.settings.Save(state.directory+"presentation.json");
+            if(ImGui::SliderFloat("Enemy / NPC draw distance",&menu.actor_draw_distance,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
+                if (!authoring) ActorDrawDistance::multiplier.store(ActorDrawDistance::Clamp(menu.actor_draw_distance));
+                save_settings();
             }
             hover_help("Extends the native visibility distance for loaded enemies and NPCs. 1x is original; up to 3x. Keeps native fades and room rules. Does not load actors from other rooms or change attack ranges. May reduce performance; some actors have their own distance limits.");
-            if(ImGui::SliderFloat("Vegetation / prop draw distance",&state.settings.prop_draw_distance,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
-                PropDrawDistance::multiplier.store(ActorDrawDistance::Clamp(state.settings.prop_draw_distance));
-                state.settings.Save(state.directory+"presentation.json");
+            if(ImGui::SliderFloat("Vegetation / prop draw distance",&menu.prop_draw_distance,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
+                if (!authoring) PropDrawDistance::multiplier.store(ActorDrawDistance::Clamp(menu.prop_draw_distance));
+                save_settings();
             }
-            hover_help("Extends bushes, grouped vegetation, Deku flowers, wooden signs and liftable rocks, including their native fades. 1x is original; up to 3x. Does not load other rooms or extend every prop. May reduce performance; dense patches still have native model limits.");
+            hover_help("Extends palm trees, bushes, grouped vegetation, Deku flowers, wooden signs, Gossip Stones, liftable rocks and bombable boulders, including their native fades. 1x is original; up to 3x. Does not load other rooms or extend every prop. May reduce performance; dense patches still have native model limits.");
         };
-        if(PlayerOverlay()) {
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        const auto keyboard_controls=[&]() {
+            auto& o=menu.file_select;
+            bool changed=false;
+            if(ImGui::TreeNode("Name keyboard")) {
+                auto& pose=o.keyboard;
+                changed|=RelativeValue("X",pose.x,origin.file_select.keyboard.x);
+                changed|=RelativeValue("Y",pose.y,origin.file_select.keyboard.y);
+                changed|=RelativeValue("Scale",pose.scale,origin.file_select.keyboard.scale,LayoutUnit::Scale);
+                changed|=RelativeValue("Cursor X offset",pose.cursor_x,origin.file_select.keyboard.cursor_x);
+                changed|=RelativeValue("Cursor Y offset",pose.cursor_y,origin.file_select.keyboard.cursor_y);
+                changed|=ImGui::ColorEdit3("Shadow color",o.keyboard_shadow_color.data());
+                changed|=ImGui::ColorEdit3("Name caret color",o.keyboard_caret_color.data());
+                changed|=ImGui::ColorEdit3("Name field lines color",o.keyboard_line_color.data());
+                if(ImGui::Button("Reset keyboard and cursor placement")) {pose=origin.file_select.keyboard;changed=true;}
+                ImGui::TreePop();
+            }
+            return changed;
+        };
+#endif
+        if(player_menu) {
         using namespace PlayerSettings;
         if(ImGui::BeginTabBar("Settings")) {
             if(ImGui::BeginTabItem("General")){general_controls();ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("Graphics")) {
                 interpolation_control();
-                camera_zoom_control();
                 actor_distance_control();
-                int factor=resolution.load();
-                if(ImGui::SliderInt("Internal resolution",&factor,1,9,"%dx"))set_resolution.store(factor);
-                bloom_control();
+                int factor = authoring ? frontend_defaults->value("Renderer/resolution_factor").toInt() : resolution.load();
+                if(ImGui::SliderInt("Internal resolution",&factor,1,9,"%dx")) {
+                    if (authoring) frontend_defaults->insert("Renderer/resolution_factor", factor);
+                    else set_resolution.store(factor);
+                }
+                scene_color_controls();
                 fog_control();
-                photo_control();
-                bool sync=vsync.load()!=0;
-                if(ImGui::Checkbox("VSync",&sync))set_vsync.store(sync);
-                bool disk=cache.load()!=0;
-                if(ImGui::Checkbox("Remember compiled shaders",&disk))set_cache.store(disk);
+                frontend_checkbox("VSync", "Renderer/use_vsync", vsync, set_vsync);
+                frontend_checkbox("Remember compiled shaders", "Renderer/use_disk_shader_cache", cache, set_cache);
                 help_text("Shader cache changes apply fully on the next launch.");
-                bool hardware=hardware_shaders.load()!=0;
-                ImGui::BeginDisabled(state.settings.interpolation_60fps);
-                if(ImGui::Checkbox("Hardware shaders",&hardware))
-                    set_hardware_shaders.store(hardware);
+                ImGui::BeginDisabled(menu.interpolation_60fps);
+                frontend_checkbox("Hardware shaders", "Renderer/use_hw_shader", hardware_shaders, set_hardware_shaders);
                 ImGui::EndDisabled();
-                help_text(state.settings.interpolation_60fps
+                help_text(menu.interpolation_60fps
                     ? "Controlled by the selected 60 FPS method. Choose GPU or CPU above."
                     : "Runs vertex shaders on the GPU. Leave off to remove stuttering at cost of higher performance demands.");
-                bool async=async_shaders.load()!=0;
-                if(ImGui::Checkbox("Async shader compilation (restart required)",&async))
-                    set_async_shaders.store(async);
+                frontend_checkbox("Async shader compilation (restart required)", "Renderer/async_shader_compilation", async_shaders, set_async_shaders);
                 if(ImGui::IsItemHovered())
                     ImGui::SetTooltip("Restart Dekui for this change to take effect.\nCompiles shaders in the background.\nMay temporarily cause missing graphics while shaders compile.");
-                bool custom=textures.load()!=0;
-                if(ImGui::Checkbox("Use custom textures",&custom))set_textures.store(custom);
+                frontend_checkbox("Use custom textures", "Utility/custom_textures", textures, set_textures);
                 if(ImGui::IsItemHovered())
                     ImGui::SetTooltip("Load a compatible texture pack from your texture folder.\nRestart Dekui after adding or replacing texture files.");
 #ifndef __ANDROID__
@@ -1252,9 +2078,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 help_text("Restart Dekui after installing or changing a texture pack.");
                 if(ImGui::Button("Toggle fullscreen"))fullscreen.store(true);
 #endif
-                ImGui::Text("Game: %.1f FPS | Presentation: %.1f FPS",state.timing.guest_fps,state.timing.host_fps);
+                ImGui::Text("Game: %.1f FPS | Presentation: %.1f FPS",state.timing.guest_fps,state.timing.rendered_fps);
                 ImGui::EndTabItem();
             }
+            if(ImGui::BeginTabItem("Camera")){camera_controls();ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("HUD")){hud_controls();ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("Difficulty")){difficulty_controls();ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("Restoration")){restoration_controls();ImGui::EndTabItem();}
@@ -1271,14 +2098,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if(ImGui::Button("Capture performance (30 seconds)")) {
                     LOG_INFO(Render_Vulkan,
                         "Interpolation diagnostic configuration build={} mode={} resolution={}x "
-                        "hardware_shaders={} async_shaders={} vsync={} bloom_fix={} "
+                        "hardware_shaders={} async_shaders={} vsync={} "
                         "actor_distance={} prop_distance={}",
                         Common::g_scm_rev,
-                        !state.settings.interpolation_60fps ? "original" :
-                            state.settings.interpolation_cpu_vertices ? "cpu" : "gpu",
+                        !menu.interpolation_60fps ? "original" :
+                            menu.interpolation_cpu_vertices ? "cpu" : "gpu",
                         resolution.load(), hardware_shaders.load(), async_shaders.load(),
-                        vsync.load(), state.settings.fix_bloom,
-                        state.settings.actor_draw_distance, state.settings.prop_draw_distance);
+                        vsync.load(),
+                        menu.actor_draw_distance, menu.prop_draw_distance);
                     InterpolationPerformance::Start(CameraMidpoint::enabled.load(),
                                                     CameraMidpoint::present_60.load());
                 }
@@ -1293,19 +2120,22 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 #endif
             if(ImGui::BeginTabItem("Audio")) {
                 audio_accuracy_controls();
-                int level=volume.load();
-                if(ImGui::SliderInt("Volume",&level,0,100,"%d%%"))set_volume.store(level);
+                int level = authoring ? qRound(100 * frontend_defaults->value("Audio/volume").toDouble()) : volume.load();
+                if(ImGui::SliderInt("Volume",&level,0,100,"%d%%")) {
+                    if (authoring) frontend_defaults->insert("Audio/volume", level / 100.0);
+                    else set_volume.store(level);
+                }
                 mute_music_control();
                 ImGui::EndTabItem();
             }
             if(ImGui::BeginTabItem("Controls")) {
                 text_controls();
-                if(ImGui::Button("Configure controller / keyboard"))PlayerSettings::controls.store(true);
+                if(ImGui::Button("Configure controller / keyboard") && edit_profile())PlayerSettings::controls.store(true);
 #ifndef __ANDROID__
-                if(ImGui::Button("Fullscreen shortcut..."))PlayerSettings::fullscreen_shortcut.store(true);
-                if(ImGui::Button("Custom textures shortcut..."))PlayerSettings::textures_shortcut.store(true);
+                if(ImGui::Button("Fullscreen shortcut...") && edit_profile())PlayerSettings::fullscreen_shortcut.store(true);
+                if(ImGui::Button("Custom textures shortcut...") && edit_profile())PlayerSettings::textures_shortcut.store(true);
 #endif
-                help_text(state.settings.stick_click_controls?"Click the left stick during gameplay to hide or show the minimap. Game touchscreen input is disabled.":"Hold ZR and press SELECT during gameplay to hide or show the minimap. Game touchscreen input is disabled.");
+                help_text((minimap_help+" Game touchscreen input is disabled.").c_str());
                 ImGui::EndTabItem();
             }
             if(ImGui::BeginTabItem("About")) {
@@ -1317,23 +2147,66 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             ImGui::EndTabBar();
         }
-        ImGui::Separator();
-        if(ImGui::Button("Resume"))ToggleOverlay();
-        ImGui::SameLine();
-        if(ImGui::Button("Quit game"))ImGui::OpenPopup("Quit Dekui?");
-        if(ImGui::BeginPopupModal("Quit Dekui?",nullptr,ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::TextUnformatted("Save your progress in the game before quitting.");
-            if(ImGui::Button("Quit")){quit.store(true);ImGui::CloseCurrentPopup();}
-            ImGui::SameLine();if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
+
         }
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         else {
         if(ImGui::BeginTabBar("Editor settings")) {
-        if(ImGui::BeginTabItem("General")){general_controls();ImGui::EndTabItem();}
-        if(ImGui::BeginTabItem("Graphics")){interpolation_control();actor_distance_control();fog_control();photo_control();depth_of_field_control();ambient_occlusion_control();ImGui::EndTabItem();}
+        if(ImGui::BeginTabItem("General")){
+            general_controls();
+            ImGui::Text("Running cartridge: %s", Region::active_title == Region::Europe ? "PAL (Europe)" : "USA");
+            int boot = static_cast<int>(dev_boot.load());
+            if (ImGui::Combo("Test region on next launch", &boot, "Normal startup\0USA\0PAL (Europe)\0"))
+                dev_boot_request.store(boot);
+            hover_help("Restart to boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
+            if (dev_boot.load() == DevBoot::PAL && Region::active_title == Region::USA)
+                ImGui::TextWrapped("Restart Dekui to test Deutsch or Italiano with the PAL cartridge.");
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Graphics")) {
+            interpolation_control();
+            actor_distance_control();
+            fog_control();
+            if (ImGui::CollapsingHeader("HD Fonts")) {
+                font_control();
+            }
+            scene_color_controls();
+            depth_of_field_control();
+            ambient_occlusion_control();
+            ImGui::EndTabItem();
+        }
         if(ImGui::BeginTabItem("Camera")) {
+        camera_controls();
+        if(ImGui::CollapsingHeader("Experimental projection settings")) {
+            if(ImGui::Checkbox("16:9 camera / preserve HUD proportions (experimental)",&state.settings.widescreen)) {
+                Widescreen::enabled.store(state.settings.widescreen);
+                const bool saved=QDir().mkpath(state.directory) && state.settings.Save(state.directory+"presentation.json");
+                state.status=saved?"Widescreen setting saved":"Widescreen changed; settings save FAILED";
+            }
+            if(state.settings.widescreen) {
+                ImGui::Text("Top-screen draws corrected last frame: %u",Widescreen::corrected_draws.load());
+                if(!Widescreen::supported_layout.load()) ImGui::TextWrapped("Requires a landscape top screen with stereoscopic 3D disabled.");
+                ImGui::TextWrapped("Keeps HUD and text centered at their original proportions. Check scene edges, menus and transitions; some full-screen effects may need exceptions.");
+            }
+            bool zoom_changed = ImGui::SliderFloat("Camera zoom out (experimental)",
+                &state.settings.camera_zoom_out, 1.f, 1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SameLine();
+            if(ImGui::Button("Reset projection zoom")) {
+                state.settings.camera_zoom_out = 1.f;
+                zoom_changed = true;
+            }
+            if(zoom_changed) {
+                Widescreen::camera_zoom_out.store(state.settings.camera_zoom_out);
+                const bool saved = QDir().mkpath(state.directory) &&
+                    state.settings.Save(state.directory + "presentation.json");
+                state.status = saved ? "Camera zoom saved" : "Camera zoom changed; settings save FAILED";
+            }
+            if(state.settings.camera_zoom_out > 1.f) {
+                ImGui::TextWrapped("Widens the world view; 1.00x restores the original FOV. Experimental depth-based filtering may miss effects or affect some UI. Objects may disappear near the edges.");
+                if(!Widescreen::supported_layout.load())
+                    ImGui::TextWrapped("Requires a landscape top screen with stereoscopic 3D disabled.");
+            }
+        }
         if(ImGui::CollapsingHeader("Live game camera")) {
             bool inspect=CameraLive::enabled.load();
             if(ImGui::Checkbox("Inspect game camera",&inspect)) {
@@ -1350,8 +2223,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::Text("Eye: %.2f, %.2f, %.2f",camera.eye[0],camera.eye[1],camera.eye[2]);
                 ImGui::Text("Target: %.2f, %.2f, %.2f",camera.target[0],camera.target[1],camera.target[2]);
             }
-            camera_zoom_control();
-            ImGui::TextWrapped("45 degrees is the original view. Higher values zoom out. Changes apply immediately and are saved across restarts and builds. Scripted and title-screen cameras retain their animation with the same relative zoom out.");
+
         }
         if(ImGui::CollapsingHeader("Camera midpoint prototype")) {
             ImGui::BeginDisabled(!state.effect_capture_path.isEmpty());
@@ -1415,6 +2287,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::TextWrapped("Developer preview in the upper right. Requires Hardware shaders. Replays supported world geometry at the midpoint camera; actors remain at their current animation pose. The inset omits HUD and unsupported draws. The 60 Hz toggle replaces the main scene on intermediate frames and replays supported HUD separately. Gameplay timing stays native. Not saved across restarts.");
         }
         if(ImGui::CollapsingHeader("Camera investigation")) {
+            ImGui::TextUnformatted("Form camera capture (Link/Goron/Zora/Deku)");
+            ImGui::TextWrapped("Start before reproducing a camera issue, then stop afterward. For Deku, include burrowing, flight, C-stick movement, petal release and landing.");
+            if (!MM3D::FormCamera::diagnostics.load()) {
+                if (ImGui::Button("Start form camera capture")) MM3D::FormCamera::diagnostics.store(true);
+            } else {
+                if (ImGui::Button("Stop form camera capture")) MM3D::FormCamera::diagnostics.store(false);
+                ImGui::SameLine(); ImGui::TextUnformatted("Recording until stopped");
+            }
             ImGui::TextWrapped("Capture A while standing still, then B after moving only the camera or switching to first-person. Each capture waits 3 seconds so you can close F1, then records 10 guest frames. Keep the scene and Link's position the same. Reset camera zoom to 1.00x first.");
             ImGui::InputText("Camera state note", state.camera_label, sizeof(state.camera_label));
             ImGui::BeginDisabled(CameraCapture::active.load() || !state.camera_capture_path.isEmpty() ||
@@ -1500,48 +2380,22 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 else {
                     state.settings=restored;
                     ApplyPresentationSettings(state.settings);
-                    state.status="Settings restored. Reapply archive-based HUD/header changes from their sections if needed.";
+                    state.status="Settings restored. Reapply archive-based HUD changes from their sections if needed.";
                 }
             }
             ImGui::EndDisabled();
             ImGui::TextWrapped("Dated backups are made after successful startup loads. Restore applies live settings and preserves the previous file first. Covers presentation settings; installed layout archives and separate notebook/profile files are not included.");
         }
 
-        if(ImGui::Checkbox("16:9 camera / preserve HUD proportions (experimental)",&state.settings.widescreen)) {
-            Widescreen::enabled.store(state.settings.widescreen);
-            const bool saved=QDir().mkpath(state.directory) && state.settings.Save(state.directory+"presentation.json");
-            state.status=saved?"Widescreen setting saved":"Widescreen changed; settings save FAILED";
-        }
-        if(state.settings.widescreen) {
-            ImGui::Text("Top-screen draws corrected last frame: %u",Widescreen::corrected_draws.load());
-            if(!Widescreen::supported_layout.load()) ImGui::TextWrapped("Requires a landscape top screen with stereoscopic 3D disabled.");
-            ImGui::TextWrapped("Keeps HUD and text centered at their original proportions. Check scene edges, menus and transitions; some full-screen effects may need exceptions.");
-        }
-        bool zoom_changed = ImGui::SliderFloat("Camera zoom out (experimental)",
-            &state.settings.camera_zoom_out, 1.f, 1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-        ImGui::SameLine();
-        if(ImGui::Button("Reset camera zoom")) {
-            state.settings.camera_zoom_out = 1.f;
-            zoom_changed = true;
-        }
-        if(zoom_changed) {
-            Widescreen::camera_zoom_out.store(state.settings.camera_zoom_out);
-            const bool saved = QDir().mkpath(state.directory) &&
-                state.settings.Save(state.directory + "presentation.json");
-            state.status = saved ? "Camera zoom saved" : "Camera zoom changed; settings save FAILED";
-        }
-        if(state.settings.camera_zoom_out > 1.f) {
-            ImGui::TextWrapped("Widens the world view; 1.00x restores the original FOV. Experimental depth-based filtering may miss effects or affect some UI. Objects may disappear near the edges.");
-            if(!Widescreen::supported_layout.load())
-                ImGui::TextWrapped("Requires a landscape top screen with stereoscopic 3D disabled.");
-        }
         if(ImGui::CollapsingHeader("Minimap")) {
             bool changed=ImGui::Checkbox("Show minimap",&state.settings.minimap);
-            changed |= ImGui::SliderFloat("Minimap size",&state.settings.minimap_scale,.2f,.6f,"%.2fx");
+            changed |= RelativeValue("Minimap size",state.settings.minimap_scale,origin.minimap_scale,LayoutUnit::Scale);
             changed |= ImGui::SliderFloat("Minimap opacity",&state.settings.minimap_opacity,0.f,1.f,"%.2f");
-            changed |= ImGui::SliderFloat("Right margin",&state.settings.minimap_right_margin,-64.f,120.f,"%.0f",ImGuiSliderFlags_AlwaysClamp);
-            changed |= ImGui::SliderFloat("Bottom margin",&state.settings.minimap_bottom_margin,-64.f,120.f,"%.0f",ImGuiSliderFlags_AlwaysClamp);
+            changed |= RelativeValue("Right margin",state.settings.minimap_right_margin,origin.minimap_right_margin);
+            changed |= RelativeValue("Bottom margin",state.settings.minimap_bottom_margin,origin.minimap_bottom_margin);
+            changed |= parchment_controls();
             if(changed) {
+                ApplyMinimapParchment(state.settings.minimap_parchment);
                 Minimap::enabled.store(state.settings.minimap);
                 Minimap::scale.store(state.settings.minimap_scale);
                 Minimap::opacity.store(state.settings.minimap_opacity);
@@ -1555,17 +2409,33 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 NativeMinimap::moved_quads.load());
         }
         if(ImGui::CollapsingHeader("Textboxes")) {
-            bool changed=ImGui::SliderFloat("Dialogue textbox scale",&state.settings.dialogue_scale,.5f,1.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Textbox Y",&state.settings.dialogue_y,-120.f,120.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Textbox background width (shared)",&state.settings.dialogue_background_width,1.f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Advance icon X",&state.settings.dialogue_indicator_x,-200.f,200.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Advance icon Y",&state.settings.dialogue_indicator_y,-64.f,64.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::Button("Reset textbox Y")) { state.settings.dialogue_y=0.f; changed=true; }
-            if(ImGui::Button("Reset textbox scale")) { state.settings.dialogue_scale=1.f; changed=true; }
+            bool changed=RelativeValue("Dialogue textbox scale",state.settings.dialogue_scale,origin.dialogue_scale,LayoutUnit::Scale);
+            changed|=ImGui::Checkbox("Fractional dialogue lettering",&state.settings.fractional_dialogue_text);
+            hover_help("Keeps dialogue letters and their shadows at fractional pixel positions as the textbox scales.");
+            changed|=RelativeValue("Textbox Y",state.settings.dialogue_y,origin.dialogue_y);
+            changed|=RelativeValue("Textbox background width (shared)",state.settings.dialogue_background_width,origin.dialogue_background_width,LayoutUnit::Scale);
+            changed|=RelativeValue("Advance icon X",state.settings.dialogue_indicator_x,origin.dialogue_indicator_x);
+            changed|=RelativeValue("Advance icon Y",state.settings.dialogue_indicator_y,origin.dialogue_indicator_y);
+            auto& icon=state.settings.textbox_indicator;
+            changed|=RelativeValue("Advance icon scale",icon.scale,origin.textbox_indicator.scale,LayoutUnit::Scale);
+            changed|=ImGui::Checkbox("Stable textbox indicator",&icon.stable);
+            ImGui::BeginDisabled(!icon.stable);
+            changed|=RelativeValue("Stable indicator Y offset",icon.stable_y,origin.textbox_indicator.stable_y);
+            ImGui::EndDisabled();
+            changed|=ImGui::Checkbox("Spring when advancing text",&icon.spring);
+            ImGui::BeginDisabled(!icon.spring);
+            changed|=ImGui::SliderFloat("Small size",&icon.small,.2f,1.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Spring height",&icon.big,1.f,1.8f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Spring speed",&icon.speed,.25f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            if(ImGui::Button("Reset textbox Y")) { state.settings.dialogue_y=origin.dialogue_y; changed=true; }
+            if(ImGui::Button("Reset textbox scale")) { state.settings.dialogue_scale=origin.dialogue_scale; changed=true; }
             if(changed) {
+                DialogueScale::fractional_text.store(state.settings.fractional_dialogue_text);
                 DialogueScale::scale.store(state.settings.dialogue_scale);
                 DialogueScale::y_offset.store(state.settings.dialogue_y);
                 DialogueScale::background_width.store(state.settings.dialogue_background_width);
+                TextboxIndicator::Set(icon);
                 DialogueScale::indicator_x.store(state.settings.dialogue_indicator_x);
                 DialogueScale::indicator_y.store(state.settings.dialogue_indicator_y);
                 state.status=state.settings.Save(state.directory+"presentation.json") ? "Textbox settings saved" : "Textbox settings save FAILED";
@@ -1574,33 +2444,28 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         }
         if(ImGui::CollapsingHeader("Title screen")) {
             bool changed=false;
-            static bool fine_copyright=true,copyright_range_ready=false;
-            static ImVec2 copyright_center{};
             const std::array<const char*,4> names{"Logo","Copyright","Press Start","Loading icon"};
             const std::array<GearMenu::Pose*,4> poses{&state.settings.startup.logo,&state.settings.startup.copyright,&state.settings.startup.press_start,&state.settings.startup.loading_icon};
+            const std::array<const GearMenu::Pose*,4> original_poses{&origin.startup.logo,&origin.startup.copyright,&origin.startup.press_start,&origin.startup.loading_icon};
             for(unsigned i=0;i<poses.size();++i) {
                 if(ImGui::TreeNode(names[i])) {
                     auto& p=*poses[i];
-                    if(i==1) {
-                        if(!copyright_range_ready){copyright_center={p.x,p.y};copyright_range_ready=true;}
-                        if(ImGui::Checkbox("Fine positioning",&fine_copyright))copyright_center={p.x,p.y};
-                        if(fine_copyright) {
-                            ImGui::SameLine();
-                            if(ImGui::Button("Recenter range"))copyright_center={p.x,p.y};
-                        }
-                        const float xmin=fine_copyright?std::max(-400.f,copyright_center.x-40.f):-400.f;
-                        const float xmax=fine_copyright?std::min(400.f,copyright_center.x+40.f):400.f;
-                        const float ymin=fine_copyright?std::max(-240.f,copyright_center.y-24.f):-240.f;
-                        const float ymax=fine_copyright?std::min(240.f,copyright_center.y+24.f):240.f;
-                        changed|=ImGui::SliderFloat("X",&p.x,xmin,xmax,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Y",&p.y,ymin,ymax,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                        ImGui::TextDisabled("Fine positioning uses a 10x smaller range. Ctrl+click to type.");
-                    } else {
-                        changed|=ImGui::SliderFloat("X",&p.x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=RelativeValue("X",p.x,original_poses[i]->x,i<2?LayoutUnit::Model:LayoutUnit::Pixels);
+                    changed|=RelativeValue("Y",p.y,original_poses[i]->y,i<2?LayoutUnit::Model:LayoutUnit::Pixels);
+                    changed|=RelativeValue("Scale",p.scale,original_poses[i]->scale,LayoutUnit::Scale);
+                    if(i==2) {
+                        changed|=ImGui::ColorEdit3("Text color",state.settings.startup.press_color.data());
+                        changed|=ImGui::SliderInt("Pressed glow scale",&state.settings.startup.press_glow_percent,
+                                                  0,CounterFont::MaxPressGlowPercent,"%d%%",ImGuiSliderFlags_AlwaysClamp);
                     }
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")){p={0,0,1};if(i==1)copyright_range_ready=false;changed=true;}
+                    if(ImGui::Button("Reset")){
+                        p=*original_poses[i];
+                        if(i==2) {
+                            state.settings.startup.press_color=origin.startup.press_color;
+                            state.settings.startup.press_glow_percent=origin.startup.press_glow_percent;
+                        }
+                        changed=true;
+                    }
                     ImGui::TreePop();
                 }
             }
@@ -1618,28 +2483,61 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             auto& o=state.settings.inventory_menu;
             auto& give=state.settings.item_present;
             ImGui::TextWrapped("Items, Masks and Gear share background X, Y and scale. Y, scale and shadow also apply to Give Item, Songs and Song of Time reset.");
-            bool changed=ImGui::SliderFloat("Background Y",&o.background.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Background scale",&o.background.scale,.25f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Shadow width",&o.shadow_width,0.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            bool changed=RelativeValue("Background Y",o.background.y,origin.inventory_menu.background.y);
+            changed|=RelativeValue("Background scale",o.background.scale,origin.inventory_menu.background.scale,LayoutUnit::Scale);
+            changed|=RelativeValue("Shadow width",o.shadow_width,origin.inventory_menu.shadow_width,LayoutUnit::Scale,0,LayoutLimit);
             changed|=ImGui::SliderFloat("Shadow opacity",&o.shadow_opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Items / Masks / Gear background X",&o.background.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Give Item background X",&give.poses[NativeItemPresent::Background].x,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::Button("Reset shared appearance")){o.background.y=0;o.background.scale=1;o.shadow_width=o.shadow_opacity=1;changed=true;}
+            changed |= brown_panel_darkness();
+            changed|=RelativeValue("Items / Masks / Gear background X",o.background.x,origin.inventory_menu.background.x);
+            changed|=RelativeValue("Give Item background X",give.poses[NativeItemPresent::Background].x,origin.item_present.poses[NativeItemPresent::Background].x);
+            if(ImGui::Button("Reset shared appearance")){o.background.y=origin.inventory_menu.background.y;o.background.scale=origin.inventory_menu.background.scale;o.background_darkness=0;o.shadow_width=origin.inventory_menu.shadow_width;o.shadow_opacity=1;changed=true;}
             if(changed) {
                 InventoryMenu::Apply(o);NativeItemPresent::Apply(give);
                 state.status=state.settings.Save(state.directory+"presentation.json")?"Background settings saved":"Background settings save FAILED";
             }
+        }
+        if(ImGui::CollapsingHeader("Show Pictograph")) {
+            ImGui::PushID("show_pictograph");
+            constexpr std::array names{"Photo","Confirm","Return"};
+            bool changed=ImGui::SliderInt("Dimness",&state.settings.show_pictograph_dimness,
+                                          0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderInt("Fade duration",&state.settings.show_pictograph_fade_ms,
+                0,ShowPictograph::MaxDurationMs,"%d ms",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderInt("Animation speed",&state.settings.show_pictograph_speed,
+                ShowPictograph::MinSpeed,ShowPictograph::MaxSpeed,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderInt("Movement ease-out",&state.settings.show_pictograph_ease_out,
+                0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::SetItemTooltip("Applies when opening or confirming. Return always moves at a constant speed.");
+            changed|=ImGui::SliderInt("Movement duration",&state.settings.show_pictograph_move_ms,
+                0,ShowPictograph::MaxDurationMs,"%d ms",ImGuiSliderFlags_AlwaysClamp);
+            for(unsigned i=0;i<names.size();++i) {
+                if(!ImGui::TreeNode(names[i]))continue;
+                auto& pose=state.settings.show_pictograph[i];
+                changed|=RelativeValue("X",pose.x,origin.show_pictograph[i].x);
+                changed|=RelativeValue("Y",pose.y,origin.show_pictograph[i].y);
+                changed|=RelativeValue("Scale",pose.scale,origin.show_pictograph[i].scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){pose=origin.show_pictograph[i];changed=true;}
+                ImGui::TreePop();
+            }
+            if(changed) {
+                ShowPictograph::Apply(state.settings.show_pictograph,state.settings.show_pictograph_dimness,
+                         state.settings.show_pictograph_fade_ms,state.settings.show_pictograph_move_ms,
+                         state.settings.show_pictograph_speed,state.settings.show_pictograph_ease_out);
+                state.status=state.settings.Save(state.directory+"presentation.json")?
+                    "Show Pictograph settings saved":"Show Pictograph settings save FAILED";
+            }
+            ImGui::PopID();
         }
         for(bool masks:{false,true})if(ImGui::CollapsingHeader(masks?"Select Mask":"Give an item")) {
             ImGui::PushID(masks?"select_mask":"give_item");
             auto& o=masks?state.settings.mask_present:state.settings.item_present;
             bool changed=ImGui::Checkbox(masks?"Select Mask on top screen":"Give an item on top screen",&o.enabled);
             if(ImGui::TreeNode("Button prompts")) {
-                changed|=ImGui::SliderFloat("Group X",&o.help_pose.x,-512,512,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Group Y",&o.help_pose.y,-512,512,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Group scale",&o.help_pose.scale,.1f,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Spacing",&o.help_spacing,0,100,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset prompts")){o.help_pose=NativeItemPresent::Options{}.help_pose;o.help_spacing=6;changed=true;}
+                changed|=RelativeValue("Group X",o.help_pose.x,(masks?origin.mask_present:origin.item_present).help_pose.x);
+                changed|=RelativeValue("Group Y",o.help_pose.y,(masks?origin.mask_present:origin.item_present).help_pose.y);
+                changed|=RelativeValue("Group scale",o.help_pose.scale,(masks?origin.mask_present:origin.item_present).help_pose.scale,LayoutUnit::Scale);
+                changed|=RelativeValue("Spacing",o.help_spacing,(masks?origin.mask_present:origin.item_present).help_spacing);
+                if(ImGui::Button("Reset prompts")){const auto& base=masks?origin.mask_present:origin.item_present;o.help_pose=base.help_pose;o.help_spacing=base.help_spacing;changed=true;}
                 ImGui::TreePop();
             }
             const std::array<const char*,NativeItemPresent::Count> names{"Background",masks?"Mask panel and icons":"Item panel and icons","Right panel",masks?"Select Mask prompt":"Select Item prompt","Return button","Confirm button","Description box"};
@@ -1648,13 +2546,12 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::PushID(int(i)+1500);
                 if(ImGui::TreeNode(names[i])) {
                     auto& p=o.poses[i];
-                    const bool description=i==NativeItemPresent::Description;
 
                     if(i==NativeItemPresent::Right)changed|=ImGui::Checkbox("Horizontal four-item panel",&o.horizontal);
-                    changed|=ImGui::SliderFloat("X",&p.x,description?-320.f:-512.f,description?320.f:512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&p.y,description?-240.f:-512.f,description?240.f:512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,description?.25f:.1f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")){p=NativeItemPresent::Options{}.poses[i];if(i==NativeItemPresent::Right)o.horizontal=false;changed=true;}
+                    changed|=RelativeValue("X",p.x,(masks?origin.mask_present:origin.item_present).poses[i].x);
+                    changed|=RelativeValue("Y",p.y,(masks?origin.mask_present:origin.item_present).poses[i].y);
+                    changed|=RelativeValue("Scale",p.scale,(masks?origin.mask_present:origin.item_present).poses[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=(masks?origin.mask_present:origin.item_present).poses[i];if(i==NativeItemPresent::Right)o.horizontal=false;changed=true;}
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
@@ -1668,39 +2565,53 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::TextWrapped("Position and scale each part independently. Selection highlights and shadows follow their panel.");
             ImGui::PopID();
         }
+        if(ImGui::CollapsingHeader("Boss titles")) {
+            ImGui::PushID("boss_titles");
+            auto& scale=state.settings.boss_title_scale;
+            bool changed=RelativeValue("Scale",scale,origin.boss_title_scale,LayoutUnit::Scale,.1f,3.f);
+            if(ImGui::Button("Reset")){scale=origin.boss_title_scale;changed=true;}
+            if(changed) {
+                BossTitles::scale=scale;
+                state.status=state.settings.Save(state.directory+"presentation.json")?"Boss title scale saved":"Boss title scale save FAILED";
+            }
+            ImGui::PopID();
+        }
         if(ImGui::CollapsingHeader("Location and day/night banners")) {
             constexpr const char* names[]{"New location banner","Day / night banner"};
             for(unsigned i=0;i<2;++i){ImGui::PushID(int(i)+1800);
                 if(ImGui::TreeNode(names[i])){auto& p=state.settings.banners.parts[i];bool changed=false;
-                    changed|=ImGui::SliderFloat("Banner height",&p.height,.25f,3,"%.2fx");
-                    changed|=ImGui::SliderFloat("Banner Y",&p.y,-240,240,"%.1f");
+                    if(i==0)changed|=ImGui::Checkbox("Skip text entrance movement",&state.settings.banners.settled_location_text);
+                    changed|=RelativeValue("Banner height",p.height,origin.banners.parts[i].height,LayoutUnit::Scale);
+                    changed|=RelativeValue("Banner Y",p.y,origin.banners.parts[i].y);
                     changed|=ImGui::SliderFloat("Background brightness",&p.brightness,0,1,"%.2f");
-                    changed|=ImGui::SliderFloat("Text scale",&p.text_scale,.25f,3,"%.2fx");
-                    changed|=ImGui::SliderFloat("Text X",&p.text_x,-400,400,"%.1f");
-                    changed|=ImGui::SliderFloat("Text Y offset",&p.text_y,-240,240,"%.1f");
-                    if(ImGui::Button("Reset")){p=Banners::Options{}.parts[i];changed=true;}
+                    changed|=RelativeValue("Text scale",p.text_scale,origin.banners.parts[i].text_scale,LayoutUnit::Scale);
+                    changed|=RelativeValue("Text X",p.text_x,origin.banners.parts[i].text_x);
+                    changed|=RelativeValue("Text Y offset",p.text_y,origin.banners.parts[i].text_y);
+                    if(ImGui::Button("Reset")){p=origin.banners.parts[i];p.brightness=1;if(i==0)state.settings.banners.settled_location_text=origin.banners.settled_location_text;changed=true;}
                     if(changed){Banners::Apply(state.settings.banners);state.status=state.settings.Save(state.directory+"presentation.json")?"Banner settings saved":"Banner settings save FAILED";}
                     ImGui::TreePop();}ImGui::PopID();}
             ImGui::TextWrapped("Both backgrounds fill the widescreen width. Adjustments apply live; the original fades are preserved.");
         }
         if(ImGui::CollapsingHeader("Top-right item buttons")) {
             auto& o=state.settings.hud_buttons;bool changed=false;
-            changed|=ImGui::SliderFloat("All button scale",&o.scale,.1f,3,"%.2fx");
-            changed|=ImGui::SliderFloat("A/B flip peak size",&o.flip_peak,1,1.2f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            changed|=RelativeValue("All button scale",o.scale,origin.hud_buttons.scale,LayoutUnit::Scale);
+            changed|=RelativeValue("A/B flip peak size",o.flip_peak,origin.hud_buttons.flip_peak,LayoutUnit::Scale,1,1.2f);
             changed|=ImGui::Checkbox("Arrange X / Y / I / II in a diamond",&o.diamond.enabled);
             if(o.diamond.enabled){
-                changed|=ImGui::SliderFloat("Diamond center X",&o.diamond.x,-512,512,"%.1f");
-                changed|=ImGui::SliderFloat("Diamond center Y",&o.diamond.y,-240,240,"%.1f");
-                changed|=ImGui::SliderFloat("Diamond spacing",&o.diamond.spacing,0,160,"%.1f");
+                changed|=RelativeValue("Diamond center X",o.diamond.x,origin.hud_buttons.diamond.x);
+                changed|=RelativeValue("Diamond center Y",o.diamond.y,origin.hud_buttons.diamond.y);
+                changed|=RelativeValue("Diamond spacing",o.diamond.spacing,origin.hud_buttons.diamond.spacing);
                 changed|=ImGui::SliderFloat("Diamond rotation",&o.diamond.rotation,-180,180,"%.1f degrees");
                 ImGui::TextWrapped("Spacing 0 stacks all four at the center. Button size is independent. Turn diamond off to restore individual positions.");
             }
-            const char* names[]{"A button","X button","Y button","B button",state.settings.stick_click_controls?"Item I (ZL)":"Item I (ZR + X)",state.settings.stick_click_controls?"Item II (ZR)":"Item II (ZR + Y)"};
+            const std::array<std::string,6> names{"A button","X button","Y button","B button",
+                std::string("Item I (")+(state.settings.stick_click_controls?zl:zr)+(state.settings.stick_click_controls?")":" + X)")+"###item_i",
+                std::string("Item II (")+zr+(state.settings.stick_click_controls?")":" + Y)")+"###item_ii"};
             for(unsigned i=0;i<HudButtons::Count;++i){if(o.diamond.enabled&&i!=0&&i!=3)continue;ImGui::PushID(int(i)+2300);
-                if(ImGui::TreeNode(names[i])){const auto slot=StickControls::ItemLayoutIndex(i,4);auto& p=o.buttons[slot];
-                    changed|=ImGui::SliderFloat("X offset",&p.x,-512,512,"%.1f");
-                    changed|=ImGui::SliderFloat("Y offset",&p.y,-240,240,"%.1f");
-                    if(ImGui::Button("Reset button")){p=HudButtons::Default()[slot];changed=true;}
+                if(ImGui::TreeNode(names[i].c_str())){const auto slot=StickControls::ItemLayoutIndex(i,4);auto& p=o.buttons[slot];
+                    changed|=RelativeValue("X offset",p.x,origin.hud_buttons.buttons[slot].x);
+                    changed|=RelativeValue("Y offset",p.y,origin.hud_buttons.buttons[slot].y);
+                    if(ImGui::Button("Reset button")){p=origin.hud_buttons.buttons[slot];changed=true;}
                     ImGui::TreePop();}ImGui::PopID();}
             for(unsigned i=0;i<3;++i){ImGui::PushID(int(i)+2400);
                 ImGui::Text("Layout %u%s",i+1,o.saved[i]?"":" (empty)");ImGui::SameLine();
@@ -1713,21 +2624,21 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         }
         if(ImGui::CollapsingHeader("Song of Time reset items")) {
             auto& o=state.settings.song_reset;bool changed=ImGui::Checkbox("Reset items on top screen",&o.enabled);
-            changed|=ImGui::SliderFloat("Reset background X",&o.background_x,-512,512,"%.1f");
+            changed|=RelativeValue("Reset background X",o.background_x,origin.song_reset.background_x);
             auto& brown=state.settings.inventory_menu;
-            bool brown_changed=ImGui::SliderFloat("Reset background Y (shared)",&brown.background.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            brown_changed|=ImGui::SliderFloat("Reset background scale (shared)",&brown.background.scale,.25f,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            brown_changed|=ImGui::SliderFloat("Reset shadow width (shared)",&brown.shadow_width,0,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            bool brown_changed=RelativeValue("Reset background Y (shared)",brown.background.y,origin.inventory_menu.background.y);
+            brown_changed|=RelativeValue("Reset background scale (shared)",brown.background.scale,origin.inventory_menu.background.scale,LayoutUnit::Scale);
+            brown_changed|=RelativeValue("Reset shadow width (shared)",brown.shadow_width,origin.inventory_menu.shadow_width,LayoutUnit::Scale,0,LayoutLimit);
             brown_changed|=ImGui::SliderFloat("Reset shadow opacity (shared)",&brown.shadow_opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
             if(brown_changed){InventoryMenu::Apply(brown);changed=true;}
             ImGui::TextWrapped("Two vertically stacked brown panels with a right shadow. X is specific to this screen; Y, scale and shadow are shared with the other brown backgrounds.");
             constexpr const char* names[]{"Main item panel","Right item panel","Bottom item panel","Reset textbox"};
             for(unsigned i=0;i<SongReset::Count;++i){ImGui::PushID(int(i)+1900);
                 if(ImGui::TreeNode(names[i])){auto& p=o.poses[i];
-                    changed|=ImGui::SliderFloat("X",&p.x,i==SongReset::Description?-320.f:-512.f,i==SongReset::Description?320.f:512.f,"%.1f");
-                    changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f");
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,i==SongReset::Description?.25f:.1f,i==SongReset::Description?2.f:3.f,"%.2fx");
-                    if(ImGui::Button("Reset")){p=SongReset::Options{}.poses[i];changed=true;}
+                    changed|=RelativeValue("X",p.x,origin.song_reset.poses[i].x);
+                    changed|=RelativeValue("Y",p.y,origin.song_reset.poses[i].y);
+                    changed|=RelativeValue("Scale",p.scale,origin.song_reset.poses[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=origin.song_reset.poses[i];changed=true;}
                     ImGui::TreePop();}ImGui::PopID();}
             if(changed){SongReset::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Reset item settings saved":"Reset item settings save FAILED";}
         }
@@ -1737,21 +2648,34 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             constexpr const char* names[]{"Background panel","Skip ahead prompt","Timeline / cursor / Link","Instructions","Skip / Cancel buttons"};
             for(unsigned i=0;i<DoubleTime::Count;++i){ImGui::PushID(int(i)+1700);
                 if(ImGui::TreeNode(names[i])){auto& p=o.poses[i];
-                    changed|=ImGui::SliderFloat("X",&p.x,-512,512,"%.1f");
-                    changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f");
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,3,"%.2fx");
-                    if(ImGui::Button("Reset")){p=DoubleTime::Options{}.poses[i];changed=true;}
+                    changed|=RelativeValue("X",p.x,origin.double_time.poses[i].x);
+                    changed|=RelativeValue("Y",p.y,origin.double_time.poses[i].y);
+                    changed|=RelativeValue("Scale",p.scale,origin.double_time.poses[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=origin.double_time.poses[i];changed=true;}
                     ImGui::TreePop();}ImGui::PopID();}
             if(changed){DoubleTime::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Double Time settings saved":"Double Time settings save FAILED";}
         }
         if(ImGui::CollapsingHeader("Ocarina song list")) {
-            auto& o=state.settings.song_list;bool changed=ImGui::Checkbox("Song list on top screen",&o.enabled);
-            changed|=ImGui::SliderFloat("Song panel left X",&o.panel_left,-512,o.panel_right-16,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Song panel right X",&o.panel_right,o.panel_left+16,512,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Song grid X",&o.songs.x,-512,512,"%.1f");
-            changed|=ImGui::SliderFloat("Song grid Y",&o.songs.y,-240,240,"%.1f");
+            editing_songs=true;
+            if(!state.song_draft) {
+                state.song_draft=state.settings.song_list;
+                state.song_profile=SongList::current_has_scarecrow?1:0;
+            }
+            if(ImGui::Checkbox("Song list on top screen",&state.settings.song_list.enabled)) {
+                SongList::Apply(state.settings.song_list);
+                state.status=state.settings.Save(state.directory+"presentation.json")?"Song list saved":"Song list save FAILED";
+            }
+            ImGui::Combo("Layout",&state.song_profile,"Without Scarecrow's Song\0With Scarecrow's Song\0");
+            const bool learned=state.song_profile==1;
+            auto& o=state.song_draft->For(learned);
+            const auto& baseline=origin.song_list.For(learned);
+            bool changed=false;
+            changed|=RelativeValue("Song panel left X",o.panel_left,baseline.panel_left,LayoutUnit::Pixels, -LayoutLimit,o.panel_right-16);
+            changed|=RelativeValue("Song panel right X",o.panel_right,baseline.panel_right,LayoutUnit::Pixels, o.panel_left+16,LayoutLimit);
+            changed|=RelativeValue("Song grid X",o.songs.x,baseline.songs.x);
+            changed|=RelativeValue("Song grid Y",o.songs.y,baseline.songs.y);
             float header_gap=o.songs.y-(o.banner.y+o.banner_height*o.banner.scale);
-            if(ImGui::SliderFloat("Header-to-grid gap",&header_gap,0,80,"%.1f")) {
+            if(RelativeValue("Header-to-grid gap",header_gap,(baseline.songs.y-baseline.banner.y-baseline.banner_height*baseline.banner.scale))) {
                 o.songs.y=o.banner.y+o.banner_height*o.banner.scale+header_gap;changed=true;
             }
             changed|=ImGui::SliderFloat("Song panel darkness",&o.panel_darkness,0,1,"%.2f");
@@ -1761,65 +2685,118 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 o.panel_color_opacity=color_opacity*.01f;changed=true;
             }
             hover_help("Adds color over the sidebar background only. 0% hides the color; 100% makes it solid. Song stones, text and the black edges keep their colors.");
-            changed|=ImGui::SliderFloat("Song button scale",&o.songs.scale,.1f,2,"%.2f");
+            changed|=RelativeValue("Song button scale",o.songs.scale,baseline.songs.scale,LayoutUnit::Scale);
             changed|=ImGui::SliderFloat("Song stone darkness",&o.stone_darkness,0,1,"%.2f");
-            changed|=ImGui::SliderFloat("Song row spacing",&o.spacing,0,60,"%.1f");
-            changed|=ImGui::SliderFloat("Song column spacing",&o.column_spacing,40,180,"%.1f");
-            changed|=ImGui::SliderFloat("Songs banner X",&o.banner.x,-512,512,"%.1f");
-            changed|=ImGui::SliderFloat("Songs banner Y",&o.banner.y,-240,240,"%.1f");
-            changed|=ImGui::SliderFloat("Songs banner scale",&o.banner.scale,.1f,3,"%.2fx");
+            changed|=RelativeValue("Song row spacing",o.spacing,baseline.spacing);
+            changed|=RelativeValue("Song column spacing",o.column_spacing,baseline.column_spacing);
+            changed|=RelativeValue("Songs banner X",o.banner.x,baseline.banner.x);
+            changed|=RelativeValue("Songs banner Y",o.banner.y,baseline.banner.y);
+            changed|=RelativeValue("Songs banner scale",o.banner.scale,baseline.banner.scale,LayoutUnit::Scale);
             if(ImGui::Button("Reset Songs banner")) {
-                const SongList::Options defaults;
+                const auto& defaults=baseline;
                 o.banner=defaults.banner;o.banner_width=defaults.banner_width;o.banner_height=defaults.banner_height;changed=true;
             }
-            changed|=ImGui::SliderFloat("Song name / notes X",&o.staff.x,-512,512,"%.1f");
-            changed|=ImGui::SliderFloat("Song name / notes Y",&o.staff.y,-240,240,"%.1f");
-            changed|=ImGui::SliderFloat("Song name / notes scale",&o.staff.scale,.1f,2,"%.2f");
-            if(ImGui::Button("Reset song list")){o={};changed=true;}
-            if(changed){SongList::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Song list saved":"Song list save FAILED";}
+            changed|=RelativeValue("Song name / notes X",o.staff.x,baseline.staff.x);
+            changed|=RelativeValue("Song name / notes Y",o.staff.y,baseline.staff.y);
+            changed|=RelativeValue("Song name / notes scale",o.staff.scale,baseline.staff.scale,LayoutUnit::Scale);
+            if(ImGui::Button("Reset song list")){o=baseline;
+                const SongList::Options defaults;
+                o.stone_darkness=defaults.stone_darkness;
+                o.panel_color=defaults.panel_color; o.panel_color_opacity=defaults.panel_color_opacity;
+                o.panel_darkness=defaults.panel_darkness; changed=true;}
+            if(ImGui::Button("Save song layout")) {
+                state.settings.song_list.For(learned)=o;
+                SongList::Apply(state.settings.song_list);
+                state.status=state.settings.Save(state.directory+"presentation.json")?"Song layout saved":"Song layout save FAILED";
+            }
+            {std::scoped_lock lock(SongList::layout_mutex);
+             if(changed || !SongList::preview || SongList::preview->learned!=learned)
+                 SongList::preview=SongList::Preview{learned,o};}
         }
         if(ImGui::CollapsingHeader("Ocarina prompts")) {
             auto& o=state.settings.ocarina_prompt;
             bool changed=ImGui::Checkbox("Show Songs / Cancel / Back prompts",&o.enabled);
-            changed|=ImGui::SliderFloat("Ocarina prompts X",&o.x,-400,400,"%.1f");
-            changed|=ImGui::SliderFloat("Ocarina prompts Y",&o.y,-240,240,"%.1f");
-            changed|=ImGui::SliderFloat("Ocarina prompts scale",&o.scale,.5f,2,"%.2f");
-            changed|=ImGui::SliderFloat("Vertical spacing",&o.spacing,0,60,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Ocarina button icon scale",&o.icon_scale,.5f,2,"%.2f");
-            if(ImGui::Button("Reset ocarina prompts")){o={};changed=true;}
+            changed|=RelativeValue("Ocarina prompts X",o.x,origin.ocarina_prompt.x);
+            changed|=RelativeValue("Ocarina prompts Y",o.y,origin.ocarina_prompt.y);
+            changed|=RelativeValue("Ocarina prompts scale",o.scale,origin.ocarina_prompt.scale,LayoutUnit::Scale);
+            changed|=RelativeValue("Vertical spacing",o.spacing,origin.ocarina_prompt.spacing);
+            changed|=RelativeValue("Ocarina button icon scale",o.icon_scale,origin.ocarina_prompt.icon_scale,LayoutUnit::Scale);
+            if(ImGui::Button("Reset ocarina prompts")){o=origin.ocarina_prompt;o.enabled=true;changed=true;}
             if(changed){OcarinaPrompt::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Ocarina prompts saved":"Ocarina prompts save FAILED";}
             ImGui::Text("Prompt status: %u",OcarinaPrompt::status.load());
         }
         if(ImGui::CollapsingHeader("File select prompts")) {
             auto& o=state.settings.file_select_prompt;
             bool changed=ImGui::Checkbox("Show Select / Back prompts",&o.enabled);
-            changed|=ImGui::SliderFloat("File select prompts X",&o.x,-400,400,"%.1f");
-            changed|=ImGui::SliderFloat("File select prompts Y",&o.y,-240,240,"%.1f");
-            changed|=ImGui::SliderFloat("File select prompts scale",&o.scale,.5f,2,"%.2f");
-            changed|=ImGui::SliderFloat("Vertical spacing",&o.spacing,0,60,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("File select button icon scale",&o.icon_scale,.5f,2,"%.2f");
-            if(ImGui::Button("Reset file select prompts")){o={};changed=true;}
+            changed|=RelativeValue("File select prompts X",o.x,origin.file_select_prompt.x);
+            changed|=RelativeValue("File select prompts Y",o.y,origin.file_select_prompt.y);
+            changed|=RelativeValue("File select prompts scale",o.scale,origin.file_select_prompt.scale,LayoutUnit::Scale);
+            changed|=RelativeValue("Vertical spacing",o.spacing,origin.file_select_prompt.spacing);
+            changed|=RelativeValue("File select button icon scale",o.icon_scale,origin.file_select_prompt.icon_scale,LayoutUnit::Scale);
+            if(ImGui::Button("Reset file select prompts")){o=origin.file_select_prompt;o.enabled=true;changed=true;}
             if(changed){FileSelectPrompt::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"File select prompts saved":"File select prompts save FAILED";}
         }
         if(ImGui::CollapsingHeader("File select")) {
             auto& o=state.settings.file_select;
             bool changed=ImGui::Checkbox("File select on top screen",&o.enabled);
+            changed|=keyboard_controls();
+            auto& shading=o.shading;
+            changed|=ImGui::SliderFloat("Stone and button shadow opacity",&shading.shadow_opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+            if(ImGui::TreeNode("Corner vignette")) {
+                changed|=ImGui::Checkbox("Enabled",&shading.vignette);
+                changed|=ImGui::SliderFloat("Top corners and bottom-left strength",&shading.strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Bottom-right strength",&shading.bottom_right,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed|=RelativeValue("Width",shading.width,origin.file_select.shading.width,LayoutUnit::Scale,0.05,1);
+                changed|=RelativeValue("Height",shading.height,origin.file_select.shading.height,LayoutUnit::Scale,0.05,1);
+                changed|=ImGui::SliderFloat("Softness",&shading.softness,.05f,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                if(ImGui::Button("Reset vignette")) {
+                    const float shadow=shading.shadow_opacity;
+                    shading={};shading.width=origin.file_select.shading.width;shading.height=origin.file_select.shading.height;shading.shadow_opacity=shadow;changed=true;
+                }
+                ImGui::TreePop();
+            }
+            if(ImGui::TreeNode("Kokiri particles")) {
+                auto& p=o.particles;
+                changed|=ImGui::Checkbox("Enabled",&p.enabled);
+                changed|=ImGui::Checkbox("Custom particle color",&p.custom_color);
+                if(p.custom_color)changed|=ImGui::ColorEdit3("Particle color",p.color.data());
+                changed|=ImGui::SliderInt("Density",&p.density,0,64);
+                changed|=ImGui::SliderFloat("Glow strength",&p.glow,0,2,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Background light strength",&p.light_strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed|=RelativeValue("Background light radius",p.light_radius,origin.file_select.particles.light_radius,LayoutUnit::Scale,0.25,3);
+                changed|=RelativeValue("Size",p.size,origin.file_select.particles.size,LayoutUnit::Scale,0.25,3);
+                changed|=ImGui::SliderFloat("Drift speed",&p.speed,0,3,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Spin speed",&p.spin,0,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::Checkbox("Varied particles",&p.variations);
+                if(ImGui::Button("Reset particles")){p={};p.size=origin.file_select.particles.size;p.light_radius=origin.file_select.particles.light_radius;changed=true;}
+                ImGui::TreePop();
+            }
+            changed|=RelativeValue("Highlighted size increase",o.focus_growth,origin.file_select.focus_growth,
+                LayoutUnit::ScreenPercent,0,.5f);
+            changed|=ImGui::SliderFloat("Selection transition time",&o.focus_seconds,0.f,.3f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::TextWrapped("File stones and Start, Copy, Erase and Options grow on selection. Zero seconds makes the change instant.");
+            changed|=ImGui::SliderFloat("File and action slide ease-out",&o.detail_ease,1.f,4.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::Checkbox("Brown Majora panels",&o.brown_panels);
+            if(o.brown_panels) {
+                changed|=ImGui::SliderFloat("Left panel darkness",&o.panel_darkness[0],0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                changed|=ImGui::SliderFloat("Right panel darkness",&o.panel_darkness[1],0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+            }
             if(ImGui::TreeNode("Green header background")) {
                 auto& p=o.header;
-                changed|=ImGui::SliderFloat("X",&p.x,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale X",&p.scale_x,.01f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale Y",&p.scale_y,.01f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset header background")){p={};changed=true;}
+                changed|=RelativeValue("X",p.x,origin.file_select.header.x);
+                changed|=RelativeValue("Y",p.y,origin.file_select.header.y);
+                changed|=RelativeValue("Scale X",p.scale_x,origin.file_select.header.scale_x,LayoutUnit::Scale);
+                changed|=RelativeValue("Scale Y",p.scale_y,origin.file_select.header.scale_y,LayoutUnit::Scale);
+                if(ImGui::Button("Reset header background")){p=origin.file_select.header;changed=true;}
                 ImGui::TextWrapped("Moves the green strip and its shadow on file select. Move Y upward to take the strip offscreen.");
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Select file title")) {
                 auto& t=o.title;
-                changed|=ImGui::SliderFloat("X",&t.x,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&t.y,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&t.scale,.01f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset select file title")){t={};changed=true;}
+                changed|=RelativeValue("X",t.x,origin.file_select.title.x);
+                changed|=RelativeValue("Y",t.y,origin.file_select.title.y);
+                changed|=RelativeValue("Scale",t.scale,origin.file_select.title.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset select file title")){t=origin.file_select.title;changed=true;}
                 ImGui::TextWrapped("Moves and scales the Select file title with the header by default. These controls add an independent adjustment.");
                 ImGui::TreePop();
             }
@@ -1828,15 +2805,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::PushID(int(i)+1100);
                 if(ImGui::TreeNode(names[i])) {
                     auto& p=o.poses[i];
-                    if(i==NativeFileSelect::Files)changed|=ImGui::SliderFloat("Extra spacing",&o.stone_spacing,0.f,80.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
+                    if(i==NativeFileSelect::Files)changed|=RelativeValue("Extra spacing",o.stone_spacing,origin.file_select.stone_spacing);
                     if(i==NativeFileSelect::Files) {
                         changed|=ImGui::SliderFloat("Entrance ease-out",&o.entrance_ease,1.f,3.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
                         ImGui::TextWrapped("1 is linear. Higher values slow the blocks more as they approach their destination. Applies when entering file select.");
                     }
-                    changed|=ImGui::SliderFloat("X",&p.x,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&p.y,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")){p=NativeFileSelect::Options{}.poses[i];if(i==NativeFileSelect::Files){o.stone_spacing=0;o.entrance_ease=2;}changed=true;}
+                    changed|=RelativeValue("X",p.x,origin.file_select.poses[i].x);
+                    changed|=RelativeValue("Y",p.y,origin.file_select.poses[i].y);
+                    changed|=RelativeValue("Scale",p.scale,origin.file_select.poses[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=origin.file_select.poses[i];if(i==NativeFileSelect::Files){o.stone_spacing=origin.file_select.stone_spacing;o.entrance_ease=2;}changed=true;}
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
@@ -1847,6 +2824,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(ImGui::CollapsingHeader("Bomber's Notebook")) {
             auto& o=state.settings.notebook_live;
             bool changed=ImGui::Checkbox("Native notebook controls",&o.enabled);
+            changed|=ImGui::SliderFloat("Background darkness",&o.background_darkness,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::Checkbox("Hide event row colors",&o.hide_event_colors);
+            changed|=ImGui::Checkbox("Extend last event color to bottom",&o.extend_last_event_color);
+            changed|=ImGui::Checkbox("Fade below last event",&o.fade_last_event_color);
+            if (o.fade_last_event_color) {
+                changed|=ImGui::SliderFloat("Fade length",&o.event_fade_rows,0.f,4.f,"%.2f rows",ImGuiSliderFlags_AlwaysClamp);
+                ImGui::TextDisabled("The fade replaces the solid extension while event row colors are visible.");
+            }
             static bool row_capture_pending=false;
             if(ImGui::Button("Capture event rows (15 seconds)")) {
                 NotebookRows::StartCapture();row_capture_pending=true;
@@ -1862,40 +2847,67 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 state.status=ok?"Saved notebook-row-capture.txt":"Row capture save FAILED";
                 row_capture_pending=false;
             }
-            changed|=ImGui::Checkbox("Fill initial event rows (experimental)",&o.expanded_rows);
-            ImGui::TextWrapped("Reopen the notebook after toggling. Uses spare row slots; does not add entries to your notebook.");
-            constexpr std::array<const char*,NativeNotebook::Count> names{"Event list","Event details panel","Legacy character icon bar","Schedule grid","Schedule caption + portrait","Event Notes arrows","Legacy down arrow","Event Notes scrollbar","Schedule scrollbar","Schedule arrows","Alarm popup"};
+            changed|=ImGui::Checkbox("Expand Event Notes list",&o.expanded_rows);
+            ImGui::TextWrapped("Enlarges the description on Event Notes and Schedule. Reopen the notebook after changing the layout.");
+            ImGui::BeginDisabled(!o.expanded_rows);
+            changed|=ImGui::Checkbox("Show tenth event row",&o.show_tenth_event_row);
+            ImGui::EndDisabled();
+            changed|=ImGui::SliderFloat("Event and Schedule row selection transition",&o.event_focus_seconds,0.f,.30f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::Checkbox("Smooth event list scrolling",&o.smooth_scroll);
+            ImGui::BeginDisabled(!o.smooth_scroll);
+            changed|=ImGui::SliderFloat("Event list scroll duration",&o.scroll_seconds,0.f,.3f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            changed|=ImGui::Checkbox("Enlarge selected Schedule row",&o.enlarge_schedule_row);
+            changed|=ImGui::Checkbox("Smooth Schedule scrolling",&o.smooth_schedule_scroll);
+            ImGui::BeginDisabled(!o.smooth_schedule_scroll);
+            changed|=ImGui::SliderFloat("Schedule scroll duration",&o.schedule_scroll_seconds,0.f,.3f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            changed|=ImGui::Checkbox("Start event rows moving immediately on close",&o.immediate_event_exit);
+            constexpr std::array<const char*,NativeNotebook::Count> names{"Event list","Event details panel","Legacy character icon bar","Schedule grid","Schedule caption + portrait","Event Notes arrows","Legacy down arrow","Event Notes scrollbar","Schedule scrollbar","Schedule arrows","Alarm popup","Event map popup","Set Alarm card","Schedule timeline card"};
             for(unsigned i=0;i<NativeNotebook::Count;++i) {
                 if(i==2||i==4||i==6||i==7)continue; // Shared description and scrollbar controls.
                 ImGui::PushID(int(i)+900);
                 if(ImGui::TreeNode(i==1?"Notebook description panel":i==8?"Notebook scrollbars":names[i])) {
                     auto& p=o.poses[i];
-                    changed|=ImGui::SliderFloat("X",&p.x,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&p.y,-512.f,512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    if(i<5||i==10)changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(i==10) {
-                        changed|=ImGui::SliderFloat("Box width",&o.popup_width,.5f,3.f,"%.2fx");
-                        changed|=ImGui::SliderFloat("Box height",&o.popup_height,.5f,3.f,"%.2fx");
+                    changed|=RelativeValue("X",p.x,origin.notebook_live.poses[i].x);
+                    changed|=RelativeValue("Y",p.y,origin.notebook_live.poses[i].y);
+                    if(i<5||i>=10)changed|=RelativeValue("Scale",p.scale,origin.notebook_live.poses[i].scale,LayoutUnit::Scale);
+                    if(i==NativeNotebook::AlarmCard) {
+                        changed|=ImGui::SliderFloat("Animation speed",&o.alarm_speed,.25f,4.f,"%.2f×",ImGuiSliderFlags_AlwaysClamp);
+                        changed|=ImGui::SliderFloat("Ease-in time",&o.alarm_ease_in,0.f,.5f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
+                        changed|=ImGui::SliderFloat("Ease-out time",&o.alarm_ease_out,0.f,.5f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
                     }
-                    if(ImGui::Button("Reset")){p=NativeNotebook::Options{}.poses[i];if(i==10){o.popup_width=1;o.popup_height=1;}changed=true;}
+                    if(i==10) {
+                        changed|=RelativeValue("Box width",o.popup_width,origin.notebook_live.popup_width,LayoutUnit::Scale);
+                        changed|=RelativeValue("Box height",o.popup_height,origin.notebook_live.popup_height,LayoutUnit::Scale);
+                    }
+                    if(ImGui::Button("Reset")) {
+                        const auto& base=origin.notebook_live;
+                        p=base.poses[i];
+                        if(i==10){o.popup_width=base.popup_width;o.popup_height=base.popup_height;}
+                        if(i==NativeNotebook::AlarmCard){
+                            o.alarm_speed=base.alarm_speed;o.alarm_ease_in=base.alarm_ease_in;o.alarm_ease_out=base.alarm_ease_out;
+                        }
+                        changed=true;
+                    }
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
             }
             if(ImGui::TreeNode("Event note buttons")) {
-                changed|=ImGui::SliderFloat("X offset",&o.prompt_x,-400,400,"%.1f");
-                changed|=ImGui::SliderFloat("Scale",&o.prompt_scale,.5f,2.f,"%.2fx");
-                changed|=ImGui::SliderFloat("Button icon scale",&o.prompt_icon_scale,.5f,2.f,"%.2fx");
+                changed|=RelativeValue("X offset",o.prompt_x,origin.notebook_live.prompt_x);
+                changed|=RelativeValue("Scale",o.prompt_scale,origin.notebook_live.prompt_scale,LayoutUnit::Scale);
+                changed|=RelativeValue("Button icon scale",o.prompt_icon_scale,origin.notebook_live.prompt_icon_scale,LayoutUnit::Scale);
                 ImGui::TextUnformatted("Both prompts share the same left edge and scale.");
                 changed|=ImGui::Checkbox("A — Schedule details",&o.event_prompt);
-                changed|=ImGui::SliderFloat("Schedule details Y",&o.prompt_y,-240,240,"%.1f");
+                changed|=RelativeValue("Schedule details Y",o.prompt_y,origin.notebook_live.prompt_y);
                 changed|=ImGui::Checkbox("X — View Map",&o.map_prompt);
-                changed|=ImGui::SliderFloat("View Map Y",&o.map_prompt_y,-240,240,"%.1f");
+                changed|=RelativeValue("View Map Y",o.map_prompt_y,origin.notebook_live.map_prompt_y);
                 changed|=ImGui::Checkbox("R — View schedule",&o.schedule_prompt);
-                changed|=ImGui::SliderFloat("View schedule Y",&o.schedule_prompt_y,-240,240,"%.1f");
+                changed|=RelativeValue("View schedule Y",o.schedule_prompt_y,origin.notebook_live.schedule_prompt_y);
                 if(ImGui::Button("Reset event note buttons")) {
-                    o.event_prompt=o.map_prompt=o.schedule_prompt=true;o.prompt_x=0;o.prompt_scale=1;o.prompt_icon_scale=1;
-                    o.prompt_y=0;o.map_prompt_y=-20;o.schedule_prompt_y=-40;changed=true;
+                    o.event_prompt=o.map_prompt=o.schedule_prompt=true;o.prompt_x=origin.notebook_live.prompt_x;o.prompt_scale=origin.notebook_live.prompt_scale;o.prompt_icon_scale=origin.notebook_live.prompt_icon_scale;
+                    o.prompt_y=origin.notebook_live.prompt_y;o.map_prompt_y=origin.notebook_live.map_prompt_y;o.schedule_prompt_y=origin.notebook_live.schedule_prompt_y;changed=true;
                 }
                 ImGui::TreePop();
             }
@@ -1906,90 +2918,112 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::Text("Schedule: %s",schedule_states[std::min(schedule_state,5u)]);
             ImGui::TextWrapped("Live native event-list, description and character-bar transforms. Touch targets retain their original positions.");
         }
-        if(ImGui::CollapsingHeader("Options menu")) {
-            auto& o=state.settings.options_menu;
-            bool changed=ImGui::SliderFloat("X",&o.x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Y",&o.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Scale",&o.scale,.1f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Row spacing",&o.spacing,0,120,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::Button("Reset option rows")){const auto description=o.description;o={};o.description=description;changed=true;}
-            if(ImGui::TreeNode("Description textbox")) {
-                auto& p=o.description;
-                changed|=ImGui::SliderFloat("X",&p.x,-320,320,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset textbox")){p={};changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::Button("Reset all Options layout")){o={};changed=true;}
-            ImGui::TextWrapped("All seven options in one vertical list. Scale includes row spacing; the selection outline follows the list.");
-            if(changed){OptionsMenu::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Options layout saved":"Options layout save FAILED";}
-        }
         if(ImGui::CollapsingHeader("Map menu")) {
             auto& o=state.settings.dungeon_map;
             bool changed=ImGui::Checkbox("Dungeon map on top screen",&o.enabled);
             if(ImGui::TreeNode("L - Items prompt")) {
                 ImGui::TextUnformatted("Whole prompt");
-                ImGui::TextWrapped("World and dungeon maps. Positive X moves right. Uses shared menu prompt opacity.");
+                ImGui::TextWrapped("World and dungeon maps. Positive X moves right. Uses the map and item-selection prompt opacity.");
                 auto& b=state.settings.map_items_prompt.pose;
-                changed|=ImGui::SliderFloat("X",&b.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&b.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&b.scale,.25f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset global pose")) {b=ItemsMapPrompt::ReturnDefaultPose;changed=true;}
+                changed|=RelativeValue("X",b.x,origin.map_items_prompt.pose.x);
+                changed|=RelativeValue("Y",b.y,origin.map_items_prompt.pose.y);
+                changed|=RelativeValue("Scale",b.scale,origin.map_items_prompt.pose.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset global pose")) {b=origin.map_items_prompt.pose;changed=true;}
                 const char* labels[]={"L button","Red arrow","Items text"};
                 for(unsigned i=0;i<3;++i) {
                     if(ImGui::TreeNode(labels[i])) {
                         auto& p=state.settings.map_items_prompt.elements[i];
-                        changed|=ImGui::SliderFloat("X",&p.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Y",&p.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,4.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                        if(ImGui::Button("Reset")) {p=ItemsMapPrompt::ReturnDefaultElements[i];changed=true;}
+                        changed|=RelativeValue("X",p.x,origin.map_items_prompt.elements[i].x);
+                        changed|=RelativeValue("Y",p.y,origin.map_items_prompt.elements[i].y);
+                        changed|=RelativeValue("Scale",p.scale,origin.map_items_prompt.elements[i].scale,LayoutUnit::Scale);
+                        if(ImGui::Button("Reset")) {p=origin.map_items_prompt.elements[i];changed=true;}
                         ImGui::TreePop();
                     }
                 }
-                if(ImGui::Button("Reset entire Items prompt")) {b=ItemsMapPrompt::ReturnDefaultPose;state.settings.map_items_prompt.elements=ItemsMapPrompt::ReturnDefaultElements;changed=true;}
+                if(ImGui::Button("Reset entire Items prompt")) {b=origin.map_items_prompt.pose;state.settings.map_items_prompt.elements=origin.map_items_prompt.elements;changed=true;}
+                ImGui::TreePop();
+            }
+            if(ImGui::TreeNode("Song of Soaring")) {
+                if(ImGui::TreeNode("Original Select text and icon")) {
+                    auto& p=state.settings.soaring_native_select;
+                    changed|=RelativeValue("X",p.x,origin.soaring_native_select.x);
+                    changed|=RelativeValue("Y",p.y,origin.soaring_native_select.y);
+                    changed|=RelativeValue("Scale",p.scale,origin.soaring_native_select.scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Original position")){p={};changed=true;}
+                    ImGui::SameLine();if(ImGui::Button("Move offscreen")){p.y=400;changed=true;}
+                    ImGui::TreePop();
+                }
+                if(ImGui::TreeNode("Circle Pad Select prompt")) {
+                    auto& p=state.settings.soaring_select_prompt;
+                    changed|=RelativeValue("X",p.x,origin.soaring_select_prompt.x);
+                    changed|=RelativeValue("Y",p.y,origin.soaring_select_prompt.y);
+                    changed|=RelativeValue("Scale",p.scale,origin.soaring_select_prompt.scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=origin.soaring_select_prompt;changed=true;}
+                    ImGui::TreePop();
+                }
+                ImGui::TreePop();
+            }
+            if(ImGui::TreeNode("No Map label")) {
+                auto& p=o.no_map_label;
+                const auto base=origin.dungeon_map.no_map_label;
+                changed|=RelativeValue("X",p.x,base.x);
+                changed|=RelativeValue("Y",p.y,base.y);
+                changed|=RelativeValue("Scale",p.scale,base.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){p=base;changed=true;}
+                ImGui::TreePop();
+            }
+            if(ImGui::TreeNode("World map parchment banner")) {
+                auto& p=state.settings.world_map_banner;
+                changed|=RelativeValue("X",p.x,origin.world_map_banner.x);
+                changed|=RelativeValue("Y",p.y,origin.world_map_banner.y);
+                changed|=RelativeValue("Scale",p.scale,origin.world_map_banner.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){p=origin.world_map_banner;changed=true;}
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("World map original Zoom texture")) {
                 auto& p=state.settings.world_map_native_zoom;
-                changed|=ImGui::SliderFloat("X",&p.x,-800,800,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-480,480,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+                changed|=RelativeValue("X",p.x,origin.world_map_native_zoom.x);
+                changed|=RelativeValue("Y",p.y,origin.world_map_native_zoom.y);
+                changed|=RelativeValue("Scale",p.scale,origin.world_map_native_zoom.scale,LayoutUnit::Scale);
                 if(ImGui::Button("Move offscreen")){p.y=400;changed=true;}
-                ImGui::SameLine();if(ImGui::Button("Reset")){p={};changed=true;}
+                ImGui::SameLine();if(ImGui::Button("Reset")){p=origin.world_map_native_zoom;changed=true;}
                 ImGui::TextWrapped("Moves both original Zoom In and Zoom Out artwork. The new X/text prompt is independent.");
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("World map X Zoom prompt")) {
                 auto& p=state.settings.world_map_zoom_prompt;
-                changed|=ImGui::SliderFloat("X",&p.x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset")){p={0,0,.8f};changed=true;}
-                ImGui::TextWrapped("Switches between Zoom in and Zoom out with the map. Uses shared menu prompt opacity.");
+                changed|=RelativeValue("X",p.x,origin.world_map_zoom_prompt.x);
+                changed|=RelativeValue("Y",p.y,origin.world_map_zoom_prompt.y);
+                changed|=RelativeValue("Scale",p.scale,origin.world_map_zoom_prompt.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){p=origin.world_map_zoom_prompt;changed=true;}
+                ImGui::TextWrapped("Switches between Zoom in and Zoom out with the map. Uses the map and item-selection prompt opacity.");
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Dungeon map buttons")) {
                 auto& p=o.prompts;
-                changed|=ImGui::SliderFloat("X offset",&p.x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y offset",&p.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.5f,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Button icon scale",&p.icon_scale,.5f,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Spacing",&p.spacing,0,60,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset dungeon map buttons")){p=DungeonMap::Options{}.prompts;o.prompt_group={};changed=true;}
+                changed|=RelativeValue("X offset",p.x,origin.dungeon_map.prompts.x);
+                changed|=RelativeValue("Y offset",p.y,origin.dungeon_map.prompts.y);
+                changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.prompts.scale,LayoutUnit::Scale);
+                changed|=RelativeValue("Button icon scale",p.icon_scale,origin.dungeon_map.prompts.icon_scale,LayoutUnit::Scale);
+                changed|=RelativeValue("Spacing",p.spacing,origin.dungeon_map.prompts.spacing);
+                if(ImGui::Button("Reset dungeon map buttons")){p=origin.dungeon_map.prompts;o.prompt_group=origin.dungeon_map.prompt_group;changed=true;}
                 ImGui::TextWrapped("One layout for Move map, A Zoom, Move cursor and B Return. All rows share the same text size, icon size and alignment. Move map fades without shifting the other rows.");
                 ImGui::TreePop();
             }
+            changed|=ImGui::SliderFloat("Extend item and floor shadows upward",&o.item_floor_shadow_up,0.f,240.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Extend outer map shadows upward",&o.shadow_extension_up,0.f,240.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Top map strip blend",&o.top_blend,0.f,64.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+            changed|=ImGui::SliderFloat("Room edge fade",&o.edge_fade,0.f,64.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
             if(ImGui::TreeNode("Dungeon map arrows")) {
-                changed|=ImGui::SliderFloat("Scale (all four)",&o.arrow_scale,.1f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+                changed|=RelativeValue("Scale (all four)",o.arrow_scale,origin.dungeon_map.arrow_scale,LayoutUnit::Scale);
                 constexpr std::array<const char*,4> labels{"Up arrow","Down arrow","Left arrow","Right arrow"};
                 for(unsigned i=0;i<4;++i)if(ImGui::TreeNode(labels[i])) {
-                    changed|=ImGui::SliderFloat("X",&o.arrow_offsets[i][0],-800,800,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&o.arrow_offsets[i][1],-480,480,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset position")){o.arrow_offsets[i]={};changed=true;}
+                    changed|=RelativeValue("X",o.arrow_offsets[i][0],origin.dungeon_map.arrow_offsets[i][0]);
+                    changed|=RelativeValue("Y",o.arrow_offsets[i][1],origin.dungeon_map.arrow_offsets[i][1]);
+                    if(ImGui::Button("Reset position")){o.arrow_offsets[i]=origin.dungeon_map.arrow_offsets[i];changed=true;}
                     ImGui::TreePop();
                 }
-                if(ImGui::Button("Reset all arrows")){o.arrow_scale=1;o.arrow_offsets={};changed=true;}
+                if(ImGui::Button("Reset all arrows")){o.arrow_scale=origin.dungeon_map.arrow_scale;o.arrow_offsets=origin.dungeon_map.arrow_offsets;changed=true;}
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Dungeon side panels")) {
@@ -1998,23 +3032,23 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if(ImGui::SliderFloat("Darkness",&darkness,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){o.panel_darkness=darkness/100;changed=true;}
                 for(unsigned i=0;i<2;++i)if(ImGui::TreeNode(i?"Right panel":"Left panel")) {
                     auto& p=o.panels[i];
-                    changed|=ImGui::SliderFloat("X",&p.x,-512,512,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&p.y,-480,480,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")){p=DungeonMap::Options{}.panels[i];changed=true;}
+                    changed|=RelativeValue("X",p.x,origin.dungeon_map.panels[i].x);
+                    changed|=RelativeValue("Y",p.y,origin.dungeon_map.panels[i].y);
+                    changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.panels[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=origin.dungeon_map.panels[i];changed=true;}
                     ImGui::TreePop();
                 }
-                if(ImGui::Button("Reset side panels")){o.side_panels=true;o.panel_darkness=0;o.panels=DungeonMap::Options{}.panels;changed=true;}
+                if(ImGui::Button("Reset side panels")){o.side_panels=true;o.panel_darkness=0;o.panels=origin.dungeon_map.panels;changed=true;}
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Dungeon top brown strip")) {
                 changed|=ImGui::Checkbox("Show top strip",&o.top_strip);
                 ImGui::TextWrapped("Four full panels joined horizontally. Uses the side panels' Darkness setting.");
                 auto& p=o.top_panel;
-                changed|=ImGui::SliderFloat("X",&p.x,-1024,1024,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-480,480,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.1f,3,"%.3fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset strip")){o.top_strip=true;p=DungeonMap::Options{}.top_panel;changed=true;}
+                changed|=RelativeValue("X",p.x,origin.dungeon_map.top_panel.x);
+                changed|=RelativeValue("Y",p.y,origin.dungeon_map.top_panel.y);
+                changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.top_panel.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset strip")){o.top_strip=true;p=origin.dungeon_map.top_panel;changed=true;}
                 ImGui::TreePop();
             }
             constexpr std::array<const char*,DungeonMap::Count> labels{
@@ -2023,18 +3057,18 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             for(unsigned i=0;i<DungeonMap::Count;++i) {
                 ImGui::PushID(int(i)+1800);
                 if(i!=DungeonMap::Zoom&&ImGui::TreeNode(labels[i])) {
-                    auto& p=o.poses[i];const bool model=i==DungeonMap::Model,description=i==DungeonMap::Description;
-                    changed|=ImGui::SliderFloat("X",&p.x,model?-20.f:description?-320.f:-512.f,model?20.f:description?320.f:512.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&p.y,model?-20.f:-240.f,model?20.f:240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,model||description?.25f:.1f,model||description?2.f:3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")){p=DungeonMap::Options{}.poses[i];changed=true;}
+                    auto& p=o.poses[i];const bool model=i==DungeonMap::Model;
+                    changed|=RelativeValue("X",p.x,origin.dungeon_map.poses[i].x,model?LayoutUnit::Model:LayoutUnit::Pixels);
+                    changed|=RelativeValue("Y",p.y,origin.dungeon_map.poses[i].y,model?LayoutUnit::Model:LayoutUnit::Pixels);
+                    changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.poses[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")){p=origin.dungeon_map.poses[i];changed=true;}
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
             }
             ImGui::TextWrapped("Outside dungeons, shows only the world map and disables A map zoom. X world-map zoom stays native. Soaring is unchanged. Touch targets retain their original positions.");
             ImGui::Text("Map mode: %s",DungeonMap::status.load()==2?"dungeon":DungeonMap::status.load()==1?"world":"waiting / guarded");
-            if(changed){DungeonMap::Apply(o);ItemsMapPrompt::ApplyReturn(state.settings.map_items_prompt);WorldMapPrompt::Apply(state.settings.world_map_zoom_prompt);WorldMapPrompt::ApplyNative(state.settings.world_map_native_zoom);state.status=state.settings.Save(state.directory+"presentation.json")?"Map settings saved":"Map settings save FAILED";}
+            if(changed){DungeonMap::Apply(o);ItemsMapPrompt::ApplyReturn(state.settings.map_items_prompt);WorldMapPrompt::Apply(state.settings.world_map_zoom_prompt);WorldMapPrompt::ApplyNative(state.settings.world_map_native_zoom);WorldMapPrompt::ApplyBanner(state.settings.world_map_banner);WorldMapPrompt::ApplySelect(state.settings.soaring_native_select,state.settings.soaring_select_prompt);state.status=state.settings.Save(state.directory+"presentation.json")?"Map settings saved":"Map settings save FAILED";}
         }
         if(ImGui::CollapsingHeader("Gear menu")) {
             auto& options=state.settings.inventory_menu.gear;
@@ -2045,8 +3079,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if(i==GearMenu::Background||i==GearMenu::Model||i==GearMenu::Description)continue;
                 ImGui::PushID(int(i)+700);
                 if(ImGui::TreeNode(labels[i])) {
-                    auto& p=options.poses[i];const bool model=i==GearMenu::Model;
-
+                    auto& p=options.poses[i];
                     if(i==GearMenu::Right) {
                         changed|=ImGui::Checkbox("Horizontal strip",&options.horizontal);
                         if(ImGui::Button("Place above main panel")) {
@@ -2054,10 +3087,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             p.y=options.poses[GearMenu::Panel].y-56.f*p.scale-4.f;changed=true;
                         }
                     }
-                    changed|=ImGui::SliderFloat("X",&p.x,model?-20.f:-320.f,model?20.f:320.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Y",&p.y,model?-20.f:-240.f,model?20.f:240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")) {p=GearMenu::Options{}.poses[i];changed=true;}
+                    changed|=RelativeValue("X",p.x,origin.inventory_menu.gear.poses[i].x);
+                    changed|=RelativeValue("Y",p.y,origin.inventory_menu.gear.poses[i].y);
+                    changed|=RelativeValue("Scale",p.scale,origin.inventory_menu.gear.poses[i].scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")) {p=origin.inventory_menu.gear.poses[i];changed=true;}
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
@@ -2071,19 +3104,19 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(ImGui::CollapsingHeader("Inventory item menu")) {
             auto& options=state.settings.inventory_menu;
             bool changed=ImGui::Checkbox("Item grid on top screen",&options.enabled);
-            changed|=ImGui::SliderFloat("Panel X", &options.x, -320.f, 320.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Panel Y", &options.y, -240.f, 240.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Panel scale", &options.scale, .5f, 1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::Button("Reset inventory panel")) { options.x=0.f; options.y=32.f; options.scale=.8f; changed=true; }
+            changed|=RelativeValue("Panel X",options.x,origin.inventory_menu.x);
+            changed|=RelativeValue("Panel Y",options.y,origin.inventory_menu.y);
+            changed|=RelativeValue("Panel scale",options.scale,origin.inventory_menu.scale,LayoutUnit::Scale);
+            if(ImGui::Button("Reset inventory panel")) { options.x=origin.inventory_menu.x; options.y=origin.inventory_menu.y; options.scale=origin.inventory_menu.scale; changed=true; }
             ImGui::SameLine();
             if(ImGui::Button("Native grid size")) { options.scale=1.f; changed=true; }
             if(ImGui::TreeNode("Masks grid adjustments")) {
                 ImGui::TextWrapped("Offsets from the shared panel position; scale multiplies the shared panel scale.");
-                changed|=ImGui::SliderFloat("Masks X offset", &options.masks_x, -320.f, 320.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Masks Y offset", &options.masks_y, -240.f, 240.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Masks scale multiplier", &options.masks_scale, .5f, 1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                changed|=RelativeValue("Masks X offset",options.masks_x,origin.inventory_menu.masks_x);
+                changed|=RelativeValue("Masks Y offset",options.masks_y,origin.inventory_menu.masks_y);
+                changed|=RelativeValue("Masks scale multiplier",options.masks_scale,origin.inventory_menu.masks_scale,LayoutUnit::Scale);
                 if(ImGui::Button("Reset Masks adjustments")) {
-                    options.masks_x=options.masks_y=0.f;options.masks_scale=1.f;changed=true;
+                    options.masks_x=origin.inventory_menu.masks_x;options.masks_y=origin.inventory_menu.masks_y;options.masks_scale=origin.inventory_menu.masks_scale;changed=true;
                 }
                 ImGui::TreePop();
             }
@@ -2094,28 +3127,38 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             changed|=ImGui::Checkbox("Animate Items / Masks panel and equipped bar",&options.shared_slide);
             ImGui::TextWrapped("With the horizontal bar enabled, the vertically stacked brown backgrounds and grid slide left; the equipped strip and top bar slide upward together. Opening and closing move at constant speed.");
             changed|=ImGui::Checkbox("Horizontal equipped-item bar",&options.bar_enabled);
-            changed|=ImGui::SliderFloat("Bar X", &options.bar_x, -320.f, 320.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Bar Y", &options.bar_y, -240.f, 240.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Bar scale", &options.bar_scale, .35f, 1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Slot spacing", &options.bar_spacing, 40.f, 120.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
+            changed|=RelativeValue("Bar X",options.bar_x,origin.inventory_menu.bar_x);
+            changed|=RelativeValue("Bar Y",options.bar_y,origin.inventory_menu.bar_y);
+            changed|=RelativeValue("Bar scale",options.bar_scale,origin.inventory_menu.bar_scale,LayoutUnit::Scale);
+            changed|=RelativeValue("Slot spacing",options.bar_spacing,origin.inventory_menu.bar_spacing);
+            const auto bar_content = [&](const char* label, NativeInventory::ButtonPose& pose,const NativeInventory::ButtonPose& initial) {
+                if (!ImGui::TreeNode(label)) return;
+                changed |= RelativeValue("X offset",pose.x,initial.x);
+                changed |= RelativeValue("Y offset",pose.y,initial.y);
+                changed |= RelativeValue("Scale",pose.scale,initial.scale,LayoutUnit::Scale);
+                if (ImGui::Button("Reset")) { pose = initial; changed = true; }
+                ImGui::TreePop();
+            };
+            bar_content("Button letters (I, X, Y, II)", options.bar_letters,origin.inventory_menu.bar_letters);
+            bar_content("Equipped item icons", options.bar_items,origin.inventory_menu.bar_items);
             if(ImGui::Button("Place bar above grid")) {
                 options.bar_x=options.x; options.bar_y=options.y-64.f*options.bar_scale-4.f; changed=true;
             }
             ImGui::Separator();
             ImGui::TextUnformatted("Description — Items / Masks / Gear");
-            changed|=ImGui::SliderFloat("Description X", &options.description_x, -320.f, 320.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Description Y", &options.description_y, -240.f, 240.f, "%.1f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Description scale", &options.description_scale, .25f, 2.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            changed|=RelativeValue("Description X",options.description_x,origin.inventory_menu.description_x);
+            changed|=RelativeValue("Description Y",options.description_y,origin.inventory_menu.description_y);
+            changed|=RelativeValue("Description scale",options.description_scale,origin.inventory_menu.description_scale,LayoutUnit::Scale);
             if(ImGui::Button("Reset item description")) {
-                options.description_x=options.description_y=0.f; options.description_scale=1.f; changed=true;
+                options.description_x=origin.inventory_menu.description_x;options.description_y=origin.inventory_menu.description_y;options.description_scale=origin.inventory_menu.description_scale; changed=true;
             }
             ImGui::Separator();
             ImGui::TextUnformatted("Rotating model — Items / Masks / Gear");
-            changed|=ImGui::SliderFloat("Model X", &options.model_x, -20.f, 20.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Model Y", &options.model_y, -20.f, 20.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Model scale", &options.model_scale, .25f, 2.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+            changed|=RelativeValue("Model X",options.model_x,origin.inventory_menu.model_x,LayoutUnit::Model);
+            changed|=RelativeValue("Model Y",options.model_y,origin.inventory_menu.model_y,LayoutUnit::Model);
+            changed|=RelativeValue("Model scale",options.model_scale,origin.inventory_menu.model_scale,LayoutUnit::Scale);
             if(ImGui::Button("Reset item model")) {
-                options.model_x=options.model_y=0.f; options.model_scale=1.f; changed=true;
+                options.model_x=origin.inventory_menu.model_x;options.model_y=origin.inventory_menu.model_y;options.model_scale=origin.inventory_menu.model_scale; changed=true;
             }
             ImGui::TextWrapped("Live offsets from the original positions. Model offsets use 3D units; small adjustments are best. Positive X moves right; positive Y moves down.");
             ImGui::Separator();
@@ -2125,16 +3168,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::PushID(button_names[i]);
                 if(ImGui::TreeNode(button_names[i])) {
                     auto& b=i==1?options.gear_button:options.buttons[i?i-1:0];
-                    if(i>=2) {
-                        changed|=ImGui::DragFloat("X",&b.x,.1f,-400.f,400.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::DragFloat("Y",&b.y,.1f,-240.f,240.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                        ImGui::TextDisabled("Drag for fine positioning; Ctrl+click to enter a value.");
-                    } else {
-                        changed|=ImGui::SliderFloat("X",&b.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Y",&b.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                    }
-                    changed|=ImGui::SliderFloat("Scale",&b.scale,.25f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset")) {b={};changed=true;}
+                    const auto& initial=i==1?origin.inventory_menu.gear_button:origin.inventory_menu.buttons[i?i-1:0];
+                    changed|=RelativeValue("X",b.x,initial.x);
+                    changed|=RelativeValue("Y",b.y,initial.y);
+                    changed|=RelativeValue("Scale",b.scale,initial.scale,LayoutUnit::Scale);
+                    if(ImGui::Button("Reset")) {b=initial;changed=true;}
                     ImGui::TreePop();
                 }
                 ImGui::PopID();
@@ -2143,40 +3181,41 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 auto& h=options.help;
                 changed|=ImGui::Checkbox("Show prompts",&h.enabled);
                 float opacity=h.opacity*100;
-                if(ImGui::SliderFloat("Shared opacity",&opacity,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){h.opacity=opacity/100;changed=true;}
-                ImGui::TextWrapped("Also controls the Items / Map arrows, buttons and text.");
+                if(ImGui::SliderFloat("Map and item-selection prompt opacity",&opacity,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){h.opacity=opacity/100;changed=true;}
+                hover_help("Applies to the Items / Map and world map zoom prompts, and to Choose / Cancel when giving an item or mask.");
                 int arrangement=h.horizontal?1:0;
                 if(ImGui::Combo("Arrangement",&arrangement,"Vertical\0Horizontal\0")){h.horizontal=arrangement==1;changed=true;}
-                changed|=ImGui::SliderFloat("Prompt spacing",&h.spacing,0,100,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Button / text spacing",&h.button_gap,0,40,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Button size",&h.button_scale,.25f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Text size",&h.text_scale,.25f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Group X",&h.pose.x,-512,512,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Group Y",&h.pose.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Group scale",&h.pose.scale,.1f,2,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset prompts")){h={};changed=true;}
+                changed|=RelativeValue("Prompt spacing",h.spacing,origin.inventory_menu.help.spacing);
+                changed|=RelativeValue("Button / text spacing",h.button_gap,origin.inventory_menu.help.button_gap);
+                changed|=RelativeValue("Button size",h.button_scale,origin.inventory_menu.help.button_scale,LayoutUnit::Scale);
+                changed|=RelativeValue("Text size",h.text_scale,origin.inventory_menu.help.text_scale,LayoutUnit::Scale);
+                if(!h.horizontal)changed|=RelativeValue("Group X",h.pose.x,origin.inventory_menu.help.pose.x);
+                changed|=RelativeValue("Group Y",h.pose.y,origin.inventory_menu.help.pose.y);
+                changed|=RelativeValue("Group scale",h.pose.scale,origin.inventory_menu.help.pose.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset prompts")){h=origin.inventory_menu.help;h.enabled=true;h.horizontal=false;h.opacity=1;
+                    h.vignette.enabled=true;h.vignette.opacity=MenuHelp::BottomVignette{}.opacity;changed=true;}
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("R - Map prompt")) {
                 ImGui::TextUnformatted("Whole prompt");
                 ImGui::TextWrapped("Edit L / Items separately under Map menu.");
                 auto& b=options.map_prompt;
-                changed|=ImGui::SliderFloat("X",&b.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&b.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&b.scale,.25f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset global pose")) {b=ItemsMapPrompt::DefaultPose;changed=true;}
+                changed|=RelativeValue("X",b.x,origin.inventory_menu.map_prompt.x);
+                changed|=RelativeValue("Y",b.y,origin.inventory_menu.map_prompt.y);
+                changed|=RelativeValue("Scale",b.scale,origin.inventory_menu.map_prompt.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset global pose")) {b=origin.inventory_menu.map_prompt;changed=true;}
                 const char* labels[]={"R button","Red arrow","Map text"};
                 for(unsigned i=0;i<3;++i) {
                     if(ImGui::TreeNode(labels[i])) {
                         auto& p=options.map_prompt_elements[i];
-                        changed|=ImGui::SliderFloat("X",&p.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Y",&p.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,4.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                        if(ImGui::Button("Reset")) {p=ItemsMapPrompt::DefaultElements[i];changed=true;}
+                        changed|=RelativeValue("X",p.x,origin.inventory_menu.map_prompt_elements[i].x);
+                        changed|=RelativeValue("Y",p.y,origin.inventory_menu.map_prompt_elements[i].y);
+                        changed|=RelativeValue("Scale",p.scale,origin.inventory_menu.map_prompt_elements[i].scale,LayoutUnit::Scale);
+                        if(ImGui::Button("Reset")) {p=origin.inventory_menu.map_prompt_elements[i];changed=true;}
                         ImGui::TreePop();
                     }
                 }
-                if(ImGui::Button("Reset entire Map prompt")) {b=ItemsMapPrompt::DefaultPose;options.map_prompt_elements=ItemsMapPrompt::DefaultElements;changed=true;}
+                if(ImGui::Button("Reset entire Map prompt")) {b=origin.inventory_menu.map_prompt;options.map_prompt_elements=origin.inventory_menu.map_prompt_elements;changed=true;}
                 ImGui::TreePop();
             }
             ImGui::TextWrapped("Button offsets are relative to their original positions. Scaling keeps each button anchored. Requires Item grid on top screen; touch targets retain their original positions.");
@@ -2185,6 +3224,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::TextWrapped("Background placement and shadow: see Shared brown backgrounds.");
             if(changed) {
                 InventoryMenu::Apply(options);
+                if (inspection_paused.load()) step_requested.store(true);
                 state.status=state.settings.Save(state.directory+"presentation.json") ?
                     "Inventory settings saved" : "Inventory settings save FAILED";
             }
@@ -2193,23 +3233,40 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 NativeInventory::status.load()>=3?"guarded / unsupported layout":"waiting for Items menu",NativeInventory::routed_icons.load());
         }
         if(ImGui::CollapsingHeader("Submenu headers")) {
-            auto& options=state.settings.submenu_header;
-            ImGui::TextWrapped("Shared green title bar. Negative Y moves upward. Changes require a game restart.");
+            const auto base = SubmenuHeader::InstalledPose();
+            auto options = state.settings.live_submenu_header ? state.settings.submenu_header : base;
+            const auto& original_header=origin.submenu_header;
+            bool changed = false;
             for(const auto& field:SubmenuHeader::Fields)
-                ImGui::SliderFloat(field.label,&(options.*field.member),field.lo,field.hi,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::Button("Widescreen header preset")) options=SubmenuHeader::Widescreen();
+                changed |= RelativeValue(field.label,options.*field.member,original_header.*field.member,
+                    field.lo>0 ? LayoutUnit::Scale : LayoutUnit::Pixels);
+            if(ImGui::Button("Widescreen header preset")) {options=SubmenuHeader::Widescreen();changed=true;}
             ImGui::SameLine();
-            if(ImGui::Button("Background-only test")) options=SubmenuHeader::Options{};
-            bool apply=ImGui::Button("Apply header (restart game)");
+            if(ImGui::Button("Background-only test")) {options=SubmenuHeader::Options{};changed=true;}
+            if(ImGui::Button("Restore installed header")) {options=base;changed=true;}
             ImGui::SameLine();
-            if(ImGui::Button("Restore original header")) { options=SubmenuHeader::Original(); apply=true; }
-            if(apply) {
-                const auto error=SubmenuHeader::Install(options);
-                if(!error.isEmpty()) state.status=error;
-                else state.status=state.settings.Save(state.directory+"presentation.json") ?
-                    "Header saved — restart the game" : "Header installed; settings save FAILED";
+            if(ImGui::Button("Restore original header")) {options=SubmenuHeader::Original();changed=true;}
+            auto& clock=state.settings.header_clock;
+            bool motion_changed=ImGui::Checkbox("Rotate banner sun clockwise",&clock.rotate_sun);
+            ImGui::BeginDisabled(!clock.rotate_sun);
+            motion_changed|=ImGui::SliderFloat("Sun rotation speed",&clock.sun_rpm,.5f,60.f,"%.1f RPM",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            motion_changed|=ImGui::Checkbox("Rock banner moon",&clock.rock_moon);
+            ImGui::BeginDisabled(!clock.rock_moon);
+            motion_changed|=ImGui::SliderFloat("Moon tilt each way",&clock.moon_degrees,0.f,30.f,"%.1f degrees",ImGuiSliderFlags_AlwaysClamp);
+            motion_changed|=ImGui::SliderFloat("Moon sway cycle",&clock.moon_seconds,1.f,30.f,"%.1f s",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            if(motion_changed)SubmenuHeader::ConfigureClock(clock);
+            if(changed) {
+                state.settings.live_submenu_header=true;
+                state.settings.submenu_header=options;
+                SubmenuHeader::Configure(base,options);
             }
-            ImGui::TextWrapped("Presets update the sliders; Apply installs them. Other archive layouts are preserved.");
+            if(changed || motion_changed) {
+                if (inspection_paused.load()) step_requested.store(true);
+                state.status=state.settings.Save(state.directory+"presentation.json") ?
+                    "Header settings saved" : "Header settings save FAILED";
+            }
         }
         if(ImGui::CollapsingHeader("Audio")) { audio_accuracy_controls(); mute_music_control(); }
         if(ImGui::CollapsingHeader("Audio diagnostics")) {
@@ -2233,81 +3290,76 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(ImGui::CollapsingHeader("Restoration HUD")) {
             if(ImGui::TreeNode("D-pad position")) {
                 auto& x=state.settings.dpad_offset_x;auto& y=state.settings.dpad_offset_y;
-                bool changed=ImGui::SliderFloat("X",&x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset")){x=y=0;changed=true;}
+                bool changed=RelativeValue("X",x,origin.dpad_offset_x);
+                changed|=RelativeValue("Y",y,origin.dpad_offset_y);
+                if(ImGui::Button("Reset")){x=origin.dpad_offset_x;y=origin.dpad_offset_y;changed=true;}
                 if(changed){PlayerHud::ApplyDpadPosition(x,y);state.status=state.settings.Save(state.directory+"presentation.json")?"D-pad position saved":"D-pad position save FAILED";}
                 ImGui::TextWrapped("Moves the D-pad and its Tatl prompt live. User-facing HUD offsets apply on top. No restart required.");
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Rupees / Keys")) {
                 auto& p=state.settings.rupee_keys;
-                bool changed=ImGui::SliderFloat("X",&p.x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset")){p={};changed=true;}
+                bool changed=RelativeValue("X",p.x,origin.rupee_keys.x);
+                changed|=RelativeValue("Y",p.y,origin.rupee_keys.y);
+                changed|=RelativeValue("Scale",p.scale,origin.rupee_keys.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){p=origin.rupee_keys;changed=true;}
                 if(changed){PlayerHud::ApplyRupeeKeys(p);state.status=state.settings.Save(state.directory+"presentation.json")?"Rupees / keys saved":"Rupees / keys save FAILED";}
                 ImGui::TextWrapped("Live default position and size for both counters, including icons and numbers. User-facing HUD adjustments apply on top.");
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Epona carrots")) {
                 auto& p=state.settings.carrots;
-                bool changed=ImGui::SliderFloat("X",&p.x,-400,400,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&p.y,-240,240,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&p.scale,.25f,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset")){p={};changed=true;}
-                if(changed){PlayerHud::ApplyCarrots(p);state.status=state.settings.Save(state.directory+"presentation.json")?"Epona carrots saved":"Epona carrots save FAILED";}
+                bool changed=RelativeValue("X",p.x,origin.carrots.x);
+                changed|=RelativeValue("Y",p.y,origin.carrots.y);
+                changed|=RelativeValue("Scale",p.scale,origin.carrots.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){p=origin.carrots;changed=true;}
+                auto& shadow=state.settings.carrot_shadow;
+                if(ImGui::TreeNode("Hard shadow")) {
+                    changed|=ImGui::Checkbox("Enabled",&shadow.enabled);
+                    changed|=ImGui::SliderFloat("Horizontal offset",&shadow.x,-12.f,12.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=ImGui::SliderFloat("Vertical offset",&shadow.y,-12.f,12.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=ImGui::SliderFloat("Opacity",&shadow.opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                    if(ImGui::Button("Reset shadow")){shadow={};changed=true;}
+                    ImGui::TreePop();
+                }
+                if(changed){PlayerHud::ApplyCarrots(p);ItemShadow::ApplyCarrots(shadow);state.status=state.settings.Save(state.directory+"presentation.json")?"Epona carrots saved":"Epona carrots save FAILED";}
                 ImGui::TextWrapped("Moves all six carrots together and scales around their center. User HUD adjustments apply on top.");
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Minigame score counter")) {
                 auto& o=state.settings.minigame_hud;
                 ImGui::PushID("minigame_hud");
-                bool changed=ImGui::SliderFloat("X",&o.x,-400.f,400.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Y",&o.y,-240.f,240.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Scale",&o.scale,.25f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset")){o={};changed=true;}
+                bool changed=RelativeValue("X",o.x,origin.minigame_hud.x);
+                changed|=RelativeValue("Y",o.y,origin.minigame_hud.y);
+                changed|=RelativeValue("Scale",o.scale,origin.minigame_hud.scale,LayoutUnit::Scale);
+                if(ImGui::Button("Reset")){o=origin.minigame_hud;changed=true;}
                 if(changed){MinigameHud::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Minigame counter saved":"Minigame counter save FAILED";}
                 ImGui::TextWrapped("Moves and scales the minigame icon and score together, including logs and Zora hoops. Changes apply live. Negative Y moves upward.");
                 ImGui::PopID();
                 ImGui::TreePop();
             }
-            auto& border=state.settings.magic_border;
-            bool border_changed=ImGui::Checkbox("Custom magic border",&border.enabled);
-            border_changed|=ImGui::SliderFloat("Magic border thickness",&border.thickness,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            border_changed|=ImGui::ColorEdit3("Magic border color",border.color.data());
-            if(ImGui::Button("White magic border")){border.color={1,1,1};border.enabled=true;border_changed=true;}
-            border_changed|=ImGui::Checkbox("Magic bar drop shadow",&border.shadow_enabled);
-            border_changed|=ImGui::SliderFloat("Magic shadow size",&border.shadow_size,0.f,8.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            border_changed|=ImGui::SliderFloat("Magic shadow opacity",&border.shadow_opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            if(border_changed){MagicBorder::Apply(border);state.status=state.settings.Save(state.directory+"presentation.json")?"Magic border saved":"Magic border save FAILED";}
-            ImGui::TextWrapped("Border changes apply live. Thickness follows the meter height and keeps its interior covered.");
-
-            ImGui::SliderFloat("HUD scale", &state.settings.restoration_hud_scale,
-                .5f,1.5f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+            RelativeValue("HUD scale",state.settings.restoration_hud_scale,origin.restoration_hud_scale,LayoutUnit::Scale);
             bool apply=ImGui::IsItemDeactivatedAfterEdit();
-            ImGui::SliderFloat("Magic bar Y", &state.settings.magic_bar_y,
-                -64.f,64.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
+            RelativeValue("Magic bar Y",state.settings.magic_bar_y,origin.magic_bar_y,LayoutUnit::Pixels);
             apply |= ImGui::IsItemDeactivatedAfterEdit();
-            if(ImGui::SliderFloat("Magic bar height", &state.settings.magic_bar_height,
-                .5f,2.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp))
+            if(RelativeValue("Magic bar height",state.settings.magic_bar_height,origin.magic_bar_height,LayoutUnit::Scale))
                 PlayerHud::ApplyMagicHeight(state.settings.magic_bar_height);
             if(ImGui::IsItemDeactivatedAfterEdit())
                 state.status=state.settings.Save(state.directory+"presentation.json")?
                     "Magic bar height saved (applied live)":"Magic bar height save FAILED";
-            bool width_changed=ImGui::SliderFloat("Magic bar width",&state.settings.player_hud.magic_width,
-                .5f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            hover_help("Extends the fill, black background, border and shadow together to the right. Shares the Width control in HUD → Magic meter.");
+            auto& width=state.settings.player_hud.authored.magic_width;
+            const auto initial_width=origin.player_hud.authored.magic_width;
+            bool width_changed=RelativeValue("Magic bar width",width,initial_width,LayoutUnit::Scale);
+            hover_help("Shares the Width control in F1 HUD → Magic meter.");
             ImGui::SameLine();
-            if(ImGui::Button("Reset magic bar width")){state.settings.player_hud.magic_width=1.f;width_changed=true;}
-            if(width_changed){HudAdjustments::Apply(state.settings.player_hud);
+            if(ImGui::Button("Reset magic bar width")){width=initial_width;width_changed=true;}
+            if(width_changed){ApplyHudLayout(state.settings);
                 state.status=state.settings.Save(state.directory+"presentation.json")?"Magic bar width saved":"Magic bar width save FAILED";}
-            ImGui::SliderFloat("D-pad Y", &state.settings.dpad_y,
-                -120.f,120.f,"%.1f",ImGuiSliderFlags_AlwaysClamp);
+            RelativeValue("D-pad Y",state.settings.dpad_y,origin.dpad_y,LayoutUnit::Pixels);
             apply |= ImGui::IsItemDeactivatedAfterEdit();
             ImGui::SameLine();
-            if(ImGui::Button("Reset HUD scale")) { state.settings.restoration_hud_scale=1.f; apply=true; }
-            if(ImGui::Button("Reset magic bar Y")) { state.settings.magic_bar_y=0.f; apply=true; }
+            if(ImGui::Button("Reset HUD scale")) { state.settings.restoration_hud_scale=origin.restoration_hud_scale; apply=true; }
+            if(ImGui::Button("Reset magic bar Y")) { state.settings.magic_bar_y=origin.magic_bar_y; apply=true; }
             if(apply) {
                 const auto error=RestorationHud::Install(state.settings.restoration_hud_scale,state.settings.magic_bar_y,state.settings.magic_bar_height,state.settings.dpad_y);
                 if(!error.isEmpty()) state.status=error;
@@ -2340,6 +3392,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                         for (const auto& existing:Profiles::List()) if(existing.id==p.id) {
                             state.status="Name already exists; choose a new name"; return;
                         }
+                        p.layout_origin={p.x,p.y,p.scale};
                         const auto result=Profiles::Save(p); state.status=QString::fromStdString(result);
                         if(result.starts_with("Saved")) {
                             state.active_profile=QString::fromStdString(p.id);
@@ -2449,9 +3502,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             ImGui::TreePop();
                         }
                         if (p.panel_copy) {
-                            changed |= ImGui::SliderFloat("Panel width",&p.scale,.1f,1.f);
-                            changed |= ImGui::SliderFloat("Panel X",&p.x,0.f,1.f);
-                            changed |= ImGui::SliderFloat("Panel Y",&p.y,0.f,1.f);
+                            changed |= RelativeValue("Panel width",p.scale,p.layout_origin[2],LayoutUnit::Scale);
+                            changed |= RelativeValue("Panel X",p.x,p.layout_origin[0],LayoutUnit::ScreenPercent);
+                            changed |= RelativeValue("Panel Y",p.y,p.layout_origin[1],LayoutUnit::ScreenPercent);
                             const int w=p.source_top?400:320;
                             int l=int(std::lround(p.crop[0]*w)),t=int(std::lround(p.crop[1]*240));
                             int r=int(std::lround(p.crop[2]*w)),b=int(std::lround(p.crop[3]*240));
@@ -2505,12 +3558,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         ImGui::Text("CPU present interval: %.3f ms | max: %.3f ms",
             state.timing.interval_ms, state.timing.max_interval_ms);
         ImGui::TextWrapped("GSP submissions are not verified simulation ticks. These timings do not measure GPU completion or input-to-photon latency.");
+        ImGui::BeginDisabled(InterpolationPerformance::pending.load());
         if(ImGui::Button("Capture interpolation performance (30 seconds)"))
             InterpolationPerformance::Start(CameraMidpoint::enabled.load(),CameraMidpoint::present_60.load());
+        ImGui::EndDisabled();
         ImGui::TextWrapped("Starts after 3 seconds. Close settings and stay in the same scene. Capture once with interpolation off, then again with it on, using the same resolution and draw distances. CPU timings and completed GPU submission timings go to the emulator log. GPU timestamps require device support; these are not display latency measurements. Avoid other diagnostic captures during this comparison.");
         if(InterpolationPerformance::pending.load())ImGui::TextUnformatted("Performance capture pending or active.");
         if(ImGui::Button("Trace input timing (30 seconds)")) InputLatency::Start();
         ImGui::TextWrapped("Close F1, then press and release a keyboard key mapped to A several times, about one second apart. Then repeat with the controller. Timing is written to the emulator log; it does not identify the first visibly responding frame.");
+        ImGui::TextWrapped("For pause opening timing, return to gameplay from Items or Masks before starting the trace. Close F1, open the menu with %s, close it, and repeat. The log records the HUD skip, backdrop draw, first panel submission and first panel in view. To also measure cursor response, tap toward a neighboring slot.", state.settings.swap_start_select?"Start":"Select");
         if(InputLatency::Active())ImGui::TextUnformatted("Input timing capture active.");
         ImGui::Separator();
         ImGui::TextUnformatted("Scene/room, camera matrices, draw identity: unavailable");
@@ -2598,7 +3654,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::SeparatorText("Scene transition FadeMask (restart required)");
                 ImGui::InputText("FadeMask source GAR",state.fade_source,sizeof(state.fade_source));
                 state.notebook.fade_source=state.fade_source;
-                ImGui::InputFloat("FadeMask width",&state.notebook.fade_width,1.f,10.f,"%.3f");
+                RelativeValue("FadeMask width",state.notebook.fade_width,state.notebook.fade_width_origin,LayoutUnit::Scale,400,1600);
                 if(ImGui::Button("800 test width")) state.notebook.fade_width=800.f;
                 ImGui::SameLine();
                 if(ImGui::Button("16:9 candidate width")) state.notebook.fade_width=400.f*16.f/15.f;
@@ -2675,7 +3731,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         const auto captured = Textures::Snapshot();
         while (state.thumbnails.size() < captured.size()) {
             const auto& thumbnail = captured[state.thumbnails.size()];
-            state.thumbnail_sets.push_back(ImGui_ImplVulkan_AddTexture(state.thumbnail_sampler,
+            state.thumbnail_sets.push_back(ImGui_ImplVulkan_AddTexture(state.nearest_sampler,
                 thumbnail->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
             state.thumbnails.push_back(thumbnail);
         }
@@ -2768,7 +3824,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             ImGui_ImplVulkan_RemoveTexture(state.atlas_detail_set);
                         }
                         state.atlas_detail_set={}; state.atlas_detail=detail;
-                        if(detail) state.atlas_detail_set=ImGui_ImplVulkan_AddTexture(state.thumbnail_sampler,
+                        if(detail) state.atlas_detail_set=ImGui_ImplVulkan_AddTexture(state.nearest_sampler,
                             detail->view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
                     }
                     if(detail) {
@@ -2785,7 +3841,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             } else ImGui::TextUnformatted("Choose Edit grid beneath a texture.");
         }
         ImGui::Text("Selected: %u", Textures::SelectionCount());
-        bloom_control();
         ImGui::Text("Bloom texture bindings corrected: %u", BloomSampling::bindings.load());
         static bool hide_dynamic_buffers = false;
         ImGui::Checkbox("Hide by address (animated effects)", &hide_dynamic_buffers);
@@ -2896,18 +3951,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if (advanced_tab) {
         ImGui::Checkbox("Developer indicator", &state.settings.indicator);
         ImGui::SliderFloat("Opacity", &state.settings.opacity, .2f, 1.f);
-        ImGui::SliderFloat("Indicator X (normalized)", &state.settings.x, 0.f, .75f);
-        ImGui::SliderFloat("Indicator Y (normalized)", &state.settings.y, 0.f, .9f);
+        RelativeValue("Indicator X",state.settings.x,origin.x,LayoutUnit::ScreenPercent);
+        RelativeValue("Indicator Y",state.settings.y,origin.y,LayoutUnit::ScreenPercent);
         ImGui::TextUnformatted("Settings apply live unless marked as requiring a restart.");
         ImGui::Separator();
-        ImGui::TextUnformatted("Form camera capture (Link/Goron/Zora/Deku)");
-        ImGui::TextWrapped("Start before reproducing a camera issue, then stop afterward. For Deku, include burrowing, flight, C-stick movement, petal release and landing.");
-        if (!MM3D::FormCamera::diagnostics.load()) {
-            if (ImGui::Button("Start form camera capture")) MM3D::FormCamera::diagnostics.store(true);
-        } else {
-            if (ImGui::Button("Stop form camera capture")) MM3D::FormCamera::diagnostics.store(false);
-            ImGui::SameLine(); ImGui::TextUnformatted("Recording until stopped");
-        }
         if (ImGui::Button("Save local settings")) {
             const bool ok = QDir().mkpath(state.directory) && state.settings.Save(state.directory + "presentation.json");
             state.status = ok ? "Settings saved" : "Settings save FAILED";
@@ -2932,7 +3979,33 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         ImGui::EndTabBar();}
         }
 #endif
+        ImGui::Separator();
+        if(ImGui::Button("Resume"))ToggleOverlay();
+        ImGui::SameLine();
+        if(ImGui::Button("Quit game")) PlayerSettings::quit.store(true);
+        }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        // Keep authoring tools outside the player window, including its scrollable area.
+        const auto settings_position = ImGui::GetWindowPos();
+#endif
         ImGui::End();
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (authoring) {
+            if (settings_position.y >= ImGui::GetFrameHeight() * 3.f)
+                ImGui::SetNextWindowPos({settings_position.x, 0.f}, ImGuiCond_FirstUseEver);
+            else
+                ImGui::SetNextWindowPos({float(width), float(height)}, ImGuiCond_FirstUseEver, {1.f, 1.f});
+            ImGui::SetNextWindowSizeConstraints({0.f, 0.f}, {float(width), float(height)});
+            if (ImGui::Begin("Defaults for new players (F3)", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+                state.defaults->DrawActions(state.settings);
+            {
+                std::scoped_lock lock{input_mutex};
+                editor_position = ImGui::GetWindowPos();
+                editor_size = ImGui::GetWindowSize();
+            }
+            ImGui::End();
+        }
+#endif
     }
     if(!state.camera_writer_path.isEmpty()) {
         CameraWriter::Status();
@@ -3003,6 +4076,16 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         ClassicSaving::exit_black_rendered=(phase==ExitFade::Out && alpha==1 &&
             ClassicSaving::exit_world_black_drawn.exchange(false));
     }
+    const float quit_fade = quit_prompt.phase==PauseQuit::Phase::Black ? 1.f :
+        quit_prompt.phase==PauseQuit::Phase::Fading ? quit_prompt.Progress(PauseQuit::Clock::now(),PauseQuit::FadeSeconds) : 0.f;
+    if (quit_fade>0)
+        ImGui::GetForegroundDrawList()->AddRectFilled({0,0},io.DisplaySize,IM_COL32(0,0,0,int(255*quit_fade)));
+    state.quit_black_drawn=quit_fade==1;
+    if(!editing_songs && state.song_draft) {
+        state.song_draft.reset();
+        std::scoped_lock lock(SongList::layout_mutex);
+        SongList::preview.reset();
+    }
     ImGui::Render();
     text_input_active.store(overlay_visible.load() && io.WantTextInput);
     const vk::RenderPassBeginInfo begin{.renderPass = state.renderpass, .framebuffer = framebuffer,
@@ -3011,12 +4094,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), command);
     command.endRenderPass();
 }
-void Overlay::Presented() {
+void Overlay::Presented(bool new_output) {
+    if (impl->quit_black_drawn) PauseQuit::prompt.PresentedBlack();
     if(ClassicSaving::exit_black_rendered.exchange(false)) {
         auto expected=ClassicSaving::ExitFade::Out;
         ClassicSaving::exit_fade.compare_exchange_strong(expected,ClassicSaving::ExitFade::Black);
     }
-    impl->timing.Present(Now(), guest_frames.load());
+    impl->timing.Present(Now(), guest_frames.load(), new_output);
+    output_fps.store(impl->timing.rendered_fps, std::memory_order_relaxed);
     host_present_attempts.fetch_add(1);
 }
 } // namespace MM3D

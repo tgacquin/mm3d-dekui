@@ -7,6 +7,12 @@ if (POLICY CMP0071)
     cmake_policy(SET CMP0071 NEW)
 endif()
 
+if (ENABLE_MM3D_PRESENTATION AND NOT ENABLE_MM3D_GAME_FOLDER)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    set_property(SOURCE citra_qt.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        MM3D_SOURCE_ROOT="${PROJECT_SOURCE_DIR}" MM3D_SETUP_PYTHON="${Python3_EXECUTABLE}")
+endif()
+
 add_library(citra_qt STATIC EXCLUDE_FROM_ALL
     aboutdialog.cpp
     aboutdialog.h
