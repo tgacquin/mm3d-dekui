@@ -13,6 +13,12 @@
 #include "core/file_sys/ivfc_archive.h"
 #include "core/hle/kernel/process.h"
 
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "core/hle/romfs.h"
+#include "mm3d/hd_font.h"
+#include "mm3d/region.h"
+#endif
+
 SERIALIZE_EXPORT_IMPL(FileSys::ArchiveFactory_SelfNCCH)
 
 namespace FileSys {
@@ -277,6 +283,19 @@ void ArchiveFactory_SelfNCCH::Register(Loader::AppLoader& app_loader) {
 
         data.update_romfs_file = std::move(update_romfs_file);
     }
+
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::Region::Supported(program_id)) {
+        constexpr std::array<std::u16string_view, 2> path{u"message", u"ltn16.gzf"};
+        const auto load_font = [&](const auto& reader) {
+            return reader ? MM3D::HDFont::DecodeNativeFont(RomFS::ReadFile(*reader, path, 256 * 1024)) : nullptr;
+        };
+        auto font = load_font(data.update_romfs_file);
+        if (!font) font = load_font(data.romfs_file);
+        if (!font) LOG_WARNING(Service_FS, "MM3D name keyboard could not read message/ltn16.gzf");
+        std::atomic_store(&MM3D::HDFont::keyboard_source, std::move(font));
+    }
+#endif
 
     std::vector<u8> buffer;
 

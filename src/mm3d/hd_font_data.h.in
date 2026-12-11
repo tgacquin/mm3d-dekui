@@ -1,0 +1,2 @@
+// Generated from the SIL OFL RocknRoll One Latin subset.
+static constexpr unsigned char RocknRollOne[] = {@ROCKNROLL_FONT_BYTES@};

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Original SariaUI artwork, imported by tools/mm3d/generate_counter_art.py.
+static constexpr unsigned char SariaCounterArt[] = {@COUNTER_FONT_BYTES@};
+static constexpr unsigned char NoMapArt[] = {@NO_MAP_BYTES@};
+static constexpr unsigned char NoPictureArt[] = {@NO_PICTURE_BYTES@};
+static constexpr unsigned char MenuLettering[] = {@MENU_LETTERING_BYTES@};
+static constexpr unsigned char ActionPrompts[] = {@ACTION_PROMPT_BYTES@};
+static constexpr unsigned char WorldMapLabelsEN[] = {@WORLD_MAP_EN_BYTES@};
+static constexpr unsigned char WorldMapLabelsFR[] = {@WORLD_MAP_FR_BYTES@};
+static constexpr unsigned char WorldMapLabelsES[] = {@WORLD_MAP_ES_BYTES@};
+static constexpr unsigned char WorldMapLabelsDE[] = {@WORLD_MAP_DE_BYTES@};
+static constexpr unsigned char WorldMapLabelsIT[] = {@WORLD_MAP_IT_BYTES@};
+static constexpr unsigned char PressStartArt[] = {@PRESS_START_BYTES@};
+static constexpr unsigned char DoubleTimeArt[] = {@DOUBLE_TIME_BYTES@};
+static constexpr unsigned char FinalHoursArt[] = {@FINAL_HOURS_BYTES@};
+static constexpr unsigned char WorldMapLabelsEU_FR[] = {@WORLD_MAP_EU_FR_BYTES@};
+static constexpr unsigned char WorldMapLabelsEU_ES[] = {@WORLD_MAP_EU_ES_BYTES@};
+static constexpr unsigned char MinigameArt[] = {@MINIGAME_ART_BYTES@};

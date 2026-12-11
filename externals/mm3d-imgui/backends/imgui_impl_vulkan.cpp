@@ -828,6 +828,11 @@ bool ImGui_ImplVulkan_CreateFontsTexture()
     return true;
 }
 
+VkImageView ImGui_ImplVulkan_GetFontImageView()
+{
+    return ImGui_ImplVulkan_GetBackendData()->FontTexture.ImageView;
+}
+
 // You probably never need to call this, as it is called by ImGui_ImplVulkan_CreateFontsTexture() and ImGui_ImplVulkan_Shutdown().
 void ImGui_ImplVulkan_DestroyFontsTexture()
 {
