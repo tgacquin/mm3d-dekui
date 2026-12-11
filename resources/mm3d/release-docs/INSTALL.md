@@ -56,11 +56,11 @@ Press **F1** (or **Fn–F1** on a Mac using media keys) for General, Graphics, C
 
 Fullscreen defaults to **F11** on Windows/Linux and **Control–Command–F** on macOS. Change the shortcut under **Controls → Fullscreen shortcut**. **Esc** leaves fullscreen. New profiles start fullscreen; your chosen windowed/fullscreen mode is remembered for later launches.
 
-By default, hold **ZR** and press **SELECT** during gameplay to hide or show the minimap. The full map remains available from the inventory Map tab.
+With the default controls, **Start** opens the item menu and a left-stick click toggles the minimap. If you turn off stick-click controls, the default shortcut becomes **ZR + Start**. The HUD settings show the shortcut for your selected layout. The full map remains available from the inventory Map tab.
 
 ### Optional stick-click controls
 
-Enable **Controls → Use stick-click controls** to use this layout:
+New installations enable **Controls → Use stick-click controls** with the following layout:
 
 | Input | Action |
 | --- | --- |
@@ -69,7 +69,7 @@ Enable **Controls → Use stick-click controls** to use this layout:
 | ZL | Equip and use Item I |
 | ZR | Equip and use Item II |
 
-This option is off by default. English, French, and Spanish instructions and button prompts follow the selected layout. Turning it off restores the previous controls and instructions. Existing custom controller bindings are preserved; check them under **Controls → Configure controller / keyboard** if a stick click does not respond.
+Upgrades from 1.1.0 keep your previous stick-click preference. English, French, and Spanish instructions and button prompts follow the selected layout. Turning it off restores the previous controls and instructions. Existing custom controller bindings are preserved; check them under **Controls → Configure controller / keyboard** if a stick click does not respond.
 
 ### Pictograph photos
 

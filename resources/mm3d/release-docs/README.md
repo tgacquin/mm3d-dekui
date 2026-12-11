@@ -9,19 +9,20 @@ A custom fork of Azahar is used as the backing engine.
 ## Features
 
 - Gear, Masks, Items, and Map accessible all through one screen with item models and descriptions preserved
-- 60fps interpolation with CPU (default) and GPU options; select Original in Graphics for 30fps
-- Full Bomber's Notebook functionality on one screen
+- CPU or GPU frame interpolation up to 120 FPS. Choose a target or match your display’s refresh rate. The default is CPU at 60 FPS. Select Original for 30 FPS gameplay.
+- Adjustable controller rumble for explosions, fishing, nearby secrets, and other game events
+- Redesigned Bomber’s Notebook with smoother scrolling, animated event cards, and a single-screen schedule
 - Song menu, song of double time, and give item menus accessible on one screen
 - File select and options on one screen
-- On-screen minimap (hold ZR and press SELECT, or click the left stick with optional stick-click controls enabled)
+- Start opens the item menu. Click the left stick to show or hide the minimap with the default controls.
 - Optional stick-click controls: ZL/ZR equip and use Items I/II, and right-stick click opens first-person view or the Pictograph Box
 - Project Restoration features (https://restoration.zora.re/)
 - New toggleable restoration features (classic saving, classic owl statue behavior, classic Song of Double Time, stop Bombers from running up to you)
   - Classic Saving allows saving at owl statues, but not feather statues. Saving returns to the title screen only when a save from a Song of Time reset already exists.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
-- HUD scaling, positioning, spacing, and visibility controls
+- HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
+- HD text for dialogue, menus, counters, the clock, and day titles. Choose a resolution from 1× to 4× and whether custom textures take priority.
 - Difficulty options (damage multiplier, adjustable red potion, blue potion, and bottled fairy healing, no heart, rupee, fairy, or magic drops, disabled ammo pickups, rupee loss, a six-hour time advance, or moon crash on death, fast first-cycle time, and 2×/3× purchase prices). The optional six-hour death penalty ends the world if it reaches or passes the final dawn.
-- A 60 Hz display and 1× draw distances are recommended for interpolation
 - Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience
 - Correct rupee sounds for HLE audio (for the first time through a 3DS emulator!)
@@ -29,9 +30,10 @@ A custom fork of Azahar is used as the backing engine.
 - Widescreen HD Pictograph photos, with a native-photo fallback under Graphics
 - Correct bloom lighting at higher resolutions
 - Custom texture support
-- French and Spanish support with translations for custom button prompts and new dialogue
+- English, French, and Spanish game languages, plus German and Italian with a European cartridge
 - Optional import of USA-compatible fan translations, tested with the Portuguese pack
-- Many other minor changes in camera and HUD elements
+- Reworked free camera that recovers its gameplay distance after targeting, form changes, and first-person items
+- First-person mouse and right-stick aiming, adjustable stick response, and optional shoulder-button firing
 
 ## Screenshots
 
@@ -60,25 +62,35 @@ A custom fork of Azahar is used as the backing engine.
 
 ## Getting started
 
-1. Download the latest release corresponding to your platform
-2. Put Majora's Mask 3D (USA or European Rev 1) in the same folder as the application
-3. Run the app. First launch silently checks the game and prepares its files automatically.
+You need a decrypted USA or European **Rev 1** Majora’s Mask 3D cartridge dump (`.3ds` or `.cci`) from a cartridge with v1.1 preinstalled. Project Restoration is included.
 
-**Press F1 to open settings and adjust camera zoom, HUD layout, controls, audio, graphics, and difficulty.**
+**RecompLauncher**
 
-See [Installation and settings](INSTALL.md#settings) for optional stick-click controls, audio modes, fan translations, and custom textures. If taking or viewing photos causes problems, disable **Graphics → HD Pictograph photos (restart required)** and restart. Existing HD files are kept.
+Install DekUI from the launcher, select your dump in **Easy Setup**, then launch the game. Keep the dump at the selected location. The launcher stores saves and settings in `recompdata/user/` inside the DekUI installation. [DekUI on RecompLauncher](https://recomplauncher.com/game/mm3d-dekui)
 
+**Standalone**
+
+1. Download the package for your platform. Extract the entire ZIP or tarball into a writable folder and keep the bundled files together. For the Linux AppImage, place it in a writable folder and make it executable. [Download DekUI](https://github.com/tgacquin/mm3d-dekui/releases/latest)
+2. Place exactly one supported game dump beside the file you launch.
+
+   | Platform | File to launch |
+   | --- | --- |
+   | Windows 10/11 x64 | `Dekui.exe` |
+   | macOS 13.4 or newer, Apple Silicon | `Dekui.app` |
+   | Linux x86-64 / Steam Deck | The AppImage, or `AppRun` from the extracted tarball |
+
+3. Open the application. First launch checks the dump and prepares the game files automatically. On Linux, setup requires Python 3.9 or newer.
+
+Press **F1** in game to open settings (**Fn–F1** on Macs using media keys). [Installation and settings](INSTALL.md)
 
 ## Updating
 
-1. Close DekUI and back up your entire `user` folder.
-2. Extract the complete new release into a separate writable folder.
-3. Copy your existing `user` folder and game file beside the new application.
-4. Launch the new version.
+- **Standalone.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
+- **RecompLauncher.** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
-Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs.
+**Use the USA Rev 1 dump to continue a 1.1.0 save.** The European version uses a separate save archive.
 
-If the upgrade fails or is interrupted, the game will not open; relaunch to retry. Resource backups are retained under `user/setup/resource-upgrade-backup-*` after success, or `user/setup/resource-upgrade-pending/backup` while an upgrade is pending. Do not delete your `user` folder or these backups to troubleshoot.
+On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, including positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume return to their release defaults. Save slots, classic checkpoints, HD pictographs, and texture packs are preserved when you update your existing installation.
 
 ## Reporting issues
 

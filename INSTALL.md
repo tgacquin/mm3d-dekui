@@ -54,7 +54,7 @@ Press **F1** (or **Fn–F1** on a Mac using media keys) for General, Graphics, C
 
 Fullscreen defaults to **F11** on Windows/Linux and **Control–Command–F** on macOS. Change the shortcut under **Controls → Fullscreen shortcut**. **Esc** leaves fullscreen. New profiles start fullscreen; your chosen windowed/fullscreen mode is remembered for later launches.
 
-Hold **ZR** and press **SELECT** during gameplay to hide or show the minimap. The full map remains available from the inventory Map tab.
+With the default controls, **Start** opens the item menu and a left-stick click toggles the minimap. The full map remains available from the inventory Map tab.
 
 For an optional texture pack, use **Graphics → Open texture folder**, install a compatible pack, enable **Use custom textures**, and restart Dekui.
 
