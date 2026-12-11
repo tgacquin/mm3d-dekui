@@ -4,14 +4,17 @@
 
 #pragma once
 #include "mm3d/glare_interpolation.h"
+#include "mm3d/iris_interpolation.h"
 #include "mm3d/water_model_interpolation.h"
 #include "mm3d/moving_effect_interpolation.h"
 #ifdef ENABLE_MM3D_PRESENTATION
 #include <map>
+#include <future>
 #include "mm3d/profiles.h"
 #include "mm3d/mirror_projection_interpolation.h"
 #include "mm3d/atlas_render.h"
 #include "mm3d/camera_midpoint.h"
+#include "mm3d/file_particles.h"
 #include "mm3d/world_map_interpolation.h"
 #include "mm3d/link_interpolation.h"
 #include "mm3d/ripple_interpolation.h"
@@ -34,13 +37,16 @@
 #include "mm3d/item_slide_interpolation.h"
 #include "mm3d/file_select_interpolation.h"
 #include "mm3d/inventory_interpolation.h"
+#include "mm3d/pictograph_entrance.h"
 #include "mm3d/dungeon_map_interpolation.h"
 #include "mm3d/banner_interpolation.h"
 #include "mm3d/magic_meter_interpolation.h"
 #include "mm3d/lens_interpolation.h"
 #include "mm3d/letterbox_interpolation.h"
 #include "mm3d/scene_effects.h"
+#include "video_core/renderer_vulkan/vk_scene_post_process.h"
 #include "mm3d/heart_interpolation.h"
+#include "mm3d/perfect_interpolation.h"
 #include "mm3d/splash_interpolation.h"
 #include "mm3d/song_effect_interpolation.h"
 #include "mm3d/fire_effect_interpolation.h"
@@ -102,6 +108,18 @@ public:
     void TickFrame();
 #ifdef ENABLE_MM3D_PRESENTATION
     void EndGuestFrame() override;
+    const auto& RatePlan() const {return frame_rate_plan;}
+    MM3D::PromptLayer* SampleLayer(unsigned slot,bool hud) const {
+        if (slot) {
+            const auto& sample = extra_samples.at(slot - 1)[hud];
+            // Extra HUD targets are cleared lazily, on their next draw. A frame
+            // with no HUD draws (e.g. opening pause) has no HUD to composite.
+            return midpoint_target_frame && sample.frame == midpoint_target_frame
+                       ? sample.layer.get() : nullptr;
+        }
+        const auto it=prompt_layers.find(hud?"@camera_midpoint_hud":"@camera_midpoint");
+        return it==prompt_layers.end()?nullptr:it->second.get();
+    }
     const auto& PromptOverlays() const { return prompt_layers; }
     MM3D::CameraMidpoint::PresentationStatus MidpointStatus(u64 completed) const {
         using namespace MM3D::CameraMidpoint;
@@ -115,14 +133,16 @@ public:
     }
     std::optional<u32> ReadVisibilityDepth(u32 address, const MM3D::VisibilityDepth::Context& context) override;
     void ResetVisibilityDepth() override;
+    void RequestPauseWorld(u64 frame) override;
+    bool TakePauseWorld(u64 frame,MM3D::PauseCapture::Display& display) override;
     void CapturePause(u32 source,unsigned eye) override;
     void BindPause(u32 texture,unsigned eye,const MM3D::PauseCapture::Probes& probes) override;
     void ResetPause() override;
     void ResetPhoto() override;
     void CapturePhoto(u32 source,unsigned eye) override;
-    bool BindPhoto(u32 texture,unsigned eye,const MM3D::PhotoCapture::Probes& probes) override;
+    bool BindPhoto(u32 layout,u32 texture,unsigned eye,const MM3D::PhotoCapture::Probes& probes) override;
     void KeepPhoto(std::span<const u8> native) override;
-    void LoadPhoto(std::span<const u8> native) override;
+    void LoadPhoto(std::span<const u8> native, MM3D::PhotoCapture::LoadPurpose purpose) override;
 #endif
     void LoadDefaultDiskResources(const std::atomic_bool& stop_loading,
                                   const VideoCore::DiskResourceLoadCallback& callback) override;
@@ -150,16 +170,31 @@ private:
     bool panel_excluded = false;
     std::vector<MM3D::Profiles::Rule> panel_draw_identities;
     MM3D::Atlas::Uniforms atlas_uniforms{};
+    struct SampleTarget {
+        std::unique_ptr<MM3D::PromptLayer> layer;
+        std::optional<u64> frame;
+    };
+    std::array<std::array<SampleTarget,2>,3> extra_samples;
+    MM3D::InterpolationRate::Clock rate_clock;
+    MM3D::InterpolationRate::Plan frame_rate_plan;
+    float replay_phase=.5f;
+    MM3D::FileParticles::Animation file_particle_animation;
     MM3D::CameraMidpoint::History midpoint_history;
     MM3D::WorldMapInterpolation::History world_map_history;
     std::unique_ptr<MM3D::SceneEffects> depth_of_field;
-    struct DofScene {
+    std::unique_ptr<ScenePostProcess> scene_post_process;
+    struct WorldEffectsScene {
         u64 frame{};
         PAddr color{},depth{};
         std::optional<MM3D::DepthOfField::Depth> transform;
         bool applied{};
         std::array<float,4> viewport{};
-    } dof_scene;
+        Common::Rectangle<u32> region{};
+        bool post_processed{};
+        PAddr sky_color{};
+        std::optional<VideoCore::SurfaceParams> sky_depth;
+        std::array<ScenePostProcess::SkyReference, 5> sky_references{};
+    } effects_scene;
 
     MM3D::CameraMidpoint::ColorClears midpoint_color_clears;
     // CPU replay uploads into the stream buffer before deferred commands are
@@ -172,6 +207,7 @@ private:
     MM3D::SongEffectInterpolation::History song_history;
     std::optional<MM3D::SongEffectInterpolation::Values> song_overrides;
     MM3D::LinkInterpolation::Overrides link_overrides{};
+    std::optional<std::array<float,3>> shop_previous_offset;
     std::vector<MM3D::LinkPoseCapture::LivePose> link_poses;
     std::optional<u64> link_frame;
     unsigned link_generation{};
@@ -199,7 +235,7 @@ private:
     std::optional<MM3D::MovingEffectInterpolation::Colors> moving_effect_colors;
     std::optional<std::pair<unsigned,float>> water_model_alpha_override;
     MM3D::GlareInterpolation glare_history;
-    MM3D::GlareInterpolation::ScreenHistory glare_cpu_history;
+    std::array<MM3D::GlareInterpolation::ScreenHistory,2> glare_cpu_history;
     MM3D::DungeonMapInterpolation::History dungeon_map_history;
     std::optional<float> glare_alpha_override;
     MM3D::RippleInterpolation::History ripple_history;
@@ -209,19 +245,25 @@ private:
     MM3D::LeafParticleInterpolation::History leaf_particle_history;
     MM3D::MothInterpolation::History moth_history;
     MM3D::MessageInterpolation::History message_history;
+    MM3D::DialogueReveal::BatchCursor message_glyphs;
     MM3D::ItemSlideInterpolation::History item_slide_history;
     std::optional<MM3D::ItemSlideInterpolation::Pose> item_slide_override;
     MM3D::InventoryInterpolation::History inventory_history;
+    std::array<MM3D::ShowPictograph::PhotoDrawHistory,4> shutter_history; // frame, two photo descriptors, blackboard
     MM3D::BannerInterpolation::History banner_history;
     MM3D::MagicMeterInterpolation::History magic_meter_history;
     MM3D::HeartInterpolation::History heart_history;
+    MM3D::InventoryInterpolation::History countdown_history;
+    MM3D::PerfectInterpolation::History perfect_history;
     MM3D::LensInterpolation::History lens_history;
     MM3D::LetterboxInterpolation::History letterbox_history;
+    MM3D::IrisInterpolation::History iris_history;
     std::optional<MM3D::InventoryInterpolation::Pose> inventory_override;
     MM3D::FileSelectInterpolation::History file_select_history;
     std::optional<MM3D::FileSelectInterpolation::Pose> file_select_override;
     std::optional<MM3D::MessageInterpolation::Pose> message_override;
     MM3D::TorchInterpolation::History torch_history;
+    std::optional<MM3D::TorchInterpolation::Color> torch_color_override;
     MM3D::WaterParticleInterpolation::History water_particle_history;
     MM3D::BurstParticleInterpolation::History burst_particle_history;
     MM3D::SparkInterpolation::History spark_history;
@@ -268,7 +310,7 @@ private:
     bool Draw(bool accelerate, bool is_indexed);
 
     /// Internal implementation for AccelerateDrawBatch
-    bool AccelerateDrawBatchInternal(bool is_indexed);
+    bool AccelerateDrawBatchInternal(bool is_indexed, std::optional<u32> vertex_count = {});
 
     /// Setup index array for AccelerateDrawBatch
     void SetupIndexArray();
@@ -297,9 +339,21 @@ private:
     TextureRuntime runtime;
     RasterizerCache res_cache;
 #ifdef ENABLE_MM3D_PRESENTATION
+    void QueuePauseWorld(Surface& source,const Common::Rectangle<u32>& region);
+    std::optional<u64> pause_world_frame;
+    std::unique_ptr<Surface> pause_world_image;
+    VkBuffer pause_world_buffer{};
+    VmaAllocation pause_world_allocation{};
+    const u8* pause_world_pixels{};
+    u32 pause_world_address{};
+    Common::Rectangle<u32> pause_world_region{};
+    u64 pause_world_tick{};
+    bool pause_world_queued{},pause_world_bound{};
     std::array<std::unique_ptr<Surface>,2> pause_images;
     std::array<u32,2> pause_textures{};
     std::array<unsigned,2> pause_orientation{};
+    int hud_sampling_override = -1;
+    bool minigame_lettering_atlas = false;
     std::array<int,4> pause_draw{};
     std::array<std::unique_ptr<Surface>,2> photo_images;
     std::array<u32,2> photo_textures{};

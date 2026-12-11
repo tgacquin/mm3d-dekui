@@ -19,6 +19,8 @@ class EmuWindow;
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/camera_midpoint.h"
 #include "mm3d/input_latency.h"
+#include "mm3d/name_keyboard.h"
+#include "common/math_util.h"
 namespace MM3D { class Overlay; }
 #endif
 
@@ -32,7 +34,11 @@ class RenderManager;
 struct Frame {
 #ifdef ENABLE_MM3D_PRESENTATION
     MM3D::InputLatency::Frame input_timing;
+    MM3D::NameKeyboard::View keyboard;
+    Common::Rectangle<u32> keyboard_screen;
+    bool new_output{};
     bool interpolated_pair{};
+    unsigned sample_fps=60;
 #endif
     u32 width;
     u32 height;
@@ -54,14 +60,17 @@ public:
     /// Waits for all queued frames to finish presenting.
     void WaitPresent();
 
+    /// Drain and stop the presenter before destroying renderer resources.
+    void StopPresent();
+
     /// Returns the last used render frame.
     Frame* GetRenderFrame();
+#ifdef ENABLE_MM3D_PRESENTATION
+    Frame* TryGetIntermediateFrame();
+#endif
 
     /// Recreates the render frame to match provided parameters.
     void RecreateFrame(Frame* frame, u32 width, u32 height);
-
-    /// Drain and stop the presenter before destroying renderer resources.
-    void StopPresent();
 
     /// Queues the provided frame for presentation.
     void Present(Frame* frame);

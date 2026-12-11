@@ -42,7 +42,7 @@ bool PromptLayer::Begin(unsigned w, unsigned h, float depth_clear, bool reset_de
                                             with_depth ? VideoCore::PixelFormat::D24S8 : VideoCore::PixelFormat::Invalid, false);
     bool fresh = false;
     if (!image || w != width || h != height) {
-        scheduler.Finish(); Destroy();
+        if(image) {scheduler.Finish(); Destroy();}
         width = w; height = h;
         const auto device = instance.GetDevice();
         const vk::ImageCreateInfo info{

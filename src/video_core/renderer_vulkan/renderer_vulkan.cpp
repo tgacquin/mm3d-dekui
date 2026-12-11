@@ -35,6 +35,7 @@
 #include "mm3d/notebook.h"
 #include "mm3d/widescreen.h"
 #include "mm3d/screen_shrink.h"
+#include "mm3d/native_menu_rate.h"
 #include "mm3d/minimap.h"
 #include "mm3d/diagnostics.h"
 #endif
@@ -152,15 +153,15 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
 RendererVulkan::~RendererVulkan() {
     vk::Device device = instance.GetDevice();
     scheduler.Finish();
-    main_present_window.WaitPresent();
 #ifdef HAVE_LIBRETRO
-    device.waitIdle();
+    main_present_window.WaitPresent();
 #else
     main_present_window.StopPresent();
     if (secondary_present_window_ptr) {
         secondary_present_window_ptr->StopPresent();
     }
 #endif
+    device.waitIdle();
 
     device.destroyShaderModule(present_vertex_shader);
     for (u32 i = 0; i < PRESENT_PIPELINES; i++) {
@@ -262,16 +263,19 @@ void RendererVulkan::PrepareDraw(Frame* frame, const Layout::FramebufferLayout& 
 void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::FramebufferLayout& layout,
                                     bool flipped) {
 #ifdef ENABLE_MM3D_PRESENTATION
-    MM3D::InterpolationPerformance::Tick(MM3D::CameraMidpoint::enabled.load(),MM3D::CameraMidpoint::present_60.load());
+    // Menus can suspend replay while the configured mode stays enabled.
+    MM3D::InterpolationPerformance::Tick(MM3D::CameraMidpoint::enabled.load(),
+                                         MM3D::CameraMidpoint::present_60.load());
 #endif
 
     unsigned passes=1;
+    [[maybe_unused]] bool sampled=false;
 #ifdef ENABLE_MM3D_PRESENTATION
-    const bool enabled=MM3D::CameraMidpoint::present_60.load() &&
-        MM3D::CameraMidpoint::enabled.load() && !secondaryWindowEnabled &&
+    const bool enabled=MM3D::CameraMidpoint::PresentPairs() &&
+        MM3D::CameraMidpoint::ReplayEnabled() && !secondaryWindowEnabled &&
         layout.top_screen_enabled && layout.is_rotated &&
         layout.render_3d_mode==Settings::StereoRenderOption::Off &&
-        !layout.additional_screen_enabled && Settings::values.use_vsync.GetValue();
+        !layout.additional_screen_enabled;
     midpoint_async_skip = enabled;
     if(midpoint_present_generation!=MM3D::CameraMidpoint::generation.load()) {
         midpoint_clock.Reset();
@@ -318,21 +322,21 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
             return;
         }
         if(plan==MM3D::CameraMidpoint::Presentation::Pair) {
-            passes=2;++MM3D::CameraMidpoint::presented_pairs;
+            sampled=true;passes=rasterizer.RatePlan().count;++MM3D::CameraMidpoint::presented_pairs;
         }
     } else {
         MM3D::EffectCapture::ObservePresentation({MM3D::guest_frames.load(),
             static_cast<unsigned>(MM3D::CameraMidpoint::PresentationStatus::Settings),0,false});
         midpoint_clock.Reset();
         midpoint_status_time=0;midpoint_status_pairs=0;midpoint_status_counts={};
-        MM3D::CameraMidpoint::presentation_status=MM3D::CameraMidpoint::present_60.load() ?
+        MM3D::CameraMidpoint::presentation_status=MM3D::CameraMidpoint::PresentPairs() ?
             MM3D::CameraMidpoint::PresentationStatus::Settings :
             MM3D::CameraMidpoint::PresentationStatus::Off;
     }
 #endif
 #ifdef ENABLE_MM3D_PRESENTATION
     const auto capture_at=MM3D::CameraMidpoint::capture_pair_at_us.load();
-    const bool capture_pair=passes==2 && capture_at && MM3D::InputLatency::Now()>=capture_at;
+    const bool capture_pair=sampled && passes>1 && capture_at && MM3D::InputLatency::Now()>=capture_at;
     if(capture_pair)MM3D::CameraMidpoint::capture_pair_at_us=0;
     const auto menu_capture_at=MM3D::CameraMidpoint::capture_menu_pair_at_us.load();
     const auto capture_now=menu_capture_at?MM3D::InputLatency::Now():0;
@@ -342,11 +346,12 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
     if(menu_capture_pair || (menu_capture_at && capture_now>=menu_capture_at+20000000))
         MM3D::CameraMidpoint::capture_menu_pair_at_us=0;
 #endif
-    if (passes==2 || !Settings::values.use_skip_duplicate_frames.GetValue() ||
+    if (sampled || !Settings::values.use_skip_duplicate_frames.GetValue() ||
         Core::PerfStats::game_frames_updated) {
         for(unsigned pass=0;pass<passes;++pass) {
 #ifdef ENABLE_MM3D_PRESENTATION
-        midpoint_presenting=passes==2 && pass==0;
+        presentation_slot=pass;
+        midpoint_presenting=sampled && rasterizer.RatePlan().phases[pass]<1.f;
 #endif
 #ifdef ENABLE_MM3D_PRESENTATION
         MM3D::InterpolationPerformance::FrameScope frame_timing{
@@ -360,11 +365,19 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
 #ifdef ENABLE_MM3D_PRESENTATION
         MM3D::InterpolationPerformance::Scope timing{MM3D::InterpolationPerformance::Part::AcquireFrame};
 #endif
+        #ifdef ENABLE_MM3D_PRESENTATION
+        if(sampled && pass+1<passes && rasterizer.RatePlan().fps>60) {
+            frame=window.TryGetIntermediateFrame();
+            if(!frame)continue;
+        } else
+#endif
         frame = window.GetRenderFrame();
         }
 #ifdef ENABLE_MM3D_PRESENTATION
         frame->input_timing=input_timing;
-        frame->interpolated_pair=passes==2;
+        frame->new_output = sampled || Core::PerfStats::game_frames_updated;
+        frame->interpolated_pair=sampled;
+        frame->sample_fps=sampled?rasterizer.RatePlan().fps:60;
 #endif
 
         if (layout.width != frame->width || layout.height != frame->height) {
@@ -386,7 +399,7 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
         }
 #ifdef ENABLE_MM3D_PRESENTATION
         if(capture_pair)CaptureMidpointFrame(frame,FileUtil::GetUserPath(FileUtil::UserPath::LogDir)+
-            "frame-pair-"+std::to_string(capture_at)+(pass==0?"-midpoint.ppm":"-native.ppm"));
+            "frame-pair-"+std::to_string(capture_at)+(passes==2?(pass==0?"-midpoint.ppm":"-native.ppm"):"-sample-"+std::to_string(pass)+".ppm"));
         if(menu_capture_pair)CaptureMidpointFrame(frame,FileUtil::GetUserPath(FileUtil::UserPath::LogDir)+
             "menu-pair-"+std::to_string(menu_capture_at)+(pass==0?"-midpoint.ppm":"-native.ppm"));
 #endif
@@ -1076,9 +1089,9 @@ void RendererVulkan::DrawMidpointTop(const Common::Rectangle<u32>& top) {
     // HUD replay includes covers/bars in guest submission order. The separate
     // fade target is only for the diagnostic inset, not paired presentation.
     for(const auto id : {"@camera_midpoint","@camera_midpoint_hud"}) {
-        const auto found=rasterizer.PromptOverlays().find(id);
-        if(found==rasterizer.PromptOverlays().end() || !found->second->Visible())continue;
-        const auto& layer=*found->second;
+        const auto* sampled_layer=rasterizer.SampleLayer(presentation_slot,std::string_view(id)=="@camera_midpoint_hud");
+        if(!sampled_layer||!sampled_layer->Visible())continue;
+        const auto& layer=*sampled_layer;
         const auto set=present_heap.Commit();
         for(u32 i=0;i<3;++i)update_queue.AddImageSampler(set,0,i,layer.View(),present_samplers[0]);
         const auto pipeline=std::string_view(id)=="@camera_midpoint"?midpoint_pipeline:prompt_pipeline;
@@ -1232,6 +1245,9 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
     // This must precede PrepareDraw, outside the presentation render pass.
     for(const auto& [id,layer]:rasterizer.PromptOverlays())
         if(layer && layer->Visible())layer->PrepareForSampling();
+    if(midpoint_presenting && presentation_slot)for(bool hud:{false,true}){
+        if(auto* layer=rasterizer.SampleLayer(presentation_slot,hud);layer&&layer->Visible())layer->PrepareForSampling();
+    }
     const bool wide_supported=layout.top_screen_enabled && layout.is_rotated &&
         layout.render_3d_mode==Settings::StereoRenderOption::Off;
     MM3D::Widescreen::supported_layout.store(wide_supported);
@@ -1241,6 +1257,11 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
     if(wide_supported&&MM3D::ScreenShrink::native_normalized.load())
         layout.top_screen=MM3D::ScreenShrink::Bounds(layout.top_screen,
             MM3D::ScreenShrink::presentation_scale.load());
+    frame->keyboard_screen=wide_supported?layout.top_screen:Common::Rectangle<u32>{};
+    if (MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed)==MM3D::NativeMenuRate::Scene::FileSelect)
+        frame->keyboard=MM3D::NameKeyboard::Snapshot();
+    else
+        frame->keyboard={};
 #endif
     if (settings.bg_color_update_requested.exchange(false)) {
         clear_color.float32[0] = Settings::values.bg_red.GetValue();
@@ -1319,7 +1340,7 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
     for (const auto& [id,layer] : rasterizer.PromptOverlays()) {
     auto* prompt = layer.get();
     if(id=="@camera_midpoint_hud")continue;
-    if(MM3D::CameraMidpoint::present_60.load() &&
+    if(MM3D::CameraMidpoint::PresentPairs() &&
        (id=="@camera_midpoint" || id=="@camera_midpoint_fade"))continue;
     const bool minimap=id=="@minimap";
     const bool camera_fade=id=="@camera_midpoint_fade";
@@ -1328,7 +1349,7 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
     const bool camera_visible=!camera_fade ||
         (scene!=rasterizer.PromptOverlays().end() && scene->second->Visible());
     const bool panel_copy = id == "@notebook_panel";
-    const bool layer_enabled = camera_layer ? MM3D::CameraMidpoint::enabled.load() && camera_visible : minimap ? MM3D::Minimap::LegacyCopy && MM3D::Minimap::enabled.load() && MM3D::Minimap::marker_seen : panel_copy ? notebook_visible && MM3D::Notebook::detail_preview.load() &&
+    const bool layer_enabled = camera_layer ? MM3D::CameraMidpoint::ReplayEnabled() && camera_visible : minimap ? MM3D::Minimap::LegacyCopy && MM3D::Minimap::enabled.load() && MM3D::Minimap::marker_seen : panel_copy ? notebook_visible && MM3D::Notebook::detail_preview.load() &&
         MM3D::Notebook::transparent_copy.load() : MM3D::Profiles::Active(id) &&
         (!prompt->profile.panel_copy || MM3D::Profiles::ContextDetectedThisFrame(prompt->profile.required_context));
     if (prompt && prompt->Visible() && layer_enabled && layout.top_screen_enabled &&
@@ -1370,7 +1391,7 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
         screen_infos[2].texcoords = {v1, u0, v0, u1};
         // Landscape composition maps source V to display X; reverse V for this pre-transfer layer.
         // Preserve bottom-screen proportions, centered in the top-screen rectangle.
-        const float scale = std::clamp(profile.scale, .1f, 2.0f);
+        const float scale = panel_copy ? std::clamp(profile.scale,.1f,2.f) : profile.scale;
         float height = top_screen.GetHeight() * scale;
         const float captured_width = std::max(1, prompt->viewport_width);
         const float captured_height = std::max(1, prompt->viewport_height);
@@ -1390,22 +1411,22 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
             x=top_screen.right-width-12.f;y=top_screen.top+12.f;
         }
         if (profile.panel_copy) {
-            width=top_screen.GetWidth()*std::clamp(profile.scale,.1f,1.f);
+            width=top_screen.GetWidth()*profile.scale;
             height=width/(profile.source_top ? 400.f/240.f : 320.f/240.f);
             x=top_screen.left+top_screen.GetWidth()*profile.x-width*cu0;
             y=top_screen.top+top_screen.GetHeight()*profile.y-height*cv0;
         }
         if(minimap) {
-            height=top_screen.GetHeight()*std::clamp(MM3D::Minimap::scale.load(),.2f,.6f);
+            height=top_screen.GetHeight()*MM3D::Minimap::scale.load();
             width=height*(320.f/240.f);
             const float margin=top_screen.GetHeight()*.025f;
             x=top_screen.right-margin-width;
             y=top_screen.bottom-margin-height;
         }
-        const s32 left = std::clamp<s32>(x+width*cu0,top_screen.left,std::min(top_screen.right,layout.width));
-        const s32 right = std::clamp<s32>(x+width*cu1,left,std::min(top_screen.right,layout.width));
-        const s32 top = std::clamp<s32>(y+height*cv0,top_screen.top,std::min(top_screen.bottom,layout.height));
-        const s32 bottom = std::clamp<s32>(y+height*cv1,top,std::min(top_screen.bottom,layout.height));
+        const s32 left = std::clamp(x+width*cu0,float(top_screen.left),float(std::min(top_screen.right,layout.width)));
+        const s32 right = std::clamp(x+width*cu1,float(left),float(std::min(top_screen.right,layout.width)));
+        const s32 top = std::clamp(y+height*cv0,float(top_screen.top),float(std::min(top_screen.bottom,layout.height)));
+        const s32 bottom = std::clamp(y+height*cv1,float(top),float(std::min(top_screen.bottom,layout.height)));
         const vk::Rect2D crop_scissor{{left,top},{u32(right-left),u32(bottom-top)}};
         scheduler.Record([crop_scissor](vk::CommandBuffer cmd) { cmd.setScissor(0, crop_scissor); });
         const float panel_opacity = camera_layer ? 1.f : minimap ? MM3D::Minimap::opacity.load() : MM3D::Profiles::FadeOpacity(profile);

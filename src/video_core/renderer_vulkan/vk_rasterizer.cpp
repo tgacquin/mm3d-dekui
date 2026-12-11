@@ -1,3 +1,5 @@
+#include "mm3d/shop_cursor.h"
+#include "mm3d/item_cursor_art.h"
 #include "mm3d/cursor_interpolation.h"
 #include "mm3d/effect_capture.h"
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
@@ -18,11 +20,17 @@
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include <vk_mem_alloc.h>
+#endif
+#include "mm3d/file_select_shading.h"
+#include "mm3d/item_shadow.h"
 #include <cstdlib>
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture/texture_decode.h"
 
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/magic_border.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/cpu_interpolation.h"
 #include "mm3d/gpu_interpolation_inputs.h"
@@ -35,7 +43,9 @@
 #include "mm3d/screen_shrink.h"
 #include "mm3d/link_pose_capture.h"
 #include "mm3d/bloom_sampling.h"
+#include "mm3d/scene_color_settings.h"
 #include "mm3d/prompt_layer.h"
+#include "mm3d/pictograph_entrance.h"
 #include "mm3d/minimap.h"
 #include "mm3d/notebook.h"
 #include "mm3d/draw_probe.h"
@@ -106,6 +116,7 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
       async_shaders{Settings::values.async_shader_compilation.GetValue()} {
 
 #ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::HudAppearance::renderer_active=true;
     ResetPause();
     MM3D::PauseCapture::backend.store(this);
     MM3D::PhotoCapture::backend.store(this);
@@ -189,13 +200,16 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
 
 RasterizerVulkan::~RasterizerVulkan() {
 #ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::HudAppearance::renderer_active=false;
     MM3D::PauseCapture::Backend* expected=this;
     MM3D::PauseCapture::backend.compare_exchange_strong(expected,nullptr);
     MM3D::PhotoCapture::Backend* photo_expected=this;
     MM3D::PhotoCapture::backend.compare_exchange_strong(photo_expected,nullptr);
     MM3D::VisibilityDepth::Backend* depth_expected = this;
     MM3D::VisibilityDepth::backend.compare_exchange_strong(depth_expected, nullptr);
-    runtime.Finish();
+    scheduler.Finish();
+    if(pause_world_buffer)
+        vmaDestroyBuffer(instance.GetAllocator(),pause_world_buffer,pause_world_allocation);
 #endif
 }
 
@@ -209,9 +223,10 @@ void RasterizerVulkan::TickFrame() {
     MM3D::CameraMidpoint::rejected_draws=midpoint_rejected;
     MM3D::CameraMidpoint::fallback_draws=midpoint_fallback;
     midpoint_copies=midpoint_rejected=midpoint_fallback=0;
-    if(!MM3D::CameraMidpoint::enabled.load()) {
-        midpoint_history.Reset();world_map_history.Reset();glare_cpu_history.Reset();dungeon_map_history.Reset();message_history.Reset();message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();lens_history.Reset();letterbox_history.Reset();inventory_override.reset();
+    if(!MM3D::CameraMidpoint::ReplayEnabled()) {
+        midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();
     }
+    TickPhoto();
     MM3D::Minimap::NextFrame();
     MM3D::Profiles::CompleteDetectionFrame();
     const auto preview_now=std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -219,7 +234,7 @@ void RasterizerVulkan::TickFrame() {
     for (auto& [id,layer] : prompt_layers) {
         if(id!="@camera_midpoint" && id!="@camera_midpoint_fade" && id!="@camera_midpoint_hud") {
             layer->NextFrame();
-        } else if(!MM3D::CameraMidpoint::enabled.load() ||
+        } else if(!MM3D::CameraMidpoint::ReplayEnabled() ||
                   midpoint_generation!=MM3D::CameraMidpoint::generation.load() ||
                   preview_now-midpoint_last_draw_ms>200) {
             layer->NextFrame();
@@ -429,7 +444,7 @@ void RasterizerVulkan::SetupVertexArray() {
     const auto& merger=regs.framebuffer.output_merger;
     const auto& loader=vertex_attributes.attribute_loaders[0];
     const auto& uv=vertex_attributes.attribute_loaders[1];
-    if(MM3D::CameraMidpoint::present_60.load() &&
+    if(MM3D::CameraMidpoint::PresentPairs() &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
        pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL &&
        regs.pipeline.num_vertices==72 && vs_input_index_min==0 && vs_input_index_max==48 &&
@@ -463,7 +478,7 @@ void RasterizerVulkan::SetupVertexArray() {
     const auto& color_loader=vertex_attributes.attribute_loaders[1];
     const auto& tex_loader=vertex_attributes.attribute_loaders[2];
     const unsigned ripple_count=vs_input_index_max+1;
-    if(MM3D::CameraMidpoint::present_60.load() &&
+    if(MM3D::CameraMidpoint::PresentPairs() &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
        pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL &&
        vs_input_index_min==0 && ripple_count>=9 && ripple_count<=257 && (ripple_count-1)%8==0 &&
@@ -509,7 +524,7 @@ void RasterizerVulkan::SetupVertexArray() {
         }
     }
     splash_offsets.reset();splash_blend=false;
-    if(MM3D::CameraMidpoint::present_60.load() &&
+    if(MM3D::CameraMidpoint::PresentPairs() &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
        pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL &&
        regs.pipeline.num_vertices==6 && vs_input_index_min==0 && vs_input_index_max==4 &&
@@ -672,7 +687,7 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
     return Draw(true, is_indexed);
 }
 
-bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed, std::optional<u32> vertex_count) {
     if (is_indexed && !scheduler.ReplayBatchingEnabled()) {
         SetupIndexArray();
     }
@@ -683,7 +698,7 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
     }
 
     const DrawParams params = {
-        .vertex_count = regs.pipeline.num_vertices,
+        .vertex_count = vertex_count.value_or(regs.pipeline.num_vertices),
         .vertex_offset = -static_cast<s32>(vertex_info.vs_input_index_min),
         .binding_count = pipeline_info.state.vertex_layout.binding_count,
         .bindings = binding_offsets,
@@ -754,12 +769,16 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     bool cpu_interpolation = false;
 #ifdef ENABLE_MM3D_PRESENTATION
     std::optional<MM3D::DungeonMapInterpolation::Identity> dungeon_map_identity;
+    std::optional<MM3D::DungeonMapInterpolation::Window> dungeon_window;
     std::optional<MM3D::EffectCapture::Draw> dungeon_map_capture;
     const bool dungeon_map_candidate=[&] {
         if(pica.vs_setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL||
            pica.vs_setup.uniforms.f[3].w.ToFloat32()!=1)return false;
-        dungeon_map_identity=MM3D::DungeonMapInterpolation::Current(MM3D::guest_frames.load(),
-            MM3D::LinkPoseCapture::interpolation_generation.load());
+        if(const auto stamp=MM3D::DungeonMapInterpolation::CurrentStamp(MM3D::guest_frames.load(),
+            MM3D::LinkPoseCapture::interpolation_generation.load())) {
+            dungeon_map_identity=stamp->identity;
+            dungeon_window=stamp->window;
+        }
         MM3D::CameraMidpoint::Matrix projection{},model=MM3D::CameraMidpoint::Identity();
         for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)projection[r][c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
         for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)model[r][c]=pica.vs_setup.uniforms.f[20+r][c].ToFloat32();
@@ -769,12 +788,37 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         return MM3D::DungeonMapInterpolation::ScreenDraw(pica.vs_setup.GetProgramCodeHash(),
             pica.vs_setup.GetSwizzleDataHash(),accelerate?u32(regs.pipeline.num_vertices):vertex_batch.size(),projection,model,tev);
     }();
-    const bool dungeon_map_draw=!accelerate&&dungeon_map_candidate&&dungeon_map_identity&&MM3D::CameraMidpoint::present_60.load();
+    const bool dungeon_map_draw=!accelerate&&dungeon_map_candidate&&dungeon_map_identity&&MM3D::CameraMidpoint::PresentPairs();
+    const bool glare_material=[&] {
+        if(!MM3D::CameraMidpoint::PresentPairs() ||
+           !MM3D::GlareInterpolation::ScreenVertexCount(regs.pipeline.num_vertices) ||
+           pica.vs_setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL ||
+           pica.vs_setup.GetSwizzleDataHash()!=0x6f0b398b1fc186a9ULL)return false;
+        MM3D::CameraMidpoint::Matrix projection{},model=MM3D::CameraMidpoint::Identity();
+        for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)projection[r][c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
+        for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)model[r][c]=pica.vs_setup.uniforms.f[20+r][c].ToFloat32();
+        MM3D::GlareInterpolation::Tev tev{};const auto stages=regs.texturing.GetTevStages();
+        for(unsigned i=0;i<6;++i)tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,
+            stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
+        return MM3D::GlareInterpolation::ScreenDraw(projection,model,tev,regs.pipeline.num_vertices);
+    }();
     // Map quads use shaded vertices in both user modes. Retain them for
     // replay independently of the CPU shader-input cache.
-    cpu_interpolation = !accelerate && MM3D::CameraMidpoint::enabled.load() &&
-        (MM3D::CpuInterpolation::Enabled() || pica.CanReplayCpuVertices() || dungeon_map_draw);
-    const bool replay_geometry = accelerate || cpu_interpolation;
+    cpu_interpolation = !accelerate && MM3D::CameraMidpoint::ReplayEnabled() &&
+        (MM3D::CpuInterpolation::Enabled() || pica.CanReplayCpuVertices() || dungeon_map_draw || glare_material ||
+         (message_glyphs.page && message_glyphs.frame == MM3D::guest_frames.load()));
+    if (MM3D::CameraMidpoint::PresentPairs()) {
+        const unsigned fps=MM3D::InterpolationRate::Target();
+        const float display=MM3D::InterpolationRate::display_hz.load();
+        frame_rate_plan=rate_clock.Next(MM3D::guest_frames.load(),Settings::values.use_vsync.GetValue() ?
+            std::min(fps,unsigned(std::clamp(std::lround(display),30l,120l))) : fps);
+    }
+    const unsigned samples=MM3D::CameraMidpoint::PresentPairs() ?
+        std::max(1u,frame_rate_plan.IntermediateCount()) : 1;
+    const auto phase_for=[&](unsigned slot) {
+        return MM3D::CameraMidpoint::PresentPairs() && frame_rate_plan.IntermediateCount() ?
+            frame_rate_plan.phases[slot] : .5f;
+    };
     const bool replay_world = accelerate || (cpu_interpolation && pica.CanReplayCpuVertices());
     MM3D::InterpolationPerformance::Scope performance_draw{MM3D::InterpolationPerformance::Part::Draw};
     MM3D::Profiles::ClearDrawTexcoordBounds();
@@ -783,6 +827,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         return midpoint_color_clears.Background(MM3D::guest_frames.load(),
             fb.GetColorBufferPhysicalAddress(),fb.GetWidth(),fb.GetHeight(),
             fb.color_format==Pica::FramebufferRegs::ColorFormat::RGBA8);
+    };
+    const auto sample_layer=[&](MM3D::PromptLayer* primary,unsigned slot,bool hud) {
+        if(!slot)return primary;
+        auto& sample=extra_samples.at(slot-1)[hud];
+        if (!sample.layer) {
+            sample.layer = std::make_unique<MM3D::PromptLayer>(instance, scheduler, renderpass_cache, true);
+            // Begin uses the layer profile to clear HUD coverage to transparent.
+            // Every sample must composite like the first one.
+            sample.layer->profile = primary->profile;
+        }
+        const auto frame=MM3D::guest_frames.load();
+        if(sample.frame!=frame){
+            if (hud)
+                sample.layer->NextFrame();
+            else
+                sample.layer->NextFrame(midpoint_background());
+            sample.frame=frame;
+        }
+        return sample.layer.get();
     };
 #endif
     SyncDrawState();
@@ -845,10 +908,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const bool wide_top=MM3D::Widescreen::Active() && !shadow_rendering && using_color_fb &&
         MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight());
     std::optional<unsigned> lens_kind,letterbox_kind;
+    bool iris_draw=false;
     MM3D::LensInterpolation::Values lens_values{};
     if(!shadow_rendering && using_color_fb &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
-       (regs.pipeline.num_vertices==18 || regs.pipeline.num_vertices==4) &&
+       (regs.pipeline.num_vertices==18 || regs.pipeline.num_vertices==4 || regs.pipeline.num_vertices==13) &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
        pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL) {
         MM3D::LensInterpolation::Material material;
@@ -871,36 +935,46 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
         for(unsigned r=0;r<96;++r)for(unsigned c=0;c<4;++c)lens_values[r][c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
         if(regs.pipeline.num_vertices==18)lens_kind=MM3D::LensInterpolation::Identify(lens_values,material);
+        else if(regs.pipeline.num_vertices==13)
+            iris_draw=MM3D::IrisInterpolation::Matches(lens_values,material,
+                regs.texturing.texture0.width,regs.texturing.texture0.height);
         else letterbox_kind=MM3D::LetterboxInterpolation::Identify(lens_values,material);
     }
+    // The iris is submitted as immediate geometry and has no saved shader inputs.
+    if(iris_draw && !accelerate && MM3D::CameraMidpoint::ReplayEnabled())cpu_interpolation=true;
+    const bool replay_geometry = accelerate || cpu_interpolation;
+    const auto layout_row=[&](unsigned r) {
+        std::array<float,4> result{};
+        for(unsigned c=0;c<4;++c)result[c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
+        return result;
+    };
+    const auto& texture_enable=regs.texturing.main_config;
+    const unsigned photo_frame=using_color_fb && !shadow_rendering && !write_depth_fb &&
+        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
+        !texture_enable.texture0_enable && !texture_enable.texture1_enable && !texture_enable.texture2_enable ?
+        MM3D::WidescreenProbe::PhotoFramePane(pica.vs_setup.GetProgramCodeHash(),pica.vs_setup.GetSwizzleDataHash(),
+            regs.pipeline.num_vertices,0,layout_row):0;
     bool wide_bypass=false;
     if(wide_top && regs.pipeline.num_vertices<=24 && !write_depth_fb) {
         const auto& textures=regs.texturing.main_config;
         const auto& merger=regs.framebuffer.output_merger;
         const auto scissor=fb_helper.Scissor();
-        wide_bypass=MM3D::WidescreenProbe::Observe({pica.vs_setup.GetProgramCodeHash(),
+        const MM3D::WidescreenProbe::Draw draw{pica.vs_setup.GetProgramCodeHash(),
             pica.vs_setup.GetSwizzleDataHash(),u32(regs.pipeline.num_vertices),
             unsigned(wide_viewport.GetWidth()),unsigned(wide_viewport.GetHeight()),
             unsigned(textures.texture0_enable)|(unsigned(textures.texture1_enable)<<1)|(unsigned(textures.texture2_enable)<<2),
             unsigned(merger.alpha_blending.factor_source_rgb.Value())|
                 (unsigned(merger.alpha_blending.factor_dest_rgb.Value())<<4)|
                 (unsigned(merger.alpha_blending.blend_equation_rgb.Value())<<8)|
-                (unsigned(merger.alphablend_enable)<<16),u32(merger.depth_color_mask)},
+                (unsigned(merger.alphablend_enable)<<16),u32(merger.depth_color_mask)};
+        wide_bypass=MM3D::WidescreenProbe::Observe(draw,
             {int(scissor.left),int(scissor.top),int(scissor.right),int(scissor.bottom)});
         if(wide_bypass) {
-            const auto row=[&](unsigned r) {
-                std::array<float,4> result{};
-                for(unsigned c=0;c<4;++c)result[c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
-                return result;
-            };
-            if(MM3D::WidescreenProbe::LocalLayoutPane(pica.vs_setup.GetProgramCodeHash(),
-                pica.vs_setup.GetSwizzleDataHash(),u32(regs.pipeline.num_vertices),
-                unsigned(textures.texture0_enable)|(unsigned(textures.texture1_enable)<<1)|
-                    (unsigned(textures.texture2_enable)<<2),row(10),row(11),row(12)) ||
-               MM3D::WidescreenProbe::PhotoFrameBatch(pica.vs_setup.GetProgramCodeHash(),
-                pica.vs_setup.GetSwizzleDataHash(),u32(regs.pipeline.num_vertices),
-                unsigned(textures.texture0_enable)|(unsigned(textures.texture1_enable)<<1)|
-                    (unsigned(textures.texture2_enable)<<2),row))
+            if(MM3D::WidescreenProbe::LocalLayoutPane(draw.shader,draw.swizzle,draw.vertices,draw.textures,
+                                                      layout_row(10),layout_row(11),layout_row(12)) ||
+               (MM3D::NativeMenuRate::scene==MM3D::NativeMenuRate::Scene::Notebook &&
+                MM3D::WidescreenProbe::NotebookFadeBatch(draw,layout_row)) ||
+               photo_frame)
                 wide_bypass=false;
         }
     }
@@ -959,7 +1033,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const auto inventory_owner=MM3D::InventoryInterpolation::Owner(MM3D::guest_frames.load(),
         MM3D::LinkPoseCapture::interpolation_generation.load());
     const bool padded_scene_copy=[&] {
-        if(!MM3D::CameraMidpoint::present_60.load() || !replay_geometry || shadow_rendering ||
+        if(!MM3D::CameraMidpoint::PresentPairs() || !replay_geometry || shadow_rendering ||
            !using_color_fb || use_pause ||
            !MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) ||
            pica.vs_setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL ||
@@ -1032,18 +1106,209 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         for(int i=0;i<mask.info[0];++i) if(!MM3D::Atlas::Add(combined,mask.regions[i])) {++MM3D::prompt_unsupported;return true;}
         guest_regions=combined;return false;
     });
-    const bool had_atlas=atlas_uniforms.info[0]>0||atlas_uniforms.info[2]||atlas_uniforms.pause[0]||atlas_uniforms.pause[1]||atlas_uniforms.pause[2]||atlas_uniforms.pause[3];
+    // The two tagged shapes come from the Hud2 hook. A layout batch may
+    // contain several sprites; enable the variant if any descriptor uses one.
+    int hud_flags=0;
+    const auto photo_interior=[&](const auto& x,const auto& y) {
+        const auto vp=fb_helper.Viewport();
+        const auto px=layout_row(0),py=layout_row(1);
+        const float sx=vp.width*.5f*vs_data.clip_scale_x;
+        const float sy=vp.height*.5f*vs_data.clip_scale_y*(vs_data.flip_viewport?-1.f:1.f);
+        return MM3D::WidescreenProbe::PhotoInterior(x,y,vp.x+vp.width*.5f+sx*px[0],
+            vp.y+vp.height*.5f+sy*py[0],sx*px[2],sy*py[3]);
+    };
+    if(photo_frame) {
+        guest_regions.hud.shape[0]=photo_interior(layout_row(photo_frame+1),layout_row(photo_frame+2));
+        guest_regions.hud.shape[1]=guest_regions.hud.shape[0];
+        hud_flags|=MM3D::Atlas::PhotoFrameMask;
+    }
+    const auto& tex0=regs.texturing.texture0;
+    if(dungeon_map_candidate && dungeon_window && using_color_fb &&
+       MM3D::NativeMenuRate::scene==MM3D::NativeMenuRate::Scene::Map &&
+       regs.texturing.main_config.texture0_enable && !(tex0.width==128 && tex0.height==64)) {
+        // ScreenDraw verifies the rotated native 400x240 projection. Map the
+        // fixed parchment bounds into the same Vulkan viewport as the floor.
+        const auto vp=fb_helper.Viewport();
+        const float dx=-vp.height*vs_data.clip_scale_y*(vs_data.flip_viewport?-1.f:1.f)/400.f;
+        const float dy=-vp.width*vs_data.clip_scale_x/240.f;
+        const auto fx=[&](float y){return vp.x+vp.width*.5f+(y-120.f)*dy;};
+        const auto fy=[&](float x){return vp.y+vp.height*.5f+(x-200.f)*dx;};
+        const auto [l,r,t,b]=*dungeon_window;
+        const float width=MM3D::DungeonMapInterpolation::edge_fade.load();
+        const float top=std::max(0.f,t),bottom=std::min(240.f,b);
+        if(width>0 && dx!=0 && dy!=0 && r>l && bottom>top) {
+            guest_regions.hud.shape[0]={std::min(fx(top),fx(bottom)),std::min(fy(l),fy(r)),
+                                        std::max(fx(top),fx(bottom)),std::max(fy(l),fy(r))};
+            guest_regions.hud.shape[1]={1.f/std::abs(width*dy),1.f/std::abs(width*dx),0,0};
+            hud_flags|=16384;
+        }
+    }
+    const auto count=unsigned(regs.pipeline.num_vertices);
+    const bool arrow_sheet=tex0.width==512 && tex0.height==512 &&
+        regs.texturing.texture0_format==Pica::TexturingRegs::TextureFormat::ETC1A4;
+    const bool notebook_pictograms=tex0.width==256 && tex0.height==128 &&
+        regs.texturing.texture0_format==Pica::TexturingRegs::TextureFormat::RGBA4 &&
+        MM3D::NativeMenuRate::scene==MM3D::NativeMenuRate::Scene::Notebook;
+    if(using_color_fb && regs.texturing.main_config.texture0_enable && (arrow_sheet || notebook_pictograms) &&
+       count && count<=96 && count%6==0 && pica.vs_setup.GetProgramCodeHash()==0x9b343fea686d98e0ULL &&
+       pica.vs_setup.GetSwizzleDataHash()==0xac22b79e29209c01ULL) {
+        const auto& rows=pica.vs_setup.uniforms.f;
+        for(unsigned q=0;q<count/6;++q) {
+            const float uv=rows[10+4*q].z.ToFloat32();
+            if(!(uv>=10+4*(count/6) && uv<=94) || uv!=std::floor(uv))continue;
+            const auto& u=rows[unsigned(uv)];
+            const auto& v=rows[unsigned(uv)+1];
+            if(notebook_pictograms) {
+                // The location pennant is a 16px Pictogram frame, beside the clock and below digit 0.
+                if(u.y.ToFloat32()==96.f/256 && v.y.ToFloat32()==80.f/128 &&
+                   u.w.ToFloat32()==16.f/256 && v.z.ToFloat32()==16.f/128)
+                    hud_flags|=MM3D::Atlas::NotebookFlagMask;
+                continue;
+            }
+            const auto near=[](float unit,float texels){return std::abs(unit*512-texels)<.02f;};
+            if(near(u.w.ToFloat32(),42) && near(v.z.ToFloat32(),42) && near(v.y.ToFloat32(),252)) {
+                if(near(u.y.ToFloat32(),0))hud_flags|=MM3D::Atlas::FireArrowMask;
+                if(near(u.y.ToFloat32(),42))hud_flags|=MM3D::Atlas::IceArrowMask;
+            }
+        }
+    }
+    if(using_color_fb && regs.texturing.main_config.texture0_enable &&
+       tex0.width==512 && tex0.height==256 &&
+       regs.texturing.texture0_format==Pica::TexturingRegs::TextureFormat::ETC1A4 && count<=16*6 && count%6==0 &&
+       pica.vs_setup.GetProgramCodeHash()==0x9b343fea686d98e0ULL &&
+       pica.vs_setup.GetSwizzleDataHash()==0xac22b79e29209c01ULL) {
+        const auto& rows=pica.vs_setup.uniforms.f;
+        for(unsigned q=0;q<count/6;++q) {
+            const float row=rows[10+q*4].z.ToFloat32();
+            if(!(row>=0 && row<95) || row!=std::floor(row))continue;
+            const auto& u=rows[unsigned(row)];
+            const auto& v=rows[unsigned(row)+1];
+            const float x=u.y.ToFloat32(),width=u.w.ToFloat32();
+            const float quad_width=rows[11+q*4].w.ToFloat32();
+            const float quad_height=rows[12+q*4].z.ToFloat32();
+            int icon_cell=0;
+            if(x==456.f/512 && MM3D::ItemShadow::MatchesCell(MM3D::ItemShadow::Rupee,width,v.z.ToFloat32())) {
+                for(int gem=0;gem<3;++gem)
+                    if(v.y.ToFloat32()==(24+18*gem)/256.f)icon_cell=256<<gem;
+            } else if(x==456.f/512 && v.y.ToFloat32()==96.f/256 &&
+                      MM3D::ItemShadow::MatchesCell(MM3D::ItemShadow::Key,width,v.z.ToFloat32())) {
+                icon_cell=8192;
+            } else if(x==488.f/512 && std::abs(width*512-24)<.02f &&
+                      std::abs(v.z.ToFloat32()*256-24)<.02f) {
+                // Effect, ready and spent share a column with no gutter between cells.
+                for(int state=0;state<3;++state)
+                    if(v.y.ToFloat32()==(112+24*state)/256.f)icon_cell=65536<<state;
+            }
+            if(icon_cell) {
+                hud_flags|=icon_cell;
+                using Config=Pica::TexturingRegs::TextureConfig;
+                const auto linear=[&](Config::TextureFilter filter) {
+                    return hud_sampling_override>=0 ? hud_sampling_override==Config::Linear :
+                        res_cache.ResolveFilter(filter)==Config::Linear;
+                };
+                if(linear(tex0.mag_filter))hud_flags|=2048;
+                if(linear(tex0.min_filter))hud_flags|=4096;
+            }
+            if((x==MM3D::HudAppearance::RingTag || x==MM3D::HudAppearance::TrackTag || x==MM3D::HudAppearance::ShadowTag) && width==1) {
+                hud_flags|=1;
+                auto& extent=guest_regions.hud.meter_extent[unsigned(x/2)-1];
+                extent[0]=quad_width;
+                extent[1]=quad_height;
+            }
+            if(x>=MM3D::HudAppearance::HeartTag && x<MM3D::HudAppearance::HeartTag+64 && width==12.f/512.f)hud_flags|=2;
+            if((x>=-2.11f && x<-.89f) || (x>=-5.11f && x<-3.89f)) {
+                const float height=v.z.ToFloat32();
+                if(width>0 && width<=1.2f && height>0 && height<=1.61f) {
+                    hud_flags|=8;
+                    const unsigned fill=x<-3?1:0;
+                    guest_regions.hud.fill_uv[fill]={x,v.y.ToFloat32(),width,height};
+                    auto& extent=guest_regions.hud.meter_extent[fill];
+                    extent[2]=quad_width/width;
+                    extent[3]=quad_height/height;
+                }
+            }
+            if(count==6 && x==472.f/512.f && width==8.f/512.f &&
+               v.y.ToFloat32()==0 && v.z.ToFloat32()==8.f/256.f)hud_flags|=4;
+        }
+    }
+    if(using_color_fb && regs.texturing.main_config.texture0_enable && count && count<=16*6 && count%6==0 &&
+       tex0.width==512 && tex0.height==256 &&
+       pica.vs_setup.GetProgramCodeHash()==0x9b343fea686d98e0ULL) {
+        const auto& rows=pica.vs_setup.uniforms.f;
+        for(unsigned q=0;q<count/6;++q) {
+            const float row=rows[10+4*q].z.ToFloat32();
+            if(!(row>=0&&row<95)||row!=std::floor(row))continue;
+            const auto& u=rows[unsigned(row)];const auto& v=rows[unsigned(row)+1];
+            namespace Shadow=MM3D::ItemShadow;
+            const float tagged=u.y.ToFloat32()-Shadow::UVTag;
+            if(!(tagged>=0&&tagged<float(Shadow::Count)))continue;
+            const auto icon=static_cast<Shadow::Icon>(unsigned(tagged));
+            const float width=u.w.ToFloat32(),height=v.z.ToFloat32();
+            if(!Shadow::MatchesCell(icon,width,height))continue;
+            guest_regions.hud.icon_shadow[icon]={tagged-float(icon),v.y.ToFloat32(),
+                width*float(tex0.width),Shadow::Get().blur};
+            hud_flags|=128;
+        }
+    }
+    if(MM3D::NativeMenuRate::scene==MM3D::NativeMenuRate::Scene::FileSelect &&
+       count>0 && count<=16*6 && count%6==0 && regs.texturing.main_config.texture0_enable &&
+       pica.vs_setup.GetProgramCodeHash()==0x9b343fea686d98e0ULL) {
+        const auto& rows=pica.vs_setup.uniforms.f;
+        for(unsigned q=0;q<count/6;++q) {
+            const float descriptor=rows[10+q*4].z.ToFloat32();
+            if(!(descriptor>=0 && descriptor<95) || descriptor!=std::floor(descriptor))continue;
+            const auto& uv=rows[unsigned(descriptor)];
+            if(uv.w.ToFloat32()!=1.f)continue;
+            const float tag=uv.y.ToFloat32();
+            if(tag==MM3D::FileParticles::UVTag) {
+                const auto particles=MM3D::FileParticles::Get();
+                file_particle_animation.Update(particles,MM3D::guest_frame_time_us.load());
+                file_particle_animation.Prepare(guest_regions,particles,std::abs(rows[11+q*4].w.ToFloat32()));
+                hud_flags|=16;
+            } else if(tag==MM3D::FileSelectShading::ShadowTag) {
+                hud_flags|=32;
+            } else if(tag==MM3D::FileSelectShading::KeyboardShadowTag) {
+                namespace K=MM3D::NameKeyboard;
+                guest_regions.hud.shape[2]={(K::Right-K::Left)/K::Feather,(K::Bottom-K::Top)/K::Feather,0,0};
+                hud_flags|=32;
+            } else if(tag==MM3D::FileSelectShading::VignetteTag) {
+                const auto v=MM3D::FileSelectShading::Get();
+                guest_regions.hud.shape[0]={v.width,v.height,v.strength,v.bottom_right};
+                guest_regions.hud.shape[1]={v.softness,MM3D::FileSelectShading::BottomRightDefault,0,0};
+                hud_flags|=64;
+            }
+        }
+    } else if(MM3D::NativeMenuRate::scene != MM3D::NativeMenuRate::Scene::FileSelect)file_particle_animation={};
+    if(hud_flags&15) {
+        auto& style=guest_regions.hud;
+        const auto meter=MM3D::MagicBorder::DrawStyle();
+        style.meter={meter.enabled && meter.opacity>0?meter.thickness:0.f,meter.roundness,
+                     float(framebuffer->Scale()),meter.shadow_softness};
+        style.softness[3]=meter.softness;
+        if(hud_flags&2) {
+            const auto hearts=MM3D::HudAppearance::DrawStyle();
+            for(unsigned i=0;i<hearts.layers.size();++i) {
+                const auto& c=hearts.layers[i];
+                style.shape[i]={c.x,c.y,c.width,c.height};
+                style.colors[i]={c.color[0],c.color[1],c.color[2],c.enabled?c.opacity:-1.f};
+                style.softness[i]=c.softness;
+            }
+            style.pigment={hearts.pigment[0],hearts.pigment[1],hearts.pigment[2],hearts.brightness};
+        }
+    }
+    guest_regions.info[3]=hud_flags;
+    const bool had_atlas=atlas_uniforms.info[3]||atlas_uniforms.info[0]>0||atlas_uniforms.info[2]||atlas_uniforms.pause[0]||atlas_uniforms.pause[1]||atlas_uniforms.pause[2]||atlas_uniforms.pause[3];
     guest_regions.pause=pause_draw;
     guest_regions.info[2]=padded_scene_copy?1:0;
     atlas_uniforms=guest_regions;
     atlas_uniforms.info[1]=1; // Original pass keeps everything outside the selected regions.
-    fs_data_dirty |= had_atlas || guest_regions.info[0]>0 || use_pause || padded_scene_copy;
+    fs_data_dirty |= had_atlas || guest_regions.info[0]>0 || use_pause || padded_scene_copy || hud_flags;
 #endif
 
     // Sync and bind the shader
     pipeline_cache.UseFragmentShader(regs, user_config
 #ifdef ENABLE_MM3D_PRESENTATION
-        , guest_regions.info[0]>0 || use_pause || padded_scene_copy
+        , guest_regions.info[0]>0 || use_pause || padded_scene_copy || hud_flags
 #endif
     );
 
@@ -1085,25 +1350,15 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto& blend=pipeline_info.state.blending;
         const auto& depth=pipeline_info.state.depth_stencil;
         const auto& texture=regs.texturing.main_config;
-        if(!MM3D::CameraMidpoint::present_60.load() || shadow_rendering || !using_color_fb ||
-           !MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) ||
-           pica.vs_setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL ||
-           pica.vs_setup.GetSwizzleDataHash()!=0x6f0b398b1fc186a9ULL ||
-           regs.pipeline.num_vertices!=72 || !blend.blend_enable ||
-           blend.src_color_blend_factor!=BF::SourceAlpha || blend.dst_color_blend_factor!=BF::One ||
-           blend.color_blend_eq!=Pica::FramebufferRegs::BlendEquation::Add || blend.color_write_mask!=15 ||
-           depth.depth_test_enable || depth.depth_write_enable || depth.stencil_test_enable ||
-           !texture.texture0_enable || texture.texture1_enable || texture.texture2_enable)return false;
-        MM3D::CameraMidpoint::Matrix projection{},model=MM3D::CameraMidpoint::Identity();
-        for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)projection[r][c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
-        for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)model[r][c]=pica.vs_setup.uniforms.f[20+r][c].ToFloat32();
-        MM3D::GlareInterpolation::Tev tev{};const auto stages=regs.texturing.GetTevStages();
-        for(unsigned i=0;i<6;++i)tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,
-            stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
-        return MM3D::GlareInterpolation::ScreenDraw(projection,model,tev);
+        return glare_material && !shadow_rendering && using_color_fb &&
+            MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
+            blend.blend_enable && blend.src_color_blend_factor==BF::SourceAlpha &&
+            blend.dst_color_blend_factor==BF::One && blend.color_blend_eq==Pica::FramebufferRegs::BlendEquation::Add &&
+            blend.color_write_mask==15 && !depth.depth_test_enable && !depth.depth_write_enable &&
+            !depth.stencil_test_enable && texture.texture0_enable && !texture.texture1_enable && !texture.texture2_enable;
     }();
     MM3D::GpuInterpolation::Snapshot gpu_effect_inputs;
-    if(accelerate && MM3D::CameraMidpoint::enabled.load() &&
+    if(accelerate && MM3D::CameraMidpoint::ReplayEnabled() &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
        pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL &&
        regs.pipeline.num_vertices<=MM3D::GpuInterpolation::Snapshot::Limit &&
@@ -1164,6 +1419,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto& texture_units=regs.texturing.main_config;
         d.texture_mask=unsigned(texture_units.texture0_enable)|
             (unsigned(texture_units.texture1_enable)<<1)|(unsigned(texture_units.texture2_enable)<<2);
+        const auto& texture0=regs.texturing.texture0;
+        d.texture0_sampling={texture0.width.Value(),texture0.height.Value(),
+            unsigned(texture0.mag_filter.Value()),unsigned(texture0.min_filter.Value())};
+        d.hud_sampling_override = hud_sampling_override;
+        d.sampling_override=unsigned(Settings::values.texture_sampling.GetValue());
         d.alpha_blend={unsigned(b.src_alpha_blend_factor.Value()),unsigned(b.dst_alpha_blend_factor.Value()),
             unsigned(b.alpha_blend_eq.Value())};
         const auto& merger=regs.framebuffer.output_merger;
@@ -1176,18 +1436,19 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             unsigned(stencil_state.stencil_pass_op.Value())};
         d.clip_scale={vs_data.clip_scale_x,vs_data.clip_scale_y};
         const bool small_stencil=stencil_state.stencil_test_enable && d.vertices<=144;
-        if((small_stencil || dungeon_map_candidate) && !accelerate && vertex_batch.size()<=4096) {
+        if((small_stencil || dungeon_map_candidate || iris_draw) && !accelerate && vertex_batch.size()<=4096) {
             for(const auto& vertex:vertex_batch)
                 d.clip_positions.push_back({vertex.position.x,vertex.position.y,vertex.position.z,vertex.position.w});
         }
-        if(dungeon_map_candidate) {
+        if(dungeon_map_candidate || iris_draw)
             for(const auto& vertex:vertex_batch)d.clip_uvs.push_back({vertex.tex_coord0.x,vertex.tex_coord0.y});
+        if(dungeon_map_candidate) {
             const auto stamp=MM3D::DungeonMapInterpolation::CurrentStamp(d.frame,
                 MM3D::LinkPoseCapture::interpolation_generation.load());
             if(stamp)d.dungeon_map_ownership=stamp->ownership;
             if(dungeon_map_identity)d.dungeon_map_identity=*dungeon_map_identity;
             d.dungeon_map_gates=1u|(dungeon_map_identity?2u:0u)|(cpu_interpolation?4u:0u)|
-                (MM3D::CameraMidpoint::present_60.load()?512u:0u);
+                (MM3D::CameraMidpoint::PresentPairs()?512u:0u);
         }
         d.blend_constant=merger.blend_const.raw;
         const auto stages=regs.texturing.GetTevStages();
@@ -1263,7 +1524,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
 
     // CPU geometry must be uploaded outside recording scopes: Map can drain
     // batches or submit work. Retain immutable offsets for both target draws.
-    struct CpuDraw { u32 offset{}, count{}; };
+    struct CpuDraw { u32 offset{}, count{}; std::array<u32,4> sample_offsets{}; bool phased{}; };
+    unsigned sample_slot=0;
     CpuDraw native_cpu_draw{}, midpoint_cpu_draw{}, particle_previous_cpu_draw{};
     bool use_midpoint_cpu_draw = false;
 #ifdef ENABLE_MM3D_PRESENTATION
@@ -1281,15 +1543,44 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         return {offset,u32(packed->size())};
     };
 #endif
-    const auto upload_cpu_draw = [&](const std::vector<HardwareVertex>& vertices) {
+    const auto upload_cpu_draw = [&](const std::vector<HardwareVertex>& vertices, [[maybe_unused]] bool resample=true,
+                                     [[maybe_unused]] bool fading_old_tile=false) {
         CpuDraw draw;
         draw.count = static_cast<u32>(vertices.size());
         if (!draw.count) return draw;
         const u32 bytes = draw.count * sizeof(HardwareVertex);
-        const auto [data, offset, invalidated] = stream_buffer.Map(bytes, sizeof(HardwareVertex));
-        std::memcpy(data, vertices.data(), bytes);
-        stream_buffer.Commit(bytes);
-        draw.offset = offset;
+        const auto upload=[&](const std::vector<HardwareVertex>& data){
+            const auto [dst,offset,invalidated]=stream_buffer.Map(bytes,sizeof(HardwareVertex));
+            std::memcpy(dst,data.data(),bytes);stream_buffer.Commit(bytes);return offset;
+        };
+#ifdef ENABLE_MM3D_PRESENTATION
+        if(resample && &vertices!=&vertex_batch && vertices.size()==vertex_batch.size() &&
+           (samples>1 || phase_for(0)!=.5f)) {
+            std::vector<HardwareVertex> phased(vertices.size());
+            for(unsigned slot=0;slot<samples;++slot) {
+                const float phase=phase_for(slot),weight=2*(1-phase);
+                if(phase==.5f){draw.sample_offsets[slot]=upload(vertices);continue;}
+                for(size_t i=0;i<vertices.size();++i) {
+                    const auto& a=vertex_batch[i];const auto& b=vertices[i];
+                    auto& out=phased[i];out=b;
+                    out.position=a.position+(b.position-a.position)*weight;
+                    out.color=a.color+(b.color-a.color)*weight;
+                    out.tex_coord0=a.tex_coord0+(b.tex_coord0-a.tex_coord0)*weight;
+                    out.tex_coord1=a.tex_coord1+(b.tex_coord1-a.tex_coord1)*weight;
+                    out.tex_coord2=a.tex_coord2+(b.tex_coord2-a.tex_coord2)*weight;
+                    if(fading_old_tile) {
+                        out.tex_coord0=b.tex_coord0;
+                        out.color.w=b.color.w*weight; // The old cell has zero weight at the native endpoint.
+                    }
+                    out.tex_coord0_w=MM3D::InterpolationRate::Sample(a.tex_coord0_w,b.tex_coord0_w,phase);
+                    out.view=a.view+(b.view-a.view)*weight;
+                }
+                draw.sample_offsets[slot]=upload(phased);
+            }
+            draw.phased=true;draw.offset=draw.sample_offsets[0];return draw;
+        }
+#endif
+        draw.offset=upload(vertices);
         return draw;
     };
     if (cpu_interpolation) native_cpu_draw = upload_cpu_draw(vertex_batch);
@@ -1297,13 +1588,26 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
 #ifdef ENABLE_MM3D_PRESENTATION
     // Apply exactly once at the world-to-screen-space boundary, before the
     // native HUD draw and before its midpoint replay. Never blur menu geometry.
-    if(dof_depth && !use_pause && !inventory_owner &&
-       !MM3D::FileSelectInterpolation::Owner(MM3D::guest_frames.load(),MM3D::LinkPoseCapture::interpolation_generation.load()) && framebuffer->color_id && framebuffer->depth_id &&
-       framebuffer->color_level==0 && framebuffer->depth_level==0 &&
-       framebuffer->Format(SurfaceType::Color)==VideoCore::PixelFormat::RGBA8 &&
-       framebuffer->Format(SurfaceType::Depth)==VideoCore::PixelFormat::D24S8) {
+    const int bloom_strength=MM3D::Bloom::effective_intensity.load(std::memory_order_relaxed);
+    const ScenePostProcess::Options post_options{MM3D::Fxaa::enabled.load(std::memory_order_relaxed),
+                                                bloom_strength / 100.f};
+    const bool post_enabled = post_options.fxaa || bloom_strength > 0;
+    const bool capture_world=pause_world_frame && !pause_world_queued &&
+        *pause_world_frame==MM3D::guest_frames.load(std::memory_order_relaxed);
+    const bool post_target=(post_enabled || capture_world) && using_color_fb && !shadow_rendering &&
+        MM3D::NativeMenuRate::scene.load()==MM3D::NativeMenuRate::Scene::Other &&
+        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight());
+    const bool depth_target=dof_depth && framebuffer->depth_id && framebuffer->depth_level==0 &&
+        framebuffer->Format(SurfaceType::Color)==VideoCore::PixelFormat::RGBA8 &&
+        framebuffer->Format(SurfaceType::Depth)==VideoCore::PixelFormat::D24S8;
+    // Only a continuous run of recognized perspective world draws qualifies for
+    // the no-HUD transfer path. An intervening write to that target disarms it.
+    bool clean_world_draw=false;
+    if((post_target || depth_target) && !use_pause && !inventory_owner &&
+       !MM3D::FileSelectInterpolation::Owner(MM3D::guest_frames.load(),MM3D::LinkPoseCapture::interpolation_generation.load()) &&
+       framebuffer->color_id && framebuffer->color_level==0) {
         const auto frame=MM3D::guest_frames.load();
-        if(dof_scene.frame!=frame)dof_scene={frame,0,0,{},false,{}};
+        if(effects_scene.frame!=frame)effects_scene={.frame=frame};
         const auto shader=pica.vs_setup.GetProgramCodeHash(),swizzle=pica.vs_setup.GetSwizzleDataHash();
         const bool world=shader==0x89b1ab98da3d9241ULL&&swizzle==0x6f0b398b1fc186a9ULL;
         const bool layout=shader==0x9b343fea686d98e0ULL&&swizzle==0xac22b79e29209c01ULL;
@@ -1313,56 +1617,146 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto& fb=regs.framebuffer.framebuffer;
         const auto vp=fb_helper.Viewport();
         const bool screen=layout || (world&&projection[3]==std::array<double,4>{0,0,0,1});
+        const bool overlay_boundary=screen && effects_scene.color==fb.GetColorBufferPhysicalAddress() &&
+            !write_depth_fb && !pipeline_info.state.depth_stencil.stencil_test_enable &&
+            !midpoint_scene_copies.Contains(frame,regs.texturing.texture0.GetPhysicalAddress());
         auto scene_model=MM3D::CameraMidpoint::Identity();
         if(world)for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)
             scene_model[r][c]=pica.vs_setup.uniforms.f[20+r][c].ToFloat32();
         const auto& tex=regs.texturing.main_config;
         const unsigned textures=unsigned(tex.texture0_enable)|(unsigned(tex.texture1_enable)<<1)|
             (unsigned(tex.texture2_enable)<<2);
-        const bool sky=MM3D::CameraMidpoint::OpaqueSkyDome(regs.pipeline.num_vertices,projection,scene_model,textures);
-        if(world && write_depth_fb && !sky && MM3D::CameraMidpoint::WorldProjection(projection) && !dof_scene.applied) {
-            using CF=Pica::FramebufferRegs::CompareFunc;
-            const auto compare=regs.framebuffer.output_merger.depth_test_func.Value();
-            dof_scene.transform=MM3D::DepthOfField::Decode(projection,fs_data.depth_scale,fs_data.depth_offset,
-                regs.rasterizer.depthmap_enable==Pica::RasterizerRegs::WBuffering,
-                compare==CF::GreaterThan||compare==CF::GreaterThanOrEqual);
-            dof_scene.viewport={float(vp.x),float(vp.y),float(vp.width),float(vp.height)};
-            if(dof_scene.transform) {
-                dof_scene.transform->projection[0]*=vs_data.clip_scale_x;
-                dof_scene.transform->projection[1]*=vs_data.clip_scale_y*(vs_data.flip_viewport?-1.f:1.f);
-                dof_scene.transform->projection[2]*=vs_data.clip_scale_x;
-                dof_scene.transform->projection[3]*=vs_data.clip_scale_y*(vs_data.flip_viewport?-1.f:1.f);
+        const bool sky=MM3D::CameraMidpoint::SkyDome(regs.pipeline.num_vertices,projection,scene_model,textures);
+        const bool sky_only = post_target && bloom_strength > 0 && MM3D::Bloom::sky_only.load(std::memory_order_relaxed);
+        if (sky_only && sky && world && write_depth_fb) {
+            effects_scene.sky_color = fb.GetColorBufferPhysicalAddress();
+            effects_scene.sky_references = {};
+            effects_scene.sky_depth.reset();
+        }
+        // Visit the native world and each interpolated camera sample at the same draw boundary.
+        const auto visit_world_targets = [&](const Common::Rectangle<u32>& rect, auto&& process) {
+            const vk::Rect2D region{{int(rect.left),int(rect.bottom)}, {rect.GetWidth(),rect.GetHeight()}};
+            if (!scene_post_process)
+                scene_post_process = std::make_unique<ScenePostProcess>(instance,scheduler,renderpass_cache,update_queue);
+            const auto size = res_cache.GetSurface(framebuffer->color_id).RealExtent();
+            ScenePostProcess::DepthInput depth{};
+            Surface* surface = nullptr;
+            if (sky_only && framebuffer->depth_id && framebuffer->depth_level == 0 &&
+                framebuffer->Format(SurfaceType::Depth) == VideoCore::PixelFormat::D24S8) {
+                surface = &res_cache.GetSurface(framebuffer->depth_id);
             }
-            dof_scene.color=fb.GetColorBufferPhysicalAddress();dof_scene.depth=fb.GetDepthBufferPhysicalAddress();
-        } else if(screen && !write_depth_fb && !pipeline_info.state.depth_stencil.stencil_test_enable &&
-                  !midpoint_scene_copies.Contains(frame,regs.texturing.texture0.GetPhysicalAddress()) &&
-                  !dof_scene.applied && dof_scene.transform &&
-                  dof_scene.color==fb.GetColorBufferPhysicalAddress()&&dof_scene.depth==fb.GetDepthBufferPhysicalAddress()) {
-            dof_scene.applied=true;
+            if (sky_only && effects_scene.sky_depth && (!surface || surface->Image() != effects_scene.sky_references[0].depth))
+                surface = res_cache.FindCachedSurface(*effects_scene.sky_depth);
+            if (surface) {
+                const auto extent = surface->RealExtent();
+                if (extent.width == size.width && extent.height == size.height)
+                    depth = {surface->Image(), surface->DepthView(), surface->Aspect()};
+                if (depth.view && effects_scene.sky_color) effects_scene.sky_depth = *surface;
+            }
+            process(0, framebuffer->Images()[0], framebuffer->ImageView(SurfaceType::Color),
+                    vk::Extent2D{size.width,size.height}, region, depth, static_cast<MM3D::PromptLayer*>(nullptr));
+            for (unsigned slot = 0; midpoint_world_frame == frame && slot < samples; ++slot) {
+                auto* layer = SampleLayer(slot, false);
+                if (!layer || !layer->Visible()) continue;
+                layer->PrepareForSampling();
+                ScenePostProcess::DepthInput layer_depth{};
+                if (sky_only) layer_depth = {layer->Attachments()[1], layer->DepthSampleView(),
+                    vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil};
+                process(slot+1, layer->Image(), layer->View(), vk::Extent2D{layer->Width(),layer->Height()},
+                        region, layer_depth, layer);
+            }
+        };
+        if (sky_only && effects_scene.sky_color == fb.GetColorBufferPhysicalAddress() && world && write_depth_fb &&
+            MM3D::CameraMidpoint::WorldProjection(projection) && !MM3D::CameraMidpoint::SkyProjection(projection)) {
+            // Sky, clouds and celestial sprites have finished. This terrain draw is still pending.
+            visit_world_targets(fb_helper.DrawRect(), [&](unsigned slot, auto image, auto view, auto size,
+                                                         auto region, auto depth, auto*) {
+                effects_scene.sky_references[slot] = scene_post_process->CaptureSky(slot, image, view, size, region, depth);
+            });
+            effects_scene.sky_color = 0;
+        }
+        const bool skip_dome = sky && (sky_only || regs.pipeline.num_vertices == 288);
+        if(world && write_depth_fb && !skip_dome && MM3D::CameraMidpoint::WorldProjection(projection) &&
+           ((depth_target && !effects_scene.applied) || (post_target && !effects_scene.post_processed))) {
+            if(depth_target) {
+                using CF=Pica::FramebufferRegs::CompareFunc;
+                const auto compare=regs.framebuffer.output_merger.depth_test_func.Value();
+                effects_scene.transform=MM3D::DepthOfField::Decode(projection,fs_data.depth_scale,fs_data.depth_offset,
+                    regs.rasterizer.depthmap_enable==Pica::RasterizerRegs::WBuffering,
+                    compare==CF::GreaterThan||compare==CF::GreaterThanOrEqual);
+                if(effects_scene.transform) {
+                    effects_scene.transform->projection[0]*=vs_data.clip_scale_x;
+                    effects_scene.transform->projection[1]*=vs_data.clip_scale_y*(vs_data.flip_viewport?-1.f:1.f);
+                    effects_scene.transform->projection[2]*=vs_data.clip_scale_x;
+                    effects_scene.transform->projection[3]*=vs_data.clip_scale_y*(vs_data.flip_viewport?-1.f:1.f);
+                }
+            }
+            effects_scene.viewport={float(vp.x),float(vp.y),float(vp.width),float(vp.height)};
+            effects_scene.region=fb_helper.DrawRect();
+            effects_scene.color=fb.GetColorBufferPhysicalAddress();effects_scene.depth=fb.GetDepthBufferPhysicalAddress();
+        } else if(overlay_boundary && depth_target && !effects_scene.applied && effects_scene.transform &&
+                  effects_scene.depth==fb.GetDepthBufferPhysicalAddress()) {
+            effects_scene.applied=true;
             auto& color=res_cache.GetSurface(framebuffer->color_id);
             auto& depth=res_cache.GetSurface(framebuffer->depth_id);
             const auto size=color.RealExtent(),depth_size=depth.RealExtent();
             const auto rect=fb_helper.DrawRect();
             if(size.width==depth_size.width&&size.height==depth_size.height && vp.x==0&&vp.y==0 &&
-               dof_scene.viewport==std::array<float,4>{0,0,float(vp.width),float(vp.height)}) {
+               effects_scene.viewport==std::array<float,4>{0,0,float(vp.width),float(vp.height)}) {
                 if(!depth_of_field)depth_of_field=std::make_unique<MM3D::SceneEffects>(
                     instance,scheduler,renderpass_cache,update_queue);
                 const auto options=MM3D::DepthOfField::Get();
                 depth_of_field->Process(0,{color.Image(),depth.Image(),color.FramebufferView(),depth.DepthView(),
-                    depth.Aspect(),size.width,size.height,{0,0,int(rect.right),int(rect.top)},float(framebuffer->Scale()),dof_scene.viewport},
-                    *dof_scene.transform,options,MM3D::AmbientOcclusion::Get());
-                const auto it=prompt_layers.find("@camera_midpoint");
-                if(midpoint_world_frame==frame && it!=prompt_layers.end() && it->second->Visible()) {
-                    auto& layer=*it->second;const auto attachments=layer.Attachments();
-                    depth_of_field->Process(1,{attachments[0],attachments[1],layer.View(),layer.DepthSampleView(),
+                    depth.Aspect(),size.width,size.height,{0,0,int(rect.right),int(rect.top)},float(framebuffer->Scale()),effects_scene.viewport},
+                    *effects_scene.transform,options,MM3D::AmbientOcclusion::Get());
+                for(unsigned slot=0;midpoint_world_frame==frame && slot<samples;++slot) {
+                    const auto source=SampleLayer(slot,false);
+                    if(!source||!source->Visible())continue;
+                    auto& layer=*source;const auto attachments=layer.Attachments();
+                    depth_of_field->Process(slot+1,{attachments[0],attachments[1],layer.View(),layer.DepthSampleView(),
                         vk::ImageAspectFlagBits::eDepth|vk::ImageAspectFlagBits::eStencil,layer.Width(),layer.Height(),
                         {0,0,std::min(int(layer.Width()),int(rect.right)),std::min(int(layer.Height()),int(rect.top))},
-                        float(framebuffer->Scale()),dof_scene.viewport},*dof_scene.transform,options,MM3D::AmbientOcclusion::Get());
+                        float(framebuffer->Scale()),effects_scene.viewport},*effects_scene.transform,options,MM3D::AmbientOcclusion::Get());
                 }
             }
         }
-    } else if((!MM3D::DepthOfField::enabled.load()&&!MM3D::AmbientOcclusion::enabled.load()) || inventory_owner)
-        dof_scene={};
+        if(overlay_boundary && post_enabled && post_target && !effects_scene.post_processed &&
+           (!sky_only || post_options.fxaa || effects_scene.sky_depth)) {
+            effects_scene.post_processed = true;
+            visit_world_targets(effects_scene.region, [&](unsigned slot, auto image, auto view, auto size,
+                                                          auto region, auto depth, MM3D::PromptLayer* layer) {
+                auto options = post_options;
+                const auto& ref = effects_scene.sky_references[slot];
+                const bool have_sky = sky_only && ref.view && ref.color == image && ref.size == size &&
+                                      ref.region == region && depth.view && ref.depth == depth.image;
+                if (sky_only && !have_sky) options.bloom = 0;
+                if (!options.fxaa && options.bloom <= 0) return;
+                if (!scene_post_process->Prepare(image, view, size, region, options,
+                                                 have_sky ? &ref : nullptr, &depth)) return;
+                if (layer) {
+                    if (!layer->Begin(size.width, size.height)) return;
+                    scene_post_process->Composite(renderpass_cache.GetRenderpass(VideoCore::PixelFormat::RGBA8,
+                        VideoCore::PixelFormat::D24S8, false), region, options);
+                    layer->End();
+                } else {
+                    renderpass_cache.BeginRendering(framebuffer, effects_scene.region);
+                    scene_post_process->Composite(framebuffer->RenderPass(), region, options);
+                }
+            });
+        }
+        if(capture_world && post_target && world && MM3D::CameraMidpoint::WorldProjection(projection) &&
+           effects_scene.color==fb.GetColorBufferPhysicalAddress() && (write_depth_fb || pause_world_address==effects_scene.color)) {
+            clean_world_draw=true;
+            pause_world_address=effects_scene.color;
+            pause_world_region=effects_scene.region;
+        }
+        if(overlay_boundary && post_target && capture_world)
+            QueuePauseWorld(res_cache.GetSurface(framebuffer->color_id),effects_scene.region);
+    } else if((!post_enabled && !MM3D::DepthOfField::enabled.load()&&!MM3D::AmbientOcclusion::enabled.load()) || inventory_owner)
+        effects_scene={};
+    if(capture_world && !clean_world_draw && !pause_world_queued && using_color_fb &&
+       pause_world_address && pause_world_address==regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress())
+        pause_world_frame.reset();
 #endif
 
     // Begin rendering
@@ -1396,11 +1790,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const s32 dx = bounds.right - bounds.left;
         const s32 dy = bounds.bottom - bounds.top;
         if (std::abs(dx) >= 2 && std::abs(dy) >= 2) {
-            const float scale = std::clamp(transform.scale, .1f, 2.f);
+            const float scale = std::clamp(transform.scale, .0001f, 2.f);
             const s32 width = static_cast<s32>(dx * scale);
             const s32 height = static_cast<s32>(dy * scale);
-            const s32 cx = bounds.left + dx / 2 + static_cast<s32>(dx * transform.y);
-            const s32 cy = bounds.top + dy / 2 + static_cast<s32>(dy * transform.x);
+            const s32 cx = bounds.left + dx / 2 + static_cast<s32>(dx * std::clamp(transform.y,-1.f,1.f));
+            const s32 cy = bounds.top + dy / 2 + static_cast<s32>(dy * std::clamp(transform.x,-1.f,1.f));
             bounds.left = cx - width / 2;
             bounds.top = cy - height / 2;
             bounds.right = bounds.left + width;
@@ -1429,7 +1823,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // Every replay must use the same geometry path as the original draw. CPU
     // shader output is already a triangle list in vertex_batch; do not route it
     // through the accelerated path's guest attribute/index bindings.
-    const auto draw_batch = [&]() -> bool {
+    const auto draw_batch = [&](std::optional<u32> vertex_count_limit = {}) -> bool {
+        if (vertex_count_limit == 0) return true;
         if (accelerate) {
 #ifdef ENABLE_MM3D_PRESENTATION
             if(use_gpu_particle_draw && gpu_particle_draw.count) {
@@ -1440,21 +1835,25 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 const bool ready=SetupVertexShader() && pipeline_cache.BindPipeline(pipeline_info,true);
                 pipeline_info.state.vertex_layout=native_layout;
                 SetupVertexShader();
-                if(!ready)return AccelerateDrawBatchInternal(is_indexed);
-                scheduler.Record([buffer=stream_buffer.Handle(),draw=gpu_particle_draw](vk::CommandBuffer cmdbuf) {
+                if(!ready)return AccelerateDrawBatchInternal(is_indexed, vertex_count_limit);
+                auto draw=gpu_particle_draw;
+                if(draw.phased)draw.offset=draw.sample_offsets[sample_slot];
+                scheduler.Record([buffer=stream_buffer.Handle(),draw](vk::CommandBuffer cmdbuf) {
                     cmdbuf.bindVertexBuffers(0,buffer,draw.offset);
                     cmdbuf.draw(draw.count,1,0,0);
                 });
                 return true;
             }
 #endif
-            return AccelerateDrawBatchInternal(is_indexed);
+            return AccelerateDrawBatchInternal(is_indexed, vertex_count_limit);
         }
         if (!pipeline_cache.BindPipeline(pipeline_info, true)) {
             return false;
         }
         if (cpu_interpolation) {
-            const auto draw = use_midpoint_cpu_draw ? midpoint_cpu_draw : native_cpu_draw;
+            auto draw = use_midpoint_cpu_draw ? midpoint_cpu_draw : native_cpu_draw;
+            if(draw.phased)draw.offset=draw.sample_offsets[sample_slot];
+            if (vertex_count_limit) draw.count = std::min(draw.count, *vertex_count_limit);
             scheduler.Record([buffer = stream_buffer.Handle(), draw](vk::CommandBuffer cmdbuf) {
                 cmdbuf.bindVertexBuffers(0, buffer, draw.offset);
                 cmdbuf.draw(draw.count, 1, 0, 0);
@@ -1474,7 +1873,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     };
 #ifdef ENABLE_MM3D_PRESENTATION
     if(MM3D::CameraMidpoint::suppress_transform_feedback.load() &&
-       MM3D::CameraMidpoint::present_60.load() && replay_geometry && !shadow_rendering &&
+       MM3D::CameraMidpoint::PresentPairs() && replay_geometry && !shadow_rendering &&
        using_color_fb && !use_pause &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
@@ -1506,7 +1905,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
 
 #ifdef ENABLE_MM3D_PRESENTATION
     const bool midpoint_title_logo=[&] {
-        if(!MM3D::CameraMidpoint::enabled.load() ||
+        if(!MM3D::CameraMidpoint::ReplayEnabled() ||
            pica.vs_setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL ||
            pica.vs_setup.GetSwizzleDataHash()!=0x6f0b398b1fc186a9ULL)return false;
         auto camera=MM3D::CameraMidpoint::Identity();
@@ -1531,7 +1930,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         t.frame=MM3D::guest_frames.load();t.vertices=regs.pipeline.num_vertices;
         t.vertex_base=regs.pipeline.vertex_attributes.GetPhysicalBaseAddress();
         t.index_offset=is_indexed?u32(regs.pipeline.index_array.offset):0;
-        t.gates=(MM3D::CameraMidpoint::enabled.load()?1u:0u)|(replay_world?2u:0u)|
+        t.gates=(MM3D::CameraMidpoint::ReplayEnabled()?1u:0u)|(replay_world?2u:0u)|
             (succeeded?4u:0u)|(MM3D::Widescreen::supported_layout.load()?8u:0u)|16u|32u|
             ((pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
               pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL)?64u:0u)|
@@ -1554,7 +1953,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             t.owner=MM3D::InventoryInterpolation::Owner(t.frame,MM3D::LinkPoseCapture::interpolation_generation.load(),true);
             t.flags=(pica.CanReplayCpuVertices()?4u:0u)|(cpu_interpolation?32u:0u)|
                 (use_pause?64u:0u)|(succeeded?128u:0u);
-            t.gates=(MM3D::CameraMidpoint::enabled.load()?1u:0u)|(replay_world?2u:0u)|
+            t.gates=(MM3D::CameraMidpoint::ReplayEnabled()?1u:0u)|(replay_world?2u:0u)|
                 (MM3D::Widescreen::supported_layout.load()?4u:0u)|(!shadow_rendering&&using_color_fb?8u:0u)|
                 (MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight())?16u:0u)|
                 ((!pipeline_info.state.depth_stencil.stencil_test_enable||midpoint_stencil_frame==t.frame)?32u:0u)|
@@ -1562,7 +1961,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 (viewport.x==0&&viewport.y==0&&viewport.width>0&&viewport.height>0?128u:0u);
         }
     }
-    if(MM3D::CameraMidpoint::enabled.load() && !midpoint_title_logo && replay_world && succeeded &&
+    if(MM3D::CameraMidpoint::ReplayEnabled() && !midpoint_title_logo && replay_world && succeeded &&
        MM3D::Widescreen::supported_layout.load() && !shadow_rendering && using_color_fb &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
@@ -1592,7 +1991,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto epoch=generation.load();
         if(epoch!=midpoint_generation || midpoint_width!=unsigned(viewport.width) || midpoint_height!=unsigned(viewport.height)) {
             midpoint_scene_clear.Reset();
-            midpoint_history.Reset();world_map_history.Reset();glare_cpu_history.Reset();dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();lens_history.Reset();letterbox_history.Reset();inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_generation=epoch;
+            midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_generation=epoch;
             link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
             midpoint_width=unsigned(viewport.width);midpoint_height=unsigned(viewport.height);
         }
@@ -1673,7 +2072,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 if(MM3D::LinkPoseCapture::Enabled() && !map_camera) {
                     const auto link_epoch=MM3D::LinkPoseCapture::interpolation_generation.load();
                     if(link_epoch!=link_generation) {
-                        link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();lens_history.Reset();letterbox_history.Reset();inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_generation=link_epoch;
+                        link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_generation=link_epoch;
                     }
                     if(link_frame!=frame) {
                         link_poses=MM3D::LinkPoseCapture::ForFrame(frame);link_frame=frame;
@@ -1877,6 +2276,28 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         }
                     }
                 }
+                std::optional<MM3D::ShopCursor::Vec> old_slot;
+                float slot_phase=0;
+                if(!native_preview.load() && MM3D::ShopCursor::Recent(frame)) {
+                    auto model=Identity();
+                    for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)
+                        model[r][c]=pica.vs_setup.uniforms.f[20+r][c].ToFloat32();
+                    if(const auto change=MM3D::ShopCursor::Resolve(frame,
+                            MM3D::LinkPoseCapture::interpolation_generation.load(),Multiply(camera,model))) {
+                        // Interpolate the pulse normally. Anchor the bracket at
+                        // one accepted item on every generated presentation.
+                        auto half=link_overrides[0].value_or(model);
+                        MM3D::ShopCursor::Vec delta{};
+                        for(unsigned r=0;r<3;++r) {
+                            half[r][3]=model[r][3];
+                            for(unsigned c=0;c<3;++c)
+                                delta[r]+=float(camera[c][r])*change->world[c];
+                        }
+                        link_overrides[0]=half;
+                        old_slot=delta;
+                        slot_phase=change->phase;
+                    }
+                }
                 // Water impacts use independent model instances, not actor bones.
                 // Recover their world transforms so camera movement is applied
                 // once by the ordinary midpoint projection on both CPU and GPU.
@@ -1925,9 +2346,14 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                     const auto& blend=pipeline_info.state.blending;
                     const auto& depth=pipeline_info.state.depth_stencil;
                     const unsigned count=regs.pipeline.num_vertices;
-                    if((count==12 || count==24 || count==30 || count==60 || count==90 || count==144 || count==180 || count==324) && !map_camera &&
+                    const bool bubble_shell=count==6 && regs.texturing.texture0.width==64 &&
+                        regs.texturing.texture0.height==64 && regs.vs.max_input_attribute_index==2 &&
+                        regs.vs.GetRegisterForAttribute(0)==0 && regs.vs.GetRegisterForAttribute(1)==4 &&
+                        regs.vs.GetRegisterForAttribute(2)==1;
+                    const bool alpha_song=count==90 && blend.dst_color_blend_factor==BF::OneMinusSourceAlpha;
+                    if((bubble_shell || count==96 || count==12 || count==24 || count==30 || count==60 || count==90 || count==144 || count==180 || count==324) && !map_camera &&
                        blend.blend_enable && blend.src_color_blend_factor==BF::SourceAlpha &&
-                       blend.dst_color_blend_factor==BF::One &&
+                       (blend.dst_color_blend_factor==BF::One || alpha_song) &&
                        blend.color_blend_eq==Pica::FramebufferRegs::BlendEquation::Add &&
                        blend.color_write_mask==15 && depth.depth_test_enable &&
                        !depth.depth_write_enable && !depth.stencil_test_enable) {
@@ -1943,15 +2369,18 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         E::Tev tev{};const auto stages=regs.texturing.GetTevStages();
                         for(unsigned i=0;i<6;++i)tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,
                             stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
-                        if(const auto kind=E::Identify(count,mask,sample.uv,tev)) {
+                        const auto kind=E::Identify(count,mask,sample.uv,tev);
+                        const auto mesh=kind?E::MeshIndex(*kind,pica.vs_setup.uniforms.f[90][1].ToFloat32()):std::nullopt;
+                        if(mesh && E::AlphaBlend(*kind)==alpha_song) {
                             if(E::AnimatedColors(*kind))for(unsigned stage=0;stage<6;++stage)for(unsigned c=0;c<4;++c)
                                 sample.colors[stage][c]=fs_data.const_color[stage][c];
                             const auto half=moving_effect_history.Apply(frame,
-                                {regs.texturing.texture0.GetPhysicalAddress(),regs.texturing.texture1.GetPhysicalAddress(),
-                                 tex.texture2_enable?regs.texturing.texture2.GetPhysicalAddress():0u,epoch,*kind},sample);
+                                {tex.texture0_enable?regs.texturing.texture0.GetPhysicalAddress():0u,
+                                 tex.texture1_enable?regs.texturing.texture1.GetPhysicalAddress():0u,
+                                 tex.texture2_enable?regs.texturing.texture2.GetPhysicalAddress():0u,epoch,*kind,*mesh},sample);
                             if(half && !fallback && !native_preview.load()) {
-                                if(!link_overrides[0])link_overrides[0]=Multiply(InverseRigid(camera),half->model);
-                                song_overrides=half->uv;
+                                if(!E::PoundRing(*kind) && (bubble_shell || E::Mirrored(*kind) || !link_overrides[0]))link_overrides[0]=Multiply(InverseRigid(camera),half->model);
+                                if(!bubble_shell && mask)song_overrides=half->uv;
                                 if(E::AnimatedColors(*kind)){moving_effect_colors=half->colors;fs_data_dirty=true;}
                             }
                         }
@@ -1966,6 +2395,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                     // Override only verified particle input layouts. Work
                     // on a copy; the native draw and its replay cache stay intact.
                     std::vector<Pica::AttributeBuffer> particle_inputs, particle_previous_inputs;
+                    bool phase_particle_motion=false,phase_flame_tiles=false;
                     std::optional<Matrix> moth_override;
                     const auto& blend = pipeline_info.state.blending;
                     using BF = Pica::FramebufferRegs::BlendFactor;
@@ -2027,16 +2457,29 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,stages[i].ops_raw,
                                 stages[i].const_color,stages[i].scales_raw};
                         const auto kind=Ice::Material(tev);
-                        if((kind==Ice::Kind::Breath && blend.dst_color_blend_factor==BF::One) ||
-                           ((kind==Ice::Kind::Pop || kind==Ice::Kind::FreezeMist || kind==Ice::Kind::FreezeShard) &&
-                            blend.dst_color_blend_factor==BF::OneMinusSourceAlpha)) {
+                        // Water-freeze circles and mist use additive blending. Enemy freeze
+                        // particles with the same geometry also use ordinary alpha blending.
+                        const bool water_freeze=(kind==Ice::Kind::FreezeMist && regs.texturing.texture0.width==128 &&
+                            regs.texturing.texture0.height==128) || (kind==Ice::Kind::FreezeShard &&
+                            regs.texturing.texture0.width==32 && regs.texturing.texture0.height==32);
+                        const bool additive=blend.dst_color_blend_factor==BF::One;
+                        const bool alpha_blend=blend.dst_color_blend_factor==BF::OneMinusSourceAlpha;
+                        const bool ice=(additive && (kind==Ice::Kind::Breath || water_freeze)) ||
+                            (alpha_blend && (kind==Ice::Kind::Pop || kind==Ice::Kind::FreezeMist ||
+                                             kind==Ice::Kind::FreezeShard));
+                        const bool wart_pop=(alpha_blend || additive) && MM3D::BubbleInterpolation::PopMaterial(tev);
+                        if(ice || wart_pop) {
                             const auto& replay=effect_replay;
                             std::vector<Ice::Vertex> inputs(replay.Inputs().size());
                             for(unsigned i=0;i<inputs.size();++i)for(unsigned a=0;a<3;++a)for(unsigned c=0;c<4;++c)
                                 inputs[i][a][c]=replay.Inputs()[i][a][c].ToFloat32();
-                            if(const auto quads=Ice::Decode(inputs,replay.Order(),kind)) {
+                            const auto quads=wart_pop?MM3D::BubbleInterpolation::Decode(inputs,replay.Order(),true):
+                                Ice::Decode(inputs,replay.Order(),kind);
+                            if(quads) {
                                 std::vector<Ice::Quad> previous_tiles;
-                                const auto half=ice_particle_history.Apply(frame,regs.texturing.texture0.GetPhysicalAddress(),epoch,kind,*quads,&previous_tiles);
+                                const auto texture=regs.texturing.texture0.GetPhysicalAddress();
+                                const auto half=wart_pop?bubble_history.Apply(frame,{texture,epoch},*quads,true):
+                                    ice_particle_history.Apply(frame,texture,epoch,kind,*quads,&previous_tiles);
                                 if(half && !fallback && !native_preview.load()) {
                                     const auto write=[&](auto& inputs,const auto& samples) {
                                         inputs=replay.Inputs();
@@ -2085,11 +2528,15 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         for(unsigned i=0;i<6;++i)burst_tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,
                             stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
                         if (const auto quads = MM3D::BurstParticleInterpolation::Decode(inputs, replay.Order(), attributes,
-                            MM3D::BurstParticleInterpolation::BombMaterial(burst_tev))) {
+                            MM3D::BurstParticleInterpolation::BombMaterial(burst_tev),
+                            regs.texturing.texture0.width == 256 && regs.texturing.texture0.height == 32)) {
                             const auto half = burst_particle_history.Apply(frame, {
-                                regs.texturing.texture0.GetPhysicalAddress(), regs.texturing.texture1.GetPhysicalAddress(),
-                                regs.texturing.texture2.GetPhysicalAddress(), epoch, static_cast<u32>(quads->front().kind)}, *quads);
+                                regs.texturing.texture0.GetPhysicalAddress(),
+                                burst_flame ? regs.texturing.texture1.GetPhysicalAddress() : 0u,
+                                burst_flame ? regs.texturing.texture2.GetPhysicalAddress() : 0u,
+                                epoch, static_cast<u32>(quads->front().kind)}, *quads);
                             if (half && !fallback && !native_preview.load()) {
+                                phase_particle_motion = quads->front().kind == MM3D::BurstParticleInterpolation::Kind::GalleryScore;
                                 particle_inputs = replay.Inputs();
                                 for (const auto& q : *half)
                                     for (unsigned v = 0; v < 4; ++v)
@@ -2154,6 +2601,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                                 for (unsigned c = 0; c < 4; ++c)
                                     inputs[i][a][c] = replay.Inputs()[i][a][c].ToFloat32();
                         std::optional<std::vector<MM3D::ForestParticleInterpolation::Quad>> half;
+                        std::vector<MM3D::ForestParticleInterpolation::Quad> old_flame_tiles;
                         auto quads = MM3D::ForestParticleInterpolation::Decode(inputs, replay.Order());
                         if (!quads) quads = MM3D::ForestParticleInterpolation::Decode(inputs, replay.Order(), true);
                         if (quads) {
@@ -2195,10 +2643,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                                 tev0.modifiers_raw == 0 && tev0.ops_raw == 0 && tev0.scales_raw == 2 &&
                                 tev1.sources_raw == 0x0eee0efe && tev1.modifiers_raw == 0 &&
                                 tev1.ops_raw == 1 && tev1.scales_raw == 0;
-                            const bool popping_bubbles=MM3D::BubbleInterpolation::PopMaterial(firework_tev);
-                            const auto bubbles = (bubble_material || popping_bubbles) && textures.texture0_enable && !textures.texture1_enable &&
+                            const auto bubbles = bubble_material && textures.texture0_enable && !textures.texture1_enable &&
                                 !textures.texture2_enable && !pipeline_info.state.depth_stencil.depth_write_enable
-                                ? MM3D::BubbleInterpolation::Decode(inputs, replay.Order(),popping_bubbles) : std::nullopt;
+                                ? MM3D::BubbleInterpolation::Decode(inputs, replay.Order()) : std::nullopt;
                             const auto fireworks=MM3D::FireworkInterpolation::Material(firework_tev)&&
                                 textures.texture0_enable&&!textures.texture1_enable&&!textures.texture2_enable&&
                                 !pipeline_info.state.depth_stencil.depth_write_enable
@@ -2208,12 +2655,17 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                                 !pipeline_info.state.depth_stencil.depth_write_enable
                                 ?MM3D::ChestParticleInterpolation::Decode(inputs,replay.Order()):std::nullopt;
                             const auto fire_impact_kind=MM3D::FireImpactInterpolation::Material(firework_tev);
-                            const auto fire_impact=textures.texture0_enable&&!textures.texture1_enable&&
+                            const bool gibdo_flame=fire_impact_kind==MM3D::FireImpactInterpolation::Kind::GibdoFlame;
+                            const bool valid_atlas=!gibdo_flame ||
+                                (regs.texturing.texture0.width==256 && regs.texturing.texture0.height==128);
+                            const auto fire_impact=valid_atlas && textures.texture0_enable&&!textures.texture1_enable&&
                                 !textures.texture2_enable&&!pipeline_info.state.depth_stencil.depth_write_enable
                                 ?MM3D::FireImpactInterpolation::Decode(inputs,replay.Order(),fire_impact_kind):std::nullopt;
                             if(fire_impact) {
                                 half=fire_impact_history.Apply(frame,regs.texturing.texture0.GetPhysicalAddress(),
-                                    epoch,fire_impact_kind,*fire_impact);
+                                    epoch,fire_impact_kind,*fire_impact,&old_flame_tiles);
+                                phase_particle_motion=gibdo_flame;
+                                phase_flame_tiles=!old_flame_tiles.empty();
                             } else if(fireworks) {
                                 half=firework_history.Apply(frame,
                                     {regs.texturing.texture0.GetPhysicalAddress(),epoch},*fireworks);
@@ -2226,9 +2678,10 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             } else if (bubbles) {
                                 half = bubble_history.Apply(frame,
                                     {regs.texturing.texture0.GetPhysicalAddress(), epoch}, *bubbles,
-                                    popping_bubbles || (MM3D::BubbleInterpolation::Material(firework_tev) &&
-                                    MM3D::BubbleInterpolation::SwimmingBatch(*bubbles)));
+                                    MM3D::BubbleInterpolation::Material(firework_tev) &&
+                                    MM3D::BubbleInterpolation::SwimmingBatch(*bubbles));
                             } else if (shockwaves) {
+                                phase_particle_motion=true;
                                 half = shockwave_history.Apply(frame,
                                     {regs.texturing.texture0.GetPhysicalAddress(), epoch}, *shockwaves);
                             } else if (ribbon) {
@@ -2287,13 +2740,14 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             }
                         }
                         if (half && !fallback && !native_preview.load()) {
-                            particle_inputs = replay.Inputs();
-                            for (const auto& q : *half)
-                                for (unsigned v = 0; v < 4; ++v)
-                                    for (unsigned a = 0; a < 3; ++a)
-                                        for (unsigned c = 0; c < 4; ++c)
-                                            particle_inputs[q.indices[v]][a][c] =
-                                                Pica::f24::FromFloat32(q.vertices[v][a][c]);
+                            const auto write=[&](auto& dest,const auto& quads) {
+                                dest=replay.Inputs();
+                                for(const auto& q:quads)for(unsigned v=0;v<4;++v)
+                                    for(unsigned a=0;a<3;++a)for(unsigned c=0;c<4;++c)
+                                        dest[q.indices[v]][a][c]=Pica::f24::FromFloat32(q.vertices[v][a][c]);
+                            };
+                            write(particle_inputs,*half);
+                            if(phase_flame_tiles)write(particle_previous_inputs,old_flame_tiles);
                         }
                     }
                     if(regs.pipeline.triangle_topology==Pica::PipelineRegs::TriangleTopology::Strip &&
@@ -2386,10 +2840,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                                 const auto half = torch_history.Apply(frame, {
                                     regs.texturing.texture0.GetPhysicalAddress(),
                                     regs.texturing.texture1.GetPhysicalAddress(),
-                                    regs.texturing.texture2.GetPhysicalAddress(), epoch}, origin, uv[3][3]);
+                                    regs.texturing.texture2.GetPhysicalAddress(), epoch}, origin, uv[3][3],
+                                    MM3D::TorchInterpolation::FlickerColor(regs.texturing.GetTevStages()));
                                 if (half && !fallback && !native_preview.load()) {
-                                    uniforms.f[15][3] = Pica::f24::FromFloat32((*half)[0]);
-                                    uniforms.f[18][3] = Pica::f24::FromFloat32((*half)[1]);
+                                    uniforms.f[15][3] = Pica::f24::FromFloat32(half->uv[0]);
+                                    uniforms.f[18][3] = Pica::f24::FromFloat32(half->uv[1]);
+                                    torch_color_override = half->color;
                                 }
                             }
                         }
@@ -2423,9 +2879,32 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         gpu_midpoint_uniforms.emplace();
                         for(unsigned r=0;r<96;++r)for(unsigned c=0;c<4;++c)
                             (*gpu_midpoint_uniforms)[r][c]=uniforms.f[r][c].ToFloat32();
-                        if(!particle_inputs.empty())gpu_particle_draw=upload_gpu_inputs(particle_inputs);
+                        const auto upload_particles=[&](const auto& inputs,bool phase_motion,bool old_tile) {
+                            auto draw=upload_gpu_inputs(inputs);
+                            if(!draw.count || !phase_motion || (samples==1 && phase_for(0)==.5f))return draw;
+                            const auto& native=effect_replay.Inputs();
+                            auto phased=inputs;
+                            for(unsigned slot=0;slot<samples;++slot) {
+                                const float phase=phase_for(slot);
+                                auto sample=draw;
+                                if(phase!=.5f) {
+                                    for(unsigned i=0;i<phased.size();++i)
+                                        for(unsigned a=0;a<2;++a)for(unsigned c=0;c<4;++c) {
+                                            const float endpoint=old_tile && a==1 && c==3?0:native[i][a][c].ToFloat32();
+                                            phased[i][a][c]=Pica::f24::FromFloat32(MM3D::InterpolationRate::Sample(
+                                                endpoint,inputs[i][a][c].ToFloat32(),phase));
+                                        }
+                                    sample=upload_gpu_inputs(phased);
+                                }
+                                if(!sample.count)return CpuDraw{};
+                                draw.sample_offsets[slot]=sample.offset;
+                            }
+                            draw.phased=true;
+                            return draw;
+                        };
+                        if(!particle_inputs.empty())gpu_particle_draw=upload_particles(particle_inputs,phase_particle_motion,false);
                         if(gpu_particle_draw.count && !particle_previous_inputs.empty())
-                            gpu_previous_particle_draw=upload_gpu_inputs(particle_previous_inputs);
+                            gpu_previous_particle_draw=upload_particles(particle_previous_inputs,phase_flame_tiles,phase_flame_tiles);
                     } else {
                     auto& vertices = midpoint_cpu_vertices;
                     vertices.clear();
@@ -2439,28 +2918,54 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             map_trace->position_delta=std::max(map_trace->position_delta,
                                 std::abs(vertices[i].position[c]-vertex_batch[i].position[c]));
                     }
-                    midpoint_cpu_draw = upload_cpu_draw(vertices);
+                    if(old_slot && vertices.size()==vertex_batch.size()) {
+                        midpoint_cpu_draw.count=u32(vertices.size());
+                        midpoint_cpu_draw.phased=true;
+                        for(unsigned slot=0;slot<samples;++slot) {
+                            const float phase=phase_for(slot);
+                            auto phased=uniforms;
+                            for(unsigned row=0;row<96;++row)for(unsigned c=0;c<4;++c) {
+                                float value=MM3D::InterpolationRate::Sample(pica.vs_setup.uniforms.f[row][c].ToFloat32(),
+                                    uniforms.f[row][c].ToFloat32(),phase);
+                                if(phase<slot_phase && c==3 && row>=20 && row<23)value+=(*old_slot)[row-20];
+                                phased.f[row][c]=Pica::f24::FromFloat32(value);
+                            }
+                            vertices.clear();
+                            if(!pica.ReplayCpuVertices(phased,[&](const auto& a,const auto& b,const auto& c){
+                                    AppendTriangle(vertices,a,b,c);
+                                }) || vertices.size()!=vertex_batch.size()) {
+                                midpoint_cpu_draw=native_cpu_draw;break;
+                            }
+                            midpoint_cpu_draw.sample_offsets[slot]=upload_cpu_draw(vertices,false).offset;
+                        }
+                    } else midpoint_cpu_draw = upload_cpu_draw(vertices);
                     if(skeleton_trace && vertices.size()==vertex_batch.size() && !vertices.empty())
                         skeleton_trace->flags|=128;
                     if(!particle_previous_inputs.empty()) {
                         vertices.clear();
                         if(pica.ReplayCpuVertices(uniforms,[&](const auto& a,const auto& b,const auto& c){
                             AppendTriangle(vertices,a,b,c);
-                        },particle_previous_inputs))particle_previous_cpu_draw=upload_cpu_draw(vertices);
+                        },particle_previous_inputs))particle_previous_cpu_draw=upload_cpu_draw(vertices,true,phase_flame_tiles);
                     }
                     use_midpoint_cpu_draw = true;
                     }
                 }
+                const bool reset_depth=midpoint_world_frame!=frame;
+                for(sample_slot=0;sample_slot<samples;++sample_slot) {
+                replay_phase=phase_for(sample_slot);
+                shop_previous_offset=replay_phase<slot_phase?old_slot:std::nullopt;
+                auto* target=sample_layer(layer.get(),sample_slot,false);
+                fs_data_dirty=true;
                 UploadUniforms(accelerate);
                 const bool reverse=compare==CF::GreaterThan || compare==CF::GreaterThanOrEqual;
                 {
                 RenderManager::ReplayScope batching{renderpass_cache,
-                    layer->CanBatch(std::max<unsigned>(draw_rect.right, viewport.width),
+                    target->CanBatch(std::max<unsigned>(draw_rect.right, viewport.width),
                                     std::max<unsigned>(draw_rect.top, viewport.height)),
-                    layer->Attachments()};
-                if(layer->Begin(std::max<unsigned>(draw_rect.right,viewport.width),
+                    target->Attachments()};
+                if(target->Begin(std::max<unsigned>(draw_rect.right,viewport.width),
                                 std::max<unsigned>(draw_rect.top,viewport.height),reverse?0.f:1.f,
-                                midpoint_world_frame!=frame)) {
+                                reset_depth)) {
                     midpoint_world_frame=frame;
                     // Sky is perspective geometry too, but an early screen
                     // darkener belongs behind opaque actors/scenery drawn next.
@@ -2509,9 +3014,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         draw_batch();midpoint_cpu_draw=current;
                     }
                     binding_offsets=native_bindings;
-                    layer->x=viewport.x;layer->y=viewport.y;
-                    layer->viewport_width=viewport.width;layer->viewport_height=viewport.height;
-                    layer->End(false);++midpoint_copies;midpoint_last_draw_ms=now;
+                    target->x=viewport.x;target->y=viewport.y;
+                    target->viewport_width=viewport.width;target->viewport_height=viewport.height;
+                    target->End(false);++midpoint_copies;midpoint_last_draw_ms=now;
                     if(map_trace)map_trace->flags|=16;
                     const auto& scene_fb=regs.framebuffer.framebuffer;
                     midpoint_scene_copies.Begin(frame,scene_fb.GetColorBufferPhysicalAddress(),
@@ -2527,8 +3032,13 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                     }
                 }
                 }
+                pipeline_info=saved;
+                }
+                shop_previous_offset.reset();
+                sample_slot=0;replay_phase=.5f;
                 pipeline_info=saved;midpoint_projection.reset();link_overrides={};song_overrides.reset();fire_effect_overrides.reset();
                 if(water_model_alpha_override){water_model_alpha_override.reset();fs_data_dirty=true;}
+                if(torch_color_override){torch_color_override.reset();fs_data_dirty=true;}
                 if(moving_effect_colors){moving_effect_colors.reset();fs_data_dirty=true;}
                 if(mirror_projection_override){mirror_projection_override.reset();fs_data_dirty=true;}
                 use_midpoint_cpu_draw = false;
@@ -2546,6 +3056,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     for(const auto& match:mm3d_draw_profiles) {
         if(!match.atlas_selection || match.presentation) continue;
         MM3D::Atlas::Build(match,atlas_uniforms);
+        atlas_uniforms.info[3]=hud_flags;atlas_uniforms.hud=guest_regions.hud;
         fs_data_dirty=true; UploadUniforms(accelerate);
         pipeline_cache.UseFragmentShader(regs,user_config,true);
         // Uniform uploads can submit command buffers and end the current pass.
@@ -2592,7 +3103,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     }
     // Reuse the verified native screen cover, with native timing/color, in a
     // separate transparent layer. Never apply a camera transform to this quad.
-    if(MM3D::CameraMidpoint::enabled.load() && replay_geometry && succeeded &&
+    if(MM3D::CameraMidpoint::ReplayEnabled() && replay_geometry && succeeded &&
        !shadow_rendering && using_color_fb && !write_depth_fb && !use_pause &&
        !pipeline_info.state.depth_stencil.stencil_test_enable && !guest_regions.info[0]) {
         const auto& textures=regs.texturing.main_config;
@@ -2663,7 +3174,22 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             native_uv_bounds?(*native_uv_bounds)[0]:-1.f,native_uv_bounds?(*native_uv_bounds)[1]:-1.f,
             native_uv_bounds?(*native_uv_bounds)[2]:-1.f,native_uv_bounds?(*native_uv_bounds)[3]:-1.f);
     };
-    if(MM3D::CameraMidpoint::present_60.load() &&
+    const auto midpoint_bloom_composite = [&] {
+        using BF = Pica::FramebufferRegs::BlendFactor;
+        const auto& blend = pipeline_info.state.blending;
+        const auto& units = regs.texturing.main_config;
+        const auto& row = pica.vs_setup.uniforms.f[3];
+        return blend.blend_enable && blend.src_color_blend_factor == BF::One &&
+            blend.dst_color_blend_factor == BF::One &&
+            blend.color_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
+            MM3D::BloomSampling::MidpointComposite(pica.vs_setup.GetProgramCodeHash(),
+                pica.vs_setup.GetSwizzleDataHash(), regs.pipeline.num_vertices,
+                unsigned(units.texture0_enable) | (unsigned(units.texture1_enable) << 1) |
+                    (unsigned(units.texture2_enable) << 2),
+                row.x.ToFloat32()==0 && row.y.ToFloat32()==0 &&
+                row.z.ToFloat32()==0 && row.w.ToFloat32()==1);
+    };
+    if(MM3D::CameraMidpoint::PresentPairs() &&
        !shadow_rendering &&
        using_color_fb && (!use_pause || MM3D::PhotoCapture::HasPhotoBinding(pause_draw) || inventory_owner) &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight())) {
@@ -2750,8 +3276,17 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 // Background layouts and the death darkener precede opaque
                 // world geometry, sometimes after perspective sky draws. Keep
                 // them in the scene so later geometry covers them in native order.
-                hud.id=midpoint_title_logo || (midpoint_opaque_world_frame==frame && midpoint_stencil_frame!=frame)?
-                    "@camera_midpoint_hud":"@camera_midpoint";
+                bool use_hud = midpoint_title_logo ||
+                    (midpoint_opaque_world_frame == frame && midpoint_stencil_frame != frame);
+                if (use_hud && ortho && !midpoint_title_logo && !write_depth_fb &&
+                    blend.color_write_mask == 15 && midpoint_bloom_composite()) {
+                    // The native framebuffer saturates world + bloom before the textbox
+                    // blends over it. Adding bloom to a transparent HUD layer defers that
+                    // clamp until presentation, brightening translucent edges every other frame.
+                    const auto* hud_layer = SampleLayer(0, true);
+                    use_hud = hud_layer && hud_layer->Visible(); // preserve any preceding UI
+                }
+                hud.id = use_hud ? "@camera_midpoint_hud" : "@camera_midpoint";
                 hud.presentation=true;hud.source_top=true;
                 mm3d_draw_profiles.push_back(hud);
             }
@@ -2761,33 +3296,57 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         }
     }
     // Only the private midpoint HUD receives the animated MessageWindow plate.
-    // Snapshot once per native draw, outside replay scopes; never write guest
-    // uniforms or retain a "currently drawing dialogue" flag across GPU work.
+    // The native plate also identifies the immediately following dialogue glyph stream.
     std::optional<MM3D::MessageInterpolation::Pose> message_half;
     std::optional<MM3D::MessageInterpolation::Source> message_source;
     CpuDraw message_cpu_draw{};
-    if (MM3D::CameraMidpoint::present_60.load() && replay_geometry && succeeded &&
-        !shadow_rendering && using_color_fb && !use_pause &&
-        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(), wide_viewport.GetHeight()) &&
+    std::optional<unsigned> message_vertex_limit;
+    MM3D::MessageInterpolation::RevealTrace reveal_trace;
+    const auto message_frame = MM3D::guest_frames.load();
+    const auto message_generation = MM3D::LinkPoseCapture::interpolation_generation.load();
+    const auto message_fb = regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
+    const auto message_vertices = u32(regs.pipeline.num_vertices);
+    const bool message_plate = message_vertices == 6 && MM3D::CameraMidpoint::PresentPairs() &&
         MM3D::MessageInterpolation::Candidate(pica.vs_setup.GetProgramCodeHash(),
-            pica.vs_setup.GetSwizzleDataHash(), regs.pipeline.num_vertices,
-            pica.vs_setup.uniforms.f[10].w.ToFloat32(),true)) {
+        pica.vs_setup.GetSwizzleDataHash(), message_vertices, pica.vs_setup.uniforms.f[10].w.ToFloat32(), true);
+    if (message_glyphs.page || message_plate) {
         const auto& blend = pipeline_info.state.blending;
         const auto& depth = pipeline_info.state.depth_stencil;
         const auto& textures = regs.texturing.main_config;
         using BF = Pica::FramebufferRegs::BlendFactor;
-        if (blend.blend_enable && blend.src_color_blend_factor == BF::SourceAlpha &&
+        const bool message_draw = MM3D::CameraMidpoint::PresentPairs() && replay_geometry && succeeded &&
+            !shadow_rendering && using_color_fb && !use_pause &&
+            MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(), wide_viewport.GetHeight()) &&
+            blend.blend_enable && blend.src_color_blend_factor == BF::SourceAlpha &&
             blend.dst_color_blend_factor == BF::OneMinusSourceAlpha &&
             blend.color_blend_eq == Pica::FramebufferRegs::BlendEquation::Add &&
-            blend.color_write_mask == 15 && !depth.depth_test_enable &&
-            !depth.stencil_test_enable && textures.texture0_enable &&
-            !textures.texture1_enable && !textures.texture2_enable) {
+            blend.color_write_mask == 15 && !depth.depth_test_enable && !depth.stencil_test_enable &&
+            textures.texture0_enable && !textures.texture1_enable && !textures.texture2_enable;
+        if (message_glyphs.page) {
+            if (message_draw && message_frame == message_glyphs.frame && message_fb == message_glyphs.framebuffer &&
+                message_generation == message_glyphs.generation &&
+                pica.vs_setup.GetProgramCodeHash() == 0x9b343fea686d98e0ULL &&
+                pica.vs_setup.GetSwizzleDataHash() == 0xac22b79e29209c01ULL &&
+                (regs.pipeline.triangle_topology == TriangleTopology::List ||
+                 regs.pipeline.triangle_topology == TriangleTopology::Shader) &&
+                (accelerate || vertex_batch.size() == message_vertices)) {
+                message_vertex_limit = message_glyphs.Take(message_vertices, [&](unsigned row) {
+                    MM3D::DialogueReveal::Cell values{};
+                    for (unsigned c=0; c<4; ++c) values[c] = pica.vs_setup.uniforms.f[row][c].ToFloat32();
+                    return values;
+                });
+            } else message_glyphs = {};
+        }
+        if (message_draw && message_plate) {
             MM3D::MessageInterpolation::Values values{};
             for (unsigned r = 0; r < values.size(); ++r)
                 for (unsigned c = 0; c < 4; ++c)
                     values[r][c] = pica.vs_setup.uniforms.f[r][c].ToFloat32();
             message_source=MM3D::MessageInterpolation::SourceFor(MM3D::guest_frames.load(),
                 MM3D::LinkPoseCapture::interpolation_generation.load(),values);
+            if (message_source && !MM3D::CameraMidpoint::native_preview.load())
+                message_glyphs = MM3D::MessageInterpolation::RevealFor(*message_source, message_frame,
+                    message_generation, message_fb, MM3D::EffectCapture::active.load() ? &reveal_trace : nullptr);
             message_half = message_history.Apply(MM3D::guest_frames.load(), {
                 regs.texturing.texture0.GetPhysicalAddress(),
                 regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(),
@@ -2811,7 +3370,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     }
     std::optional<MM3D::ItemSlideInterpolation::Pose> item_slide_half;
     CpuDraw item_slide_cpu_draw{};
-    if (MM3D::CameraMidpoint::present_60.load() && replay_geometry && succeeded &&
+    if (MM3D::CameraMidpoint::PresentPairs() && replay_geometry && succeeded &&
         !shadow_rendering && using_color_fb && !use_pause &&
         MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
         !pipeline_info.state.depth_stencil.depth_test_enable &&
@@ -2850,7 +3409,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto& textures=regs.texturing.main_config;
         const unsigned texture_mask=unsigned(textures.texture0_enable) |
             (unsigned(textures.texture1_enable)<<1) | (unsigned(textures.texture2_enable)<<2);
-        if (MM3D::CameraMidpoint::present_60.load() && replay_geometry && succeeded &&
+        if (MM3D::CameraMidpoint::PresentPairs() && replay_geometry && succeeded &&
             !shadow_rendering && using_color_fb && !use_pause &&
             MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
             !depth.depth_test_enable && !depth.stencil_test_enable && blend.color_write_mask==15 &&
@@ -2912,6 +3471,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         .vertices=regs.pipeline.num_vertices,.owner=message_source?(*message_source)[0]:inventory_owner,
         .flags=(pica.CanReplayCpuVertices()?4u:0u)|(cpu_interpolation?32u:0u)|
             (use_pause?64u:0u)|(succeeded?128u:0u)|(message_source?256u:0u)|(message_half?512u:0u)};
+    if (trace_layout) {
+        layout_trace.dialogue_previous=reveal_trace.previous;
+        layout_trace.dialogue_visible=reveal_trace.visible;
+        layout_trace.dialogue_publication_age=reveal_trace.age;
+        layout_trace.dialogue_clock_delta=reveal_trace.clock_delta;
+    }
     const auto banner_owner=MM3D::BannerInterpolation::Owner(MM3D::guest_frames.load(),
         MM3D::LinkPoseCapture::interpolation_generation.load());
     const auto magic_uv=[&](unsigned row) {
@@ -2925,7 +3490,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const bool heart_pulse=MM3D::HeartInterpolation::Candidate(
         pica.vs_setup.GetProgramCodeHash(),pica.vs_setup.GetSwizzleDataHash(),
         regs.pipeline.num_vertices,pica.vs_setup.uniforms.f[10].w.ToFloat32(),magic_uv(94),magic_uv(95));
-    if((inventory_owner||banner_owner||magic_meter||heart_pulse) && MM3D::CameraMidpoint::present_60.load() && replay_geometry && succeeded &&
+    const bool countdown=minigame_lettering_atlas && regs.texturing.texture0.width==128 && regs.pipeline.num_vertices==6;
+    const bool perfect=minigame_lettering_atlas && regs.texturing.texture0.width==256;
+    if((inventory_owner||banner_owner||magic_meter||heart_pulse||countdown||perfect) && MM3D::CameraMidpoint::PresentPairs() && replay_geometry && succeeded &&
        !shadow_rendering && using_color_fb && !use_pause &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight())) {
         const auto& blend=pipeline_info.state.blending;
@@ -2951,7 +3518,16 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 regs.texturing.texture0.GetPhysicalAddress(),
                 regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(),
                 MM3D::LinkPoseCapture::interpolation_generation.load(),inventory_owner?inventory_owner:banner_owner};
-            if(heart_pulse) {
+            if(perfect) {
+                inventory_half=perfect_history.Apply(MM3D::guest_frames.load(),key,values,regs.pipeline.num_vertices,tev);
+            } else if(countdown) {
+                // Native Go! draws its face at depth zero and its expanding echo
+                // at positive depth. The signature also includes the cue's atlas cell.
+                auto cue_key=key;
+                const bool go=values[94][3]==1.f && values[95][1]==.375f;
+                cue_key[3]=go && values[13][0]>0.f ? 2u : 1u;
+                inventory_half=countdown_history.Apply(MM3D::guest_frames.load(),cue_key,values,6,tev);
+            } else if(heart_pulse) {
                 inventory_half=heart_history.Apply(MM3D::guest_frames.load(),
                     {key[0],key[1],key[2]},values,regs.pipeline.num_vertices,tev);
             } else if(magic_meter) {
@@ -2971,25 +3547,91 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             if(MM3D::CameraMidpoint::native_preview.load())inventory_half.reset();
             if(inventory_half)MM3D::CursorInterpolation::Snap(*inventory_half,values,
                 MM3D::CursorInterpolation::Mask(MM3D::guest_frames.load(),key[2],values,regs.pipeline.num_vertices));
-            if(inventory_half && cpu_interpolation) {
-                auto uniforms=pica.vs_setup.uniforms;
-                for(unsigned r=0;r<96;++r)if(inventory_half->rows[r])for(unsigned c=0;c<4;++c)
-                    uniforms.f[r][c]=Pica::f24::FromFloat32(inventory_half->values[r][c]);
-                auto& vertices=midpoint_cpu_vertices;vertices.clear();
-                if(pica.ReplayCpuVertices(uniforms,[&](const auto& a,const auto& b,const auto& c){
-                    AppendTriangle(vertices,a,b,c);
-                }) && vertices.size()==vertex_batch.size()) {
-                    inventory_cpu_draw=upload_cpu_draw(vertices);
-                    layout_trace.flags|=8;
-                    if(trace_layout)for(unsigned i=0;i<vertices.size();++i)for(unsigned c=0;c<4;++c)
-                        layout_trace.position_delta=std::max(layout_trace.position_delta,
-                            std::abs(vertices[i].position[c]-vertex_batch[i].position[c]));
+        }
+    }
+    // The checking layout may batch the stationary blackboard with the frame.
+    // Keep their transforms and opacity independent as the native batch splits.
+    if(MM3D::CameraMidpoint::PresentPairs() && replay_geometry && succeeded && !shadow_rendering && using_color_fb &&
+       MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
+       MM3D::ShowPictograph::Recent(message_frame) && !MM3D::CameraMidpoint::native_preview.load()) {
+        const auto shader=pica.vs_setup.GetProgramCodeHash(),swizzle=pica.vs_setup.GetSwizzleDataHash();
+        const unsigned count=regs.pipeline.num_vertices;
+        const auto& tex=regs.texturing;
+        const unsigned mask=unsigned(tex.main_config.texture0_enable)|(unsigned(tex.main_config.texture1_enable)<<1)|
+                            (unsigned(tex.main_config.texture2_enable)<<2);
+        const auto control=magic_uv(10);
+        const bool photo=count==6 && mask==1 && shader==0x9b343fea686d98e0ULL && swizzle==0xac22b79e29209c01ULL &&
+            tex.texture0.width==512 && tex.texture0.height==256 && (control[1]==1 || control[1]==2) &&
+            control[2]==94 && magic_uv(94)[3]==400.f/512 && magic_uv(95)[2]==240.f/256;
+        const bool border=photo_frame!=0;
+        const bool single_board=count==6 && mask==0 && shader==0x9b343fea686d98e0ULL &&
+            swizzle==0xac22b79e29209c01ULL && control[1]==3 && control[2]==0 && control[3]<0;
+        const auto sample=(photo || border || single_board)?MM3D::ShowPictograph::Sample(message_frame):std::nullopt;
+        const auto buffer=regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
+        if(sample && (photo || border)) {
+            const unsigned pane=border?photo_frame:10;
+            const unsigned colors=border?unsigned(magic_uv(pane)[3]):0;
+            MM3D::ShowPictograph::PhotoDraw draw{magic_uv(pane+1),magic_uv(pane+2),{},fs_data.const_color[0].w};
+            if(border)for(unsigned i=0;i<4;++i)draw.opacity[i]=magic_uv(colors+i)[0];
+            auto half=shutter_history[border?0:unsigned(control[1])].Observe(*sample,message_frame,
+                buffer,photo?tex.texture0.GetPhysicalAddress():0,draw);
+            if(!sample->closing && sample->current.alpha>0 &&
+               (sample->previous.y!=sample->current.y || sample->previous.alpha!=sample->current.alpha)) {
+                half=draw;
+                half->y[0]+=(sample->previous.y-sample->current.y)*.5f;
+                const float ratio=.5f*(1+sample->previous.alpha/sample->current.alpha);
+                if(photo)half->tint*=ratio;
+                else for(float& opacity:half->opacity)opacity*=ratio;
+            }
+            if(half) {
+                MM3D::InventoryInterpolation::Pose pose{};
+                pose.alpha=half->tint;
+                pose.rows[pane+1]=pose.rows[pane+2]=true;
+                pose.values[pane+1]=half->x;pose.values[pane+2]=half->y;
+                if(border)for(unsigned i=0;i<4;++i) {
+                    pose.rows[colors+i]=true;pose.values[colors+i]=magic_uv(colors+i);
+                    pose.values[colors+i][0]=half->opacity[i];
                 }
-                else inventory_half.reset();
+                inventory_half=pose;
+            }
+        }
+        if(sample && ((border && count==12) || single_board)) {
+            const unsigned pane=control[3]<0?10:14;
+            const float reg=-magic_uv(pane)[3];
+            if(reg>=18 && reg<=95 && reg==std::floor(reg)) {
+                const unsigned color=unsigned(reg);
+                const auto rgba=magic_uv(color);
+                if(rgba[1]==0 && rgba[2]==0 && rgba[3]==0) {
+                    MM3D::ShowPictograph::PhotoDraw board{magic_uv(pane+1),magic_uv(pane+2),{rgba[0]},
+                                                          fs_data.const_color[0].w};
+                    // A lone black quad must match the one previously batched with this frame.
+                    if(auto half=shutter_history[3].Observe(*sample,message_frame,buffer,0,board,single_board)) {
+                        if(!inventory_half)inventory_half.emplace();
+                        inventory_half->alpha=half->tint;
+                        inventory_half->rows[color]=true;inventory_half->values[color]=rgba;
+                        inventory_half->values[color][0]=half->opacity[0];
+                    }
+                }
             }
         }
     }
-    if((lens_kind || letterbox_kind) && MM3D::CameraMidpoint::present_60.load() && replay_geometry && succeeded && !use_pause) {
+    if(inventory_half && cpu_interpolation) {
+        auto uniforms=pica.vs_setup.uniforms;
+        for(unsigned r=0;r<96;++r)if(inventory_half->rows[r])for(unsigned c=0;c<4;++c)
+            uniforms.f[r][c]=Pica::f24::FromFloat32(inventory_half->values[r][c]);
+        auto& vertices=midpoint_cpu_vertices;vertices.clear();
+        if(pica.ReplayCpuVertices(uniforms,[&](const auto& a,const auto& b,const auto& c){
+            AppendTriangle(vertices,a,b,c);
+        }) && vertices.size()==vertex_batch.size()) {
+            inventory_cpu_draw=upload_cpu_draw(vertices);
+            layout_trace.flags|=8;
+            if(trace_layout)for(unsigned i=0;i<vertices.size();++i)for(unsigned c=0;c<4;++c)
+                layout_trace.position_delta=std::max(layout_trace.position_delta,
+                    std::abs(vertices[i].position[c]-vertex_batch[i].position[c]));
+        }
+        else inventory_half.reset();
+    }
+    if((lens_kind || letterbox_kind) && MM3D::CameraMidpoint::PresentPairs() && replay_geometry && succeeded && !use_pause) {
         if(lens_kind)inventory_half=lens_history.Apply(MM3D::guest_frames.load(),
             {regs.texturing.texture0.GetPhysicalAddress(),regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(),
              MM3D::LinkPoseCapture::interpolation_generation.load()},*lens_kind,lens_values);
@@ -3006,6 +3648,28 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 AppendTriangle(vertices,a,b,c);
             }) && vertices.size()==vertex_batch.size())inventory_cpu_draw=upload_cpu_draw(vertices);
             else inventory_half.reset();
+        }
+    }
+    CpuDraw iris_cpu_draw{};
+    if(iris_draw && cpu_interpolation && succeeded && !use_pause && MM3D::CameraMidpoint::PresentPairs()) {
+        MM3D::IrisInterpolation::Vertices sample(vertex_batch.size());
+        for(unsigned i=0;i<sample.size();++i) {
+            for(unsigned c=0;c<4;++c){sample[i].position[c]=vertex_batch[i].position[c];sample[i].color[c]=vertex_batch[i].color[c];}
+            for(unsigned c=0;c<2;++c)sample[i].uv[c]=vertex_batch[i].tex_coord0[c];
+        }
+        const auto half=iris_history.Apply(MM3D::guest_frames.load(),
+            {regs.texturing.texture0.GetPhysicalAddress(),regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(),
+             MM3D::LinkPoseCapture::interpolation_generation.load()},sample);
+        if(half && !MM3D::CameraMidpoint::native_preview.load()) {
+            auto& vertices=midpoint_cpu_vertices;vertices=vertex_batch;
+            for(unsigned i=0;i<vertices.size();++i) {
+                for(unsigned c=0;c<2;++c) {
+                    vertices[i].position[c]=(*half)[i].position[c];
+                    vertices[i].tex_coord0[c]=(*half)[i].uv[c];
+                }
+                for(unsigned c=0;c<4;++c)vertices[i].color[c]=(*half)[i].color[c];
+            }
+            iris_cpu_draw=upload_cpu_draw(vertices);
         }
     }
     CpuDraw dungeon_map_cpu_draw{};
@@ -3056,7 +3720,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             }
             for(unsigned c=0;c<2;++c)sample.vertices[i].uv[c]=vertex_batch[i].tex_coord0[c];
         }
-        const auto half=glare_cpu_history.Apply(MM3D::guest_frames.load(),
+        const auto half=glare_cpu_history[regs.pipeline.num_vertices==10].Apply(MM3D::guest_frames.load(),
             {regs.texturing.texture0.GetPhysicalAddress(),regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(),
              MM3D::CameraMidpoint::generation.load()},sample);
         if(half && !MM3D::CameraMidpoint::native_preview.load()) {
@@ -3086,17 +3750,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const bool stencil_scene=scene_background && midpoint_stencil_frame==MM3D::guest_frames.load();
         // Sun glare uses source-alpha additive color. Keep it in the ordered
         // HUD replay, with emission but no additional coverage of the world.
-        const auto& texture_units=regs.texturing.main_config;
-        const auto& projection_row=pica.vs_setup.uniforms.f[3];
-        const bool bloom_additive=blend.src_color_blend_factor==BF::One &&
-            MM3D::BloomSampling::MidpointComposite(pica.vs_setup.GetProgramCodeHash(),
-                pica.vs_setup.GetSwizzleDataHash(),regs.pipeline.num_vertices,
-                unsigned(texture_units.texture0_enable)|(unsigned(texture_units.texture1_enable)<<1)|
-                    (unsigned(texture_units.texture2_enable)<<2),
-                projection_row.x.ToFloat32()==0 && projection_row.y.ToFloat32()==0 &&
-                projection_row.z.ToFloat32()==0 && projection_row.w.ToFloat32()==1);
         const bool additive=midpoint_ui && blend.blend_enable &&
-            (blend.src_color_blend_factor==BF::SourceAlpha || bloom_additive) &&
+            (blend.src_color_blend_factor==BF::SourceAlpha || midpoint_bloom_composite()) &&
             blend.dst_color_blend_factor==BF::One && blend.color_blend_eq==BE::Add;
         // Bounded, read-only vertex capture for the verified glare candidate.
         // Matrix captures show fixed transforms; motion lives in these buffers.
@@ -3174,7 +3829,16 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             }
             atlas_uniforms={};
             if(match.atlas_selection) MM3D::Atlas::Build(match,atlas_uniforms);
+            atlas_uniforms.info[3]=hud_flags;atlas_uniforms.hud=guest_regions.hud;
             inventory_override = midpoint_ui ? inventory_half : std::nullopt;
+            if(photo_frame && inventory_override) {
+                const auto& pose=*inventory_override;
+                const unsigned x=photo_frame+1,y=photo_frame+2;
+                atlas_uniforms.hud.shape[1]=photo_interior(pose.rows[x]?pose.values[x]:layout_row(x),
+                                                          pose.rows[y]?pose.values[y]:layout_row(y));
+            }
+            if((hud_flags&8) && inventory_override && inventory_override->rows[94])
+                atlas_uniforms.hud.fill_uv[0][2]=inventory_override->values[94][3];
             if(midpoint_ui && use_pause)atlas_uniforms.pause=pause_draw;
             item_slide_override = midpoint_ui ? item_slide_half : std::nullopt;
             file_select_override = midpoint_ui ? file_select_half : std::nullopt;
@@ -3195,6 +3859,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 midpoint_cpu_draw=inventory_cpu_draw;
                 use_midpoint_cpu_draw=true;
             }
+            if(midpoint_ui && iris_cpu_draw.count) {
+                midpoint_cpu_draw=iris_cpu_draw;use_midpoint_cpu_draw=true;
+            }
             if(midpoint_ui && dungeon_map_cpu_draw.count) {
                 midpoint_cpu_draw=dungeon_map_cpu_draw;use_midpoint_cpu_draw=true;
             }
@@ -3202,16 +3869,22 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 midpoint_cpu_draw=glare_cpu_draw;use_midpoint_cpu_draw=true;
                 glare_alpha_override=glare_half_alpha;
             }
+            const bool sample_hud=match.id=="@camera_midpoint_hud";
+            const bool multi=sample_hud || match.id=="@camera_midpoint";
+            const bool first_title_depth=midpoint_title_depth_frame!=MM3D::guest_frames.load();
+            for(sample_slot=0;sample_slot<(multi?samples:1u);++sample_slot) {
+            replay_phase=multi?phase_for(sample_slot):.5f;
+            auto* target=multi?sample_layer(prompt_layer.get(),sample_slot,sample_hud):prompt_layer.get();
             fs_data_dirty=true; UploadUniforms(accelerate);
-            pipeline_cache.UseFragmentShader(regs,user_config,match.atlas_selection || (midpoint_ui && use_pause));
+            pipeline_cache.UseFragmentShader(regs,user_config,match.atlas_selection || (midpoint_ui && use_pause) || hud_flags);
             const unsigned w = std::max<unsigned>(draw_rect.right, viewport.x + viewport.width);
             const unsigned h = std::max<unsigned>(draw_rect.top, viewport.y + viewport.height);
             const bool title_depth=midpoint_ui && midpoint_title_logo;
             const auto depth_compare=regs.framebuffer.output_merger.depth_test_func.Value();
             using CF=Pica::FramebufferRegs::CompareFunc;
             const bool reverse_depth=depth_compare==CF::GreaterThan || depth_compare==CF::GreaterThanOrEqual;
-            const bool reset_title_depth=title_depth && midpoint_title_depth_frame!=MM3D::guest_frames.load();
-            if (prompt_layer->Begin(w, h,reverse_depth?0.f:1.f,reset_title_depth)) {
+            const bool reset_title_depth=title_depth && first_title_depth;
+            if (target->Begin(w, h,reverse_depth?0.f:1.f,reset_title_depth)) {
                 if(title_depth)midpoint_title_depth_frame=MM3D::guest_frames.load();
                 const auto saved = pipeline_info;
                 pipeline_info.dynamic_info.viewport = {viewport.x,viewport.y,
@@ -3235,7 +3908,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 const auto native_position=binding_offsets[0];
                 if(additive && glare_vertex_offset && midpoint_frame_interpolated &&
                    !MM3D::CameraMidpoint::native_preview.load())binding_offsets[0]=*glare_vertex_offset;
-                const bool replay_submitted=draw_batch();
+                const bool replay_submitted=draw_batch(midpoint_ui ? message_vertex_limit : std::nullopt);
+                if(midpoint_ui && replay_submitted && message_vertex_limit) {
+                    layout_trace.dialogue_midpoint_vertices=int(*message_vertex_limit);
+                    if(*message_vertex_limit < message_vertices)
+                        midpoint_frame_interpolated=true;
+                }
                 if(dungeon_map_capture&&midpoint_ui&&replay_submitted&&dungeon_map_cpu_draw.count)
                     dungeon_map_capture->dungeon_map_gates|=64;
                 if(midpoint_ui && replay_submitted && message_half &&
@@ -3262,13 +3940,13 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         std::chrono::steady_clock::now().time_since_epoch()).count();
                 }
                 if(midpoint_ui && ((file_select_half && (!cpu_interpolation || file_select_cpu_draw.count)) ||
-                    inventory_half || (dungeon_map_cpu_draw.count && replay_submitted) || (inventory_owner && message_half && (!cpu_interpolation || message_cpu_draw.count))))
+                    inventory_half || ((iris_cpu_draw.count || dungeon_map_cpu_draw.count) && replay_submitted) || (inventory_owner && message_half && (!cpu_interpolation || message_cpu_draw.count))))
                     midpoint_frame_interpolated=true;
                 binding_offsets[0]=native_position;
-                prompt_layer->x = viewport.x; prompt_layer->y = viewport.y;
-                prompt_layer->viewport_width = viewport.width;
-                prompt_layer->viewport_height = viewport.height;
-                prompt_layer->End(!midpoint_ui);
+                target->x = viewport.x; target->y = viewport.y;
+                target->viewport_width = viewport.width;
+                target->viewport_height = viewport.height;
+                target->End(!midpoint_ui);
                 pipeline_info = saved;
                 if(minimap) ++MM3D::Minimap::draws;
                 MM3D::prompt_replays.fetch_add(1);
@@ -3276,6 +3954,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 MM3D::prompt_unsupported.fetch_add(1);
                 if(midpoint_ui)reject_midpoint_hud(4);
             }
+            }
+            replay_phase=.5f;sample_slot=0;
         } else {
             MM3D::prompt_unsupported.fetch_add(1);
             if(midpoint_ui)reject_midpoint_hud(5);
@@ -3308,6 +3988,8 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
     using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
 #ifdef ENABLE_MM3D_PRESENTATION
     pause_draw={};
+    hud_sampling_override = -1;
+    minigame_lettering_atlas = false;
 #endif
     const auto pica_textures = regs.texturing.GetTextures();
     const bool use_cube_heap =
@@ -3366,13 +4048,20 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
 
         // Bind the texture provided by the rasterizer cache
         Surface& surface = res_cache.GetTextureSurface(texture);
-        Sampler& sampler = res_cache.GetSampler(texture.config);
+        std::optional<Pica::TexturingRegs::TextureConfig::TextureFilter> filter;
+#ifdef ENABLE_MM3D_PRESENTATION
+        auto* corner = res_cache.GetOcarinaVignette(texture, texture_index, pica.vs_setup);
+        filter = corner ? Pica::TexturingRegs::TextureConfig::Linear :
+                          res_cache.GetHudFilter(surface, texture, texture_index, pica.vs_setup, &minigame_lettering_atlas);
+        if (texture_index == 0 && filter) hud_sampling_override = int(*filter);
+#endif
+        Sampler& sampler = res_cache.GetSampler(texture.config, filter);
         const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
         const bool is_feedback_loop = color_view == surface.FramebufferView();
         vk::ImageView texture_view =
             is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
 #ifdef ENABLE_MM3D_PRESENTATION
-        if (MM3D::BloomSampling::enabled.load() && surface.GetResScale() > 1 &&
+        if (surface.GetResScale() > 1 &&
             !surface.IsCustom() && texture.config.type == TextureType::Texture2D &&
             MM3D::BloomSampling::Matches({pica.vs_setup.GetProgramCodeHash(),
                 pica.vs_setup.GetSwizzleDataHash(), unsigned(regs.pipeline.num_vertices),
@@ -3392,12 +4081,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
            texture.config.type==TextureType::Texture2D) {
             for(unsigned eye=0;eye<2;++eye) {
                 if(!pause_textures[eye]||pause_textures[eye]!=texture.config.GetPhysicalAddress())continue;
-                const auto& image=pause_images[eye]?pause_images[eye]:pause_images[0];
+                const auto& image=pause_world_bound?pause_world_image:(pause_images[eye]?pause_images[eye]:pause_images[0]);
                 if(image){texture_view=image->ImageView();pause_draw[texture_index]=int(pause_orientation[eye]);}
                 break;
             }
         }
-        if(MM3D::PhotoCapture::enabled.load() && MM3D::Widescreen::Active() && !is_feedback_loop && texture.config.width==512 && texture.config.height==256 &&
+        if(photo_active && photo_ready && MM3D::Widescreen::Active() && !is_feedback_loop && texture.config.width==512 && texture.config.height==256 &&
            texture.format==Pica::TexturingRegs::TextureFormat::RGB565 && texture.config.type==TextureType::Texture2D) {
             for(unsigned eye=0;eye<2;++eye) {
                 if(!photo_textures[eye] || photo_textures[eye]!=texture.config.GetPhysicalAddress())continue;
@@ -3419,6 +4108,14 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
 #endif
         const u32 match_width = texture.config.width;
         const u32 match_height = texture.config.height;
+        if (!MM3D::ItemCursorArt::available.load(std::memory_order_relaxed) &&
+            match_width==MM3D::ItemCursorArt::SheetWidth && match_height==MM3D::ItemCursorArt::SheetHeight &&
+            texture.format==Pica::TexturingRegs::TextureFormat::RGBA4 && !is_feedback_loop &&
+            MM3D::NativeMenuRate::scene.load()==MM3D::NativeMenuRate::Scene::FileSelect) {
+            const auto ref=memory.GetPhysicalRef(texture.config.GetPhysicalAddress());
+            const auto size=match_width*match_height*2;
+            if(ref && ref.GetSize()>=size) MM3D::ItemCursorArt::Observe(ref.GetReadBytes<u8>(size));
+        }
         if (!is_feedback_loop && !surface.IsCustom() &&
             (MM3D::Minimap::Candidate(match_width,match_height) || MM3D::Textures::WantsDetail(texture_key) || MM3D::Profiles::Candidate(match_width, match_height, unsigned(texture.format)) ||
              MM3D::Notebook::ExclusionCandidate(match_width, match_height, unsigned(texture.format)))) {
@@ -3511,6 +4208,14 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                 surface.GetWidth(), surface.GetHeight(), texture_key);
         }
 #endif
+#ifdef ENABLE_MM3D_PRESENTATION
+        if (!is_feedback_loop) {
+            if (corner)
+                texture_view = corner->ImageView();
+            else if (auto* font = res_cache.GetHDFontSurface(surface, texture, texture_index, pica.vs_setup, filter))
+                texture_view = font->ImageView();
+        }
+#endif
         update_queue.AddImageSampler(texture_set, texture_index, 0, texture_view, sampler.Handle());
     }
 }
@@ -3583,7 +4288,7 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
 void RasterizerVulkan::EndGuestFrame() {
     if (!visibility_depth_refresh_enabled) return;
     if (!visibility_depth || !visibility_depth->SourceAddress()) return;
-    if (!visibility_depth_enabled || !MM3D::CameraMidpoint::enabled.load()) {
+    if (!visibility_depth_enabled || !MM3D::CameraMidpoint::ReplayEnabled()) {
         ResetVisibilityDepth();
         return;
     }
@@ -3607,7 +4312,7 @@ void RasterizerVulkan::EndGuestFrame() {
 }
 
 std::optional<u32> RasterizerVulkan::ReadVisibilityDepth(u32 address, const MM3D::VisibilityDepth::Context& context) {
-    if (!visibility_depth_enabled || !MM3D::CameraMidpoint::enabled.load()) {
+    if (!visibility_depth_enabled || !MM3D::CameraMidpoint::ReplayEnabled()) {
         ResetVisibilityDepth();
         return {};
     }
@@ -3623,7 +4328,73 @@ std::optional<u32> RasterizerVulkan::ReadVisibilityDepth(u32 address, const MM3D
 void RasterizerVulkan::ResetVisibilityDepth() {
     if (visibility_depth) visibility_depth->Reset();
 }
+void RasterizerVulkan::RequestPauseWorld(u64 frame) {
+    pause_world_frame.reset();
+    pause_world_address=0;
+    pause_world_queued=false;
+    if(Settings::values.render_3d.GetValue()==Settings::StereoRenderOption::Off)
+        pause_world_frame=frame;
+}
+
+void RasterizerVulkan::QueuePauseWorld(Surface& source,const Common::Rectangle<u32>& region) {
+    const u32 scale=source.GetResScale();
+    if(!scale || source.pixel_format!=VideoCore::PixelFormat::RGBA8 || source.IsCustom() ||
+       !instance.GetTraits(source.pixel_format).blit_support || region.GetHeight()!=400*scale ||
+       (region.GetWidth()!=240*scale && region.GetWidth()!=480*scale))return;
+    scheduler.GetMasterSemaphore()->Refresh();
+    if(pause_world_tick && !scheduler.IsFree(pause_world_tick))return;
+    constexpr u32 size=240*400*4;
+    if(!pause_world_buffer) {
+        const VkBufferCreateInfo info{.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,.size=size,
+                                      .usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        const VmaAllocationCreateInfo alloc{
+            .flags=VMA_ALLOCATION_CREATE_MAPPED_BIT|VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+            .usage=VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+        VmaAllocationInfo mapped{};
+        if(vmaCreateBuffer(instance.GetAllocator(),&info,&alloc,&pause_world_buffer,
+                           &pause_world_allocation,&mapped)!=VK_SUCCESS)return;
+        pause_world_pixels=static_cast<const u8*>(mapped.pMappedData);
+    }
+    if(!pause_world_image || pause_world_image->GetResScale()!=scale) {
+        if(pause_world_image)runtime.Finish(); // A previous menu may still sample it.
+        VideoCore::SurfaceParams params;
+        params.width=params.stride=240;params.height=400;
+        params.pixel_format=source.pixel_format;params.res_scale=scale;params.UpdateParams();
+        pause_world_image=std::make_unique<Surface>(runtime,params);
+    }
+    // Match the display transfer's vertical flip and horizontal downsample.
+    // Keep the full scaled image for the GPU and read only a native-sized copy for the guest.
+    auto dest=pause_world_image->GetScaledRect();
+    std::swap(dest.top,dest.bottom);
+    if(!runtime.BlitTextures(source,*pause_world_image,{.src_rect=region,.dst_rect=dest}))return;
+    pause_world_image->QueueColorDownload({.buffer_size=size,.texture_rect=pause_world_image->GetRect()},
+                                         pause_world_buffer);
+    pause_world_tick=scheduler.CurrentTick();
+    pause_world_queued=true;
+    scheduler.Flush();
+}
+
+bool RasterizerVulkan::TakePauseWorld(u64 frame,MM3D::PauseCapture::Display& display) {
+    if(pause_world_frame!=frame || !pause_world_queued)return false;
+    pause_world_frame.reset();
+    scheduler.GetMasterSemaphore()->Refresh();
+    if(!scheduler.IsFree(pause_world_tick) ||
+       vmaInvalidateAllocation(instance.GetAllocator(),pause_world_allocation,0,VK_WHOLE_SIZE)!=VK_SUCCESS)
+        return false;
+    for(size_t i=0;i<display.size()/3;++i) {
+        display[3*i]=pause_world_pixels[4*i+2];
+        display[3*i+1]=pause_world_pixels[4*i+1];
+        display[3*i+2]=pause_world_pixels[4*i];
+    }
+    ResetPause();
+    const auto scale=pause_world_image->GetResScale();
+    pause_world_bound=true;
+    if(scale>1 && MM3D::PauseCapture::enabled.load())MM3D::PauseCapture::captured_scale=scale;
+    return true;
+}
+
 void RasterizerVulkan::ResetPause() {
+    pause_world_frame.reset();pause_world_queued=false;pause_world_bound=false;
     pause_textures={};pause_orientation={};pause_draw={};
     MM3D::PauseCapture::captured_scale=0;MM3D::PauseCapture::bound_textures=0;
 }
@@ -3653,7 +4424,7 @@ void RasterizerVulkan::CapturePause(u32 address,unsigned eye) {
     pause_images[eye]=std::move(image);MM3D::PauseCapture::captured_scale=scale;
 }
 void RasterizerVulkan::BindPause(u32 texture,unsigned eye,const MM3D::PauseCapture::Probes& probes) {
-    if(eye>1||!(pause_images[eye]||pause_images[0]))return;
+    if(eye>1 || (pause_world_bound?pause_world_image->GetResScale()<=1:!(pause_images[eye]||pause_images[0])))return;
     const auto data=memory.GetPhysicalRef(texture);
     if(!data||data.GetSize()<0x40000)return;
     const auto bytes=data.GetReadBytes<u8>(0x40000);
@@ -3705,11 +4476,11 @@ void RasterizerVulkan::FlushAndInvalidateRegion(PAddr addr, u32 size) {
 void RasterizerVulkan::ClearAll(bool flush) {
 #ifdef ENABLE_MM3D_PRESENTATION
     midpoint_scene_copies={};
-    dof_scene={};
+    effects_scene={};
     midpoint_color_clears.Reset();
     ResetVisibilityDepth();
-    ResetPause();ResetPhoto();
-    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history.Reset();dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();lens_history.Reset();letterbox_history.Reset();inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
+    ResetPause();DiscardPhoto();
+    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
     midpoint_scene_clear.Reset();
     midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_fade_frame.reset();midpoint_title_depth_frame.reset();
     for(const auto id : {"@camera_midpoint","@camera_midpoint_fade","@camera_midpoint_hud"})
@@ -3719,6 +4490,14 @@ void RasterizerVulkan::ClearAll(bool flush) {
 }
 
 bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
+#ifdef ENABLE_MM3D_PRESENTATION
+    if(pause_world_frame && !pause_world_queued && config.GetPhysicalInputAddress()==pause_world_address &&
+       *pause_world_frame==MM3D::guest_frames.load() && config.output_height==400 &&
+       (config.output_width==240 || config.output_width==480)) {
+        if(auto* surface=res_cache.GetDirtySurface(pause_world_address,4);surface && surface->addr==pause_world_address)
+            QueuePauseWorld(*surface,pause_world_region);
+    }
+#endif
     const bool result=res_cache.AccelerateDisplayTransfer(config);
 #ifdef ENABLE_MM3D_PRESENTATION
     if(MM3D::ScreenShrink::native_normalized.load() &&
@@ -3767,7 +4546,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig& 
 bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
 #ifdef ENABLE_MM3D_PRESENTATION
     midpoint_scene_copies.InvalidatePadded(config.GetStartAddress(),config.GetEndAddress());
-    if(MM3D::CameraMidpoint::enabled.load())
+    if(MM3D::CameraMidpoint::ReplayEnabled())
         midpoint_color_clears.Observe(MM3D::guest_frames.load(),config.GetStartAddress(),
             config.GetEndAddress(),config.value_32bit,config.fill_32bit?4u:config.fill_24bit?3u:2u);
     MM3D::EffectCapture::ObserveFill({.frame=MM3D::guest_frames.load(),
@@ -3995,10 +4774,16 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
 #ifdef ENABLE_MM3D_PRESENTATION
         // Patch only the uploaded midpoint copy. Native combiner state remains
         // intact for the original draw and all later HUD/scene submissions.
-        if(moving_effect_colors) {
+        if(torch_color_override) {
+            auto midpoint_fs=fs_data;
+            for(unsigned stage:{1u,2u})for(unsigned channel=0;channel<4;++channel)
+                midpoint_fs.const_color[stage][channel]=(*torch_color_override)[channel];
+            std::memcpy(uniforms + used_bytes,&midpoint_fs,sizeof(midpoint_fs));
+        } else if(moving_effect_colors) {
             auto midpoint_fs=fs_data;
             for(unsigned stage=0;stage<6;++stage)for(unsigned c=0;c<4;++c)
-                midpoint_fs.const_color[stage][c]=(*moving_effect_colors)[stage][c];
+                midpoint_fs.const_color[stage][c]=std::clamp(MM3D::InterpolationRate::Sample(
+                    fs_data.const_color[stage][c],(*moving_effect_colors)[stage][c],replay_phase),0.f,1.f);
             std::memcpy(uniforms + used_bytes,&midpoint_fs,sizeof(midpoint_fs));
         } else if(mirror_projection_override) {
             auto midpoint_fs=fs_data;
@@ -4024,7 +4809,21 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
 #endif
         std::memcpy(uniforms + used_bytes, &fs_data, sizeof(fs_data));
 #ifdef ENABLE_MM3D_PRESENTATION
-        std::memcpy(uniforms + used_bytes + sizeof(fs_data), &atlas_uniforms, sizeof(atlas_uniforms));
+        if(replay_phase!=.5f) {
+            auto* sampled=reinterpret_cast<decltype(fs_data)*>(uniforms+used_bytes);
+            for(unsigned stage=0;stage<6;++stage)for(unsigned ch=0;ch<4;++ch) {
+                auto& v=sampled->const_color[stage][ch];
+                v=std::clamp(MM3D::InterpolationRate::Sample(fs_data.const_color[stage][ch],v,replay_phase),0.f,1.f);
+            }
+        }
+        auto atlas=atlas_uniforms;
+        if(atlas.info[3]&MM3D::Atlas::PhotoFrameMask)
+            for(unsigned i=0;i<4;++i)atlas.hud.shape[0][i]=MM3D::InterpolationRate::Sample(
+                atlas.hud.shape[0][i],atlas.hud.shape[1][i],replay_phase);
+        if(inventory_override && (atlas.info[3]&8) && inventory_override->rows[94])
+            atlas.hud.fill_uv[0][2]=MM3D::InterpolationRate::Sample(
+                pica.vs_setup.uniforms.f[94][3].ToFloat32(),atlas.hud.fill_uv[0][2],replay_phase);
+        std::memcpy(uniforms + used_bytes + sizeof(fs_data), &atlas, sizeof(atlas));
 #endif
         if (pipeline_cache.HybridEnabled())
             std::memcpy(uniforms + used_bytes + Pica::Shader::Hybrid::UniformOffset,
@@ -4067,6 +4866,12 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
         if(midpoint_projection && gpu_midpoint_uniforms)
             for(unsigned r=0;r<96;++r)for(unsigned c=0;c<4;++c)
                 vs_uniforms.f[r][c]=(*gpu_midpoint_uniforms)[r][c];
+        if(replay_phase!=.5f)for(unsigned row=0;row<96;++row)for(unsigned ch=0;ch<4;++ch) {
+            auto& v=vs_uniforms.f[row][ch];
+            v=MM3D::InterpolationRate::Sample(pica.vs_setup.uniforms.f[row][ch].ToFloat32(),v,replay_phase);
+        }
+        if(midpoint_projection && shop_previous_offset)
+            for(unsigned r=0;r<3;++r)vs_uniforms.f[20+r][3]+=(*shop_previous_offset)[r];
 #endif
         std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
         pipeline_cache.UpdateRange(0, offset + used_bytes);
@@ -4079,10 +4884,10 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
 
 void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
 #ifdef ENABLE_MM3D_PRESENTATION
-    dof_scene={};
+    effects_scene={};
     midpoint_color_clears.Reset();
-    ResetPause();ResetPhoto();
-    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history.Reset();dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();lens_history.Reset();letterbox_history.Reset();inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
+    ResetPause();DiscardPhoto();
+    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
     midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_fade_frame.reset();midpoint_title_depth_frame.reset();
     for(const auto id : {"@camera_midpoint","@camera_midpoint_fade","@camera_midpoint_hud"})
         if(const auto it=prompt_layers.find(id);it!=prompt_layers.end())it->second->NextFrame();

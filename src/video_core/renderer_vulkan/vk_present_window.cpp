@@ -127,7 +127,11 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
              defer_present_handoff ? "before wait (diagnostic)" : "immediate");
 #endif
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    const u32 num_images=std::max(6u,swapchain.GetImageCount());
+#else
     const u32 num_images = swapchain.GetImageCount();
+#endif
     const vk::Device device = instance.GetDevice();
 
     const vk::CommandPoolCreateInfo pool_info = {
@@ -331,6 +335,26 @@ Frame* PresentWindow::GetRenderFrame() {
     return frame;
 }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+Frame* PresentWindow::TryGetIntermediateFrame() {
+    if(!use_present_thread)return GetRenderFrame();
+    std::scoped_lock lock{free_mutex};
+    const auto device=instance.GetDevice();
+    auto candidates=free_queue;
+    Frame* first=nullptr;
+    while(!candidates.empty()){
+        auto* frame=candidates.front();candidates.pop();
+        if(device.getFenceStatus(frame->present_done)!=vk::Result::eSuccess)continue;
+        if(!first){first=frame;continue;}
+        // Keep one ready image for the final sample even under backpressure.
+        const auto count=free_queue.size();
+        for(size_t i=0;i<count;++i){frame=free_queue.front();free_queue.pop();if(frame!=first)free_queue.push(frame);}
+        device.resetFences(first->present_done);return first;
+    }
+    return nullptr;
+}
+#endif
+
 void PresentWindow::Present(Frame* frame) {
 #ifdef ENABLE_MM3D_PRESENTATION
     if(frame->input_timing.id)frame->input_timing.queued=MM3D::InputLatency::Now();
@@ -377,6 +401,15 @@ void PresentWindow::WaitPresent() {
     std::scoped_lock swapchain_lock{swapchain_mutex};
 }
 
+void PresentWindow::StopPresent() {
+    if (!present_thread.joinable()) return;
+    WaitPresent();
+    // Even with an empty queue the paused overlay can still request an idle redraw.
+    present_thread.request_stop();
+    frame_cv.notify_all();
+    present_thread.join();
+}
+
 void PresentWindow::PresentThread(std::stop_token token) {
     Common::SetCurrentThreadName("VulkanPresent");
     while (!token.stop_requested()) {
@@ -401,15 +434,6 @@ void PresentWindow::PresentThread(std::stop_token token) {
             std::exchange(lock, std::unique_lock{swapchain_mutex});
             if (mm3d_retained && MM3D::inspection_paused.load()) {
                 const auto device = instance.GetDevice();
-void PresentWindow::StopPresent() {
-    if (!present_thread.joinable()) return;
-    WaitPresent();
-    // Even with an empty queue the paused overlay can still request an idle redraw.
-    present_thread.request_stop();
-    frame_cv.notify_all();
-    present_thread.join();
-}
-
                 (void)device.waitForFences(mm3d_retained->present_done, true, UINT64_MAX);
                 device.resetFences(mm3d_retained->present_done);
                 CopyToSwapchain(mm3d_retained, true);
@@ -498,7 +522,8 @@ void PresentWindow::CopyToSwapchain(Frame* frame, bool repeat) {
     }
     const auto pacing_now=std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
-    const auto pacing_deadline=midpoint_pacer.Deadline(pacing_now,frame->interpolated_pair && !repeat);
+    const auto pacing_deadline=midpoint_pacer.Deadline(pacing_now,frame->interpolated_pair && !repeat && (!Settings::values.use_vsync.GetValue() ||
+            frame->sample_fps+.5f<MM3D::InterpolationRate::display_hz.load()),frame->sample_fps);
     if(pacing_deadline>pacing_now) {
         const auto target=std::chrono::steady_clock::time_point{
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -601,7 +626,8 @@ void PresentWindow::CopyToSwapchain(Frame* frame, bool repeat) {
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
             vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, ready);
         // Host-only work on the final frame, after composition and before swapchain transfer.
-        mm3d_overlay->Draw(cmdbuf, frame->framebuffer, frame->width, frame->height);
+        mm3d_overlay->Draw(cmdbuf, frame->framebuffer, frame->width, frame->height,
+                           frame->keyboard_screen, frame->keyboard);
     }
 #endif
 
@@ -721,14 +747,14 @@ void PresentWindow::CopyToSwapchain(Frame* frame, bool repeat) {
 #ifdef ENABLE_MM3D_PRESENTATION
         if (present_trace.session) present_trace.submitted = MM3D::InterpolationPerformance::Now();
 #endif
-        swapchain.Present();
+        [[maybe_unused]] const bool presented = swapchain.Present();
 #ifdef ENABLE_MM3D_PRESENTATION
         if (present_trace.session) present_trace.returned = MM3D::InterpolationPerformance::Now();
         if(frame->input_timing.id)
             MM3D::InputLatency::Presented(frame->input_timing,timing_copy,timing_acquired,
                                         MM3D::InputLatency::Now(),repeat);
         if (mm3d_overlay) {
-            mm3d_overlay->Presented(); // submission attempt, not physical scanout completion
+            mm3d_overlay->Presented(presented && !repeat && frame->new_output);
         }
 #endif
     }

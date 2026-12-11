@@ -106,6 +106,7 @@ private:
 
 #ifdef ENABLE_MM3D_PRESENTATION
     bool midpoint_presenting{};
+    unsigned presentation_slot{};
     bool midpoint_async_skip{};
     MM3D::CameraMidpoint::PresentationClock midpoint_clock;
     unsigned midpoint_present_generation{};
