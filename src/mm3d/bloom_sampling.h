@@ -4,8 +4,6 @@
 #include <cstdint>
 
 namespace MM3D::BloomSampling {
-// Enabled by default; player Graphics setting applies immediately.
-inline std::atomic<bool> enabled{true};
 inline std::atomic<unsigned> bindings{0};
 // Fountain trace: fullscreen orthographic composite, texture units 0 and 1.
 // Blend factors are checked separately by the renderer (One/One/Add).

@@ -36,7 +36,7 @@ private:
     vk::PipelineLayout layout{};
     vk::Pipeline pipeline{};
     vk::Sampler color_sampler{},depth_sampler{};
-    std::array<Target,2> targets{};
+    std::array<Target,5> targets{};
     struct Retired {Target target;std::uint64_t tick;};
     std::vector<Retired> retired;
 };
