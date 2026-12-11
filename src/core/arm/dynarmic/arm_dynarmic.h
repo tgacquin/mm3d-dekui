@@ -73,6 +73,8 @@ private:
     std::unique_ptr<Dynarmic::A32::Jit> MakeJit();
 
 #ifdef ENABLE_MM3D_PRESENTATION
+    void UpdateDialogueTextMode();
+    bool fractional_dialogue_text = false;
     void UpdateCameraTraceMode();
     bool camera_tracing = false;
     std::map<std::shared_ptr<Memory::PageTable>, std::unique_ptr<Dynarmic::A32::Jit>> camera_other_jits;
