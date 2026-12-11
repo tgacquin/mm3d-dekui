@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
 #include "common/file_util.h"
 #include "common/logging/log.h"
 #include "common/texture.h"
@@ -54,17 +55,17 @@ CustomTexture::CustomTexture(Frontend::ImageInterface& image_interface_)
 
 CustomTexture::~CustomTexture() = default;
 
-void CustomTexture::LoadFromDisk(bool flip_png) {
+bool CustomTexture::LoadFromDisk(bool flip_png) {
     std::scoped_lock lock{decode_mutex};
     if (IsLoaded()) {
-        return;
+        return true;
     }
 
     FileUtil::IOFile file{path, "rb"};
     std::vector<u8> input(file.GetSize());
     if (file.ReadBytes(input.data(), input.size()) != input.size()) {
         LOG_CRITICAL(Render, "Failed to open custom texture: {}", path);
-        return;
+        return false;
     }
     switch (file_format) {
     case CustomFileFormat::PNG:
@@ -77,6 +78,7 @@ void CustomTexture::LoadFromDisk(bool flip_png) {
     default:
         LOG_ERROR(Render, "Unknown file format {}", file_format);
     }
+    return IsLoaded();
 }
 
 void CustomTexture::LoadPNG(std::span<const u8> input, bool flip_png) {
@@ -101,10 +103,13 @@ void Material::LoadFromDisk(bool flip_png) noexcept {
         return;
     }
     for (CustomTexture* const texture : textures) {
-        if (!texture || texture->IsLoaded()) {
+        if (!texture) {
             continue;
         }
-        texture->LoadFromDisk(flip_png);
+        if (!texture->LoadFromDisk(flip_png)) {
+            state = DecodeState::Failed;
+            return;
+        }
         size += texture->data.size();
         LOG_DEBUG(Render, "Loading {} map {}", MapTypeName(texture->type), texture->path);
     }
@@ -139,6 +144,12 @@ void Material::LoadFromDisk(bool flip_png) noexcept {
         }
     }
     state = DecodeState::Decoded;
+}
+
+bool Material::AcceptsMip(const Material& mip, u32 level) const noexcept {
+    return mip.width == std::max(1u, width >> level) &&
+           mip.height == std::max(1u, height >> level) && mip.format == format &&
+           (!mip.Map(MapType::Normal) || Map(MapType::Normal));
 }
 
 void Material::AddMapTexture(CustomTexture* texture) noexcept {

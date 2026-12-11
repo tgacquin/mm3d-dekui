@@ -166,6 +166,7 @@ public:
 
     /// Returns true if the provided pixel format needs convertion
     bool NeedsConversion(const Surface& surface) const;
+    bool SupportsCustomFormat(VideoCore::CustomPixelFormat format) const;
 
 private:
     /// Clears a partial texture rect using a clear rectangle

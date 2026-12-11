@@ -4,12 +4,15 @@
 
 #pragma once
 
+#include <atomic>
 #include <list>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include "common/thread_worker.h"
 #include "video_core/custom_textures/material.h"
+#include "video_core/rasterizer_cache/slot_id.h"
 #include "video_core/rasterizer_interface.h"
 
 namespace Core {
@@ -25,8 +28,23 @@ namespace VideoCore {
 class SurfaceParams;
 
 struct AsyncUpload {
-    const Material* material;
+    SurfaceId surface;
+    PAddr start;
+    PAddr end;
+    Material* material;
+    std::function<std::optional<u64>()> read_source_hash;
     std::function<bool()> func;
+};
+
+class CustomUploadQueue {
+public:
+    void Push(AsyncUpload upload);
+    void Process(std::size_t limit);
+    void Cancel(SurfaceId surface, PAddr start, PAddr end);
+    void Clear() { uploads.clear(); }
+
+private:
+    std::list<AsyncUpload> uploads;
 };
 
 class CustomTexManager {
@@ -56,8 +74,13 @@ public:
     /// Returns the material assigned to the provided data hash
     Material* GetMaterial(u64 data_hash);
 
+    /// Check the indexed pack before placing UI that depends on the selected artwork.
+    [[nodiscard]] bool HasColorReplacement(u64 tiled_hash, u64 legacy_hash) const;
+
     /// Decodes the textures in material to a consumable format and uploads it.
-    bool Decode(Material* material, std::function<bool()>&& upload);
+    bool Decode(AsyncUpload upload);
+
+    CustomUploadQueue& PendingUploads() { return async_uploads; }
 
     /// True when mipmap uploads should be skipped (legacy packs only)
     bool SkipMipmaps() const noexcept {
@@ -86,9 +109,10 @@ private:
     std::unordered_map<u64, std::unique_ptr<Material>> material_map;
     std::unordered_map<std::string, std::vector<u64>> path_to_hash_map;
     std::vector<std::unique_ptr<CustomTexture>> custom_textures;
-    std::list<AsyncUpload> async_uploads;
+    CustomUploadQueue async_uploads;
     std::unique_ptr<Common::ThreadWorker> workers;
-    bool textures_loaded{false};
+    std::atomic_bool textures_loaded{false};
+    bool indexed_with_new_hash{};
     bool async_custom_loading{true};
     bool skip_mipmap{false};
     bool flip_png_files{true};

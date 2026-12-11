@@ -56,6 +56,7 @@ public:
 
     /// Returns true if the provided pixel format cannot be used natively by the runtime.
     bool NeedsConversion(const Surface& surface) const;
+    bool SupportsCustomFormat(VideoCore::CustomPixelFormat format) const;
 
     /// Maps an internal staging buffer of the provided size of pixel uploads/downloads
     VideoCore::StagingData FindStaging(u32 size, bool upload);

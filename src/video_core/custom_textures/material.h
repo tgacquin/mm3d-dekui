@@ -37,7 +37,7 @@ public:
     explicit CustomTexture(Frontend::ImageInterface& image_interface);
     ~CustomTexture();
 
-    void LoadFromDisk(bool flip_png);
+    bool LoadFromDisk(bool flip_png);
 
     [[nodiscard]] bool IsParsed() const noexcept {
         return file_format != CustomFileFormat::None && !hashes.empty();
@@ -77,6 +77,8 @@ struct Material {
     void LoadFromDisk(bool flip_png) noexcept;
 
     void AddMapTexture(CustomTexture* texture) noexcept;
+
+    bool AcceptsMip(const Material& mip, u32 level) const noexcept;
 
     [[nodiscard]] CustomTexture* Map(MapType type) const noexcept {
         return textures.at(static_cast<std::size_t>(type));

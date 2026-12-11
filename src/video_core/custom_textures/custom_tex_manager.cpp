@@ -65,22 +65,36 @@ void CustomTexManager::TickFrame() {
     if (!textures_loaded) {
         return;
     }
-    std::size_t num_uploads = 0;
-    for (auto it = async_uploads.begin(); it != async_uploads.end();) {
-        if (num_uploads >= MAX_UPLOADS_PER_TICK) {
-            return;
-        }
-        switch (it->material->state) {
-        case DecodeState::Decoded:
-            it->func();
-            num_uploads++;
-            [[fallthrough]];
-        case DecodeState::Failed:
-            it = async_uploads.erase(it);
-            continue;
-        default:
-            it++;
-            break;
+    async_uploads.Process(MAX_UPLOADS_PER_TICK);
+}
+
+void CustomUploadQueue::Push(AsyncUpload upload) {
+    uploads.push_back(std::move(upload));
+}
+
+void CustomUploadQueue::Cancel(SurfaceId surface, PAddr start, PAddr end) {
+    uploads.remove_if([&](const AsyncUpload& upload) {
+        return upload.surface == surface && start < upload.end && upload.start < end;
+    });
+}
+
+void CustomUploadQueue::Process(std::size_t limit) {
+    // A smaller mip can finish decoding before its base image. Preserve submission
+    // order for that surface while letting independent textures finish loading.
+    std::unordered_set<SurfaceId> waiting;
+    for (auto it = uploads.begin(); it != uploads.end() && limit != 0;) {
+        if (it->material->IsFailed()) {
+            it = uploads.erase(it);
+        } else if (!it->material->IsDecoded() || waiting.contains(it->surface)) {
+            waiting.insert(it->surface);
+            ++it;
+        } else {
+            // Guest memory may have changed while this material was decoding.
+            if (it->read_source_hash() == it->material->hash) {
+                it->func();
+            }
+            it = uploads.erase(it);
+            --limit;
         }
     }
 }
@@ -119,6 +133,7 @@ void CustomTexManager::FindCustomTextures() {
             material->AddMapTexture(texture);
         }
     }
+    indexed_with_new_hash = use_new_hash;
     textures_loaded = true;
 }
 
@@ -287,6 +302,14 @@ void CustomTexManager::DumpTexture(const SurfaceParams& params, u32 level, std::
     dumped_textures.insert(data_hash);
 }
 
+bool CustomTexManager::HasColorReplacement(u64 tiled_hash, u64 legacy_hash) const {
+    if (!textures_loaded.load(std::memory_order_acquire)) {
+        return false;
+    }
+    const auto it = material_map.find(indexed_with_new_hash ? tiled_hash : legacy_hash);
+    return it != material_map.end() && it->second->Map(MapType::Color) && !it->second->IsFailed();
+}
+
 Material* CustomTexManager::GetMaterial(u64 data_hash) {
     const auto it = material_map.find(data_hash);
     if (it == material_map.end()) {
@@ -296,19 +319,17 @@ Material* CustomTexManager::GetMaterial(u64 data_hash) {
     return it->second.get();
 }
 
-bool CustomTexManager::Decode(Material* material, std::function<bool()>&& upload) {
+bool CustomTexManager::Decode(AsyncUpload upload) {
+    Material* material = upload.material;
     if (!async_custom_loading) {
         material->LoadFromDisk(flip_png_files);
-        return upload();
+        return material->IsDecoded() && upload.func();
     }
     if (material->IsUnloaded()) {
         material->state = DecodeState::Pending;
         workers->QueueWork([material, this] { material->LoadFromDisk(flip_png_files); });
     }
-    async_uploads.push_back({
-        .material = material,
-        .func = std::move(upload),
-    });
+    async_uploads.Push(std::move(upload));
     return false;
 }
 

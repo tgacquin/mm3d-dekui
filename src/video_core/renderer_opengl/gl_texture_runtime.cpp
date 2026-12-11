@@ -129,6 +129,10 @@ u64 TextureRuntime::GetResourceTick() {
 
 void TextureRuntime::Finish() {}
 
+bool TextureRuntime::SupportsCustomFormat(VideoCore::CustomPixelFormat format) const {
+    return driver.IsCustomFormatSupported(format);
+}
+
 bool TextureRuntime::NeedsConversion(const Surface& surface) const {
     const auto& pixel_format = surface.pixel_format;
     const bool should_convert = pixel_format == PixelFormat::RGBA8 || // Needs byteswap

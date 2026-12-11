@@ -967,23 +967,23 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
         return;
     }
 
-    Surface& surface = slot_surfaces[surface_id];
+    const Surface& initial = slot_surfaces[surface_id];
     const SurfaceInterval validate_interval(addr, addr + size);
 
-    if (surface.type == SurfaceType::Fill) {
-        ASSERT_MSG(surface.IsRegionValid(validate_interval),
+    if (initial.type == SurfaceType::Fill) {
+        ASSERT_MSG(initial.IsRegionValid(validate_interval),
                    "Attempted to validate a non-valid fill surface");
         return;
     }
 
-    SurfaceRegions validate_regions = surface.invalid_regions & validate_interval;
+    SurfaceRegions validate_regions = initial.invalid_regions & validate_interval;
 
     if (validate_regions.empty()) {
         return;
     }
 
     auto notify_validated = [&](SurfaceInterval interval) {
-        surface.MarkValid(interval);
+        slot_surfaces[surface_id].MarkValid(interval);
         validate_regions.erase(interval);
     };
 
@@ -991,9 +991,10 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
                            "RasterizerCache::ValidateSurface (from {:#x} to {:#x})", addr,
                            addr + size};
 
-    u32 level = surface.LevelOf(addr);
-    SurfaceInterval level_interval = surface.LevelInterval(level);
+    u32 level = initial.LevelOf(addr);
+    SurfaceInterval level_interval = initial.LevelInterval(level);
     while (!validate_regions.empty()) {
+        Surface& surface = slot_surfaces[surface_id];
         // Take an invalid interval from the validation regions and clamp it
         // to the current level interval. If the interval is empty
         // then we have validated the entire level so move to the next.
@@ -1024,13 +1025,14 @@ void RasterizerCache<T>::ValidateSurface(SurfaceId surface_id, PAddr addr, u32 s
 
         FlushRegion(params.addr, params.size);
         if (!use_custom_textures || !UploadCustomSurface(surface_id, interval)) {
-            UploadSurface(surface, interval);
+            UploadSurface(slot_surfaces[surface_id], interval);
         }
         notify_validated(params.GetInterval());
     }
 
     // Filtered mipmaps often look really bad. We can achieve better quality by
     // generating them from the base level.
+    Surface& surface = slot_surfaces[surface_id];
     if (surface.res_scale != 1 && level != 0) {
         runtime.GenerateMipmaps(surface);
     }
@@ -1095,16 +1097,20 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
     const SurfaceParams load_info = surface.FromInterval(interval);
     ASSERT(load_info.addr >= surface.addr && load_info.end <= surface.end);
 
-    MemoryRef source_ptr = memory.GetPhysicalRef(load_info.addr);
-    if (!source_ptr) [[unlikely]] {
-        return false;
+    const auto read_source_hash = [this, load_info]() -> std::optional<u64> {
+        auto source = memory.GetPhysicalRef(load_info.addr);
+        const u32 size = load_info.end - load_info.addr;
+        if (!source || source.GetSize() < size) {
+            return std::nullopt;
+        }
+        return ComputeHash(load_info, source.GetWriteBytes(size));
+    };
+    const auto hash = read_source_hash();
+    if (!hash) {
+        return surface.IsCustom();
     }
-
-    const auto upload_data = source_ptr.GetWriteBytes(load_info.end - load_info.addr);
-    const u64 hash = ComputeHash(load_info, upload_data);
-
     const u32 level = surface.LevelOf(load_info.addr);
-    Material* material = custom_tex_manager.GetMaterial(hash);
+    Material* material = custom_tex_manager.GetMaterial(*hash);
 
     if (!material) {
         return surface.IsCustom();
@@ -1116,23 +1122,35 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
     surface.flags |= SurfaceFlagBits::Custom;
 
     const auto upload = [this, level, surface_id, material]() -> bool {
-        ASSERT_MSG(True(slot_surfaces[surface_id].flags & SurfaceFlagBits::Custom),
-                   "Surface is not suitable for custom upload, aborting!");
-        if (!slot_surfaces[surface_id].IsCustom()) {
-            const SurfaceBase old_surface{slot_surfaces[surface_id]};
+        const Surface& current = slot_surfaces[surface_id];
+        if (level == 0 && (!current.IsCustom() || current.material != material)) {
+            if (!runtime.SupportsCustomFormat(material->format) || !material->width ||
+                !material->height || std::bit_width(std::max(material->width, material->height)) <
+                                         current.levels) {
+                return false;
+            }
+            const SurfaceBase old_surface{current};
             const SurfaceId old_id =
                 slot_surfaces.swap_and_insert(surface_id, runtime, old_surface, material);
             slot_surfaces[old_id].flags &= ~SurfaceFlagBits::Registered;
             sentenced.emplace_back(old_id, runtime.GetResourceTick());
         }
-        Surface& surface = slot_surfaces[surface_id];
-        surface.UploadCustom(material, level);
+        Surface& target = slot_surfaces[surface_id];
+        if (!target.IsCustom() || !target.material->AcceptsMip(*material, level)) {
+            return false;
+        }
+        target.UploadCustom(material, level);
         if (custom_tex_manager.SkipMipmaps()) {
-            runtime.GenerateMipmaps(surface);
+            runtime.GenerateMipmaps(target);
         }
         return true;
     };
-    return custom_tex_manager.Decode(material, std::move(upload));
+    const auto mip = surface.LevelInterval(level);
+    const bool uploaded = custom_tex_manager.Decode({surface_id, mip.lower(), mip.upper(),
+                                                     material, read_source_hash, upload});
+    // Pending uploads can use the guest pixels only while the native image exists.
+    // A custom image has its own dimensions, mip extents and host format.
+    return uploaded || slot_surfaces[surface_id].IsCustom();
 }
 
 template <class T>
@@ -1258,6 +1276,7 @@ void RasterizerCache<T>::ClearAll(bool flush) {
     }
 
     // Remove the whole cache without really looking at it.
+    custom_tex_manager.PendingUploads().Clear();
     cached_pages -= flush_interval;
     dirty_regions.clear();
     page_table.clear();
@@ -1350,6 +1369,9 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
             return;
         }
         const auto interval = surface.GetInterval() & invalid_interval;
+        if (True(surface.flags & SurfaceFlagBits::Custom)) {
+            custom_tex_manager.PendingUploads().Cancel(surface_id, interval.lower(), interval.upper());
+        }
         surface.MarkInvalid(interval);
         if (!surface.IsFullyInvalid()) {
             return;
@@ -1418,6 +1440,9 @@ void RasterizerCache<T>::UnregisterSurface(SurfaceId surface_id) {
     ASSERT_MSG(True(surface.flags & SurfaceFlagBits::Registered),
                "Trying to unregister an already unregistered surface");
 
+    if (True(surface.flags & SurfaceFlagBits::Custom)) {
+        custom_tex_manager.PendingUploads().Cancel(surface_id, surface.addr, surface.end);
+    }
     surface.flags &= ~SurfaceFlagBits::Registered;
     UpdatePagesCachedCount(surface.addr, surface.size, -1);
     ForEachPage(surface.addr, surface.size, [this, surface_id](u64 page) {

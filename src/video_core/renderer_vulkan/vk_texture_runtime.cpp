@@ -755,6 +755,10 @@ void TextureRuntime::GenerateMipmaps(Surface& surface) {
     }
 }
 
+bool TextureRuntime::SupportsCustomFormat(VideoCore::CustomPixelFormat format) const {
+    return instance.GetTraits(format).transfer_support;
+}
+
 bool TextureRuntime::NeedsConversion(const Surface& surface) const {
     const FormatTraits& traits = surface.traits;
     return traits.needs_conversion &&
