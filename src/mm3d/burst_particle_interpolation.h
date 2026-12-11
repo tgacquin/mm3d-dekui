@@ -7,7 +7,7 @@
 namespace MM3D::BurstParticleInterpolation {
 using Vertex = std::array<std::array<float, 4>, 5>; // position, color, up to three UVs
 using ForestParticleInterpolation::Near;
-enum class Kind { Dust, Blood, Flame, BombDebris, BlueBlood };
+enum class Kind { Dust, Blood, Flame, BombDebris, BlueBlood, GalleryScore };
 inline bool IsBlood(Kind kind) { return kind == Kind::Blood || kind == Kind::BlueBlood; }
 inline bool BombMaterial(const std::array<std::array<std::uint32_t,5>,6>& tev) {
     for(unsigned i=0;i<6;++i)
@@ -40,7 +40,8 @@ inline int Tile(const Quad& q) {
 }
 inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
                                               std::span<const std::uint32_t> order,
-                                              unsigned attributes, bool bomb_material = false) {
+                                              unsigned attributes, bool bomb_material = false,
+                                              bool score_atlas = false) {
     if ((attributes != 3 && attributes != 5) || inputs.empty() || inputs.size() > 513) return {};
     std::vector<ForestParticleInterpolation::Vertex> base(inputs.size());
     for (unsigned i = 0; i < inputs.size(); ++i)
@@ -53,7 +54,10 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
         for (unsigned k = 0; k < 4; ++k) q.vertices[k] = inputs[q.indices[k]];
         const auto& color = q.vertices[0][1];
         if (attributes == 5) q.kind = Kind::Flame;
-        else if(bomb_material && color==std::array<float,4>{1,1,1,1}) q.kind=Kind::BombDebris;
+        else if (bomb_material && color == std::array<float,4>{1,1,1,1}) {
+            q.kind = score_atlas && Near(Edge(q), 50) && Near(Edge(q, 2), 100)
+                         ? Kind::GalleryScore : Kind::BombDebris;
+        }
         else if (Near(color[0], 70.f/255) && Near(color[1], 70.f/255) && Near(color[2], 70.f/255))
             q.kind = Kind::Dust;
         else if (color[0] >= 0 && color[0] <= .04f && Near(color[0], color[2]) &&
@@ -80,7 +84,7 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
             // Captured explosion fragments: rotating 7:6 rectangles whose
             // random size remains fixed throughout each particle's lifetime.
             if(height<1||height>12||std::abs(width-height*7.f/6)>.005f)return {};
-        } else {
+        } else if (q.kind != Kind::GalleryScore) {
             if (std::abs(width-height) > .01f || height < (q.kind == Kind::Dust ? 4.f : 2.f) ||
                 height > (q.kind == Kind::Dust ? 40.f : 6.1f)) return {};
         }
@@ -111,6 +115,10 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
                     !Near(first_uv[1]*4, std::round(first_uv[1]*4)) ||
                     !Near(v[2][0], first_uv[0]+u*.25f) ||
                     !Near(v[2][1], first_uv[1]-(1-t)*.25f)) return {};
+            } else if (q.kind == Kind::GalleryScore) {
+                const float cell = first_uv[0] * 4;
+                if (cell < 0 || cell > 3 || !Near(cell, std::round(cell)) ||
+                    !Near(v[2][0], first_uv[0] + u * .25f) || !Near(v[2][1], t)) return {};
             } else if (!Near(v[2][0], u) || !Near(v[2][1], t)) return {};
             if (q.kind == Kind::Flame) {
                 if (phase < -1.001f || phase > .001f ||
@@ -132,6 +140,12 @@ inline bool Compatible(const Quad& a, const Quad& b) {
     if(a.kind==Kind::BombDebris && (std::abs(Edge(a)-Edge(b))>.005f ||
        std::abs(Edge(a,2)-Edge(b,2))>.005f))return false;
     const auto ac = Center(a), bc = Center(b);
+    if (a.kind == Kind::GalleryScore) {
+        // Each award rises vertically, then hangs in place before disappearing.
+        const float rise = ac[1] - bc[1];
+        return Tile(a) == Tile(b) && Near(ac[0], bc[0]) && Near(ac[2], bc[2]) &&
+               (Near(rise, 0) || Near(rise, 40.f / 3));
+    }
     float distance = 0;
     for (unsigned c = 0; c < 3; ++c) distance += (ac[c]-bc[c])*(ac[c]-bc[c]);
     if (distance > (IsBlood(a.kind) || a.kind == Kind::BombDebris ? 256.f : a.kind == Kind::Flame ? 144.f : 100.f)) return false;

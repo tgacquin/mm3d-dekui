@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/dialogue_reveal.h"
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -26,25 +27,30 @@ inline bool Near(float a, float b, float tolerance = .001f) {
 // Read-only snapshots from the shared native MessageWindow draw path. Match
 // actual submitted geometry, not a global "a textbox is open" flag: unrelated
 // HUD draws can share this shader and even the same atlas.
-using Source = std::array<std::uint32_t, 4>; // layout, pane, geometry, message ID
+using Source = std::array<std::uint32_t, 5>; // layout, pane, geometry, message ID, choice row
 struct Panel {
     Source source{};
     std::array<std::array<float,4>,3> transform{};
     std::array<std::array<float,4>,2> uv{};
     bool operator==(const Panel&) const = default;
 };
-struct Snapshot {std::uint64_t frame;std::uint32_t generation;Panel panel;};
+struct Snapshot {std::uint64_t frame;std::uint32_t generation;Panel panel; std::shared_ptr<const DialogueReveal::Page> page{};};
 inline std::mutex snapshot_mutex;
 inline std::vector<Snapshot> snapshots;
-inline void Publish(std::uint64_t frame,std::uint32_t generation,const std::vector<Panel>& panels) {
+inline void Publish(std::uint64_t frame,std::uint32_t generation,const std::vector<Panel>& panels,
+                    std::shared_ptr<const DialogueReveal::Page> page = {}) {
     std::scoped_lock lock(snapshot_mutex);
     std::erase_if(snapshots,[&](const auto& s){return s.generation!=generation||s.frame>frame||frame-s.frame>7;});
     for(const auto& panel:panels) {
         if(!panel.source[0]||!panel.source[1]||!panel.source[2])continue;
-        const bool duplicate=std::any_of(snapshots.begin(),snapshots.end(),[&](const auto& s){
+        const auto duplicate=std::find_if(snapshots.begin(),snapshots.end(),[&](const auto& s){
             return s.frame==frame&&s.panel==panel;
         });
-        if(!duplicate&&snapshots.size()<256)snapshots.push_back({frame,generation,panel});
+        // The first plate pane precedes the glyphs. Indicator siblings can never start a reveal.
+        const auto text = &panel == &panels.front() ? page : nullptr;
+        if(duplicate!=snapshots.end()) {
+            if(!text || !duplicate->page || *text!=*duplicate->page) duplicate->page.reset();
+        } else if(snapshots.size()<256) snapshots.push_back({frame,generation,panel,text});
     }
 }
 inline bool Active(std::uint64_t frame,std::uint32_t generation) {
@@ -70,6 +76,46 @@ inline std::optional<Source> SourceFor(std::uint64_t frame,std::uint32_t generat
         source=s.panel.source;
     }
     return source;
+}
+struct RevealTrace {
+    int previous{-1}, visible{-1}, age{-1};
+    float clock_delta{};
+};
+inline DialogueReveal::BatchCursor RevealFor(const Source& source, std::uint64_t frame,
+        std::uint32_t generation, std::uint32_t framebuffer, RevealTrace* trace=nullptr) {
+    std::scoped_lock lock(snapshot_mutex);
+    // The game publishes a window while building its command list. Vulkan can
+    // receive that list after the top-screen swap advances the frame counter.
+    // Use the newest publication for this pane, including an explicit inactive
+    // page, and compare it to its own predecessor on the publication timeline.
+    std::array<const Snapshot*, 3> recent{};
+    std::array<bool, 3> ambiguous{};
+    for (const auto& s : snapshots) {
+        if (s.generation != generation || s.panel.source != source ||
+            s.frame > frame || frame - s.frame >= recent.size()) continue;
+        const auto age = frame - s.frame;
+        if (recent[age]) {
+            const auto& other = recent[age]->page;
+            if (bool(other) != bool(s.page) || (other && *other != *s.page))
+                ambiguous[age] = true;
+        }
+        recent[age] = &s;
+    }
+    const unsigned age = recent[0] ? 0 : 1;
+    if (ambiguous[age] || ambiguous[age+1]) return {};
+    const auto* current = recent[age];
+    const auto* previous = recent[age+1];
+    if (trace) {
+        trace->age = current ? int(age) : -1;
+        if (current && current->page) trace->visible = int(current->page->visible.size());
+        if (previous && previous->page) trace->previous = int(previous->page->visible.size());
+        if (trace->previous >= 0 && trace->visible >= 0)
+            trace->clock_delta = current->page->clock - previous->page->clock;
+    }
+    if (!previous || !current || !previous->page || !current->page ||
+        !DialogueReveal::Growing(*previous->page, *current->page)) return {};
+    const auto midpoint = (previous->page->visible.size() + current->page->visible.size() + 1) / 2;
+    return {current->page, frame, generation, framebuffer, unsigned(midpoint), 0};
 }
 inline bool OwnedPlate(const Values& u) {
     const bool indirect=u[10]==std::array<float,4>{0,3,94,-93};

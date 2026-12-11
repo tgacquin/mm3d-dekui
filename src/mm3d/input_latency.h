@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include "common/logging/log.h"
+#include "mm3d/diagnostics.h"
 
 namespace MM3D::InputLatency {
 using U64=std::uint64_t;
@@ -33,16 +34,16 @@ inline void Hid(std::uint32_t buttons,std::uint32_t changed) {
 }
 struct Frame {
     U64 session{},id{},begin{},key{},hid{},queued{};
-    U64 pacing_arrival{},pacing_deadline{};
+    U64 guest_frame{},pacing_arrival{},pacing_deadline{};
     bool paired{};
 };
 inline Frame BeginFrame() {
     if(!Active())return {};
-    return {session.load(),++frames,Now(),keys.load(),hid.load(),0};
+    return {session.load(),++frames,Now(),keys.load(),hid.load(),0,guest_frames.load()};
 }
 inline void Presented(const Frame& f,U64 copy,U64 acquired,U64 returned,bool repeat) {
     if(!f.id||repeat||!Active()||f.session!=session.load())return;
-    LOG_INFO(Render_Vulkan,"MM3D input timing frame session={} frame={} begin={} queued={} copy={} acquired={} returned={} key_at_begin={} hid_at_begin={} pacing_arrival={} pacing_deadline={} paired={}",
-        f.session,f.id,f.begin,f.queued,copy,acquired,returned,f.key,f.hid,f.pacing_arrival,f.pacing_deadline,f.paired);
+    LOG_INFO(Render_Vulkan,"MM3D input timing frame session={} frame={} begin={} queued={} copy={} acquired={} returned={} key_at_begin={} hid_at_begin={} pacing_arrival={} pacing_deadline={} paired={} guest_frame_at_begin={}",
+        f.session,f.id,f.begin,f.queued,copy,acquired,returned,f.key,f.hid,f.pacing_arrival,f.pacing_deadline,f.paired,f.guest_frame);
 }
 }

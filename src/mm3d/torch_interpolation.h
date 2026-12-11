@@ -15,6 +15,20 @@ using Key = std::array<std::uint32_t, 4>; // three textures and scene generation
 inline constexpr std::array<unsigned, 6> Rows{10, 11, 14, 15, 17, 18};
 using Values = std::array<std::array<float, 4>, 6>;
 using Offsets = std::array<float, 2>; // scrolling layers at rows 15 and 18
+using Color = std::array<float, 4>;
+struct Midpoint {
+    Offsets uv;
+    std::optional<Color> color;
+    bool operator==(const Midpoint&) const = default;
+};
+// Both combiner stages use the same animated RGBA on this torch material.
+template<class Stages> std::optional<std::uint32_t> FlickerColor(const Stages& stages) {
+    const auto& a=stages[1];const auto& b=stages[2];
+    if(a.sources_raw!=0x034f033f || a.modifiers_raw!=0x222000 || a.ops_raw!=0x80009 ||
+       a.scales_raw!=0 || b.sources_raw!=0x0eef03ef || b.modifiers_raw!=0 ||
+       b.ops_raw!=0x10001 || b.scales_raw!=1 || a.const_color!=b.const_color)return {};
+    return a.const_color;
+}
 inline bool Near(float a, float b) {
     return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) < .001f;
 }
@@ -58,13 +72,15 @@ class History {
         Point origin;
         std::uint64_t frame;
         float phase;
-        std::optional<Offsets> half;
+        std::optional<std::uint32_t> color;
+        std::optional<Midpoint> half;
         bool ambiguous{};
     };
     std::vector<Entry> entries;
 public:
     void Reset() { entries.clear(); }
-    std::optional<Offsets> Apply(std::uint64_t frame, const Key& key, const Point& origin, float phase) {
+    std::optional<Midpoint> Apply(std::uint64_t frame, const Key& key, const Point& origin, float phase,
+                                  std::optional<std::uint32_t> color = {}) {
         if (!std::isfinite(phase) || phase < -1 || phase > 0) return {};
         for (float x : origin) if (!std::isfinite(x)) return {};
         for (auto it = entries.begin(); it != entries.end();)
@@ -79,29 +95,38 @@ public:
             match = &e;
         }
         if (!match) {
-            if (entries.size() < 64) entries.push_back({key, origin, frame, phase, {}});
+            if (entries.size() < 64) entries.push_back({key, origin, frame, phase, color, {}});
             return {};
         }
         auto& e = *match;
         if (e.frame == frame) {
             if (!Near(phase, e.phase)) { e.ambiguous = true; e.half.reset(); }
+            if (color != e.color) {
+                e.color.reset();
+                if (e.half) e.half->color.reset();
+            }
             return e.half;
         }
         // Measured torch scroll is -1/60 texture repeat per guest frame. Accept
         // stationary phases too, but reject resets and unrelated animations.
         float delta = phase - e.phase;
         delta -= std::round(delta);
-        std::optional<Offsets> half;
+        std::optional<Midpoint> half;
         if (!e.ambiguous && e.frame + 1 == frame &&
             (std::abs(delta) < .00001f || std::abs(delta + 1.f / 60) < .00001f)) {
-            float value = phase - delta * .5f;
-            if (value > 0) value -= 1;
-            if (value < -1) value += 1;
-            // Keep both layers in phase, including when the slow layer wraps
-            // by one repeat and the fast layer wraps by four repeats.
-            half = Offsets{value, 4 * value};
+            // Keep the midpoint on the current endpoint's side of the wrap.
+            // The renderer samples this interval again for e.g. 120 Hz.
+            const float value = phase - delta * .5f;
+            half = Midpoint{{value, 4 * value}, {}};
+            if (e.color && color) {
+                auto& rgba = half->color.emplace();
+                for (unsigned c = 0; c < rgba.size(); ++c) {
+                    const unsigned shift = 8*c;
+                    rgba[c] = (((*e.color >> shift) & 255) + ((*color >> shift) & 255)) / 510.f;
+                }
+            }
         }
-        e = {key, origin, frame, phase, half};
+        e = {key, origin, frame, phase, color, half};
         return half;
     }
 };

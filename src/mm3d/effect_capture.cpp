@@ -31,6 +31,8 @@ bool Export(const std::string& path) {
         replay_output.append(QJsonObject{{"frame",double(r.frame)},
             {"texture",QString::number(r.texture,16)},{"vertices",int(r.vertices)},
             {"owner",QString::number(r.owner,16)},{"flags",int(r.flags)},
+            {"dialogue_midpoint_vertices",r.dialogue_midpoint_vertices},
+            {"dialogue_progress",QJsonArray{r.dialogue_previous,r.dialogue_visible,r.dialogue_publication_age,r.dialogue_clock_delta}},
             {"position_delta",double(r.position_delta)},{"uniform_delta",double(r.uniform_delta)}});
     for(const auto& p:presentation_samples)
         presentation_output.append(QJsonObject{{"frame",double(p.frame)},
@@ -86,6 +88,8 @@ bool Export(const std::string& path) {
             {"sequence",double(d.sequence)},{"framebuffer",QString::number(d.framebuffer,16)},
             {"framebuffer_size",QJsonArray{int(d.framebuffer_width),int(d.framebuffer_height)}},
             {"framebuffer_format",int(d.framebuffer_format)},{"texture_mask",int(d.texture_mask)},
+            {"texture0_sampling",QJsonArray{int(d.texture0_sampling[0]),int(d.texture0_sampling[1]),
+                int(d.texture0_sampling[2]),int(d.texture0_sampling[3]),int(d.sampling_override),d.hud_sampling_override}},
             {"alpha_blend",alpha_blend},{"alpha_test",alpha_test},
             {"stencil",stencil},{"clip_scale",QJsonArray{d.clip_scale[0],d.clip_scale[1]}},
             {"clip_positions",clip_positions},{"clip_uvs",clip_uvs},
@@ -102,7 +106,8 @@ bool Export(const std::string& path) {
             {"cpu_input_registers",cpu_input_registers},{"cpu_topology",int(d.cpu_topology)},
             {"cpu_attribute_count",int(d.cpu_attribute_count)},{"depth_write",d.depth_write}});
     }
-    const auto data=QJsonDocument(QJsonObject{{"schema",9},{"kind","effect-render-capture"},
+    const auto data=QJsonDocument(QJsonObject{{"schema",10},{"kind","effect-render-capture"},
+        {"texture0_sampling_fields","width,height,guest-mag,guest-min (0=nearest 1=linear),global override (0=game 1=nearest 2=linear),HUD override (-1=none 0=nearest 1=linear)"},
         {"map_replays",map_output},{"map_shadows",shadow_output},
         {"map_shadow_fields","pass,border-overlay,minimap-hidden,root-replaced,child-count,source-pane,flags,alpha-bits,xx-bits,yy-bits,xy-bits,yx-bits,x-bits,y-bits,description-window,map-mode-word"},
         {"dungeon_map_gates","1=screen-material,2=owner,4=CPU-replay,8=native-succeeded,16=render-state,32=midpoint-uploaded,64=midpoint-submitted,128=frame-interpolated,256=HUD-rejected,512=60fps-enabled"},
@@ -110,6 +115,7 @@ bool Export(const std::string& path) {
         {"dungeon_map_ownership_fields","page,layout,submitted-layout,controller,resource,room-word,floor-word,zoom-word"},
         {"map_replay_flags","1=owned-map-camera,2=midpoint-calculated,4=CPU-ready,8=CPU-replayed,16=midpoint-submitted,32=CPU-mode,64=pause-texture,128=native-draw-succeeded"},
         {"map_replay_gates","1=enabled,2=replayable,4=supported-layout,8=color-target,16=top-viewport,32=stencil-compatible,64=no-guest-region,128=full-viewport-origin,256=valid-camera-depth"},
+        {"dialogue_progress_fields","previous glyph count,current glyph count,publication age,native clock delta; -1 count means unavailable"},
         {"layout_replays",replay_output},{"presentations",presentation_output},
         {"layout_replay_flags","1=candidate,2=matched,4=CPU-ready,8=CPU-replayed,16=midpoint-submitted,32=CPU-mode,64=pause-texture,128=native-draw-succeeded,256=native-message-pane,512=message-midpoint-calculated,1024=message-midpoint-submitted"},
         {"presentation_status","0=off,1=settings,2=waiting-scene,3=frame-mismatch,4=no-midpoint,5=no-HUD,6=unsupported-HUD,7=comparison,8=cadence,9=active"},
@@ -119,7 +125,7 @@ bool Export(const std::string& path) {
         {"alpha_blend_fields","source,destination,equation"},
         {"alpha_test_fields","enabled,function,reference"},
         {"stencil_fields","enabled,function,reference,compare_mask,write_mask,stencil_fail,depth_fail,pass (effective pipeline state)"},
-        {"clip_positions_fields","Native CPU triangle positions before host clip scaling; bounded small stencil draws and dungeon-map draws; map clip_uvs retain matching UVs"},
+        {"clip_positions_fields","Native CPU triangle positions before host clip scaling; bounded small stencil, dungeon-map and iris draws. Dungeon-map and iris clip_uvs retain matching UVs"},
         {"clip_scale_fields","host clip X,Y multipliers; display horizontal axis is clip Y"},
         {"truncated",capped},{"geometry_truncated",geometry_capped},{"draws",output},
         {"state_fields","blend,source,destination,equation,color_mask,depth_test,stencil_test"},

@@ -11,15 +11,17 @@ using U64=std::uint64_t;
 using Identity=std::array<U32,5>;
 // Ownership evidence is retained even when the conservative matcher rejects it.
 using Ownership=std::array<U32,8>; // owner,panel,submitted,controller,resource,room,floor,mode
-struct Stamp {U64 frame;U32 generation;std::optional<Identity> identity;Ownership ownership{};};
+using Window=std::array<float,4>; // left, right, top, bottom in top-screen pixels
+inline std::atomic<float> edge_fade{12};
+struct Stamp {U64 frame;U32 generation;std::optional<Identity> identity;Ownership ownership{};std::optional<Window> window;};
 inline std::mutex mutex;
 inline std::vector<Stamp> stamps;
-inline void Publish(U64 frame,U32 generation,std::optional<Identity> identity,Ownership ownership={}) {
+inline void Publish(U64 frame,U32 generation,std::optional<Identity> identity,Ownership ownership={},std::optional<Window> window={}) {
     std::scoped_lock lock(mutex);
     if(!stamps.empty()&&(frame<stamps.back().frame||generation!=stamps.back().generation))stamps.clear();
     if(!stamps.empty()&&stamps.back().frame==frame)stamps.pop_back();
     if(stamps.size()==8)stamps.erase(stamps.begin());
-    stamps.push_back({frame,generation,identity,ownership});
+    stamps.push_back({frame,generation,identity,ownership,window});
 }
 inline std::optional<Stamp> CurrentStamp(U64 frame,U32 generation) {
     std::scoped_lock lock(mutex);

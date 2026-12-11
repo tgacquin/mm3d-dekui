@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <nihstro/inline_assembly.h>
 #include "mm3d/cpu_interpolation_capture.h"
+#include "mm3d/boss_titles.h"
 #include "video_core/pica/cpu_vertex_replay.h"
 
 namespace {
@@ -34,6 +35,33 @@ void ReferenceReplay(Pica::ShaderEngine& engine, const Pica::ShaderSetup& native
     }
     Pica::PrimitiveAssembler assembler{topology};
     for (const auto index : order) assembler.SubmitVertex(outputs[index], handler);
+}
+
+void CheckBossTitleCenter() {
+    using namespace Pica;
+    for(const auto& card:MM3D::BossTitles::Cards) {
+        std::array<OutputVertex,4> quad{};
+        for(unsigned i=0;i<quad.size();++i) {
+            const float u=i%2,v=i/2;
+            quad[i].tc0={f24::FromFloat32(u),f24::FromFloat32(v)};
+            quad[i].pos={f24::FromFloat32(8*u-3),f24::FromFloat32(4-6*v),f24::One(),f24::FromFloat32(2)};
+        }
+        for(const float scale:{.5f,1.f,2.f}) {
+            for(const auto indices:{std::array{0,1,2},std::array{2,1,3}}) {
+                std::array triangle{quad[indices[0]],quad[indices[1]],quad[indices[2]]};
+                MM3D::BossTitles::Draw{&card,scale}.Resize(triangle);
+                for(unsigned i=0;i<3;++i) {
+                    const auto& v=triangle[i];const auto& native=quad[indices[i]];
+                    const float x=std::lerp(8*card.u-3,native.pos.x.ToFloat32(),scale);
+                    const float y=std::lerp(4-6*card.v,native.pos.y.ToFloat32(),scale);
+                    Check(std::abs(v.pos.x.ToFloat32()-x)<.001f && std::abs(v.pos.y.ToFloat32()-y)<.001f,
+                          "both triangles scale around the localized title center");
+                    Check(v.pos.z==native.pos.z && v.pos.w==native.pos.w && v.tc0==native.tc0,
+                          "title scaling preserves depth and texture coordinates");
+                }
+            }
+        }
+    }
 }
 
 void Run(bool jit) {
@@ -360,6 +388,6 @@ void Run(bool jit) {
 #include "mm3d/gpu_interpolation_inputs_tests.h"
 #include "mm3d/gpu_interpolation_capture_check.h"
 int main(int argc,char** argv) {
-    try { CheckGpuInputs(); Run(false); Run(true); if(argc==2)CheckGpuCaptures(argv[1]); }
+    try { CheckBossTitleCenter(); CheckGpuInputs(); Run(false); Run(true); if(argc==2)CheckGpuCaptures(argv[1]); }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

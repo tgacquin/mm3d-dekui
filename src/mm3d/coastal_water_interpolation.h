@@ -20,6 +20,37 @@ struct Pattern {
     bool rotating=false;
     std::array<float,6> wrap{};
 };
+// The Pirates' Fortress rooms use the same animated surface material.
+inline constexpr Pattern FortressSurface(unsigned vertices) {
+    return {vertices,7,1,
+        {{{6.12790012f,-5.14191771f,0},{5.14191771f,6.12790012f,0},
+          {3.10562325f,-11.59033298f,0},{11.59033298f,3.10562325f,0},
+          {.99993271f,-1.73193502f,0},{1.73193502f,.99993271f,0}}},
+        {-1.f/200,-1.f/600,1.f/200,1.f/200,1.f/800,-1.f/800},
+        {{{238030403u,0,1,0xff000000u,0},{236916255u,0,1,0xff000000u,0},
+          {236916517u,0,8,0xff000000u,1},{236916239u,0,1,0xff000000u,1},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}}};
+}
+// Several meshes in the Gossip Stone grotto share a material and scroll phase.
+inline constexpr std::array<std::uint32_t,5> UnusedGrottoStage{268374015,0,0,0xffffffffu,0};
+inline constexpr Pattern GrottoWaterfallOverlay(unsigned vertices) {
+    return {vertices,3,1,{{{1,0,0},{0,1,0},{.5f,0,0},{0,.5f,0}}},
+        {1.f/120,1.f/600,1.f/200,-1.f/1200},
+        {{{3146051,0,65545,0xff000000u,0},{255856143,0,524289,0xff000000u,1},
+          UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage}}};
+}
+inline constexpr Pattern GrottoWaterfallSheet(unsigned vertices) {
+    return {vertices,3,1,{{{1,0,0},{0,1,0},{2.98836184f,.26144797f,0},{-.26144797f,2.98836184f,0}}},
+        {-1.f/600,1.f/48,3.f/400,3.f/80},
+        {{{4394545,131072,589825,0xff000000u,0},{237965123,0,65544,0xff000000u,0},
+          {236916239,0,1,0xff000000u,1},UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage}}};
+}
+// The two scrolling overlays in Great Bay Temple room 4 share a combiner,
+// with different rotations and scroll speeds for each texture layer.
+inline constexpr Tev TempleCurrentMaterial{{
+    {238030403,0,65537,0xffffffffu,0},{236916517,0,8,0xffffffffu,0},
+    {236916511,0,1,0xffffffffu,1},{236916239,0,1,0xffffffffu,2},
+    {268374015,0,0,0xffffffffu,0},{268374015,0,0,0xffffffffu,0}}};
 // Great Bay Temple's two vortex layers and the captured coastal waterfall,
 // foam and surface layers. Mesh size alone never identifies a material.
 inline constexpr Pattern Patterns[]{
@@ -207,6 +238,90 @@ inline constexpr Pattern Patterns[]{
     // Rotating vortex cap: scale-two/four layers share angle and linked scroll.
     {240,3,7,{},{},
         {{{238030385u,0u,65537u,4278190080u,0u},{250547791u,0u,65537u,4278190080u,0u},{236916239u,0u,1u,4278190080u,2u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}},{},6,true},
+    // Pirates' Fortress current. All three materials loop after 60 game updates.
+    {144,3,1,{{{6,0,0},{0,4,0},{-4,0,0},{0,2,0}}},
+        {0,-1.f/60,0,-1.f/60},
+        {{{239272003u,139776,65545,0xff000000u,65536},{250547743u,0,65536,0xff000000u,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}},{},6,false,{0,1,0,1}},
+    {144,3,1,{{{4,0,0},{0,3,0},{-3,0,0},{0,2,0}}},
+        {0,-1.f/40,0,-1.f/30},
+        {{{88277059u,2236928,65545,0xff000000u,65536},{250547743u,0,65536,0xff000000u,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}},{},6,false,{0,1.5f,0,2}},
+    {48,3,1,{{{2,0,0},{0,4,0},{-6,0,0},{0,8,0}}},
+        {0,-1.f/15,0,-4.f/15},
+        {{{238030403u,131072,65537,4283504896u,1},{250547743u,0,65536,0xff000000u,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}},{},6,false,{0,4,0,16}},
+    FortressSurface(738), FortressSurface(1443), FortressSurface(849),
+    // Great Fairy Fountain. Each sheet scrolls three texture layers.
+    {1104,7,1,{{{1,0,0},{0,1,0},{2,0,0},{0,2,0},{3,0,0},{0,3,0}}},
+        {1.f/2400,1.f/160,-1.f/1200,1.f/100,0,1.f/40},
+        {{{3149361u,0,65537,0xff000000u,0},{89067348u,2097154,524296,0xff000000u,0},
+          {236916239u,0,1,0xff000000u,1},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}}},
+    {360,7,1,{{{3,0,0},{0,3,0},{3.98448229f,-.34859729f,0},{.43574661f,4.98060274f,0},
+               {4.9238925f,.86821407f,0},{-.69457126f,3.93911409f,0}}},
+        {-3.f/800,1.f/200,1.f/600,1.f/240,0,1.f/100},
+        {{{238030403u,0,65537,0xff000000u,0},{257163765u,2236416,524297,0xff000000u,65536},
+          {236916239u,0,1,0xff000000u,1},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}},
+        {0,7.f/800,-1.f/600,1.f/96,0,1.f/75}}, // Great Bay fountain speed
+    {432,7,1,{{{1,0,0},{0,1,0},{1,0,0},{0,2,0},{1,0,0},{0,3,0}}},
+        {0,3.f/160,-1.f/1200,1.f/48,0,1.f/20},
+        {{{238030385u,0,65537,0xff000000u,0},{257167188u,139264,524296,0xff000000u,0},
+          {236916239u,0,1,0xff000000u,1},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}}},
+    // The Great Bay Fairy Fountain has three additional scrolling materials.
+    {168,3,1,{{{2,0,0},{0,2,0},{1.99224114f,-.17429864f,0},{.17429864f,1.99224114f,0}}},
+        {1.f/60,0,1.f/80,-1.f/1200},
+        {{{4394563u,68,589825,0xff000000u,0},{250547743u,0,65536,0xff000000u,0},
+          {236916239u,0,1,0xff000000u,1},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}}},
+    {714,3,7,{{{1,0,0},{0,1,0},{2.98836184f,.26144797f,0},{-.26144797f,2.98836184f,0}}},
+        {0,1.f/48,0,9.f/160},
+        {{{4394515u,131072,65536,0xff000000u,0},{37687107u,196608,131080,0xff000000u,0},
+          {235867663u,0,65537,0xff000000u,1},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}}},
+    {2334,3,1,{{{1,0,0},{0,1,0},{1.99863482f,-.06979367f,0},{.10469051f,2.99795222f,0}}},
+        {0,3.f/160,0,3.f/40},
+        {{{53739587u,8192,524290,0xff000000u,0},{235867663u,0,65537,0xff000000u,1},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0},
+          {268374015u,0,0,0xffffffffu,0},{268374015u,0,0,0xffffffffu,0}}}},
+    {144,7,1,{{{.122161105f,6.99850082f,0},{-4.99892902f,.087257929f,0},
+                {-7.94031715f,-.974946856f,0},{.609341800f,-4.96269798f,0},
+                {11.3453684f,3.90652418f,0},{-3.90652418f,11.3453684f,0}}},
+        {7.f/200,0,-3.f/100,0,1.f/40,0},TempleCurrentMaterial},
+    {264,7,1,{{{-3.70922947f,-5.93600559f,0},{4.24000406f,-2.64944983f,0},
+                {-7.99453926f,.279175460f,0},{-.174484670f,-4.99658680f,0},
+                {9.58300972f,7.22131205f,0},{-7.22131205f,9.58300972f,0}}},
+        {-7.f/2400,0,1.f/150,0,1.f/200,0},TempleCurrentMaterial},
+    // Kakusiana room 3: kks_taki sheets and overlays, pool and water spray.
+    GrottoWaterfallOverlay(96), GrottoWaterfallOverlay(90),
+    GrottoWaterfallOverlay(117), GrottoWaterfallOverlay(138),
+    GrottoWaterfallSheet(582), GrottoWaterfallSheet(618),
+    {1350,3,1,{{{1.5f,0,0},{0,1,0},{4.82930565f,-1.29400957f,0},{1.03520763f,3.86344457f,0}}},
+        {0,1.f/120,-1.f/120,1.f/60},
+        {{{238030384,0,65537,0xff000000u,0},{240059471,0,65545,0xff000000u,0},
+          {236916239,0,1,0xff000000u,1},UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage}}},
+    {753,3,1,{{{1,0,0},{0,1,0},{.99612057f,-.08714932f,0},{.34859729f,3.98448229f,0}}},
+        {0,1.f/80,-1.f/240,1.f/60},
+        {{{238030339,0,65537,0xff000000u,0},{236916303,0,1,0xff000000u,1},
+          {236916239,0,1,0xff000000u,2},UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage}}},
+    {1761,3,1,{{{.86596751f,.49996638f,0},{-.49996638f,.86596751f,0},
+                 {1.87928760f,.68400419f,0},{-.68400419f,1.87928760f,0}}},
+        {-1.f/300,0,0,-1.f/300},
+        {{{238030403,0,65545,0xffffffffu,0},{236916547,0,8,0xffffffffu,0},
+          {236916239,0,1,0xffffffffu,0},{236916239,0,1,0xffffffffu,1},UnusedGrottoStage,UnusedGrottoStage}}},
+    {483,7,1,{{{5,0,0},{0,5,0},{5.63786268f,-2.05201244f,0},{2.05201244f,5.63786268f,0},
+                {3.86344457f,1.03520763f,0},{-1.03520763f,3.86344457f,0}}},
+        {1.f/240,0,-1.f/200,1.f/200,0,-1.f/150},
+        {{{238030403,0,65537,0xff000000u,0},{251924209,2113536,524289,0xff000000u,65536},
+          {236916562,0,8,0xff000000u,1},{250547727,0,65537,0xff000000u,2},UnusedGrottoStage,UnusedGrottoStage}},{},2},
+    {462,1,1,{{{1,0,0},{0,1,0}}},{0,-1.f/150},
+        {{{238030384,0,65537,0xff000000u,0},{237964831,0,65536,0xff000000u,0},
+          UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage,UnusedGrottoStage}}},
 };
 inline unsigned Rows(unsigned kind) {return Patterns[kind].mask==1?2:Patterns[kind].mask==3?4:6;}
 inline double VortexPhase(const Values& v) {return v[0][3]+.5*(v[0][0]+v[0][1])-1.;}
@@ -295,8 +410,10 @@ inline std::optional<Values> Midpoint(unsigned kind,const Values& old,const Valu
         stationary &= std::abs(delta)<1e-6f;
         alternate &= std::abs(alternate_steps[r]-p.alternate_step[r])<tolerance;
     }
-    for(unsigned r=0;r<Rows(kind);++r)
-        half[r][3]=now[r][3]-.5f*(moving?steps[r]:alternate?alternate_steps[r]:0);
+    // The midpoint precedes the native loop boundary. This matters when
+    // the full cycle scrolls a non-integer number of texture tiles.
+    if(moving || alternate)for(unsigned r=0;r<Rows(kind);++r)
+        half[r][3]=old[r][3]+.5f*(moving?steps[r]:alternate_steps[r]);
     return moving||alternate||stationary?std::optional{half}:std::nullopt;
 }
 }

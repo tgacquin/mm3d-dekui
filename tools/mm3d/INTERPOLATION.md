@@ -95,7 +95,7 @@ activation/deactivation still require visual verification.
 Message window interpolation recognizes the sign and regular dialogue variants of
 the shared single-quad plate layout and
 smooths its scale and fade in the private midpoint HUD, in both CPU and GPU modes.
-It preserves native glyph timing. Matching also requires consecutive frames, the
+Plate matching also requires consecutive frames, the
 same texture and scene generation, stable atlas coordinates and a fixed window
 center. Other window styles need capture verification; this is not a general
 interpolator for every 2D layout.
@@ -106,8 +106,8 @@ tracks red by 230/255, including a small overshoot. The earlier equal-red/green
 check missed its opening and most of its fade. Replay now recognizes all 42
 plate draws, yielding 27 midpoints and six changed poses (previously 34, 22 and
 one). Regression coverage includes opening scale, fade overshoot, closing and
-rejection of unrelated color/alpha values. Native glyph timing remains unchanged;
-the capture is sampled and truncated, so live visual verification is still needed.
+rejection of unrelated color/alpha values. The capture is sampled and truncated,
+so live visual verification is still needed.
 
 Capture `song-effect-1792181485133` adds fixed-cream dialogue plates with tint
 `{250/255, 1, 230/255, 1}`. That tint does not follow the animated warm-fade ratio.
@@ -119,7 +119,7 @@ unverified tints and alpha values.
 immediately before widget rendering. Submitted transforms and atlas coordinates
 must match a snapshot before its layout/pane/geometry/message identity is used.
 That identity permits bounded opening/closing transforms and fades without a
-fixed tint or center requirement. Glyph timing is unchanged, and atlas changes,
+fixed tint or center requirement. Atlas changes,
 ambiguous ownership, frame gaps and scene changes remain rejected. The earlier
 style recognizers remain a fallback. Memory tests cover read-only traversal,
 float24 rounding, arbitrary tints, changed messages and unrelated panes. The
@@ -134,6 +134,13 @@ recent MessageWindow snapshot. Inactive f93 is preserved. Atlas-cell changes
 stay native, so a sprite-frame change does not blend through neighboring icons.
 Sibling ownership, bobbing, inactive uniforms and atlas changes have memory tests;
 final icon appearance still needs a live check.
+
+Regular dialogue also reads the visible glyph list and reveal clock from the
+native window. When the same page gains several letters in one game tick, the
+private midpoint draws the previous prefix plus half the new letters, rounded
+up. Each matched glyph contributes twelve triangle-list vertices including its
+shadow. The count spans draw batches. Fast text, page changes, and mismatched
+atlas coordinates use the native draw. CPU and GPU replay share the count.
 
 
 Capture `song-effect-1792181322723` also contains 145 full-heart HUD batches.
@@ -301,17 +308,16 @@ right-side travel, independent of plate scale/placement. Its first submitted
 pose seeds an offscreen position, then each plate keeps its native finish time.
 The saved `file_select_entrance_ease` exponent ranges from 1 (linear) to 3,
 default 2; it changes the approach curve without extending the native menu state.
-Three independently stamped slide deltas feed the existing file-select midpoint
-matcher, including repeated glyphs. Selection/detail and Options transitions
-retain their separate motion.
+The file stones, right-hand buttons and cursor update on each native menu tick.
+Hover enlargement uses elapsed emulated time for its transition slider.
 
 The file cursor stays hidden until the last plate settles. A successfully routed
 entrance also blocks pad, analog and touch input; completion or missing ownership
 clears the gate, with a 250ms expiry if layout submission stops. Tests cover
 offscreen embedded plate geometry and restoration, first submitted frame,
-staggered endpoints, deceleration, ease settings, motion stamps, cursor hiding,
-input release/expiry and settings persistence. Visual verification requires
-entering file select again in the rebuilt app.
+staggered endpoints, deceleration, ease settings, cursor hiding,
+input release/expiry and settings persistence. Windowless Vulkan captures at
+120 Hz showed the selected stone and Copy button growing on consecutive frames.
 
 ### World-map zoom camera
 
@@ -406,7 +412,10 @@ Link and the lost items; existing frame expiry still applies.
 Standing `grass05_model` bushes reuse compacted model slots after cutting.
 A world-root displacement of one unit or more resets that model's history,
 preventing interpolation between different bushes while retaining camera motion
-and rooted sway. Flying grass fragments retain the ordinary movement limit.
+and rooted sway. A carried bush uses the ordinary actor movement limit while
+its root matches the midpoint between the same Link instance's hands on
+consecutive frames. Pickup and release start a new history. Flying grass
+fragments retain the ordinary movement limit.
 
 CPU and GPU interpolation share guarded batching to reduce render-target switches.
 Retain captured resources until the appropriate drain, and drain before unknown
@@ -596,7 +605,7 @@ and coincident instances are still rejected rather than selecting an arbitrary
 giant. Synthetic tests cover stationary poses, both whip chains, body-first
 submission, bind corrections, frame gaps, disabled interpolation and ambiguity.
 
-### File-select sliding panels
+### Credits and Options
 
 The credits roll uses the layout shader with batches of up to thirteen 16x18
 font quads, including batches spanning multiple lines and short tail batches.
@@ -615,50 +624,31 @@ remain native. The same recognizer admits no draws in the other four song
 captures in this audit. Tests cover multiline text, repeated glyphs, batch
 splits, color-register relocation, discontinuities and CPU uniform isolation.
 
-File-select UI now contributes horizontal widget midpoints to both CPU and GPU
-interpolation, including scenes without a world camera. Native file-panel
-ownership is stamped by guest frame and generation. CPU vertex inputs are
-retained only while that state is recent; no inactive texture binding is used
-as a menu identifier.
+The separate Options menu still uses its layout midpoint history for slides,
+cursor opacity and confirmation plates.
 
-Widgets match independently across batch splits and reordered draws using their
-active atlas, projection, tint, UVs and non-translating geometry. Native panel
-motion disambiguates repeated glyphs. Ambiguous matches, scale/projection changes,
-large jumps, frame gaps and different panels retain native positions. History is
-bounded to two frames. Uniform overrides affect only the private midpoint copy;
-the native animation timing and file-select easing remain unchanged.
+### Native title and file-select timing
 
-The latest captured file-select/Options sequence produces 307 moving midpoint
-batches from the uniform matcher alone. Its older capture has no native ownership
-samples or retained CPU inputs, so live eligibility and CPU replay are covered
-separately by regression tests; the final appearance still needs an in-game check.
+The native menu manager identifies MenuStartup and FileSelect before the game
+sets its next swap deadline. Both request one virtual VBlank per guest frame in
+Original and interpolated modes. Each iteration samples input, dispatches the
+menu update and submits a fresh frame. The handheld input reader includes
+digital presses from the HID samples since its previous menu update, so a tap
+that has already ended can still select a stone. Vulkan skips midpoint capture
+and presentation while either menu owns the frame.
 
-File-select cursor pulses additionally interpolate stage-zero combiner opacity
-for the captured white-tint material, independently of vertex movement. The
-opacity override is confined to uploaded midpoint fragment uniforms and restored
-after replay. A draw must have agreeing, adjacent opacity histories for every
-quad; mixed batches at full opacity, abrupt changes and ambiguous matches retain
-native opacity. Native atlas cells and animation speed stay unchanged.
-
-The SubMenuTitle green strip, lower edge and both captured title atlas variants
-also interpolate vertical translation. Atlas/geometry checks exclude ordinary
-option-menu text reflow. CPU replay updates f12.x; GPU replay uses the same pose.
-The capture contains 73 interpolated glow draws and 15 vertical banner/title
-quads, in addition to the horizontal transitions. Final appearance requires a
-live visual check.
-
-Options transitions retain stamped UI ownership through the active `MenuOption`
-panel when `FileSelect` leaves the draw queue. This admits CPU inputs and banner
-midpoints during both directions without carrying stale file-panel ownership.
-The confirmation-button cursor uses the same verified combiner-opacity path as
-the file cursor; the latest capture includes that material inside the popup.
-
-Confirmation plates use a verified nine-slice atlas/grid. Adjacent samples
-interpolate both rectangle rows and combiner opacity, including growth, overshoot
-and closing. Matching retains the captured pivot (the vertical center is offset
-by three quarters of the corner width), projection, aspect and owner; broken
-slices, repositioning, large changes and ambiguous draws stay native. All four
-eligible moving plate pairs in the latest capture receive midpoint geometry.
+The menu runs at a minimum of 60 Hz. Target FPS and Match Refresh Rate set
+the menu rate up to 120 Hz in either graphics mode.
+The scene timestep, layout animation deltas and directional repeat thresholds
+use the same rate. The title logo advances its three material animation
+tracks by 30 / menu FPS each update. Its pulse and input debounce counters
+measure the same durations at either rate. The attract script dispatches its
+authored camera, sound and scene cues on its own 30 Hz clock. The background
+actors run their cue handlers on that clock and advance their active rotation
+each menu refresh, including after returning from file select. Leaving the menu
+restores the game's own swap interval. Headless runs of the patched game measured 16.71 ms
+and 8.36 ms between steady menu submissions, and 33.43 ms in Original mode
+after opening a save. Loading can span multiple refreshes.
 
 ### Fireworks
 
@@ -702,7 +692,7 @@ matcher. Tests retain rejection for divergent histories, duplicate instances,
 unknown materials and capture gaps.
 
 Unresolved candidates are deliberately not patched speculatively: Cremia's
-scale-compensated joints and bind differences, Tingle's deforming fourth joint,
+scale-compensated joints and bind differences,
 other NPC ownership ambiguities, and an unidentified additive particle strip
 need further verification. This audit does not claim visual coverage of every
 animation or sprite frame in those scenes.
@@ -1049,9 +1039,14 @@ midpoints, 178 moving Spider House shutter midpoints, 126 mirror-light midpoints
 108 fish midpoints, 330 Bombchu midpoints and 108 burrowed-head midpoints. Counts
 refer to palette zero; capture acquisition/gaps are not interpolated. The rod
 capture already yields 850 moving rod/reel midpoints through the existing path,
-so no fishing-rod skeleton exception was added. The latest Tingle capture has
-Tingle's body but neither balloon model signature; it cannot validate the
-existing sphere/knot interpolation or establish a new balloon defect.
+so no fishing-rod skeleton exception was added.
+
+The airborne balloon in `link-pose-1796961601140.json` is the 252-vertex mesh
+on joint 4 of `tingle.cmb` in `zelda2_bal.gar.lzs`. The separate sphere and
+knot models are absent from this capture. All 34 consecutive captured pairs
+repeat the current balloon pose when rigid interpolation rejects its local
+shear. Applying bounded affine interpolation to that joint reproduces the
+interpolated parent and local deformation on all 34 pairs.
 
 ### Bow release and Zora room water follow-up (October 22)
 

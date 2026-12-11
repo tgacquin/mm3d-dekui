@@ -42,7 +42,11 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
         const float size=Size(q);
         if(kind==Kind::FreezeMist) { if(std::abs(size-78.08f)>.01f)return {}; }
         else if(kind==Kind::FreezeShard) { if(size<3.99f || size>7.61f)return {}; }
-        else if(size < (kind==Kind::Breath?24.f:8.f) || size > (kind==Kind::Breath?128.f:16.f))return {};
+        else if(kind==Kind::Pop) {
+            // Slime hit bubbles are 2.56..3.78 units wide. The larger pop
+            // and snoring bubbles share this sheet and reach 20.032 units.
+            if(!(size>=2.55f && size<=3.80f) && !(size>=8.f && size<=20.05f))return {};
+        } else if(size<24.f || size>128.f)return {};
         float width=0,dot=0;
         for(unsigned c=0;c<3;++c) {
             const float a=q.vertices[1][0][c]-q.vertices[0][0][c];
@@ -78,7 +82,8 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
 inline bool Compatible(const Quad& a,const Quad& b,Kind kind) {
     if(std::abs(Size(a)-Size(b))>.01f)return false;
     const float alpha=a.vertices[0][1][3]-b.vertices[0][1][3];
-    if(std::abs(alpha)>.03f || (kind==Kind::Pop && alpha>.001f))return false;
+    const float alpha_step=kind==Kind::Pop && Size(a)<4.f?9.01f/255:.03f;
+    if(std::abs(alpha)>alpha_step || (kind==Kind::Pop && alpha>.001f))return false;
     if(Atlas(kind)) {
         const int step=(Tile(a)-Tile(b)+16)%16;
         if(step!=0 && step!=1)return false;

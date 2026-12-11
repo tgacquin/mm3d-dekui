@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/item_slide_interpolation.h"
+#include "mm3d/pictograph_entrance.h"
 #include "mm3d/inventory_interpolation.h"
 #include "mm3d/file_select_interpolation.h"
 #include "mm3d/message_interpolation.h"
@@ -30,7 +31,7 @@ inline bool CaptureShader(std::uint64_t shader, std::uint64_t swizzle, unsigned 
            (ItemSlideInterpolation::Candidate(shader, swizzle, vertices) &&
             ItemSlideInterpolation::HasRecentPopup(frame, generation)) ||
            (FileSelectInterpolation::Layout(shader, swizzle, vertices) &&
-            (FileSelectInterpolation::Owner(frame, generation) ||
+            ((vertices<=12 && ShowPictograph::Recent(frame)) || FileSelectInterpolation::Owner(frame, generation) ||
              InventoryInterpolation::Owner(frame, generation) ||
              BannerInterpolation::Owner(frame, generation)));
 }

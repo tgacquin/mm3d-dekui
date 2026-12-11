@@ -10,6 +10,7 @@
 #include "mm3d/snow_interpolation.h"
 #include "mm3d/fire_impact_interpolation.h"
 #include "mm3d/torch_interpolation.h"
+#include "mm3d/interpolation_rate.h"
 #include "mm3d/water_particle_interpolation.h"
 #include "mm3d/burst_particle_interpolation.h"
 #include "mm3d/spark_interpolation.h"
@@ -24,6 +25,7 @@
 #include "mm3d/file_select_interpolation.h"
 #include "mm3d/song_effect_interpolation.h"
 #include "mm3d/glare_interpolation.h"
+#include "mm3d/iris_interpolation.h"
 #include "mm3d/bloom_sampling.h"
 #include <limits>
 #include <unordered_map>
@@ -280,6 +282,21 @@ int main() {
             Check(half&&std::abs(half->model[0][3]-1)<1e-6,"moving flame/wake origin interpolates");
             Check(half&&half->model[2][2]==a.model[2][2],"wake reflection is preserved");
             if(E::Mirrored(kind)){
+                auto race_material=pattern.material;
+                race_material[1][3]=0xff000000u;
+                Check(E::Identify(pattern.vertices,pattern.mask,a.uv,race_material)==kind,
+                      "full-opacity beaver race wake recognized");
+                race_material[1][3]|=0x10u;
+                Check(!E::Identify(pattern.vertices,pattern.mask,a.uv,race_material),
+                      "different wake material color rejected");
+                auto wrapped=b;
+                for(unsigned r=0;r<E::Rows(kind);++r)
+                    if(pattern.period[r])wrapped.uv[r][3]-=std::copysign(pattern.period[r],pattern.step[r]);
+                const auto loop=E::Midpoint(kind,a,wrapped);
+                Check(loop.has_value(),"beaver wake texture loop retains spinning midpoint");
+                if(loop)for(unsigned r=0;r<E::Rows(kind);++r)
+                    Check(std::abs(loop->uv[r][3]-(wrapped.uv[r][3]-.5f*pattern.step[r]))<1e-5,
+                          "beaver wake scrolls forward through its texture loop");
                 auto spin=b;spin.model=Camera(120,2);
                 for(unsigned r=0;r<3;++r)for(unsigned c=0;c<3;++c)spin.model[r][c]*=.0095;
                 for(unsigned r=0;r<3;++r)spin.model[r][2]*=-1;
@@ -289,8 +306,28 @@ int main() {
             Check(!h.Apply(4,key,b),"moving effect frame gap reseeds");
             auto jump=b;jump.model[0][3]=1000;
             Check(!E::Midpoint(kind,a,jump),"effect teleport rejected");
-            jump=b;jump.uv[3][3]+=.25;
-            Check(!E::Midpoint(kind,a,jump),"unknown UV speed rejected");
+            jump=b;jump.uv[1][3]+=.25;
+            if(pattern.mask)Check(!E::Midpoint(kind,a,jump),"unknown UV speed rejected");
+            if(kind==E::PoundRim) {
+                auto eased=b;
+                eased.uv[1][3]=a.uv[1][3]-.068f;
+                const auto rim=E::Midpoint(kind,a,eased);
+                Check(rim && std::abs(rim->uv[1][3]-(a.uv[1][3]-.034f))<1e-6,
+                      "Goron rim eases its vertical scroll independently");
+                Check(!E::Midpoint(kind,eased,a),"Goron rim animation restart rejected");
+            }
+            if(pattern.vertices==6) {
+                // Last two recorded shell submissions before the pop in Woodfall.
+                auto before=a,after=b;
+                before.model=after.model=Identity();
+                before.model[0]={1.535,-.058,0,-24.903};before.model[1]={-.058,1.597,0,12.447};
+                before.model[2]={0,0,1.25,-229.126};
+                after.model[0]={1.813,-.083,0,-24.629};after.model[1]={-.083,1.819,0,12.379};
+                after.model[2]={0,0,1.25,-228.611};
+                const auto shell=E::Midpoint(kind,before,after);
+                Check(shell && std::abs(shell->model[0][0]-1.674)<1e-6 &&
+                    std::abs(shell->model[0][1]+.0705)<1e-6,"fairy bubble expansion and shear interpolate together");
+            }
             if(kind<2){jump=b;jump.uv[3][3]+=2;if(kind==0)jump.uv[5][3]+=1;
                 Check(E::Midpoint(kind,a,jump).has_value(),"flame layers wrap in their shared phase");}
             if(E::AnimatedColors(kind)) {
@@ -300,8 +337,14 @@ int main() {
                       std::abs(pulse->colors[0][3]-.9f)<1e-6,"alien glow colors and opacity interpolate");
                 auto invalid=b;invalid.colors[0][0]=std::numeric_limits<float>::quiet_NaN();
                 Check(!E::Midpoint(kind,a,invalid),"invalid glow colors rejected");
-                auto colored=pattern.material;colored[0][3]=123;
-                Check(E::Identify(pattern.vertices,pattern.mask,a.uv,colored)==kind,"alien animated color retains material identity");
+                auto colored=pattern.material;
+                if(E::PoundRing(kind)) {
+                    colored[0][3]^=kind==E::PoundRim?0x00550000u:0x55000000u;
+                    colored[kind==E::PoundRim?2:1][3]=colored[0][3];
+                } else if(E::Mirrored(kind))colored[1][3]=0xff000000u;
+                else if(E::Scarecrow(kind) && pattern.mask)colored[1][3]=colored[0][3]=123;
+                else colored[0][3]=123;
+                Check(E::Identify(pattern.vertices,pattern.mask,a.uv,colored)==kind,"animated effect color retains material identity");
                 if(kind==4) {
                     auto wrap=b;wrap.uv[0][3]+=1;wrap.uv[2][3]+=2;
                     Check(E::Midpoint(kind,a,wrap).has_value(),"alien scrolling layers interpolate across their wrap periods");
@@ -397,7 +440,7 @@ int main() {
                 const auto loop=C::Midpoint(kind,a,wrapped);
                 Check(loop.has_value(),"captured water cycle wraps smoothly");
                 if(loop)for(unsigned r=0;r<C::Rows(kind);++r)
-                    Check(std::abs((*loop)[r][3]-(wrapped[r][3]-.5f*p.step[r]))<2e-6,
+                    Check(std::abs((*loop)[r][3]-(a[r][3]+.5f*p.step[r]))<2e-6,
                         "water wrap follows the short scroll step");
                 for(unsigned r=0;r<C::Rows(kind);++r)if(p.wrap[r]) {
                     wrapped[r][3]+=.5f*p.wrap[r];break;
@@ -406,6 +449,27 @@ int main() {
             }
             b[0][3]+=1;
             Check(!h.Apply(5,key,b,true,p.mask,kind),"coastal phase reset does not streak");
+        }
+        // The fortress draws both 144-vertex stream layers using the same texture.
+        S::History streams;
+        S::Key shared{1,2,2,0,1|(3<<8),144,0};
+        for(unsigned frame=1;frame<=3;++frame) {
+            unsigned layers=0;
+            for(unsigned kind=0;kind<std::size(C::Patterns);++kind) {
+                const auto& p=C::Patterns[kind];
+                if(p.vertices!=144 || p.mask!=3 || p.wrap[1]==0)continue;
+                ++layers;
+                C::Values values{};
+                for(unsigned r=0;r<4;++r) {
+                    std::copy(p.basis[r].begin(),p.basis[r].end(),values[r].begin());
+                    values[r][3]=frame*p.step[r];
+                }
+                const auto half=streams.Apply(frame,shared,values,true,3,kind);
+                Check(bool(half)==(frame>1),"each fortress stream layer has its own history");
+                if(half)Check(std::abs((*half)[1][3]-(frame-.5f)*p.step[1])<1e-6f,
+                              "shared texture retains the active stream layer's speed");
+            }
+            Check(layers==2,"both shared fortress stream layers replayed");
         }
     }
     {
@@ -459,6 +523,16 @@ int main() {
                 Check(!h.Apply(4,key,b,true,pattern.mask),"Great Bay water frame gap reseeds");
                 auto jump=b;jump[0][3]+=2;
                 Check(!B::Midpoint(kind,b,jump),"water phase reset stays native");
+                if(pattern.fortress_cycle!=std::array<int,6>{}) {
+                    auto loop=a;
+                    for(unsigned r=0;r<B::Rows(kind);++r)
+                        loop[r][3]+=pattern.fortress_cycle[r]*(1.f/90-1.f);
+                    const auto seam=B::Midpoint(kind,a,loop);
+                    Check(seam.has_value(),"fortress spout UV loop recognized");
+                    for(unsigned r=0;r<B::Rows(kind);++r)
+                        Check(std::abs((*seam)[r][3]-a[r][3]-pattern.fortress_cycle[r]/180.f)<1e-5f,
+                              "spout advances half a step before the loop boundary");
+                }
                 auto invalid=b;invalid[0][0]+=.01f;
                 Check(!B::Identify(vertices,pattern.mask,invalid),"different UV basis rejected");
                 invalid=b;invalid[1][3]=std::numeric_limits<float>::infinity();
@@ -483,9 +557,21 @@ int main() {
               !LocalLayoutPane(shader,swizzle,12,0,{0,3,0,1},right,ry)&&
               !LocalLayoutPane(shader+1,swizzle,6,0,{0,3,0,1},right,ry),
               "textured draws, batches and world shaders are excluded");
-        using MM3D::WidescreenProbe::PhotoFrameBatch;
+        using MM3D::WidescreenProbe::PhotoFramePane;
         std::array<std::array<float,4>,96> photo{};
         const auto row=[&](unsigned i){return photo.at(i);};
+        using MM3D::WidescreenProbe::NotebookFadeBatch;
+        MM3D::WidescreenProbe::Draw notebook{shader,swizzle,6,480,400,0,65654,3840};
+        photo[10]={0,3,0,92};photo[11]={-14,0,0,196};photo[12]={153,0,9,0};
+        for(unsigned i=0;i<4;++i)photo[92+i]={i<2?1.f:0.f,1,1,1};
+        Check(NotebookFadeBatch(notebook,row),"event fade follows the solid sheet's widescreen projection");
+        notebook.vertices=12;
+        photo[14]={0,3,0,1};photo[15]=photo[11];photo[16]={133,0,20,0};
+        Check(NotebookFadeBatch(notebook,row),"batched event sheet and fade stay aligned");
+        photo[15][3]=426.67f;
+        Check(!NotebookFadeBatch(notebook,row),"fullscreen companion keeps its widescreen rule");
+        notebook.vertices=6;photo[94][0]=1;
+        Check(!NotebookFadeBatch(notebook,row),"unrelated gradient keeps its widescreen rule");
         for(unsigned panes:{1u,2u})for(unsigned color_base:{60u,91u,92u})
             for(float scale:{.45f,.5f,.8f,.9f,.95f,1.f,1.2f})for(float alpha:{0.f,.3f,.75f,1.f}) {
             photo={};const unsigned frame=10+4*(panes-1);
@@ -498,14 +584,28 @@ int main() {
             photo[color_base+2]={alpha,142.f/255,147.f/255,134.f/255};
             photo[color_base+3]={alpha,100.f/255,106.f/255,87.f/255};
             if(panes==2 && color_base==92)continue; // The backdrop needs a separate color register.
-            Check(PhotoFrameBatch(shader,swizzle,panes*6,0,row),
+            Check(PhotoFramePane(shader,swizzle,panes*6,0,row)==frame,
                 "photo viewer/animation keeps correction across packing, opacity, scale and position");
+            photo[color_base+3][3]=88.f/255;
+            Check(PhotoFramePane(shader,swizzle,panes*6,0,row),"Show Pictograph HD frame follows the photo");
+            photo[frame+1][3]=208.f*scale;
+            Check(PhotoFramePane(shader,swizzle,panes*6,0,row),"native popup frame follows the photo");
             photo[color_base+1][2]=0;
-            Check(!PhotoFrameBatch(shader,swizzle,panes*6,0,row),"unrelated gradient retains fullscreen rule");
+            Check(!PhotoFramePane(shader,swizzle,panes*6,0,row),"unrelated gradient retains fullscreen rule");
+        }
+        for(float stretch:{1.f,16.f/15.f})for(float width:{208.f,207.5f}) {
+            if(width==207.5f && stretch==1.f)continue;
+            const float scale=.73f;
+            const std::array<float,4> x{111,0,0,width*scale*stretch},y{52,0,128*scale,0};
+            const auto rect=MM3D::WidescreenProbe::PhotoInterior(x,y,480,0,-2,3);
+            const float dx=(width-200.f)*.5f*scale*stretch,dy=4.f*scale;
+            Check(std::abs(rect[0]-(480-2*(52+124*scale)))<.001f &&
+                  std::abs(rect[1]-3*(111+dx))<.001f && std::abs(rect[2]-(480-2*(52+dy)))<.001f &&
+                  std::abs(rect[3]-3*(111+dx+200*scale*stretch))<.001f,"frame opening follows the photo at any scale");
         }
         photo={};photo[10]={0,3,0,-95};photo[11]={0,0,0,426.667f};photo[12]={0,0,240,0};
         photo[95]={.5f,0,0,0};
-        Check(!PhotoFrameBatch(shader,swizzle,6,0,row),"fullscreen fade alone retains fullscreen rule");
+        Check(!PhotoFramePane(shader,swizzle,6,0,row),"fullscreen fade alone retains fullscreen rule");
         auto invalid=right;invalid[0]=std::numeric_limits<float>::quiet_NaN();
         Check(!LocalLayoutPane(shader,swizzle,6,0,{0,3,0,1},invalid,ry),
               "invalid pane bounds are rejected");
@@ -1056,6 +1156,42 @@ int main() {
             auto bad=make(kind,0,0,.4f);bad[0][1][0]=1;
             Check(!F::Decode(bad,order,kind),"unverified impact tint excluded");
         }
+        {
+            const auto flame=[](int age,float y) {
+                std::vector<F::Vertex> vertices(5);
+                const unsigned tile=unsigned(std::max(0,age-2));
+                for(unsigned k=0;k<4;++k) {
+                    vertices[k][0]={float(k/2)*32,y-float(k%2)*64,0,1};
+                    vertices[k][1]={1-age*7.f/255,-age/17.f,1-age/17.f,1};
+                    vertices[k][2]={(tile%8+k/2)/8.f,1-(tile/8+k%2)*.5f,0,1};
+                }
+                return vertices;
+            };
+            const auto kind=F::Kind::GibdoFlame;
+            tev[1][3]=0xff00;tev[2][2]=8;
+            Check(F::Material(tev)==kind,"green flame material recognized");
+            auto a=F::Decode(flame(9,0),order,kind);
+            auto b=F::Decode(flame(10,40.f/15),order,kind);
+            Check(a && b,"green flame crosses atlas rows");
+            F::History h;
+            std::vector<F::Quad> old_tile;
+            if(a && b) {
+                h.Apply(1,1,1,kind,*a,&old_tile);
+                auto mid=h.Apply(2,1,1,kind,*b,&old_tile);
+                Check(mid && old_tile.size()==1,"green flame blends consecutive tiles");
+                if(mid && old_tile.size()==1) {
+                    auto& q=mid->front();
+                    Check(F::Near(F::Edge(q),64) && F::Near(F::Edge(q,2),32) &&
+                          F::Near(q.vertices[0][0][1],20.f/15),"green flame keeps rectangular shape in motion");
+                    Check(q.vertices[0][2]==b->front().vertices[0][2] &&
+                          old_tile[0].vertices[0][2]==a->front().vertices[0][2] &&
+                          F::Near(q.vertices[0][1][3],.5f) && F::Near(old_tile[0].vertices[0][1][3],.5f),
+                          "green flame atlas cells blend with complementary weights");
+                }
+                Check(!h.Apply(3,1,1,kind,*a,&old_tile) && old_tile.empty(),
+                      "new flame cannot inherit an older particle");
+            }
+        }
         auto a=F::Decode(make(F::Kind::Cloud,0,2,.4f),order,F::Kind::Cloud);
         auto b=F::Decode(make(F::Kind::Cloud,1,5,.38f),order,F::Kind::Cloud);
         Check(!F::Compatible((*b)[0],(*a)[0],F::Kind::Cloud),"cloud atlas discontinuity rejects unrelated particle");
@@ -1110,6 +1246,13 @@ int main() {
         Check(!h.Apply(5,{2,3},*b),"snow atlases do not share history");
         h.Reset();h.Apply(1,{1,2},*a);h.Apply(1,{1,2},*a);
         Check(!h.Apply(2,{1,2},*b),"repeated same-frame snow batches stay ambiguous");
+        h.Reset();
+        const auto far_old=S::Decode(make(40,10),order),far_now=S::Decode(make(41,8),order);
+        h.Apply(1,{1,2},*a);h.Apply(1,{1,2},*far_old);
+        const auto first_strip=h.Apply(2,{1,2},*far_now),second_strip=h.Apply(2,{1,2},*b);
+        Check(first_strip && second_strip && S::Center(first_strip->front())[0]==40.5f &&
+              S::Center(second_strip->front())[0]==.5f,"snow follows flakes across reordered strips");
+        Check(!h.Apply(2,{1,2},*b),"two strips cannot reuse the same prior flake");
         const auto distant=S::Decode(make(100,8),order);
         Check(!S::Match((*distant)[0],*a),"new distant snow cannot borrow an old flake");
         auto duplicate=*a;duplicate.push_back((*a)[0]);
@@ -1469,13 +1612,51 @@ int main() {
         Check(!h.Apply(13, key, *b), "landing ring capture gaps do not borrow history");
         Check(!h.Apply(14, {1,3}, *b), "landing ring scene changes clear history");
         Check(!S::Compatible(a->front(), b->front()), "landing ring opacity reset rejected");
-        bad = landing(120, .5f);
-        for (auto& vertex : bad) vertex[1][0] = .2f;
-        Check(!S::Decode(bad, order), "unrelated brown particle tint rejected");
-        bad = landing(120, .5f);
+        const auto spider_house = [&](float size,float alpha) {
+            auto vertices=landing(size,alpha);
+            for(auto& v:vertices)v[1]={.160707355f,.135332525f,.109957665f,alpha};
+            return S::Decode(vertices,order);
+        };
+        a=spider_house(39.52f,234.f/255);b=spider_house(60.48f,213.f/255);
+        h.Reset();
+        Check(a && b && !h.Apply(1,key,*a) && h.Apply(2,key,*b),
+              "Spider House lighting preserves Skulltula landing interpolation");
+        Check(!spider_house(120,213.f/255),"mismatched landing size and fade rejected");
+        bad = landing(120, 129.f/255);
         for (auto& vertex : bad) std::swap(vertex[0][1], vertex[0][2]);
         Check(!S::Decode(bad, order), "upright brown sprites rejected");
         Check(!S::Decode(landing(300, .5f), order), "oversized brown ground sprites rejected");
+        const auto pound = [&](float size, float alpha) {
+            auto vertices = landing(size, alpha);
+            for (unsigned v=0; v<4; ++v)
+                vertices[v][1]={.152249098f,.143790781f,.133640856f,alpha};
+            return S::Decode(vertices, order);
+        };
+        a=pound(219.2f,.6f);
+        b=pound(244.6f,8.f/15);
+        h.Reset();
+        Check(a && b,"Goron pound ground rings recognized");
+        if (a && b) {
+            h.Apply(1,key,*a);
+            half=h.Apply(2,key,*b);
+            Check(half && S::Near(half->front().vertices[0][0][0],510-115.95f) &&
+                  S::Near(half->front().vertices[0][1][3],8.5f/15),
+                  "Goron ground ring expands and fades between native updates");
+        }
+        const auto slope = [&](float diameter, float alpha) {
+            auto vertices = landing(diameter, alpha);
+            for (auto& v : vertices) {
+                v[0][1] += .00393f*(v[0][0]-510.f) - .00366f*(v[0][2]-2130.f);
+                v[1] = {.16916567f,.10995767f,.10149941f,alpha};
+            }
+            return S::Decode(vertices, order);
+        };
+        a=slope(161.28f,11.f/15); b=slope(191.52f,10.f/15);
+        h.Reset();
+        Check(a && b && !h.Apply(1,key,*a) && h.Apply(2,key,*b),
+              "scene-lit Goron ground ring retains its slope and midpoint");
+        Check(!slope(191.52f,7.f/15),"other lit quads do not match the pound expansion");
+        Check(!pound(420,.5f),"oversized Goron-tinted sprites rejected");
     }
 
     {
@@ -1733,6 +1914,20 @@ int main() {
             return v;
         };
         const std::vector<std::uint32_t> order{0,1,2,3,3,4};
+        // The snoring effect submits three bubbles together. A large one must
+        // not prevent the other two from getting their intermediate frame.
+        {
+            std::vector<I::Vertex> batch;
+            std::vector<std::uint32_t> strip;
+            for(float size:{13.82f,16.77f,20.032f}) {
+                auto bubble=particle(float(batch.size()),size,.66f,0,I::Kind::Pop);
+                for(auto i:order)strip.push_back(static_cast<std::uint32_t>(batch.size())+i);
+                batch.insert(batch.end(),bubble.begin(),bubble.begin()+4);
+            }
+            batch.emplace_back();
+            const auto decoded=I::Decode(batch,strip,I::Kind::Pop);
+            Check(decoded && decoded->size()==3,"mixed-size snoring bubble batch recognized");
+        }
         for(auto kind:{I::Kind::Breath,I::Kind::Pop}) {
             const float size=kind==I::Kind::Breath?50:12;
             const int old_tile=kind==I::Kind::Breath?15:1,new_tile=kind==I::Kind::Breath?0:1;
@@ -1936,6 +2131,27 @@ int main() {
         Check(!B::BloodMatches(blue_expanded,cloud),"different blood colors cannot share a burst");
         expanded[0]=expanded[1];
         Check(!B::BloodMatches(expanded,cloud),"changed blood population cannot use expansion matching");
+        auto score = dust(0,50,0,1);
+        for (unsigned k=0;k<4;++k) {
+            score[k][0][0] *= 2;
+            score[k][1] = {1,1,1,1};
+            score[k][2] = {.25f + float(k/2)*.25f, float(1-k%2), 0, 1};
+        }
+        const auto start = B::Decode(score,order,3,true,true);
+        Check(start && start->front().kind==B::Kind::GalleryScore,"gallery award recognized");
+        Check(!B::Decode(score,order,3,true,false),"gallery award requires its atlas dimensions");
+        for (unsigned k=0;k<4;++k) score[k][0][1] += 40.f/3;
+        const auto rising = B::Decode(score,order,3,true,true);
+        B::History awards;
+        const B::Key score_key{1,0,0,1,unsigned(B::Kind::GalleryScore)};
+        awards.Apply(1,score_key,*start);
+        const auto halfway = awards.Apply(2,score_key,*rising);
+        Check(halfway && B::Near(B::Center(halfway->front())[1],20.f/3),
+              "gallery award rises halfway between game frames");
+        Check(!B::Compatible(start->front(),rising->front()),"respawn below a previous award stays native");
+        for (unsigned k=0;k<4;++k) score[k][2][0] += .25f;
+        const auto other_award = B::Decode(score,order,3,true,true);
+        Check(!B::Compatible(rising->front(),other_award->front()),"different point values keep separate histories");
         auto debris=dust(0,6,0,1);
         for(unsigned k=0;k<4;++k) {
             debris[k][0][0]*=7.f/6;debris[k][1]={1,1,1,1};
@@ -2297,7 +2513,7 @@ int main() {
             }
             return v;
         };
-        for(float size:{2.97f,4.f,6.f,8.4375f}) {
+        for(float size:{2.97f,4.f,6.f,8.4375f,8.59375f}) {
             const auto first=L::Decode(grass(0,size),order),second=L::Decode(grass(7,size),order);
             Check(first && second && first->front().grass,"cut grass rectangle variants recognized");
             history.Reset();history.Apply(1,key,*first);
@@ -2622,17 +2838,31 @@ int main() {
         Check(!h.Apply(1,key,a,-.4f) && !h.Apply(1,key,b,-.2f),"torches seed separately");
         const auto mb=h.Apply(2,key,b,-.2f-1.f/60);
         const auto ma=h.Apply(2,key,Point{.001f,0,0},-.4f-1.f/60);
-        Check(ma && mb && std::abs((*ma)[0]-(-.4f-1.f/120))<1e-6 &&
-              std::abs((*mb)[0]-(-.2f-1.f/120))<1e-6,"reordered torches preserve independent phases");
-        Check(std::abs((*ma)[1]-(-1.6f-1.f/30))<1e-6 &&
-              std::abs((*mb)[1]-(-.8f-1.f/30))<1e-6,"fast flame layer also advances halfway");
+        Check(ma && mb && std::abs(ma->uv[0]-(-.4f-1.f/120))<1e-6 &&
+              std::abs(mb->uv[0]-(-.2f-1.f/120))<1e-6,"reordered torches preserve independent phases");
+        Check(std::abs(ma->uv[1]-(-1.6f-1.f/30))<1e-6 &&
+              std::abs(mb->uv[1]-(-.8f-1.f/30))<1e-6,"fast flame layer also advances halfway");
         Check(h.Apply(2,key,b,-.2f-1.f/60)==mb,"repeated torch draw retains midpoint");
         Check(!h.Apply(4,key,a,-.5f),"missing torch frame seeds fresh history");
         Check(!h.Apply(5,key,a,-.7f),"torch animation discontinuity stays native");
         h.Reset();h.Apply(1,key,a,-59.f/60);
         const auto wrap=h.Apply(2,key,a,0);
-        Check(wrap && std::abs((*wrap)[0]-(-119.f/120))<1e-6 &&
-              std::abs((*wrap)[1]-(-119.f/30))<1e-6,"both torch layers follow short wrapped path");
+        Check(wrap && std::abs(wrap->uv[0]-(1.f/120))<1e-6 &&
+              std::abs(wrap->uv[1]-(1.f/30))<1e-6,"both torch layers follow short wrapped path");
+        for (float phase : {.25f,.5f,.75f})
+            Check(std::abs(MM3D::InterpolationRate::Sample(0,wrap->uv[1],phase)-(1-phase)/15.f)<1e-6,
+                  "fast torch scroll crosses wrap continuously at 120 Hz");
+        MM3D::TorchInterpolation::History flicker;
+        flicker.Apply(1,key,a,-.4f,0xff4c99ff);
+        flicker.Apply(1,key,b,-.2f,0xcc5799ff);
+        auto dim=flicker.Apply(2,key,b,-.2f-1.f/60,0x805566ff);
+        auto bright=flicker.Apply(2,key,a,-.4f-1.f/60,0xc052a3ff);
+        Check(dim && bright && dim->color && bright->color &&
+              std::abs((*dim->color)[3]-166.f/255)<1e-6 &&
+              std::abs((*bright->color)[2]-79.f/255)<1e-6,"torches retain independent flicker colors");
+        Check(flicker.Apply(2,key,a,-.4f-1.f/60,0xc052a3ff)==bright,"duplicate torch draw preserves color");
+        auto uncolored=flicker.Apply(3,key,a,-.4f-2.f/60);
+        Check(uncolored && !uncolored->color,"unmatched torch material retains native color");
         Check(!h.Apply(3,Key{2,2,3,4},a,-1.f/60),"new texture does not inherit torch phase");
         Check(!h.Apply(3,Key{1,2,3,5},a,-1.f/60),"new scene does not inherit torch phase");
         h.Reset();h.Apply(1,key,a,-.4f);
@@ -3399,7 +3629,7 @@ int main() {
             auto duplicate=bunny;duplicate.pose.instance++;
             Check(!ears.Apply(2,33,Identity(),after,{human,bunny,duplicate},true,330)[0],"duplicate bunny owners rejected");
             for(auto signature:{0xe3b575dedeb5ae54ull,0x3d9d08ddcad1f38eull,0x1ee17d0b154d34f6ull,
-                                0xb86510278af23ef2ull,0xc876669185553f9bull}) {
+                                0xb86510278af23ef2ull,0xc4b89aa76495913bull,0xc876669185553f9bull}) {
                 auto door=pose(1,10003,signature);auto bind=Identity();
                 bind[2][3]=signature==0xc876669185553f9bull?.0012207040563225746:-.0006294240010902286;
                 door.bind[0]=Flatten(bind);p.fill(Camera(0,10000));p[0]=Identity();
@@ -3408,6 +3638,9 @@ int main() {
                 p[0][1][3]=6;door.pose.bones[0]=Flatten(p[0]);
                 mid=doors.Apply(2,33,Identity(),p,{door},true,vertices);
                 Check(mid[0] && std::abs((*mid[0])[1][3]-3)<1e-6,"sliding-door family gets halfway translation");
+                p[0][1][3]=0;door.pose.bones[0]=Flatten(p[0]);
+                mid=doors.Apply(3,66,Identity(),p,{door},true,vertices);
+                Check(mid[0] && std::abs((*mid[0])[1][3]-3)<1e-6,"closing shutter gets halfway translation");
                 Check(!L::DungeonShutterBone(p,door,42),"unverified shutter mesh rejected");
             }
             auto light=pose(4,10004,0x84bf0b3a9fcca9e4ull);light.pose.bones[1]=light.pose.bones[2];
@@ -3748,8 +3981,9 @@ int main() {
         }
         {
             namespace L=MM3D::LinkInterpolation;
-            for(bool jet:{false,true}) {
-                auto water=pose(jet?6:4,440,jet?0xbfecd47d742679fdull:0x6a038b2b40fd9fbfull);
+            for(auto signature:{0x6a038b2b40fd9fbfull,0xbfecd47d742679fdull,0x9e19f9fb2d60dd7bull}) {
+                const bool jet=signature!=0x6a038b2b40fd9fbfull;
+                auto water=pose(jet?6:4,440,signature);
                 for(unsigned vertices:jet?std::array{216u,252u,108u}:std::array{138u,96u,72u}) {
                     L::History h;L::Palette p;p.fill(Camera(0,99999));p[0]=Camera(0,40);
                     water.pose.bones.assign(water.pose.bones.size(),Flatten(p[0]));
@@ -3828,6 +4062,20 @@ int main() {
             half=h.Apply(4,99,camera,p,{bush},true,48);
             Check(half[0] && Near(*half[0],Multiply(InverseRigid(camera),Camera(50,70)),1e-5),
                   "bush interpolation resumes after slot settles");
+            auto goron=pose(24,12002,0xc9a4fd18b54e761dull);
+            const auto carry=[&](unsigned frame,double x) {
+                set(camera,Camera(0,x));
+                goron.pose.bones[17]=Flatten(Multiply(InverseRigid(camera),Camera(0,x-10.6)));
+                goron.pose.bones[21]=Flatten(Multiply(InverseRigid(camera),Camera(0,x+10.6)));
+                return h.Apply(frame,(frame-1)*33,camera,p,{bush,goron},true,48);
+            };
+            Check(!carry(5,96)[0],"pickup starts new carried bush history");
+            half=carry(6,102);
+            Check(half[0] && Near(*half[0],Multiply(InverseRigid(camera),Camera(0,99)),1e-5),
+                  "bush moves between the two recorded hand positions");
+            set(camera,Camera(0,132));
+            Check(!h.Apply(7,198,camera,p,{bush,goron},true,48)[0],
+                  "released bush cannot interpolate a reassigned patch slot");
             auto fragment=pose(1,12001,0x6d9919dfd9b0b94dull);
             MM3D::LinkInterpolation::History fragments;
             p[0]=Identity();fragments.Apply(1,0,Identity(),p,{fragment},true,12);
@@ -3938,7 +4186,11 @@ int main() {
             const auto set=[&](const std::vector<Matrix>& bones) {
                 for(unsigned i=0;i<113;++i)whip.pose.bones[i]=Flatten(bones[i]);
             };
-            const auto a=chain(0),b=chain(1),expected=chain(.5);
+            const auto a=chain(0),body_midpoint=chain(.5);
+            auto b=chain(1);
+            // A whip joint can stay fixed while every joint above it turns.
+            b[40]=a[40];
+            b[103]=a[103];
             const std::array<unsigned,10> left{20,19,18,17,15,36,37,38,39,40};
             const std::array<unsigned,10> right{68,69,67,66,64,100,101,102,99,103};
             const auto palette=[&](const auto& bones,const auto& indices) {
@@ -3961,8 +4213,13 @@ int main() {
                 const auto half=h.Apply(2,33,Identity(),native,{whip},true,672);
                 for(unsigned slot=0;slot<10;++slot) {
                     const auto correction=Multiply(*Inverse(b[indices[slot]]),native[slot]);
-                    Check(half[slot] && Near(*half[slot],Multiply(expected[indices[slot]],correction),.001),
-                          "both whip chains interpolate even when body draw seeds the pose");
+                    const auto bone=indices[slot];
+                    const bool on_whip=(bone>=18 && bone<=60) || (bone>=67 && bone<=109);
+                    const auto expected=on_whip?*Half(a[bone],b[bone]):body_midpoint[bone];
+                    Check(half[slot] && Near(*half[slot],Multiply(expected,correction),.001),
+                          "whip joints follow their solved poses and body attachments follow the skeleton");
+                    if(bone==40 || bone==103)
+                        Check(Near(*half[slot],native[slot],.001),"a planted whip joint stays planted");
                 }
             }
             native=palette(b,left);
@@ -4498,6 +4755,33 @@ int main() {
             Check(!h.Apply(5,132,Identity(),p,{barrier},true,216)[0],
                   "unverified three-bone effect retains ambiguity guard");
         }
+        {
+            namespace L=MM3D::LinkInterpolation;
+            auto stalchild=pose(29,502,0xefd7f6b09d1cbae6ull);
+            stalchild.words[18]=(17u<<16)|18;
+            stalchild.pose.bones[17]=stalchild.pose.bones[20]={};
+            L::Palette palette;palette.fill(Camera(0,9999));
+            palette[0]=Expand(stalchild.pose.bones[20]); // 396-index mesh starts with a hidden joint
+            L::History history;
+            const auto sample=[&](unsigned frame,double x) {
+                palette[1]=Camera(0,x);
+                stalchild.pose.bones[18]=Flatten(palette[1]);
+                return history.Apply(frame,frame*33,Identity(),palette,{stalchild},true,396);
+            };
+            Check(!sample(1,210)[1],"Stalchild breakup seeds its own history");
+            stalchild.pose.bones[0]=Flatten(Camera(0,300));
+            sample(2,212); // root discontinuity
+            stalchild.pose.bones[0]={}; // root vanishes with a child still in flight
+            const auto half=sample(3,216);
+            Check(!half[0] && half[1] && Near(*half[1],Camera(0,214),1e-6) && !half[2],
+                  "detached Stalchild piece moves while its parent and root are hidden");
+            const auto jump=sample(4,520);
+            Check(jump[1] && Near(*jump[1],Camera(0,520),1e-6),"distant bone position starts at its new pose");
+            auto live=stalchild;live.pose.instance++;live.pose.bones[17]=Flatten(Identity());
+            Check(!history.Apply(4,132,Identity(),palette,{live,stalchild},true,396)[1],
+                  "an intact Stalchild sharing the same mesh pose cannot borrow debris history");
+            Check(!sample(6,521)[1],"missing Stalchild frame resets the midpoint");
+        }
         for(const auto signature:{0xe26d2bb9ac2e87b6ull,0x76a7e789464b75d3ull,0xe40ebd58d8b46adaull}) {
             const unsigned count=signature==0xe26d2bb9ac2e87b6ull?3:2;
             auto tree=pose(count,1100,signature),other=pose(count,1101,signature);
@@ -4974,6 +5258,39 @@ int main() {
               "meeting fairies with different previous trajectories rejected");
     }
     {
+        namespace I=MM3D::IrisInterpolation;
+        MM3D::LensInterpolation::Values u{};
+        u[0]={0,-1.f/120,0,1};u[1]={-1.f/200,0,0,1};u[2]={0,0,1.f/1800,1.f/3};u[3][3]=u[8][3]=1;
+        u[20][0]=400;u[21][1]=240;u[22][3]=-1200.0733642578125f;
+        MM3D::LensInterpolation::Material m{};
+        m.state={1,6,7,0,15,0,0};m.textures=1;
+        for(auto& stage:m.tev)stage={268374015,0,0,0xffffffff,0};
+        m.tev[0]={238030384,0,65537,0,0};
+        Check(I::Matches(u,m,128,128),"captured iris recognized");
+        Check(!I::Matches(u,m,64,128),"other mask size excluded");
+        u[22][2]=1;Check(!I::Matches(u,m,128,128),"ordinary screen quad excluded");
+        I::History iris;
+        const auto mesh=[](float radius){
+            I::Vertices vertices(3);
+            for(unsigned i=0;i<3;++i) {
+                vertices[i].position={i==1?radius:0.f,i==2?radius:0.f,-.3f,1};
+                vertices[i].uv={i==1?radius:0.f,i==2?radius:0.f};
+                vertices[i].color={0,0,0,1};
+            }
+            return vertices;
+        };
+        const I::Key key{1,2,3};
+        const auto small=mesh(.25f),large=mesh(.75f),middle=mesh(.5f);
+        Check(!iris.Apply(1,key,small),"first iris sample stays native");
+        Check(iris.Apply(2,key,large)==middle,"opening iris interpolates screen coordinates and UVs");
+        Check(iris.Apply(3,key,small)==middle,"closing iris interpolates in reverse");
+        Check(!iris.Apply(5,key,large),"iris reappearance starts fresh");
+        Check(!iris.Apply(6,{2,2,3},small),"replacement mask starts fresh");
+        Check(!iris.Apply(6,{2,2,3},large) && !iris.Apply(7,{2,2,3},small),"ambiguous iris frame rejected");
+        auto extra=large;extra.insert(extra.end(),small.begin(),small.end());
+        Check(!iris.Apply(8,{2,2,3},extra),"different triangle count starts fresh");
+    }
+    {
         using G=MM3D::GlareInterpolation;
         G::ScreenHistory cpu;
         G::ScreenSample screen;screen.vertices.resize(72);screen.alpha=1;
@@ -5005,11 +5322,15 @@ int main() {
         G::Tev gt{{{238030384,0,65537,0,0},{250547951,0,65537,0x65ffffff,0},
             {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0},
             {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}};
-        Check(G::ScreenDraw(gp,gm,gt),"captured glare transform and animated material recognized");
+        Check(G::ScreenDraw(gp,gm,gt,72),"captured glare transform and animated material recognized");
+        auto ray=gm;ray[0]={93.856285,-68.524338,0,286.744751};
+        ray[1]={68.524338,93.856285,0,183.341553};ray[2][3]=-1200.050048828125;
+        Check(G::ScreenDraw(gp,ray,gt,10) && !G::ScreenDraw(gp,ray,gt,72) &&
+              !G::ScreenDraw(gp,gm,gt,10),"rotating sun glare has a separate draw and depth");
         gt[1][3]=0x65ffff00;
-        Check(!G::ScreenDraw(gp,gm,gt),"other additive colors excluded");
+        Check(!G::ScreenDraw(gp,gm,gt,72),"other additive colors excluded");
         gt[1][3]=0xffffffff;gm[2][3]=0;
-        Check(!G::ScreenDraw(gp,gm,gt),"other screen overlay transforms excluded");
+        Check(!G::ScreenDraw(gp,gm,gt,72),"other screen overlay transforms excluded");
         MM3D::GlareInterpolation h;
         MM3D::GlareInterpolation::Points a{},b{};
         b[0]={10,20,0};
@@ -5435,6 +5756,7 @@ int main() {
     auto sky=p;sky[2]={0,0,1.0000893,5.0004468};
     {
         auto dome=Identity();for(unsigned i=0;i<3;++i)dome[i][i]=320;
+        Check(SkyDome(480,sky,dome,0) && !SkyDome(480,sky,dome,1),"outdoor bloom sky mesh");
         Check(OpaqueSkyDome(288,sky,dome,0),"opaque sky dome is background geometry");
         Check(!OpaqueSkyDome(336,sky,dome,0),"unverified dome geometry excluded");
         auto foreground=dome;foreground[0][3]=12.77704;foreground[1][3]=.012;
@@ -5461,6 +5783,21 @@ int main() {
     const auto underwater_mid=mixed.Observe(2,33,b,underwater);
     Check(underwater_mid && Near(*underwater_mid,Multiply(underwater,delta),1e-10),
           "underwater anisotropic lens retains world camera interpolation");
+    {
+        History entry;
+        auto sky1=sky, sky2=sky, world1=p, world2=p;
+        sky1[0][1]=1.56269896;sky1[1][0]=-.93761939;
+        sky2[0][1]=1.56228209;sky2[1][0]=-.93736935;
+        world1[0][1]=1.49536562;world1[1][0]=-.93550348;
+        world2[0][1]=1.53396940;world2[1][0]=-.90358204;
+        entry.Observe(1,0,a,sky1);entry.Observe(1,0,a,world1);
+        entry.Observe(2,33,b,sky2);
+        auto expected=world2;
+        for(unsigned r=0;r<2;++r)expected[r][1-r]=(world1[r][1-r]+world2[r][1-r])*.5;
+        const auto mid=entry.Observe(2,33,b,world2);
+        Check(mid && Near(*mid,Multiply(expected,delta),1e-9) &&
+              entry.Observe(2,33,b,world2)==mid,"Zora water entry uses the world's own lens history after sky draws");
+    }
     auto bad_water=underwater;bad_water[0][1]*=1.2;
     Check(!mixed.Observe(2,33,b,bad_water),"large alternate lens rejected");
     bad_water=underwater;bad_water[0][2]=.01;

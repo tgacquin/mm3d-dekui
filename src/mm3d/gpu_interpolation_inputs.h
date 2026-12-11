@@ -11,6 +11,7 @@
 #include "video_core/pica/shader_setup.h"
 #include "video_core/pica/shader_unit.h"
 #include "mm3d/glare_interpolation.h"
+#include "mm3d/iris_interpolation.h"
 #include "mm3d/dungeon_map_interpolation.h"
 #include "mm3d/screen_shrink.h"
 
@@ -43,12 +44,14 @@ inline bool NeedsShadedVertices(const Pica::RegsInternal& regs, Pica::ShaderSetu
         std::uint64_t frame=0,std::uint32_t generation=0) {
     const bool map=regs.pipeline.num_vertices>0 && regs.pipeline.num_vertices<=4096 &&
         regs.pipeline.num_vertices%6==0 && setup.uniforms.f[3].w.ToFloat32()==1;
-    if((regs.pipeline.num_vertices!=72 && regs.pipeline.num_vertices!=4 && !map) ||
+    const bool iris=regs.pipeline.num_vertices==13 && setup.uniforms.f[3].w.ToFloat32()==1;
+    if((!iris && !GlareInterpolation::ScreenVertexCount(regs.pipeline.num_vertices) && regs.pipeline.num_vertices!=4 && !map) ||
        setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL ||
        setup.GetSwizzleDataHash()!=0x6f0b398b1fc186a9ULL)return false;
     CameraMidpoint::Matrix projection{},model=CameraMidpoint::Identity();
     for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)projection[r][c]=setup.uniforms.f[r][c].ToFloat32();
     for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)model[r][c]=setup.uniforms.f[20+r][c].ToFloat32();
+    if(iris)return IrisInterpolation::ScreenMesh(model,regs.texturing.texture0.width,regs.texturing.texture0.height);
     if(regs.pipeline.num_vertices==4)
         return ScreenCopyDraw(regs,projection,model,ScreenShrink::native_normalized.load());
     GlareInterpolation::Tev tev{};const auto stages=regs.texturing.GetTevStages();
@@ -59,7 +62,7 @@ inline bool NeedsShadedVertices(const Pica::RegsInternal& regs, Pica::ShaderSetu
     if(map && DungeonMapInterpolation::ScreenDraw(setup.GetProgramCodeHash(),
             setup.GetSwizzleDataHash(),regs.pipeline.num_vertices,projection,model,tev) &&
        DungeonMapInterpolation::Current(frame,generation))return true;
-    return regs.pipeline.num_vertices==72 && GlareInterpolation::ScreenDraw(projection,model,tev);
+    return GlareInterpolation::ScreenDraw(projection,model,tev,regs.pipeline.num_vertices);
 }
 // A bounded snapshot of shader inputs, without running a CPU vertex shader.
 // Cache ordering mirrors PICA's CPU path so the SAME effect decoders, topology

@@ -4,8 +4,9 @@
 
 #import "qwindowdefs.h"
 
+class QWindow;
 namespace MetalUtil {
 
-void* CreateMetalLayer(WId window);
+void* CreateMetalLayer(WId id,QWindow* window=nullptr);
 
 }

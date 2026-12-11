@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <bit>
 #include <map>
 #include <vector>
 #include "mm3d/link_pose_math.h"
@@ -14,8 +15,8 @@ struct Pattern {unsigned vertices,mask;std::array<float,6> basis,step,period;Tev
 inline constexpr Pattern Patterns[]{
     {12,7,{1.0f,1.0f,2.0f,1.0f,1.0f,1.0f},{0.0f,0.0f,0.0f,-0.03333333333333333f,0.0f,-0.016666666666666666f},{0.0f,0.0f,0.0f,2.0f,0.0f,1.0f},{{{238027845u,0u,65544u,4278203365u,0u},{250547775u,0u,65537u,4294967295u,0u},{236916463u,0u,1u,4278203365u,0u},{250547743u,0u,65536u,4278190080u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
     {24,3,{2.0f,2.0f,1.0f,1.0f,0.0f,0.0f},{0.0f,0.0f,0.0f,-0.03333333333333333f,0.0f,0.0f},{0.0f,0.0f,0.0f,2.0f,0.0f,0.0f},{{{249564739u,0u,65537u,4294967295u,1u},{236916463u,0u,1u,4281578188u,0u},{250547743u,0u,65536u,4278190080u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
-    {180,7,{1.0f,1.0f,1.0f,2.0f,-2.0f,5.0f},{0.0f,0.0f,0.03333333333333333f,-0.06666666666666667f,-0.1f,-0.08333333333333333f},{0.0f,0.0f,0.0f,0.0f,0.0f,0.0f},{{{55837524u,2236416u,589833u,4278190080u,0u},{250547743u,0u,65536u,1426063360u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
-    {144,7,{4.0f,1.0f,6.0f,2.0f,8.0f,-3.0f},{-0.06666666666666667f,0.0f,-0.05f,-0.13333333333333333f,0.0f,0.1f},{0.0f,0.0f,0.0f,0.0f,0.0f,0.0f},{{{239272788u,139264u,65545u,4278190080u,0u},{250547743u,0u,65536u,1426063360u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
+    {180,7,{1.0f,1.0f,1.0f,2.0f,-2.0f,5.0f},{0.0f,0.0f,0.03333333333333333f,-0.06666666666666667f,-0.1f,-0.08333333333333333f},{0.f,0.f,2.f,4.f,6.f,5.f},{{{55837524u,2236416u,589833u,4278190080u,0u},{250547743u,0u,65536u,1426063360u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
+    {144,7,{4.0f,1.0f,6.0f,2.0f,8.0f,-3.0f},{-0.06666666666666667f,0.0f,-0.05f,-0.13333333333333333f,0.0f,0.1f},{4.f,0.f,3.f,8.f,0.f,6.f},{{{239272788u,139264u,65545u,4278190080u,0u},{250547743u,0u,65536u,1426063360u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
     // Romani Ranch alien beam: scrolling outer layer and inner glow.
     {324,7,{1.0f,1.0f,4.0f,1.0f,2.0f,2.0f},{-0.008333333333333333f,0.0f,-0.016666666666666666f,0.0f,0.0f,0.0f},{1.0f,0.0f,2.0f,0.0f,0.0f,0.0f},{{{89130307u,196608u,65537u,2724257279u,0u},{250547807u,0u,65545u,2724257279u,0u},{236916709u,0u,8u,4278205526u,0u},{250547807u,0u,65536u,889192448u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
     {180,3,{2.0f,2.0f,2.0f,2.0f,0.0f,0.0f},{0.0f,0.0f,0.0f,0.0f,0.0f,0.0f},{0.0f,0.0f,0.0f,0.0f,0.0f,0.0f},{{{239079139u,393216u,65537u,2717941631u,1u},{250547743u,0u,65536u,2717941631u,0u},{250547743u,0u,65536u,889192448u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
@@ -23,11 +24,53 @@ inline constexpr Pattern Patterns[]{
     {60,7,{},{},{},{{{240127555u,458752u,65537u,3118137343u,0u},{250547807u,0u,65545u,3118137343u,1u},{250547743u,0u,65536u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
     {90,7,{},{},{},{{{249564739u,0u,65537u,3959422976u,1u},{250547807u,0u,65538u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
     {30,7,{},{},{},{{{249564739u,0u,65537u,2181038080u,1u},{250547807u,0u,65537u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u},{268374015u,0u,0u,4294967295u,0u}}}},
+    // Syabom fairy bubble. Its UVs are static while the model matrix stretches and shears.
+    {6,1,{1,1},{},{},{{{238030384u,0,65537u,4278190080u,0},{236916463u,32,8,4278190080u,0},
+        {268374015u,0,0,4294967295u,0},{268374015u,0,0,4294967295u,0},
+        {268374015u,0,0,4294967295u,0},{268374015u,0,0,4294967295u,0}}}},
+    // Goron pound: the wide rim and taller inner ring scroll independently.
+    {96,7,{8,1,2,4,3,-2},{0,0,-2.f/15,-4.f/15,.2f,4.f/15},{},
+        {{{53478213,131072,65537,0xffffffff,65536},{250547775,0,65537,0xff000000,1},
+          {250547951,0,1,0xffffffff,0},{268374015,0,0,0xffffffff,0},
+          {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}}},
+    {96,7,{2,1,8,2,12,1},{-1.f/30,0,4.f/30,-1.f/30,0,-2.f/30},{},
+        {{{55838019,2236416,589833,0xff197fff,65536},{250547951,0,65537,0xff197fff,1},
+          {250547743,0,65536,0xff000000,0},{268374015,0,0,0xffffffff,0},
+          {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}}},
+    // Scarecrow's Song: a backdrop, an additive scroll, two translucent
+    // scrolls and three rotating layers. Each mesh has a fixed normal scale.
+    {90,0,{},{},{},{{{249564896,0,65538,11678258,0},{250547743,0,65536,0xff000000,0},
+        {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0},
+        {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}}},
+    {90,3,{8,2,-12,4},{-1.f/75,-1.f/75,-1.f/50,-1.f/75},{},
+        {{{54722627,139264,65537,0,65537},{250547727,0,65537,0,0},{250547743,0,65536,0xff000000,0},
+        {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}}},
+    {90,1,{6,1},{-1.f/25,0},{},{{{235081443,0,65538,12876,0},{250547743,0,65536,12876,0},
+        {250547743,0,65536,0xff000000,0},{268374015,0,0,0xffffffff,0},
+        {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}}},
+    {144,3,{1,1,-1,-2},{0,-1.f/75,0,1.f/150},{},{{{4390979,139264,589833,0,0},
+        {250547743,0,65536,0,0},{250547743,0,65536,0xf2000000,0},
+        {268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0},{268374015,0,0,0xffffffff,0}}}},
 };
+inline constexpr unsigned PoundRim=10, PoundInner=11, ScarecrowBackdrop=12, ScarecrowVeil=14;
+inline bool Scarecrow(unsigned kind){return kind>=ScarecrowBackdrop && kind<=15;}
+inline bool AlphaBlend(unsigned kind){return kind==ScarecrowBackdrop || kind==ScarecrowVeil;}
+inline std::optional<unsigned> MeshIndex(unsigned kind,float normal_scale) {
+    if(!Scarecrow(kind))return 0;
+    // The normal decoder scale is constant per mesh, even when two layers
+    // share their texture, origin and vertex count.
+    constexpr std::array<std::pair<unsigned,float>,7> meshes{{
+        {12,.0078740204f},{13,.0074944799f},{14,.0076920800f},{14,.0074407100f},
+        {15,.0073263999f},{15,.0072296401f},{15,.0071078599f}}};
+    for(unsigned i=0;i<meshes.size();++i)
+        if(meshes[i].first==kind && std::abs(meshes[i].second-normal_scale)<1e-7f)return i;
+    return {};
+}
+inline bool PoundRing(unsigned kind){return kind==PoundRim || kind==PoundInner;}
 inline bool Mirrored(unsigned kind){return kind==2 || kind==3;}
 inline bool MirrorLight(unsigned kind){return kind>=6 && kind<=8;}
-inline bool AnimatedColors(unsigned kind){return kind>=4 && kind<=8;}
-inline unsigned Rows(unsigned kind){return Patterns[kind].mask==7?6:4;}
+inline bool AnimatedColors(unsigned kind){return Mirrored(kind) || (kind>=4 && kind<=8) || PoundRing(kind) || Scarecrow(kind);}
+inline unsigned Rows(unsigned kind){return 2*std::popcount(Patterns[kind].mask);}
 inline bool MirrorRotation(const Values& uv,unsigned row) {
     const auto& a=uv[row];const auto& b=uv[row+1];
     for(float f:a)if(!std::isfinite(f))return false;
@@ -78,7 +121,23 @@ inline std::optional<unsigned> Identify(unsigned vertices,unsigned mask,const Va
         const auto& p=Patterns[k];
         if(vertices!=p.vertices || mask!=p.mask)continue;
         auto matched_material=material;
-        if(AnimatedColors(k))for(unsigned stage=0;stage<(k==4?4u:k==5?3u:k==6?2u:1u);++stage)
+        if(Mirrored(k)) {
+            // The beaver wake uses black with alpha 0x55 or 0xff in stage 1.
+            if(material[1][3]==0xff000000u)matched_material[1][3]=p.material[1][3];
+        } else if(Scarecrow(k)) {
+            matched_material[0][3]=p.material[0][3];
+            if(mask) {
+                if(material[0][3]!=material[1][3])continue;
+                matched_material[1][3]=p.material[1][3];
+            }
+        } else if(PoundRing(k)) {
+            const unsigned paired=k==PoundRim?2:1;
+            if(material[0][3]!=material[paired][3])continue;
+            // The rim animates RGB, the inner ring animates alpha.
+            const std::uint32_t fixed=k==PoundRim?0xff0000ffu:0x00ffffffu;
+            for(unsigned stage:{0u,paired})
+                matched_material[stage][3]=(material[stage][3]&fixed)|(p.material[stage][3]&~fixed);
+        } else if(AnimatedColors(k))for(unsigned stage=0;stage<(k==4?4u:k==5?3u:k==6?2u:1u);++stage)
             matched_material[stage][3]=p.material[stage][3];
         if(matched_material!=p.material)continue;
         if(MirrorLight(k)){if(MirrorUV(k,uv))return k;continue;}
@@ -109,7 +168,10 @@ inline std::optional<Sample> Midpoint(unsigned kind,const Sample& old,const Samp
                      std::abs(now.uv[r][c]-(c==r%2?p.basis[r]:0.f))>1e-5)))return {};
         float step=now.uv[r][3]-old.uv[r][3];
         if(p.period[r])step-=std::round(step/p.period[r])*p.period[r];
-        moving &= std::abs(step-p.step[r])<1e-5;
+        // The rim's vertical scroll eases to a stop over its 15-frame sweep.
+        if(kind==PoundRim && r==1) moving &= step>=-.11f && step<=1e-6f;
+        else if(kind==ScarecrowVeil && r==1) moving &= std::abs(step)<=.02f;
+        else moving &= std::abs(step-p.step[r])<1e-5;
         stationary &= std::abs(step)<1e-6;
         half.uv[r][3]=now.uv[r][3]-step*.5f;
     }
@@ -146,7 +208,7 @@ inline std::optional<Sample> Midpoint(unsigned kind,const Sample& old,const Samp
 }
 class History {
 public:
-    using Key=std::array<std::uint32_t,5>; // textures, generation, kind
+    using Key=std::array<std::uint32_t,6>; // active textures, generation, kind, mesh index
 private:
     struct Current {Sample native;std::optional<Sample> half;};
     struct Entry {std::uint64_t frame{};std::vector<Sample> previous;std::vector<Current> current;std::vector<bool> used;};

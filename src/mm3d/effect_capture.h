@@ -31,6 +31,10 @@ struct Draw {
     bool depth_write{};
     std::uint32_t framebuffer{},framebuffer_width{},framebuffer_height{},framebuffer_format{};
     unsigned texture_mask{};
+    // Width, height, guest magnification/minification filter for texture unit zero.
+    std::array<unsigned,4> texture0_sampling{};
+    unsigned sampling_override{};
+    int hud_sampling_override = -1;
     std::array<unsigned,3> alpha_blend{},alpha_test{};
     std::array<unsigned,8> stencil{};
     std::array<float,2> clip_scale{1,1};
@@ -58,6 +62,10 @@ struct LayoutReplay {
     std::uint64_t frame{};
     std::uint32_t texture{},vertices{},owner{},flags{};
     float position_delta{},uniform_delta{};
+    int dialogue_midpoint_vertices{-1};
+    // Filled on the matching MessageWindow plate during an explicit capture.
+    int dialogue_previous{-1}, dialogue_visible{-1}, dialogue_publication_age{-1};
+    float dialogue_clock_delta{};
 };
 struct MapReplay : LayoutReplay {std::uint32_t gates{};};
 struct MapShadow {std::uint64_t frame{};std::array<std::uint32_t,16> words{};};

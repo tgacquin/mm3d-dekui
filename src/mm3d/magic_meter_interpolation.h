@@ -10,9 +10,10 @@ using Key=std::array<std::uint32_t,3>; // texture, framebuffer, generation
 using Row=std::array<float,4>;
 inline bool Candidate(std::uint64_t shader,std::uint64_t swizzle,unsigned vertices,
                       float color,const Row& uv0,const Row& uv1) {
+    const bool rounded=uv0[0]==0 && uv0[1]>=-2.11f && uv0[1]<-.89f && uv0[2]==0 && uv0[3]>0 && uv0[3]<=1.2f &&
+        uv1[0]==0 && uv1[1]>=-.41f && uv1[2]>0 && uv1[2]<=1.61f && uv1[3]==0;
     return shader==0x9b343fea686d98e0ULL && swizzle==0xac22b79e29209c01ULL &&
-        vertices==6 && color==1 && uv0==Row{0,.921875f,0,.015625f} &&
-        uv1==Row{0,0,.03125f,0};
+        vertices==6 && color==1 && (rounded || (uv0==Row{0,.921875f,0,.015625f} && uv1==Row{0,0,.03125f,0}));
 }
 inline bool Recognized(const Values& u,const Tev& tev) {
     if(!Candidate(0x9b343fea686d98e0ULL,0xac22b79e29209c01ULL,6,u[10][3],u[94],u[95]) ||
@@ -44,12 +45,17 @@ public:
             // height, placement and visibility changes seed a fresh native pose.
             for(unsigned r=0;r<14;++r)if(r!=8)for(unsigned c=0;c<4;++c)
                 if(r!=11||c!=3)compatible &= previous->values[r][c]==u[r][c];
+            compatible &= previous->values[94][1]==u[94][1] && previous->values[95]==u[95];
             compatible &= std::abs(previous->values[11][3]-u[11][3])<=16*u[13][1];
         }
         std::optional<Pose> half;
         if(compatible && previous->values[11][3]!=u[11][3]) {
             half.emplace();half->values=u;half->rows[11]=true;
             half->alpha=float(tev[0][3]>>24)/255.f;
+            if(u[94][1]<0) {
+                half->rows[94]=true;
+                half->values[94][3]=(previous->values[94][3]+u[94][3])*.5f;
+            }
             half->values[11][3]=(previous->values[11][3]+u[11][3])*.5f;
         }
         previous=Entry{frame,key,u,tev};return half;

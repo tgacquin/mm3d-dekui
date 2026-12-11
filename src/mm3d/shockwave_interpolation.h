@@ -20,12 +20,6 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
         const auto& color = q.vertices[0][1];
         const bool pale = Near(color[0], 1) && Near(color[1], 1) &&
                           (Near(color[2], 1) || Near(color[2], 200.f/255));
-        // Skulltula landing rings use a fixed brown tint instead of the pale
-        // explosion tint. Keep this variant restricted to small ground quads.
-        const bool landing = Near(color[0], .135332525f) &&
-                             Near(color[1], .118415952f) &&
-                             Near(color[2], .118415952f);
-        if (!pale && !landing) return {};
         float aa=0,bb=0,ab=0;
         for(unsigned c=0;c<3;++c) {
             const float a=q.vertices[1][0][c]-q.vertices[0][0][c];
@@ -37,11 +31,28 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
         if(aa>2048*2048 || bb>2048*2048 ||
            ((aa>.001f || bb>.001f) && (aa<16*16 || bb<16*16 ||
             aa/bb<.8f || aa/bb>1.25f || std::abs(ab)>.01f*std::sqrt(aa*bb))))return {};
-        if (landing) {
-            if (aa > 256*256 || bb > 256*256) return {};
-            for (const auto& vertex : q.vertices)
-                if (!Near(vertex[0][1], q.vertices[0][0][1])) return {};
-        }
+        // The material takes the scene's lighting and tilts to the floor normal.
+        // Its native 15-tick expansion has the same diameter at a given opacity
+        // on successive impacts. This identifies it without assuming a tint.
+        constexpr std::array<float,16> diameters{358.4f,352.8f,344.64f,334.08f,
+            321.12f,305.6f,287.68f,267.36f,244.48f,219.2f,191.52f,161.28f,
+            128.64f,93.6f,56.f,16.f};
+        const auto phase=unsigned(std::round(color[3]*15.f));
+        const bool ground=std::abs(q.vertices[1][0][1]-q.vertices[0][0][1])<.71f*std::sqrt(aa) &&
+                          std::abs(q.vertices[2][0][1]-q.vertices[0][0][1])<.71f*std::sqrt(bb);
+        const bool pound=ground && Near(color[3]*15.f,float(phase)) &&
+            std::abs(std::sqrt(aa)-diameters[phase])<1.f &&
+            std::abs(std::sqrt(bb)-diameters[phase])<1.f;
+        // Skulltula landings lose 21/255 alpha each tick. Scene lighting
+        // changes the tint, but the expansion and final stationary fade agree.
+        constexpr std::array<float,13> landing_sizes{16,39.52f,60.48f,79.04f,95.2f,108.8f,
+            120,128.8f,135.04f,138.88f,140.32f,140.32f,140.32f};
+        const float tick=(1.f-color[3])*255.f/21.f;
+        const unsigned index=unsigned(std::round(tick));
+        const bool landing=ground && index<landing_sizes.size() && Near(tick,float(index)) &&
+            std::abs(std::sqrt(aa)-landing_sizes[index])<1.f &&
+            std::abs(std::sqrt(bb)-landing_sizes[index])<1.f;
+        if (!pale && !landing && !pound) return {};
         for(unsigned k=0;k<4;++k)
             if(!Near(q.vertices[k][2][0], k<2?0.f:2.f) ||
                !Near(q.vertices[k][2][1], k%2?0.f:2.f))return {};

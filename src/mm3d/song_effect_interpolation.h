@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <utility>
 #include "mm3d/great_bay_water_interpolation.h"
 #include "mm3d/coastal_water_interpolation.h"
 namespace MM3D::SongEffectInterpolation {
@@ -176,7 +177,7 @@ inline bool Recognized(unsigned vertices,const Values& v,unsigned texture_mask=0
 }
 class History {
     struct Entry { std::uint64_t frame{}; Values value{}; std::optional<Values> half; };
-    std::map<Key,Entry> entries;
+    std::map<std::pair<Key,std::optional<unsigned>>,Entry> entries;
 public:
     void Reset() { entries.clear(); }
     std::optional<Values> Apply(std::uint64_t frame,const Key& key,const Values& value,bool allow,unsigned texture_mask=0,
@@ -193,12 +194,15 @@ public:
            !CoastalWaterInterpolation::MatchesUV(*coastal,value)))return {};
         for(unsigned r=0;r<(coastal?CoastalWaterInterpolation::Rows(*coastal):bay?GreatBayWaterInterpolation::Rows(*bay):epona?2u:6u);++r)
             for(float v:value[r])if(!std::isfinite(v))return {};
-        auto it=entries.find(key);
+        // The fortress current draws two materials with identical texture and
+        // geometry keys in the same frame, each with its own scroll phase.
+        const auto history_key=std::make_pair(key,coastal);
+        auto it=entries.find(history_key);
         if(it==entries.end()) {
             // Adjacent Woodfall rooms can submit over sixteen water materials
             // together. Keep their independent histories bounded without
             // starving the last sheets drawn in the frame.
-            if(entries.size()<32)entries.emplace(key,Entry{frame,value,{}});
+            if(entries.size()<32)entries.emplace(history_key,Entry{frame,value,{}});
             return {};
         }
         auto& e=it->second;

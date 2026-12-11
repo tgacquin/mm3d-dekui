@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <bitset>
 #include "mm3d/forest_particle_interpolation.h"
 
 namespace MM3D::SnowInterpolation {
@@ -79,7 +80,13 @@ inline std::optional<unsigned> Match(const Quad& q,const std::vector<Quad>& cand
 }
 class History {
     using Key=std::array<std::uint32_t,2>; // active texture, generation
-    struct Entry {std::uint64_t frame;std::vector<Quad> quads;};
+    static constexpr unsigned MaxFlakes=128;
+    struct Entry {
+        std::uint64_t frame{};
+        std::vector<Quad> previous,current;
+        std::bitset<MaxFlakes> claimed;
+        bool overflow=false;
+    };
     std::map<Key,Entry> entries;
 public:
     void Reset(){entries.clear();}
@@ -87,15 +94,26 @@ public:
         if(quads.empty()||quads.size()>64)return {};
         for(auto it=entries.begin();it!=entries.end();)
             if(it->second.frame>frame||frame-it->second.frame>1)it=entries.erase(it);else ++it;
-        auto it=entries.find(key);
-        if(it==entries.end()){if(entries.size()<8)entries.emplace(key,Entry{frame,quads});return {};}
-        auto& e=it->second;
-        if(e.frame==frame){e.quads.clear();return {};}
+        if(!entries.contains(key) && entries.size()>=8)return {};
+        auto& e=entries[key];
+        if(e.frame!=frame) {
+            e.previous.clear();
+            if(!e.overflow)e.previous.swap(e.current);
+            e.current.clear();e.claimed.reset();e.overflow=false;e.frame=frame;
+        }
+        // The game can submit multiple strips from the same snow atlas. Keep
+        // the full preceding frame available while collecting the current one.
+        if(e.overflow || quads.size()>MaxFlakes-e.current.size()) {
+            e.overflow=true;return {};
+        }
+        e.current.insert(e.current.end(),quads.begin(),quads.end());
+        if(e.previous.empty())return {};
         auto out=quads;bool changed=false;
-        if(e.frame+1==frame)for(unsigned i=0;i<quads.size();++i) {
-            const auto match=SnowInterpolation::Match(quads[i],e.quads);
-            if(!match||SnowInterpolation::Match(e.quads[*match],quads)!=i)continue;
-            const auto& old=e.quads[*match];
+        for(unsigned i=0;i<quads.size();++i) {
+            const auto match=SnowInterpolation::Match(quads[i],e.previous);
+            if(!match || e.claimed[*match] || SnowInterpolation::Match(e.previous[*match],quads)!=i)continue;
+            e.claimed.set(*match);
+            const auto& old=e.previous[*match];
             for(unsigned v=0;v<4;++v) {
                 for(unsigned c=0;c<3;++c)
                     out[i].vertices[v][0][c]=(quads[i].vertices[v][0][c]+old.vertices[v][0][c])*.5f;
@@ -105,7 +123,7 @@ public:
             ForestParticleInterpolation::PreserveSpinSize(out[i],quads[i],old);
             changed=true;
         }
-        e={frame,quads};return changed?std::optional{std::move(out)}:std::nullopt;
+        return changed?std::optional{std::move(out)}:std::nullopt;
     }
 };
 }

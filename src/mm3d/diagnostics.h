@@ -35,37 +35,46 @@ inline bool ToggleOverlay() {
 }
 // Developer builds can preview the exact player UI; shipping has no editor route.
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
-inline std::atomic<bool> player_overlay{false};
+enum class DevBoot { Normal, USA, PAL };
+inline std::atomic<DevBoot> dev_boot{DevBoot::Normal};
+inline std::atomic<int> dev_boot_request{-1};
+enum class OverlayView { Editor, Player, Defaults };
+inline std::atomic<OverlayView> overlay_view{OverlayView::Editor};
 #endif
 inline bool PlayerOverlay() {
 #if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
     return true;
 #else
-    return player_overlay.load();
+    return overlay_view.load() == OverlayView::Player;
 #endif
 }
-inline bool ToggleOverlayView(bool player) {
+inline bool ToggleOverlayView(bool player, bool defaults = false) {
     if(!presentation_available.load())return false;
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
-    const bool same=player_overlay.exchange(player)==player;
+    const auto view = defaults ? OverlayView::Defaults : player ? OverlayView::Player : OverlayView::Editor;
+    const bool same = overlay_view.exchange(view) == view;
     if(overlay_visible.load()&&!same)return true;
 #endif
     return ToggleOverlay();
 }
+// Published by the primary presenter for the Qt status bar.
+inline std::atomic<double> output_fps{0};
 struct Timing {
-    std::uint64_t host_frames{};
-    double host_fps{}, guest_fps{}, interval_ms{}, max_interval_ms{};
+    std::uint64_t host_frames{}, output_frames{};
+    double host_fps{}, guest_fps{}, rendered_fps{}, interval_ms{}, max_interval_ms{};
     double previous{}, window_start{};
-    std::uint64_t window_host{}, window_guest{};
+    std::uint64_t window_host{}, window_guest{}, window_output{};
     bool started{};
-    void Present(double seconds, std::uint64_t guest) {
+    void Present(double seconds, std::uint64_t guest, bool new_output) {
+        if (new_output) ++output_frames;
         ++host_frames;
         if (!started || seconds < previous || guest < window_guest) {
             started = true;
             previous = window_start = seconds;
+            window_output = output_frames;
             window_host = host_frames;
             window_guest = guest;
-            host_fps = guest_fps = interval_ms = max_interval_ms = 0;
+            rendered_fps = host_fps = guest_fps = interval_ms = max_interval_ms = 0;
             return;
         }
         interval_ms = (seconds - previous) * 1000;
@@ -73,9 +82,11 @@ struct Timing {
         previous = seconds;
         const double elapsed = seconds - window_start;
         if (elapsed >= 1) {
+            rendered_fps = static_cast<double>(output_frames - window_output) / elapsed;
             host_fps = static_cast<double>(host_frames - window_host) / elapsed;
             guest_fps = static_cast<double>(guest - window_guest) / elapsed;
             window_start = seconds;
+            window_output = output_frames;
             window_host = host_frames;
             window_guest = guest;
         }

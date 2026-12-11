@@ -34,7 +34,8 @@ inline std::optional<unsigned> Identify(const Values& u,const Material& m) {
     if(m.textures==1 && m.state==std::array<unsigned,7>{1,1,1,0,15,0,1}) {
         const unsigned ref=m.stencil[2];
         if(ref>1||m.stencil!=std::array<unsigned,8>{1,0,ref,255,255,2,2,2}||
-           m.alpha!=std::array<unsigned,3>{1,ref?7u:4u,204})return {};
+           // The pillar room swaps which side of the alpha threshold writes each reference.
+           (m.alpha!=std::array<unsigned,3>{1,4,204} && m.alpha!=std::array<unsigned,3>{1,7,204}))return {};
         expected[0]={238226995,0,0,0xff000000,0};
         if(m.tev==expected)return ref;
     } else if(m.textures==3 && m.state==std::array<unsigned,7>{1,6,7,0,15,1,0} && !m.alpha[0]) {

@@ -191,7 +191,8 @@ inline bool DungeonShutterBone(const Palette& palette,const LinkPoseCapture::Liv
     const auto signature=pose.signature;
     const bool standard=signature==0x57306c6ee1db06efull || signature==0x0425b0994521dcd5ull ||
         signature==0xe3b575dedeb5ae54ull || signature==0x3d9d08ddcad1f38eull ||
-        signature==0x1ee17d0b154d34f6ull || signature==0xb86510278af23ef2ull;
+        signature==0x1ee17d0b154d34f6ull || signature==0xb86510278af23ef2ull ||
+        signature==0xc4b89aa76495913bull; // Pirate Fortress 36-vertex sliding door
     const bool fortress=signature==0xc876669185553f9bull;
     auto bind=Identity();bind[2][3]=fortress?.0012207040563225746:-.0006294240010902286;
     return ((standard && vertices==36) || (fortress && (vertices==84 || vertices==264))) &&
@@ -199,6 +200,41 @@ inline bool DungeonShutterBone(const Palette& palette,const LinkPoseCapture::Liv
         pose.words==std::vector<std::uint32_t>{0xffff0000} &&
         Near(Expand(pose.bind[0]),bind,1e-7) &&
         PaletteNear(palette[0],Expand(pose.pose.bones[0]));
+}
+// A hanging mine draws its spikes and core at the same root. The two
+// zelda2_ny meshes have distinct index counts even when both poses coincide.
+inline bool HangingMineBone(const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    return ((vertices==168 && pose.signature==0x062dbe78c58a4646ull) ||
+            (vertices==240 && pose.signature==0xc71b3b892ee5c459ull)) &&
+        pose.pose.bones.size()==1 && pose.bind.size()==1 &&
+        pose.words.size()==1 && pose.words[0]==0xffff0000 &&
+        Near(Expand(pose.bind[0]),Identity(),1e-5) && PaletteNear(palette[0],Expand(pose.pose.bones[0]));
+}
+// The Fishing Hole Pass and milk bottle spin as rigid rewards. Their three
+// joints coincide, so the generic matcher cannot pick a unique bone for slot 0.
+inline bool RigidRewardBone(const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    const bool pass=vertices==60 && pose.signature==0x57c620ba1f62f13cull;
+    const bool milk=(vertices==120 || vertices==192 || vertices==540) && pose.signature==0xafcc2826b1fc5877ull;
+    if((!pass && !milk) || pose.pose.bones.size()!=3 || pose.words.size()!=3 || pose.bind.size()!=3)return false;
+    for(unsigned i=0;i<3;++i)
+        if(!PaletteNear(palette[0],Expand(pose.pose.bones[i])) ||
+           !Near(Expand(pose.bind[i]),Identity(),1e-6))return false;
+    return true;
+}
+// All four chuchu_ice primitives bind directly to joint 3. Its transform
+// coincides with its ancestors during the wobble, making palette lookup ambiguous.
+inline bool IceChuChuBone(const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    return (vertices==18 || vertices==516 || vertices==630) &&
+        pose.signature==0x094ce065e088c8d5ull && pose.pose.bones.size()==4 &&
+        pose.bind.size()==4 && pose.words.size()==4 &&
+        PaletteNear(palette[0],Expand(pose.pose.bones[3]));
+}
+// The held Big Poe lantern is also submitted as a separate one-joint model
+// at the hand. Both lantern meshes use the transform of body joint 10.
+inline bool BigPoeLantern(const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    return (vertices==72 || vertices==90) && pose.signature==0x3f7a0820f6fb4be8ull &&
+        pose.pose.bones.size()==13 && pose.words.size()==13 && pose.bind.size()==13 &&
+        PaletteNear(palette[0],Expand(pose.pose.bones[10]));
 }
 // Snowhead's broken snow-boulder halves can share their transform with a
 // shadow actor. The 210-vertex snow half belongs to this verified root model.
@@ -252,6 +288,38 @@ inline std::optional<std::vector<unsigned>> DodongoBones(
     }
     return bones;
 }
+inline bool StalchildSkeleton(const LinkPoseCapture::LivePose& pose) {
+    return pose.signature==0xefd7f6b09d1cbae6ull && pose.pose.bones.size()==29 &&
+           pose.words.size()==29 && pose.bind.size()==29;
+}
+// The Stalchild breakup hides joints 17 and 20 at the same zero-scale pose.
+inline bool StalchildBreakup(const LinkPoseCapture::LivePose& pose) {
+    if(!StalchildSkeleton(pose))return false;
+    const auto& hidden=pose.pose.bones[17];
+    if(hidden!=pose.pose.bones[20])return false;
+    for(unsigned r=0;r<3;++r)for(unsigned c=0;c<3;++c)
+        if(hidden[4*r+c]!=0.f)return false;
+    return true;
+}
+// Direct joint indices from the seven primitive sets in stalbaby.cmb. A
+// collapsed first slot can share its matrix with every other hidden joint.
+inline std::span<const unsigned> StalchildMeshBones(
+        const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    if(!StalchildSkeleton(pose))return {};
+    struct Mesh {unsigned vertices,count;std::array<unsigned,8> bones;};
+    static constexpr Mesh meshes[]{
+        {1158,8,{5,6,9,10,24,1,16,23}}, {378,8,{22,15,26,27,7,8,25,17}},
+        {282,8,{3,4,21,28,7,8,25,17}}, {12,1,{18}}, {396,2,{20,18}},
+        {48,4,{12,14,11,13}}, {72,2,{18,20}}};
+    for(const auto& mesh:meshes) {
+        if(mesh.vertices!=vertices)continue;
+        const std::span bones{mesh.bones.data(),mesh.count};
+        for(unsigned slot=0;slot<bones.size();++slot)
+            if(!PaletteNear(palette[slot],Expand(pose.pose.bones[bones[slot]])))return {};
+        return bones;
+    }
+    return {};
+}
 // Goht's active skin palettes, verified against the local model and three
 // captures. Reconstructed binds differ by up to .05735 units / 1.009e-5.
 // Match the complete mesh palette and preserve its native bind correction.
@@ -284,18 +352,71 @@ inline std::optional<std::span<const unsigned>> GohtSkinBones(
     }
     return {};
 }
-// These two verified NPC meshes start with coincident skin bones, so the
+// goron_big.cmb uses these skinned primitive palettes. Its long limbs amplify
+// the difference between native and reconstructed binds to .047 world units.
+inline std::optional<std::span<const unsigned>> SnowheadGoronSkinBones(
+        const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    if(pose.signature!=0x1141a9fed9700351ull || pose.pose.bones.size()!=21 ||
+       pose.bind.size()!=21 || pose.words.size()!=21)return {};
+    struct Mesh {unsigned vertices,count;std::array<unsigned,10> bones;};
+    static constexpr Mesh meshes[]{
+        {354,6,{9,10,17,18,13,14}}, {132,2,{10,11}},
+        {600,10,{9,17,1,6,7,8,13,3,4,5}}, {1152,10,{9,17,10,11,18,8,13,14,12,5}},
+        {678,10,{19,20,15,16,18,8,13,14,12,5}}, {120,2,{10,11}}, {126,3,{9,11,10}}};
+    for(const auto& mesh:meshes) {
+        if(mesh.vertices!=vertices)continue;
+        for(unsigned slot=0;slot<mesh.count;++slot) {
+            const auto bone=mesh.bones[slot];
+            const auto skin=Multiply(Expand(pose.pose.bones[bone]),Expand(pose.bind[bone]));
+            if(!Inverse(skin) || !Inverse(palette[slot]))return {};
+            for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)
+                if(std::abs(palette[slot][r][c]-skin[r][c])>(c==3?.055:.000022))return {};
+        }
+        return std::span<const unsigned>(mesh.bones.data(),mesh.count);
+    }
+    return {};
+}
+// Great Bay turtle, zelda2_kamejima. Several joints coincide as it swims.
+// Match each skinned mesh against the bone order in its native primitive.
+inline std::optional<std::span<const unsigned>> TurtleSkinBones(
+        const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    if(pose.signature!=0xf4524eb31199f969ull || pose.pose.bones.size()!=22 ||
+       pose.bind.size()!=22 || pose.words.size()!=22)return {};
+    struct Mesh {unsigned vertices,count;std::array<unsigned,7> bones;};
+    static constexpr Mesh meshes[]{
+        {318,7,{10,11,1,8,9,12,13}}, {450,7,{18,19,1,2,3,14,15}},
+        {852,7,{4,7,6,2,3,5,15}}, {510,7,{19,20,18,21,8,9,1}},
+        {180,7,{15,16,14,17,8,9,1}}, {258,2,{4,7}}};
+    for(const auto& mesh:meshes) {
+        if(mesh.vertices!=vertices)continue;
+        for(unsigned slot=0;slot<mesh.count;++slot) {
+            const auto bone=mesh.bones[slot];
+            const auto skin=Multiply(Expand(pose.pose.bones[bone]),Expand(pose.bind[bone]));
+            if(!Inverse(skin) || !Inverse(palette[slot]))return {};
+            // The game's skin matrices and reconstructed inverse binds differ
+            // by up to .057 in translation on this large model.
+            for(unsigned r=0;r<3;++r)for(unsigned c=0;c<4;++c)
+                if(!(std::abs(palette[slot][r][c]-skin[r][c])<=(c==3?.06:.000023)))return {};
+        }
+        return std::span<const unsigned>(mesh.bones.data(),mesh.count);
+    }
+    return {};
+}
+// These meshes start with coincident skin bones, so the
 // generic slot-zero owner check cannot choose a bone. The asset's entire active
 // palette establishes identity without relaxing any matrix tolerance.
 inline std::optional<std::span<const unsigned>> NpcSkinBones(
         const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
     static constexpr std::array<unsigned,2> tingle{1,3};
     static constexpr std::array<unsigned,5> aroma{15,16,24,10,11};
+    static constexpr std::array<unsigned,2> big_poe{4,12};
     std::span<const unsigned> bones;
     unsigned count=0;
     if(vertices==30 && pose.signature==0x2215c979d3103929ull) {bones=tingle;count=22;}
     else if(vertices==144 && pose.signature==0x7900d5513a1e4e5dull) {bones=aroma;count=26;}
-    else return {};
+    else if(vertices==384 && pose.signature==0x3f7a0820f6fb4be8ull) {bones=big_poe;count=13;}
+    else if(pose.signature==0xf4524eb31199f969ull)return TurtleSkinBones(palette,pose,vertices);
+    else return SnowheadGoronSkinBones(palette,pose,vertices);
     if(pose.pose.bones.size()!=count || pose.bind.size()!=count || pose.words.size()!=count)return {};
     for(unsigned slot=0;slot<bones.size();++slot) {
         const auto bone=bones[slot];
@@ -803,11 +924,40 @@ inline std::optional<Matrix> UnscaledJoint(const Matrix& matrix) {
     }
     return Rigid(result)?std::optional{result}:std::nullopt;
 }
+// The carry animation places the bush root halfway between Link's two hand
+// joints (17 and 21 in each player model). All three positions are in view space.
+inline std::uint32_t BushCarrier(const LinkPoseCapture::LivePose& bush,
+                                 std::span<const LinkPoseCapture::LivePose> poses) {
+    const auto& root=bush.pose.bones[0];
+    std::uint32_t carrier=0;
+    for(const auto& link:poses) {
+        switch(link.signature) {
+        case 0x8025d822f84e8240ull: // human
+        case 0xc9a4fd18b54e761dull: // Goron
+        case 0x42c4c515d83599dbull: // Zora
+        case 0x17beb877e4d23506ull: // Deku
+        case 0xe714414a62288394ull: // Fierce Deity
+            break;
+        default: continue;
+        }
+        if(link.pose.bones.size()<=21)continue;
+        const auto& left=link.pose.bones[17];
+        const auto& right=link.pose.bones[21];
+        bool attached=true;
+        for(unsigned axis:{3u,7u,11u})
+            attached &= std::abs(root[axis]-(left[axis]+right[axis])*.5f)<.01f;
+        if(attached) {
+            if(carrier)return 0;
+            carrier=link.pose.instance;
+        }
+    }
+    return carrier;
+}
 class ActorHistory {
     std::uint64_t frame{};
     std::int64_t time{};
     unsigned generation{};
-    std::uint32_t instance{},model{};
+    std::uint32_t instance{},model{},bush_carrier{};
     bool seen{},ready{};
     std::vector<Matrix> current,half;
     std::uint64_t signature{};
@@ -816,7 +966,8 @@ public:
     void Reset() { seen=ready=false; }
     Overrides Apply(std::uint64_t next,std::int64_t now,const Matrix& camera,
                     const Palette& palette,const LinkPoseCapture::LivePose& selected,
-                    bool allow,bool fairy_glow=false,bool deku_pipes=false,unsigned vertices=0,std::optional<Matrix> attached_root={}) {
+                    bool allow,bool fairy_glow=false,bool deku_pipes=false,unsigned vertices=0,std::optional<Matrix> attached_root={},
+                    std::span<const LinkPoseCapture::LivePose> scene={}) {
         Overrides result{};
         const auto* pose=&selected;
         if(!pose || !Rigid(camera))return result;
@@ -826,18 +977,26 @@ public:
             bool continuous=seen && next==frame+1 && now>=time && now-time<=200 &&
                 instance==pose->pose.instance && model==pose->model && generation==pose->generation && signature==pose->signature && old.size()==current.size();
             for(unsigned i=0;i<current.size();++i)current[i]=Multiply(camera,Expand(pose->pose.bones[i]));
+            const bool breakup=StalchildBreakup(*pose);
+            const bool bush=pose->signature==0x5985261146a459c5ull && current.size()==1;
+            const auto carrier=bush?BushCarrier(*pose,scene):0u;
             if(continuous) {
                 double movement=0;for(unsigned i=0;i<3;++i)movement+=std::pow(old[0][i][3]-current[0][i][3],2);
                 // Standing grass05 bushes are compacted between model slots
                 // after cutting. A slot can then describe a different bush
                 // tens of units away, still within the ordinary actor limit.
                 // Compare world-space roots so camera movement remains smooth.
-                const bool standing_bush=pose->signature==0x5985261146a459c5ull && current.size()==1;
+                const bool standing_bush=bush && !carrier;
+                if(carrier!=bush_carrier)continuous=false;
                 // Giant Link's swing can move Twinmold beyond the ordinary
                 // 100-unit actor cutoff. Keep a bounded 200-unit budget only
                 // for its verified skeleton; camera motion is removed above.
-                continuous=movement<(standing_bush?1.:TwinmoldSkeleton(*pose)?40000.:10000.);
+                // The Stalchild root can disappear before its last flying foot.
+                // Those independent pieces have their own displacement check below.
+                continuous=continuous && ((breakup && !Inverse(current[0])) ||
+                    movement<(standing_bush?1.:TwinmoldSkeleton(*pose)?40000.:10000.));
             }
+            bush_carrier=carrier;
             ready=continuous;
             const bool strand=MajoraStrand(*pose,vertices);
             // This is a property of the skeleton, not the first mesh drawn:
@@ -847,12 +1006,26 @@ public:
             const bool giant_link=GiantLinkSkeleton(*pose);
             if(ready)for(unsigned i=0;i<current.size();++i) {
                 if(i==0 && attached_root) {half[i]=*attached_root;continue;}
+                if(breakup) {
+                    // The game simulates each piece in world space, even after
+                    // hiding its parent. Never blend from a collapsed or distant piece.
+                    const auto& a=old[i];const auto& b=current[i];
+                    const double travel=std::hypot(b[0][3]-a[0][3],b[1][3]-a[1][3],b[2][3]-a[2][3]);
+                    half[i]=travel<100. ? Half(a,b).value_or(b) : b;
+                    continue;
+                }
+                // Wrath's moving wrist can leave the distant whip tip pinned in place.
+                // Composing 43 interpolated local rotations can swing that tip far
+                // beyond both native poses. Sample the solved joints in world space.
+                if (whips && ((i>=18 && i<=60) || (i>=67 && i<=109))) {
+                    half[i]=Half(old[i],current[i]).value_or(current[i]);
+                    continue;
+                }
                 const auto parent=pose->words[i]>>16;
                 auto a=old[i],b=current[i];
                 Matrix parent_half=Identity();
                 if(parent!=65535) {
-                    const bool compensated=strand || (whips && ((i>=18 && i<=60) || (i>=67 && i<=109))) ||
-                        (twinmold && i>=20) || giant_link;
+                    const bool compensated=strand || (twinmold && i>=20) || giant_link;
                     const auto pa=compensated?UnscaledJoint(old[parent]):std::optional{old[parent]};
                     const auto pb=compensated?UnscaledJoint(current[parent]):std::optional{current[parent]};
                     const auto ph=compensated?UnscaledJoint(half[parent]):std::optional{half[parent]};
@@ -871,6 +1044,11 @@ public:
                 if(!local)local=LikeLikeHalf(a,b,*pose);
                 if(!local)local=SlimeHalf(a,b,*pose,vertices);
                 if(!local)local=CowTailHalf(a,b,*pose,i);
+                // Tingle's airborne balloon is the 252-vertex mesh attached to joint 4.
+                // Its local squash introduces shear. Pose history is shared by all his draws.
+                if(!local && i==4 && pose->signature==0x2215c979d3103929ull &&
+                   current.size()==22 && pose->words[4]==0x31004)
+                    local=AffineDeformationHalf(a,b);
                 if(!local)local=GhostBalloonHalf(a,b,*pose,i);
                 if(!local)local=TwinmoldHeadHalf(a,b,*pose,i);
                 half[i]=local?Multiply(parent_half,*local):current[i];
@@ -882,6 +1060,12 @@ public:
            generation!=pose->generation || signature!=pose->signature ||
            !Near(view_camera,camera,.001))return result;
         const auto view=InverseRigid(camera);
+        if(StalchildBreakup(*pose)) {
+            const auto bones=StalchildMeshBones(palette,*pose,vertices);
+            for(unsigned slot=0;slot<bones.size();++slot)
+                if(Inverse(palette[slot]))result[slot]=Multiply(view,half[bones[slot]]);
+            return result;
+        }
         if(fairy_glow) {
             // Keep the native billboard orientation, size and pulsing. Only its
             // center follows the same interpolated root used by the wings.
@@ -910,6 +1094,9 @@ public:
                 result[slot]=Multiply(Multiply(Multiply(view,half[bone]),bind),correction);
             }
         }
+        if(RigidRewardBone(palette,*pose,vertices))result[0]=Multiply(view,half[0]);
+        if(IceChuChuBone(palette,*pose,vertices))result[0]=Multiply(view,half[3]);
+        if(BigPoeLantern(palette,*pose,vertices))result[0]=Multiply(view,half[10]);
         if(BowStringBone(palette,*pose,vertices))result[0]=Multiply(view,half[24]);
         if(BunnyHoodBones(palette,*pose,vertices)) {
             result[0]=Multiply(view,half[0]);
@@ -1046,10 +1233,11 @@ class History {
     std::unordered_map<std::uint32_t,Attachment> actor_attachments;
     Overrides ApplyKnown(std::uint64_t frame,std::int64_t now,const Matrix& camera,
                          const Palette& palette,const LinkPoseCapture::LivePose& pose,
-                         bool allow,bool glow=false,bool pipes=false,unsigned vertices=0,std::optional<Matrix> attached_root={}) {
+                         bool allow,bool glow=false,bool pipes=false,unsigned vertices=0,std::optional<Matrix> attached_root={},
+                         std::span<const LinkPoseCapture::LivePose> scene={}) {
         if(!actors.contains(pose.pose.instance) && actors.size()>=MaxActors)return {};
         auto& entry=actors[pose.pose.instance];entry.frame=frame;
-        return entry.history.Apply(frame,now,camera,palette,pose,allow,glow,pipes,vertices,attached_root);
+        return entry.history.Apply(frame,now,camera,palette,pose,allow,glow,pipes,vertices,attached_root,scene);
     }
 public:
     void Reset() { wart_bubbles.Reset();gekko_jellies.Reset();actors.clear();candidate_cache.clear();actor_attachments.clear();cleanup_frame.reset();head_attachment_seen=head_attachment_ready=false; }
@@ -1128,12 +1316,29 @@ public:
                 false,false,vertices,root);
         }
         const LinkPoseCapture::LivePose* direct_owner=nullptr;
-        if(vertices==528 || vertices==36 || vertices==84 || vertices==264 || vertices==210)for(const auto& pose:poses) {
-            if(!GyorgWaterBone(palette,pose,vertices) && !DungeonShutterBone(palette,pose,vertices) && !SnowBoulderBone(palette,pose,vertices))continue;
+        if(vertices==528 || vertices==36 || vertices==84 || vertices==264 || vertices==210 ||
+           vertices==168 || vertices==240 || vertices==72 || vertices==90 || vertices==60 ||
+           vertices==120 || vertices==192 || vertices==540 ||
+           vertices==18 || vertices==516 || vertices==630)for(const auto& pose:poses) {
+            if(!GyorgWaterBone(palette,pose,vertices) && !DungeonShutterBone(palette,pose,vertices) &&
+               !SnowBoulderBone(palette,pose,vertices) && !HangingMineBone(palette,pose,vertices) &&
+               !BigPoeLantern(palette,pose,vertices) && !RigidRewardBone(palette,pose,vertices) &&
+               !IceChuChuBone(palette,pose,vertices))continue;
             if(direct_owner)return {};
             direct_owner=&pose;
         }
         if(direct_owner)return ApplyKnown(frame,now,camera,palette,*direct_owner,allow,false,false,vertices);
+        const LinkPoseCapture::LivePose* breakup_owner=nullptr;
+        unsigned stalchild_matches=0;
+        for(const auto& pose:poses) {
+            if(StalchildMeshBones(palette,pose,vertices).empty())continue;
+            ++stalchild_matches;
+            if(StalchildBreakup(pose))breakup_owner=&pose;
+        }
+        if(breakup_owner) {
+            if(stalchild_matches!=1)return {};
+            return ApplyKnown(frame,now,camera,palette,*breakup_owner,allow,false,false,vertices);
+        }
         const LinkPoseCapture::LivePose* wing_owner=nullptr;
         if(vertices==864)for(const auto& pose:poses) {
             if(!SoaringWingBones(palette,pose,vertices))continue;
@@ -1163,7 +1368,9 @@ public:
         }
         if(goht_owner)return ApplyKnown(frame,now,camera,palette,*goht_owner,allow,false,false,vertices);
         const LinkPoseCapture::LivePose* npc_owner=nullptr;
-        if(vertices==30 || vertices==144)for(const auto& pose:poses) {
+        if(vertices==30 || vertices==144 || vertices==384 || vertices==354 || vertices==132 ||
+           vertices==600 || vertices==1152 || vertices==678 || vertices==120 || vertices==126 ||
+           vertices==318 || vertices==450 || vertices==852 || vertices==510 || vertices==180 || vertices==258)for(const auto& pose:poses) {
             if(!NpcSkinBones(palette,pose,vertices))continue;
             if(npc_owner)return {};
             npc_owner=&pose;
@@ -1276,12 +1483,19 @@ public:
                 0x45e68157044301aeull,0x3cc2d5b83770f56aull,0x957491d08c5433edull,
                 0x15e80cb6d1b86f59ull,0xe0695fdbeb7af70bull,0x8c3894096e7beb07ull,
                 0xe6f89274e4c3a586ull};
+            // Honey & Darling targets initially break into two moving halves.
+            // Each half draws three separate shard models at the same root until
+            // they scatter. Track every model so its own history survives the split.
+            constexpr std::uint64_t target_signature=0x6d9919dfd9b0b94dull;
+            const bool target=(vertices==54 || vertices==57) && owners.size()<=6 &&
+                owners.front()->signature==target_signature;
             bool verified=true;
             for(unsigned i=0;i<owners.size();++i) {
                 const auto& p=*owners[i];
-                verified &= p.pose.bones.size()==1 &&
+                const bool known=target ? p.signature==target_signature :
                     std::find(sign_fragments.begin(),sign_fragments.end(),p.signature)!=sign_fragments.end();
-                for(unsigned j=0;j<i;++j)verified &= p.signature!=owners[j]->signature &&
+                verified &= known && p.pose.bones.size()==1;
+                for(unsigned j=0;j<i;++j)verified &= (target || p.signature!=owners[j]->signature) &&
                     p.model!=owners[j]->model && p.pose.instance!=owners[j]->pose.instance;
             }
             if(verified) {
@@ -1511,8 +1725,8 @@ public:
                 (vertices==732 || vertices==108)) ? 8 : // Gyorg small fish (minibus_b)
                 (pose.signature==0x6a038b2b40fd9fbfull &&
                  (vertices==138 || vertices==96 || vertices==72)) ? 4 : // Great Bay wheel water
-                (pose.signature==0xbfecd47d742679fdull &&
-                 (vertices==216 || vertices==252 || vertices==108)) ? 6 : // Great Bay water jet
+                ((pose.signature==0xbfecd47d742679fdull || pose.signature==0x9e19f9fb2d60dd7bull) &&
+                 (vertices==216 || vertices==252 || vertices==108)) ? 6 : // Great Bay and Pirates' Fortress water jets
                 pose.signature==0xdfe0c7f5a2531807ull ? 4 :
                 pose.signature==0xdf35e5b3de06d85eull ? 7 :
                 (pose.signature==0x93dff8d74c226412ull && (vertices==30 || vertices==126 || vertices==402)) ? 4 : // Removed Deku mask
@@ -1522,6 +1736,8 @@ public:
                 (pose.signature==0xc4bab09e9917b4aeull &&
                  (vertices==36 || vertices==72 || vertices==78 || vertices==360)) ? 20 : // Gabora head/shared bones
                 (pose.signature==0x89c1c57e8d857e3bull && vertices==384) ? 2 : // Skull Kid's tossed ocarina
+                (pose.signature==0x627a4b2d1f9c12a1ull &&
+                 (vertices==228 || vertices==90 || vertices==390 || vertices==66)) ? 3 : // Held Bombchu
                 (pose.signature==0xb8b55777b90f150eull &&
                  (vertices==180 || vertices==42 || vertices==408)) ? 3 : // Held Piece of Heart
                 (pose.signature==0x9917e505ef9503eaull && vertices==96) ? 7 : // Reset rupees
@@ -1535,6 +1751,8 @@ public:
                 pose.signature==0x7526de611fb49ce3ull ? 8 :
                 pose.signature==0x3ed3e32e1ee38993ull ? 3 :
                 pose.signature==0x6735aa3cacc26ca6ull ? 3 : // Zora electric barrier
+                (pose.signature==0xbb38fdaeeb6b3cdaull &&
+                 (vertices==1284 || vertices==822 || vertices==2328)) ? 5 : // Intro moving ground (daichi_model)
                 pose.signature==0xe26d2bb9ac2e87b6ull ? 3 : // Intro forest trees
                 (pose.signature==0x31d188026f978991ull && vertices==198) ? 2 : // Deku nut projectile
                 pose.signature==0x76a7e789464b75d3ull ? 2 :
@@ -1565,7 +1783,7 @@ public:
             }
         }
         if(!found)return {};
-        return ApplyKnown(frame,now,camera,palette,*found,allow,fairy_glow,false,vertices);
+        return ApplyKnown(frame,now,camera,palette,*found,allow,fairy_glow,false,vertices,{},poses);
     }
 };
 

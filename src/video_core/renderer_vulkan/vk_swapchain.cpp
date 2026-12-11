@@ -122,7 +122,7 @@ bool Swapchain::AcquireNextImage() {
     return !needs_recreation;
 }
 
-void Swapchain::Present() {
+bool Swapchain::Present() {
     const vk::PresentInfoKHR present_info = {
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &present_ready[image_index],
@@ -136,16 +136,17 @@ void Swapchain::Present() {
         [[maybe_unused]] vk::Result result = instance.GetPresentQueue().presentKHR(present_info);
     } catch (vk::OutOfDateKHRError&) {
         needs_recreation = true;
-        return;
+        return false;
     } catch (vk::SurfaceLostKHRError&) {
         needs_recreation = true;
-        return;
+        return false;
     } catch (const vk::SystemError& err) {
         LOG_CRITICAL(Render_Vulkan, "Swapchain presentation failed {}", err.what());
         UNREACHABLE();
     }
 
     frame_index = (frame_index + 1) % image_count;
+    return true;
 }
 
 void Swapchain::FindPresentFormat() {

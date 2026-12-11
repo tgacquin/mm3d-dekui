@@ -8,11 +8,14 @@
 #include <cstdint>
 #include <optional>
 #include "mm3d/widescreen_probe.h"
+#include "mm3d/native_menu_rate.h"
 
 namespace MM3D::CameraMidpoint {
 using Matrix = std::array<std::array<double,4>,4>;
 using Quaternion = std::array<double,4>; // w,x,y,z
 inline std::atomic<bool> enabled{false}, native_preview{false}, present_60{false};
+inline bool ReplayEnabled() { return enabled.load() && !NativeMenuRate::Active(); }
+inline bool PresentPairs() { return present_60.load() && !NativeMenuRate::Active(); }
 inline std::atomic<bool> suppress_transform_feedback{false};
 inline std::atomic<std::uint64_t> capture_pair_at_us{};
 // Explicit local diagnostic: wait for horizontal menu motion, not a camera
@@ -137,15 +140,21 @@ inline bool WorldProjection(const Matrix& p) {
 // using opaque depth state. First-person camera movement can offset its center
 // (over 12 units in the winter capture), so translation cannot identify it.
 // Require its mesh count, sky clip range, texture state and 320-unit rigid basis.
-inline bool OpaqueSkyDome(unsigned vertices,const Matrix& projection,const Matrix& model,unsigned textures) {
-    if(vertices!=288 || textures!=0 || !WorldProjection(projection) || !Near(model,model,0) ||
-       std::abs(projection[2][2]-1.0000892877578735)>1e-6 ||
-       std::abs(projection[2][3]-5.000446796417236)>1e-5)return false;
+inline bool SkyProjection(const Matrix& projection) {
+    return WorldProjection(projection) && std::abs(projection[2][2]-1.0000892877578735)<=1e-6 &&
+           std::abs(projection[2][3]-5.000446796417236)<=1e-5;
+}
+inline bool SkyDome(unsigned vertices,const Matrix& projection,const Matrix& model,unsigned textures) {
+    if ((vertices != 288 && vertices != 480) || textures != 0 || !SkyProjection(projection) ||
+        !Near(model,model,0)) return false;
     auto rotation=model;
     for(unsigned i=0;i<3;++i) {
         for(unsigned j=0;j<3;++j)rotation[i][j]/=320.;
     }
     return Rigid(rotation);
+}
+inline bool OpaqueSkyDome(unsigned vertices,const Matrix& projection,const Matrix& model,unsigned textures) {
+    return vertices == 288 && SkyDome(vertices, projection, model, textures);
 }
 // Accept gradual uniform lens scaling, not a changed aspect, skew or projection type.
 // Rotated 3DS perspective matrices put the lens terms off the diagonal.
@@ -403,13 +412,14 @@ class PresentationPacer {
     std::optional<std::int64_t> next;
 public:
     static constexpr std::int64_t Period=16666667;
-    std::int64_t Deadline(std::int64_t now,bool paired) {
+    std::int64_t Deadline(std::int64_t now,bool paired,unsigned fps=60) {
+        const auto period=(1000000000ll+fps/2)/fps;
         if(!paired){next.reset();return now;}
         // Late frames resume immediately; adding a new buffer delay here creates
         // visible hitches and grows queue latency. Rebase to avoid rapid catch-up.
-        if(!next || now-*next>=Period/4)next=now;
+        if(!next || now-*next>=period/4)next=now;
         const auto deadline=*next;
-        *next+=Period;
+        *next+=period;
         return deadline;
     }
 };
@@ -446,6 +456,11 @@ inline std::atomic<unsigned> camera_cpu_mismatch{},camera_lens_change{},camera_c
 // Render-thread history only. It never writes guest camera state or advances time.
 class History {
     Matrix current{}, projection{}, camera_delta{};
+    // A sky-first scene can submit an independently animated world lens on
+    // every draw. Keep the first world projection of each tick immutable.
+    Matrix alternate{};
+    std::optional<Matrix> alternate_midpoint;
+    std::optional<std::uint64_t> alternate_frame;
     std::array<double,2> midpoint_lens_scale{1,1};
     std::array<std::array<double,4>,2> midpoint_lens_offset{};
     Matrix Project(const Matrix& p) const {
@@ -458,7 +473,7 @@ class History {
     std::int64_t time{};
     bool seen{}, ready{};
 public:
-    void Reset() { seen=ready=false; }
+    void Reset() { seen=ready=false; alternate_frame.reset(); alternate_midpoint.reset(); }
     // Reacquisition must not blank a valid native scene. Never interpolate when
     // the CPU camera is unavailable/mismatched, or across cuts/projection changes.
     Matrix Preview(std::uint64_t next_frame,std::int64_t now,const Matrix& camera,
@@ -480,9 +495,23 @@ public:
         if(!Rigid(camera)||!Near(p,p,0)) { Reset();return {}; }
         if(seen && next_frame==frame) {
             if(!Near(current,camera,.001))return {};
-            if(SameLens(projection,p))
+            const bool shared=SameLens(projection,p);
+            if(projection[2]!=p[2] && AlternateWorldLens(projection,p)) {
+                if(alternate_frame!=next_frame) {
+                    alternate_midpoint.reset();
+                    if(ready && alternate_frame && next_frame==*alternate_frame+1 && alternate[2]==p[2] &&
+                       (SameLens(alternate,p) || GradualWorldWobble(alternate,p) || GradualLensScale(alternate,p))) {
+                        auto half=p;
+                        for(unsigned r=0;r<2;++r)half[r][1-r]=(alternate[r][1-r]+p[r][1-r])*.5;
+                        alternate_midpoint=Multiply(half,camera_delta);
+                    }
+                    alternate=p;alternate_frame=next_frame;
+                }
+                if(alternate==p && alternate_midpoint)return alternate_midpoint;
+                if(!shared)return ready?std::optional{Multiply(p,camera_delta)}:std::nullopt;
+            }
+            if(shared)
                 return ready?std::optional<Matrix>(Project(p)):std::nullopt;
-            if(ready && AlternateWorldLens(projection,p))return Multiply(p,camera_delta);
             return {};
         }
         const bool frame_ok=seen && next_frame==frame+1 && now>=time && now-time<=200;

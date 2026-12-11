@@ -80,6 +80,14 @@ int main() {
         Check(!h.Apply(3,key,b,84,tev),"heart frame gaps stay native");
         h.Reset();h.Apply(1,key,a,84,tev);
         Check(!h.Apply(2,{1,2,4},b,84,tev),"heart scene change stays native");
+        auto expanded=a;
+        for(unsigned q=0;q<14;++q)expanded[94-2*q][1]+=MM3D::HudAppearance::HeartTag;
+        auto pulse=expanded;pulse[11][0]-=.2f;pulse[12][0]-=.2f;pulse[11][3]=pulse[12][2]=6.4f;
+        auto fading=tev;fading[0][3]=0x7fffffffu;
+        h.Reset();h.Apply(1,key,expanded,84,fading);
+        auto outlined=h.Apply(2,key,pulse,84,fading);
+        Check(outlined && H::Near(outlined->values[11][3],6.2f) && H::Near(outlined->alpha,127.f/255),
+              "outlined pulse retains native center and fade alpha");
         auto wrong=a;wrong[94][1]=.5f;
         Check(!H::Recognized(wrong,84,tev),"nonheart atlas rejected");
         wrong=a;wrong[11][3]=12;
@@ -106,6 +114,12 @@ int main() {
                 m.tev[1]={250547951,0,65537,1721303193,0};
             }
             Check(L::Identify(a,m)==kind,"lens masks and purple cover recognized individually");
+            if (kind < 2) {
+                auto reversed=m; reversed.alpha[1]=kind?4u:7u;
+                Check(L::Identify(a,reversed)==kind,"pillar room reverses the two Lens masks");
+                reversed.alpha[1]=2;
+                Check(!L::Identify(a,reversed),"other alpha comparisons are excluded");
+            }
             auto wrong_texture=m;wrong_texture.textures=kind<2?3:1;
             Check(!L::Identify(a,wrong_texture),"lens texture stages must match the pass");
             Check(!h.Apply(1,key,kind,a),"lens first frame stays native");
@@ -142,6 +156,12 @@ int main() {
         auto b=a;b[11][3]=49.21875f;
         const M::Key key{1,2,3};M::History meter;
         Check(M::Recognized(a,material),"captured magic fill recognized");
+        auto rounded=a;rounded[94]={0,-2,0,.4f};rounded[95]={0,-.32f,1.46f,0};
+        auto wider=rounded;wider[11][3]=b[11][3];wider[94][3]=.45f;
+        M::History rounded_history;rounded_history.Apply(1,key,rounded,material);
+        const auto clipped=rounded_history.Apply(2,key,wider,material);
+        Check(clipped && clipped->rows[94] && std::abs(clipped->values[94][3]-.425f)<.00001f,
+              "rounded clip coordinates follow the interpolated fill edge");
         Check(!meter.Apply(1,key,a,material),"magic first frame stays native");
         auto half=meter.Apply(2,key,b,material);
         Check(half&&std::abs(half->values[11][3]-47.656248f)<.00001f,

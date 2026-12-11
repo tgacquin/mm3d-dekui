@@ -9,12 +9,21 @@
 namespace MM3D {
 struct GlareInterpolation {
     using Tev=std::array<std::array<std::uint32_t,5>,6>;
+    static bool ScreenVertexCount(unsigned count) {return count==72 || count==10;}
     static bool ScreenDraw(const CameraMidpoint::Matrix& projection,
-                           const CameraMidpoint::Matrix& model,const Tev& tev) {
+                           const CameraMidpoint::Matrix& model,const Tev& tev,unsigned vertices) {
+        if(!ScreenVertexCount(vertices))return false;
         CameraMidpoint::Matrix p{};
         p[0]={0,-1./120,0,1};p[1]={-1./200,0,0,1};
         p[2]={0,0,1./1800,1./3};p[3][3]=1;
         auto m=CameraMidpoint::Identity();m[2][3]=-1200;
+        if(vertices==10) {
+            // The rotating glare strip shares the ray texture and material but has its own
+            // screen-space rotation, uniform scale and slightly different depth.
+            m[0]={model[0][0],model[0][1],0,model[0][3]};
+            m[1]={-model[0][1],model[0][0],0,model[1][3]};
+            m[2][3]=-1200.050048828125;
+        }
         if(!CameraMidpoint::Near(projection,p,1e-6) ||
            !CameraMidpoint::Near(model,m,1e-6))return false;
         const Tev expected{{{238030384,0,65537,0,0},
