@@ -393,5 +393,6 @@ if (ENABLE_WEB_SERVICE)
 endif()
 
 if (CITRA_USE_PRECOMPILED_HEADERS)
-    target_precompile_headers(citra_qt PRIVATE precompiled_headers.h)
+    target_precompile_headers(citra_qt PRIVATE
+        "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${CMAKE_CURRENT_SOURCE_DIR}/precompiled_headers.h>")
 endif()
