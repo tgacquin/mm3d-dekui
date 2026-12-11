@@ -933,18 +933,19 @@ std::unordered_map<UserPath, std::string> g_default_paths;
 } // namespace
 
 void SetUserPath(const std::string& path) {
-    std::string& user_path = g_paths[UserPath::UserDir];
+    decltype(g_paths) paths;
+    std::string& user_path = paths[UserPath::UserDir];
 
     if (!path.empty() && CreateFullPath(path)) {
         LOG_INFO(Common_Filesystem, "Using {} as the user directory", path);
         user_path = path;
-        g_paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
-        g_paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
+        paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
+        paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
     } else {
 #ifdef _WIN32
         user_path = GetExeDirectory() + DIR_SEP USERDATA_DIR DIR_SEP;
-        std::string& legacy_citra_user_path = g_paths[UserPath::LegacyCitraUserDir];
-        std::string& legacy_lime3ds_user_path = g_paths[UserPath::LegacyLime3DSUserDir];
+        std::string& legacy_citra_user_path = paths[UserPath::LegacyCitraUserDir];
+        std::string& legacy_lime3ds_user_path = paths[UserPath::LegacyLime3DSUserDir];
 
         if (!FileUtil::IsDirectory(user_path)) {
             user_path = AppDataRoamingDirectory() + DIR_SEP EMU_DATA_DIR DIR_SEP;
@@ -956,21 +957,21 @@ void SetUserPath(const std::string& path) {
             LOG_INFO(Common_Filesystem, "Using the local user directory");
         }
 
-        g_paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
-        g_paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
+        paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
+        paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
 #elif defined(ANDROID) && !defined(HAVE_LIBRETRO_VFS)
         user_path = "/";
-        g_paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
-        g_paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
+        paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
+        paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
 #else
-        std::string& legacy_citra_user_path = g_paths[UserPath::LegacyCitraUserDir];
-        std::string& legacy_lime3ds_user_path = g_paths[UserPath::LegacyLime3DSUserDir];
+        std::string& legacy_citra_user_path = paths[UserPath::LegacyCitraUserDir];
+        std::string& legacy_lime3ds_user_path = paths[UserPath::LegacyLime3DSUserDir];
         auto current_dir = FileUtil::GetCurrentDir();
         if (current_dir.has_value() &&
             FileUtil::Exists(current_dir.value() + USERDATA_DIR DIR_SEP)) {
             user_path = current_dir.value() + USERDATA_DIR DIR_SEP;
-            g_paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
-            g_paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
+            paths.emplace(UserPath::ConfigDir, user_path + CONFIG_DIR DIR_SEP);
+            paths.emplace(UserPath::CacheDir, user_path + CACHE_DIR DIR_SEP);
         } else {
             std::string data_dir = GetUserDirectory("XDG_DATA_HOME") + DIR_SEP EMU_DATA_DIR DIR_SEP;
 
@@ -983,16 +984,16 @@ void SetUserPath(const std::string& path) {
             std::string cache_dir =
                 GetUserDirectory("XDG_CACHE_HOME") + DIR_SEP EMU_DATA_DIR DIR_SEP;
 
-            g_paths.emplace(UserPath::LegacyCitraConfigDir,
+            paths.emplace(UserPath::LegacyCitraConfigDir,
                             GetUserDirectory("XDG_CONFIG_HOME") +
                                 DIR_SEP LEGACY_CITRA_DATA_DIR DIR_SEP);
-            g_paths.emplace(UserPath::LegacyCitraCacheDir,
+            paths.emplace(UserPath::LegacyCitraCacheDir,
                             GetUserDirectory("XDG_CACHE_HOME") +
                                 DIR_SEP LEGACY_CITRA_DATA_DIR DIR_SEP);
-            g_paths.emplace(UserPath::LegacyLime3DSConfigDir,
+            paths.emplace(UserPath::LegacyLime3DSConfigDir,
                             GetUserDirectory("XDG_CONFIG_HOME") +
                                 DIR_SEP LEGACY_LIME3DS_DATA_DIR DIR_SEP);
-            g_paths.emplace(UserPath::LegacyLime3DSCacheDir,
+            paths.emplace(UserPath::LegacyLime3DSCacheDir,
                             GetUserDirectory("XDG_CACHE_HOME") +
                                 DIR_SEP LEGACY_LIME3DS_DATA_DIR DIR_SEP);
 
@@ -1014,24 +1015,25 @@ void SetUserPath(const std::string& path) {
             user_path = data_dir;
             legacy_citra_user_path = legacy_citra_data_dir;
             legacy_lime3ds_user_path = legacy_lime3ds_data_dir;
-            g_paths.emplace(UserPath::ConfigDir, config_dir);
-            g_paths.emplace(UserPath::CacheDir, cache_dir);
+            paths.emplace(UserPath::ConfigDir, config_dir);
+            paths.emplace(UserPath::CacheDir, cache_dir);
         }
 #endif
     }
 
-    g_paths.emplace(UserPath::SDMCDir, user_path + SDMC_DIR DIR_SEP);
-    g_paths.emplace(UserPath::NANDDir, user_path + NAND_DIR DIR_SEP);
-    g_paths.emplace(UserPath::SysDataDir, user_path + SYSDATA_DIR DIR_SEP);
+    paths.emplace(UserPath::SDMCDir, user_path + SDMC_DIR DIR_SEP);
+    paths.emplace(UserPath::NANDDir, user_path + NAND_DIR DIR_SEP);
+    paths.emplace(UserPath::SysDataDir, user_path + SYSDATA_DIR DIR_SEP);
     // TODO: Put the logs in a better location for each OS
-    g_paths.emplace(UserPath::LogDir, user_path + LOG_DIR DIR_SEP);
-    g_paths.emplace(UserPath::CheatsDir, user_path + CHEATS_DIR DIR_SEP);
-    g_paths.emplace(UserPath::DLLDir, user_path + DLL_DIR DIR_SEP);
-    g_paths.emplace(UserPath::ShaderDir, user_path + SHADER_DIR DIR_SEP);
-    g_paths.emplace(UserPath::DumpDir, user_path + DUMP_DIR DIR_SEP);
-    g_paths.emplace(UserPath::LoadDir, user_path + LOAD_DIR DIR_SEP);
-    g_paths.emplace(UserPath::StatesDir, user_path + STATES_DIR DIR_SEP);
-    g_paths.emplace(UserPath::IconsDir, user_path + ICONS_DIR DIR_SEP);
+    paths.emplace(UserPath::LogDir, user_path + LOG_DIR DIR_SEP);
+    paths.emplace(UserPath::CheatsDir, user_path + CHEATS_DIR DIR_SEP);
+    paths.emplace(UserPath::DLLDir, user_path + DLL_DIR DIR_SEP);
+    paths.emplace(UserPath::ShaderDir, user_path + SHADER_DIR DIR_SEP);
+    paths.emplace(UserPath::DumpDir, user_path + DUMP_DIR DIR_SEP);
+    paths.emplace(UserPath::LoadDir, user_path + LOAD_DIR DIR_SEP);
+    paths.emplace(UserPath::StatesDir, user_path + STATES_DIR DIR_SEP);
+    paths.emplace(UserPath::IconsDir, user_path + ICONS_DIR DIR_SEP);
+    g_paths = std::move(paths);
     g_default_paths = g_paths;
 }
 
