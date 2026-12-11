@@ -134,7 +134,11 @@ struct Settings {
     bool indicator = true;
     bool show_performance = false;
     bool show_startup_settings_hint = true;
+#if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
+    static constexpr bool widescreen = true;
+#else
     bool widescreen = false;
+#endif
     float camera_zoom_out = 1.f;
     float game_camera_fov = 65.f;
     bool use_c_stick_distance = false;

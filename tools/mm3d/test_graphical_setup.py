@@ -93,6 +93,13 @@ class GraphicalSetupTests(unittest.TestCase):
             self.assertTrue((user / 'setup/ready.json').is_file())
             self.assertEqual(save.read_bytes(), b'player save')
 
+    def test_launcher_cannot_override_widescreen(self):
+        manifest = Path(__file__).resolve().parents[2] / 'recomplauncher.json'
+        for setting in json.loads(manifest.read_text())['settings']:
+            self.assertNotIn('widescreen', setting.get('defaults', {}))
+            for choice in setting.get('choices', []):
+                self.assertNotIn('widescreen', choice['set'])
+
     def test_launcher_choices_and_portable_save_survive_first_setup(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'recompdata'
@@ -127,7 +134,7 @@ class GraphicalSetupTests(unittest.TestCase):
             actual = json.loads(prefs.read_bytes())
             defaults = json.loads((graphical_setup.RESOURCES / 'defaults/presentation.json').read_bytes())
             authored = json.loads(Path(__file__).with_name('player-defaults.json').read_bytes())
-            self.assertEqual(actual, {**defaults, **authored['presentation'], 'widescreen': False, 'disable_tatl_reminders': True})
+            self.assertEqual(actual, {**defaults, **authored['presentation'], 'widescreen': True, 'disable_tatl_reminders': True})
 
     def test_launcher_restored_full_profile_uses_release_layout_and_backs_up(self):
         from setup_game_folder import layout_migration, notebook_defaults
@@ -174,7 +181,7 @@ class GraphicalSetupTests(unittest.TestCase):
             repaired = b'{ "widescreen": false }'
             (user / rel).write_bytes(repaired)
             publish_restored(stage, user)
-            self.assertEqual((user / rel).read_bytes(), repaired)
+            self.assertEqual(json.loads((user / rel).read_bytes()), {'widescreen': True})
             self.assertTrue((user / 'setup/ready.json').is_file())
 
     def test_existing_game_survives_failure(self):

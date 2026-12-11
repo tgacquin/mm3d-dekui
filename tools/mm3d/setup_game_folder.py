@@ -160,7 +160,7 @@ def restored_settings(relative, current, source):
         if 'version' in settings:
             return layout_migration.migrate(current, json.loads(source))
         defaults = json.loads(source)
-        launcher_keys = layout_migration.PRESERVE | {'widescreen', 'disable_tatl_reminders'}
+        launcher_keys = layout_migration.PRESERVE | {'disable_tatl_reminders'}
         defaults.update({key: settings[key] for key in launcher_keys if key in settings})
         return current if defaults == settings else (json.dumps(defaults, indent=2) + '\n').encode()
     except (ValueError, configparser.Error) as error:

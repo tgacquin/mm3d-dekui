@@ -668,7 +668,9 @@ void Settings::ReadValues(const QJsonObject& object) {
     show_performance = object.value("show_performance").toBool(false);
     show_startup_settings_hint = object.value("show_startup_settings_hint").toBool(true);
     indicator = object.value("indicator").toBool(true);
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
     widescreen = object.value("widescreen").toBool(false);
+#endif
     camera_zoom_out = value("camera_zoom_out", 1.f, 1.f, 1.5f);
     first_person_sensitivity = value("first_person_sensitivity", 1.f, CameraResponse::MinimumSensitivity, CameraResponse::MaximumSensitivity);
     // Earlier builds saved only added easing, in seconds. Zero was stock.

@@ -1102,7 +1102,14 @@ int main(int argc, char** argv) {
         Require(!settings.disable_low_health_beep, "low heart alarm enabled by default");
         settings.disable_low_health_beep = true;
         settings.mute_music = true;
+#if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
+        MM3D::Settings launcher_profile;
+        Require(launcher_profile.Load(QJsonObject{{"version",1},{"widescreen",false}}) &&
+                launcher_profile.widescreen && launcher_profile.Values().value("widescreen").toBool(),
+                "old launcher Off choice resolves and saves as widescreen in player builds");
+#else
         settings.widescreen = true;
+#endif
         settings.camera_zoom_out = 1.25f;
         settings.game_camera_fov = 55.f;
         settings.live_submenu_header=true;settings.submenu_header.height=24;

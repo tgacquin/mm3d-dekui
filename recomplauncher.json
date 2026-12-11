@@ -200,28 +200,6 @@
       "help": "Original keeps gameplay at 30 FPS. CPU and GPU smooth motion between game updates."
     },
     {
-      "id": "widescreen",
-      "label": "Widescreen",
-      "group": "Graphics",
-      "choices": [
-        {
-          "label": "Off",
-          "set": {
-            "widescreen": "false"
-          }
-        },
-        {
-          "label": "On",
-          "set": {
-            "widescreen": "true"
-          }
-        }
-      ],
-      "defaults": {
-        "widescreen": "true"
-      }
-    },
-    {
       "id": "classic_saving",
       "label": "Classic owl saves",
       "group": "Restoration",
