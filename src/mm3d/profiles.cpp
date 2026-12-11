@@ -84,7 +84,15 @@ Profile Parse(const QJsonObject& o, const std::string& id) {
     p.panel_copy=mode=="panel_copy";
     p.presentation=mode=="presentation_layer" || p.panel_copy;
     if (mode!="guest_draw" && !p.presentation) p.enabled=false;
-    p.scale=Number(o,"scale",1,.1f,2); p.x=Number(o,"x",0,-1,1); p.y=Number(o,"y",0,-1,1);
+    const auto origin=o["layout_origin"].toObject();
+    const bool relative=!origin.isEmpty();
+    const float extent=relative && p.presentation?1.e6f:1.f;
+    const float max_scale=relative && p.presentation?1.e6f:p.panel_copy?1.f:2.f;
+    p.scale=Number(o,"scale",1,relative?.0001f:.1f,max_scale);
+    p.x=Number(o,"x",0,-extent,extent);
+    p.y=Number(o,"y",0,-extent,extent);
+    p.layout_origin={Number(origin,"x",p.x,-extent,extent),Number(origin,"y",p.y,-extent,extent),
+                     Number(origin,"scale",p.scale,.0001f,max_scale)};
     const auto crop=o["source_crop"].toObject();
     p.crop={Number(crop,"u0",0,0,.99f), Number(crop,"v0",0,0,.99f),
         Number(crop,"u1",1,.01f,1), Number(crop,"v1",1,.01f,1)};
@@ -135,6 +143,7 @@ QJsonObject Serialize(const Profile& p) {
         {"excluded_draws",excluded},
         {"source_crop",QJsonObject{{"u0",p.crop[0]},{"v0",p.crop[1]},{"u1",p.crop[2]},{"v1",p.crop[3]}}},
         {"keys",keys},{"content_rules",rules}};
+    result["layout_origin"]=QJsonObject{{"x",p.layout_origin[0]},{"y",p.layout_origin[1]},{"scale",p.layout_origin[2]}};
     result["atlas_selection"]=p.atlas_selection;
     // Null clears old grids when a profile is explicitly converted to whole-texture mode.
     result["atlas_grids"]=p.atlas_selection ? QJsonValue(grids) : QJsonValue();

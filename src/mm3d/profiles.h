@@ -30,6 +30,7 @@ struct Profile {
     bool follow_fade = false;
     bool signal_only = false;
     float scale = 1.f, x = 0.f, y = 0.f;
+    std::array<float,3> layout_origin{0.f,0.f,1.f}; // X, Y, scale before relative edits.
     std::array<float,4> crop{0,0,1,1};
     std::vector<Rule> rules;
     struct AtlasGrid {

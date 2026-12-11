@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include "mm3d/minimap_parchment.h"
+
+namespace MM3D::MinimapParchment {
+inline Options PlayerPreset(bool enabled) {
+    Options preset;
+@parchment_fields@    preset.enabled = enabled;
+    return preset;
+}
+}
