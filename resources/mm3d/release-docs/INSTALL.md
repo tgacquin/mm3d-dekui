@@ -2,7 +2,9 @@
 
 ## What you need
 
-A supported decrypted USA v1.1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. For standalone play, keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+A supported decrypted USA or European Rev 1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. For standalone play, keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+
+European Rev 1 support on desktop is currently being tested in English. Use a separate application folder for each region. The European installation creates its own save archive under `title/00040000/00125600/`. Fan translation imports currently require the USA version.
 
 Project Restoration and the required HUD layouts are included. Optional custom texture packs are separate.
 
@@ -13,13 +15,13 @@ Select your cartridge dump in Easy Setup and keep it at that location. DekUI sto
 ### Bring your 1.1.0 saves into RecompLauncher
 
 1. Close DekUI and back up the `user` folder beside your old DekUI application. In the new RecompLauncher installation, locate `recompdata/user/`. You can transfer saves before Easy Setup by creating any missing destination folders.
-2. In the old `user/sdmc/Nintendo 3DS/` folder, open the two consecutive all-zero folders, then `title/00040000/00125500/`. Copy the entire `data` folder to the same relative location under `recompdata/user/`. This keeps all three slots, the archive metadata, and any classic owl checkpoints together. If the destination already contains progress you want to keep, back up its `data` folder separately before replacing it. Choose one complete save set.
+2. Use a USA Rev 1 dump to continue your 1.1.0 saves. The European version uses a separate save archive. In the old `user/sdmc/Nintendo 3DS/` folder, open the two consecutive all-zero folders, then `title/00040000/00125500/`. Copy the entire `data` folder to the same relative location under `recompdata/user/`. This keeps all three slots, the archive metadata, and any classic owl checkpoints together. If the destination already contains progress you want to keep, back up its `data` folder separately before replacing it. Choose one complete save set.
 3. If your old `user/config/mm3d-local/pictographs/` folder exists, copy its photos into `recompdata/user/config/mm3d-local/pictographs/`. Keep any photos already at the destination.
 4. Finish Easy Setup if needed, then check the file-select screen for your old slots. Keep the original backup until you have confirmed your progress.
 
 ## Windows
 
-1. Extract `Dekui-1.1.0-Windows-x64.zip` into a writable location and open the `dekui` folder.
+1. Extract `Dekui-2.0.0-Windows-x64.zip` into a writable location and open the `dekui` folder.
 2. Keep `Dekui.exe`, its DLLs, and the `plugins`, `tools`, `resources`, and `runtime` folders together.
 3. Put your game beside `Dekui.exe`, then open it.
 
@@ -33,7 +35,7 @@ Both downloads require Python 3.9 or newer for setup and a Vulkan-capable graphi
 
 ## macOS (Apple Silicon)
 
-1. Extract `Dekui-1.1.0-macOS-arm64.zip`. If downloading a build artifact from Actions, extract its outer ZIP first.
+1. Extract `Dekui-2.0.0-macOS-arm64.zip`. If downloading a build artifact from Actions, extract its outer ZIP first.
 2. Move the entire `dekui` folder with Finder to a writable location, such as Documents. Keep `Dekui.app`, `tools`, and `resources` together; do not move only the app.
 3. Put your game beside `Dekui.app`, then open it.
 4. If macOS blocks the app because the developer cannot be verified, open **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**.
@@ -50,7 +52,7 @@ The game stays in place; setup does not move or duplicate it. Later launches che
 
 ## Settings
 
-Press **F1** (or **Fn–F1** on a Mac using media keys) for General, Graphics, HUD, Difficulty, Restoration, QOL, Audio, Controls, and About. Game touchscreen input is disabled. Controller and keyboard mappings can be changed under Controls.
+Press **F1** (or **Fn–F1** on a Mac using media keys) for General, Graphics, Camera, HUD, Difficulty, Restoration, QOL, Audio, Controls, and About. Game touchscreen input is disabled. Controller and keyboard mappings can be changed under Controls.
 
 Fullscreen defaults to **F11** on Windows/Linux and **Control–Command–F** on macOS. Change the shortcut under **Controls → Fullscreen shortcut**. **Esc** leaves fullscreen. New profiles start fullscreen; your chosen windowed/fullscreen mode is remembered for later launches.
 
@@ -81,7 +83,7 @@ New installations default to Balanced. When upgrading, previous audio selections
 
 ### Fan translations
 
-Under **Controls → Fan translation**, choose **Import translation folder…** and select the pack's `romfs` folder or its parent. Importing enables a validated pack; restart the game to apply it. Uncheck **Use imported translation (restart required)** and restart to return to the standard resources.
+Under **General → Fan translation**, choose **Import translation folder…** and select the pack's `romfs` folder or its parent. Importing enables a validated pack; restart the game to apply it. Uncheck **Use imported translation (restart required)** and restart to return to the standard resources.
 
 Translation support is off by default and has been tested with the Portuguese pack. Packs must use USA-compatible message archives. Supported fonts and menu textures are imported; code and layout patches are not. Messages changed by enabled DekUI features use English fallbacks, including control instructions, Classic Saving, Classic Double Time, and multiplied shopping fees. Other messages keep their translated text. Translation files are supplied separately by the user.
 
@@ -96,8 +98,8 @@ For an optional texture pack, use **Graphics → Open texture folder**, install 
 3. Copy your existing `user` folder and game file beside the new application.
 4. Launch the new version.
 
-Saves, custom HUD settings, graphics preferences, custom textures, and unrelated mods are preserved, except for the one-time audio migration to Balanced described above. On first launch, recognized older menu layouts update automatically with backups; customized layouts are kept. This includes the Gear Pictograph and Moon mask-selection positions. Old stock magic-bar height and minimap opacity values also receive the updated defaults; custom values are preserved.
+Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs.
 
-To restore the current Songs, file-select, item-selection, Moon mask-selection, and Gear Pictograph layouts manually, use **General → Reset menu layouts**. This action backs up the previous settings and keeps gameplay, controls, and HUD preferences. Keep the app with its bundled `tools`, `resources`, and any runtime folders.
+Keep the app with its bundled `tools`, `resources`, and any runtime folders.
 
 If the upgrade fails or is interrupted, the game will not open; relaunch to retry. Resource backups are retained under `user/setup/resource-upgrade-backup-*` after success, or `user/setup/resource-upgrade-pending/backup` while an upgrade is pending. Do not delete your `user` folder or these backups to troubleshoot.

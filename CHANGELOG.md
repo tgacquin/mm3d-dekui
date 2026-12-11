@@ -1,6 +1,16 @@
-## Unreleased
+## 2.0.0
+
+- Added desktop support for decrypted European Rev 1 cartridges alongside USA Rev 1. Each region uses its own save archive. Use the USA cartridge to continue a 1.1.0 save.
+- Added first-person mouse and right-stick aiming, adjustable stick acceleration and deceleration, and optional shoulder-button firing. Controls also include shoulder and Start/Select swaps and right-stick pause tab switching.
+- Added HD lettering for HUD counters, menus and day titles, with controls for filtering and texture-pack overrides. Graphics options include FXAA and sky bloom.
+- Improved camera distance transitions between forms, entrances and first-person views. Updated interpolation for water, particles and other moving effects.
+- Updated pause menus, dungeon maps and the Bomber’s Notebook, including smoother scrolling and cursor transitions.
+- Improved custom texture upload handling and Vulkan shutdown. First-launch errors now identify ambiguous game files, invalid cartridge dumps and moved RecompLauncher inputs.
 
 - RecompLauncher keeps settings chosen before Easy Setup. Players upgrading from standalone DekUI 1.1.0 can bring over all three save slots, classic checkpoints, and HD pictographs. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
+- Fixed bottled fairies leaving Link at zero hearts after the revival animation.
+- F1 and F2 support fractional HUD pixel offsets and percentage scaling. Upgrading from 1.1.0 installs the tuned HUD and menu positions, sizes and appearance once. Graphics, controls, difficulty and Restoration preferences carry over.
+- Show Pictograph uses the same even frame around the photo as the Gear viewer.
 
 ## 1.1.0
 
@@ -14,7 +24,7 @@
   - **ZR:** equip and use Item II.
 
 - **Fan translation support**
-  - Import a compatible translation pack under **Controls → Fan translation**.
+  - Import a compatible translation pack under **General → Fan translation**.
   - Made primarily to allow for the Portuguese translation.
 
 - **Widescreen + HD Pictograph photos**
