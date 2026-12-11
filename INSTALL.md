@@ -2,7 +2,9 @@
 
 ## What you need
 
-A supported decrypted USA v1.1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. Keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+A supported decrypted USA or European Rev 1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. Keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+
+European Rev 1 support on desktop is currently being tested in English. Use a separate application folder for each region. The European installation creates its own save archive under `title/00040000/00125600/`. Fan translation imports currently require the USA version.
 
 Project Restoration and the required HUD layouts are included. Optional custom texture packs are separate.
 
@@ -48,7 +50,7 @@ The game stays in place; setup does not move or duplicate it. Later launches use
 
 ## Settings
 
-Press **F1** (or **Fn–F1** on a Mac using media keys) for General, Graphics, HUD, Difficulty, Restoration, QOL, Audio, Controls, and About. Game touchscreen input is disabled. Controller and keyboard mappings can be changed under Controls.
+Press **F1** (or **Fn–F1** on a Mac using media keys) for General, Graphics, Camera, HUD, Difficulty, Restoration, QOL, Audio, Controls, and About. Game touchscreen input is disabled. Controller and keyboard mappings can be changed under Controls.
 
 Fullscreen defaults to **F11** on Windows/Linux and **Control–Command–F** on macOS. Change the shortcut under **Controls → Fullscreen shortcut**. **Esc** leaves fullscreen. New profiles start fullscreen; your chosen windowed/fullscreen mode is remembered for later launches.
 
@@ -60,4 +62,4 @@ For an optional texture pack, use **Graphics → Open texture folder**, install 
 
 Back up `user/` before updating. Preserve your game and the entire `user/` folder, including saves. Replace application files with the complete new package; keep its runtime and resource folders together.
 
-Setup refuses to overwrite existing user data. If setup reports an incomplete or incompatible installation, preserve that folder and try a fresh application folder. Do not delete saves to troubleshoot.
+Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs. If setup reports an incomplete or incompatible installation, preserve that folder and try a fresh application folder. Do not delete saves to troubleshoot.

@@ -2,7 +2,7 @@
 
 <a href="https://recomplauncher.com/game/mm3d-dekui"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-In RecompLauncher, choose your decrypted USA v1.1 cartridge dump (`.3ds` or `.cci`) in Easy Setup and keep it at that location. DekUI keeps launcher-managed saves, settings, and logs under `recompdata/user/` in the installation. For standalone play, put the same dump beside the application. [Transfer your 1.1.0 saves](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
+In RecompLauncher, choose your decrypted USA or European Rev 1 cartridge dump (`.3ds` or `.cci`) in Easy Setup and keep it at that location. DekUI keeps launcher-managed saves, settings, and logs under `recompdata/user/` in the installation. For standalone play, put the same dump beside the application. [Transfer your 1.1.0 saves](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
 This is a mod to make Majora's Mask 3D fully functional on one screen. In fact, the bottom screen isn't even accessible.
 
@@ -26,7 +26,7 @@ A custom fork of Azahar is used as the backing engine.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls
 - Difficulty options (damage multiplier, adjustable red potion, blue potion, and bottled fairy healing, no heart, rupee, fairy, or magic drops, disabled ammo pickups, rupee loss or moon crash on death, and 2×/3× purchase prices)
-- Widescreen, increased FOV, and slider to adjust camera distance
+- Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience
 - Correct rupee sounds for HLE audio (for the first time through a 3DS emulator!)
 - Pause menu background image adapts to resolution (3DS/emulators default to 240p)
@@ -63,7 +63,7 @@ A custom fork of Azahar is used as the backing engine.
 ## Getting started
 
 1. Download the latest release corresponding to your platform
-2. Put Majora's Mask 3D (USA 1.1) in the same folder as the application
+2. Put Majora's Mask 3D (USA or European Rev 1) in the same folder as the application
 3. Run the app. First launch silently checks the game and prepares its files automatically.
 
 **Press F1 to open settings and adjust camera zoom, HUD layout, controls, audio, graphics, and difficulty.**
@@ -76,7 +76,7 @@ A custom fork of Azahar is used as the backing engine.
 3. Copy your existing `user` folder and game file beside the new application.
 4. Launch the new version.
 
-Saves, HUD settings, graphics preferences, custom textures, and unrelated mods are preserved. On first launch, recognized older menu layouts update automatically with backups; customized layouts are kept.
+Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs.
 
 If the upgrade fails or is interrupted, the game will not open; relaunch to retry. Resource backups are retained under `user/setup/resource-upgrade-backup-*` after success, or `user/setup/resource-upgrade-pending/backup` while an upgrade is pending. Do not delete your `user` folder or these backups to troubleshoot.
 
@@ -94,7 +94,7 @@ Dragging it into the terminal will give the full path of it. It should work from
 
 #### I get an error saying the main partition is encrypted despite having the right version of the game
 
-Please use another legally acquired file of the same USA Version 1.1 .cci or .3ds. Some don't work for some reason.
+Please use another legally acquired file of the supported USA or European Rev 1 .cci or .3ds. Some don't work for some reason.
 
 #### The game freezes right after starting up
 

@@ -7,7 +7,7 @@ Windows 10/11 x64 and a Vulkan-capable graphics driver are required.
 A private Python runtime is included for setup and resource upgrades.
 No separate Python installation or PATH changes are needed.
 
-Put exactly one decrypted USA v1.1 game-card dump (.cci or .3ds) beside
+Put exactly one decrypted USA or European Rev 1 game-card dump (.cci or .3ds) beside
 Dekui.exe, then launch it. Any filename is accepted. Use a game card with v1.1
 preinstalled. First launch silently prepares the included Restoration and
 HD HUD layouts in user/ before opening the game. Allow extra time on first launch. No file-selection prompts or mod downloads are needed.
@@ -25,7 +25,6 @@ release into a separate writable folder, then copy user/ and your game beside
 the new application.
 Launch the new version. Saves, preferences, textures and unrelated mods are preserved.
 Recognized older menu layouts update with backups; customized layouts are kept.
-General > Reset menu layouts restores the current menu layouts if needed.
 If an upgrade is interrupted, relaunch to retry. Keep user/ and upgrade backups.
 The application is unsigned.
 Source and licenses accompany the download. Report errors without sharing ROMs,
@@ -33,4 +32,4 @@ keys or saves.
 
 Optional custom textures: use F1 > Graphics > Open texture folder, install a
 compatible pack, enable Use custom textures, then restart Dekui. The folder is
-user/load/textures/0004000000125500/. Texture packs are not included.
+user/load/textures/0004000000125500/ (USA) or user/load/textures/0004000000125600/ (Europe). Texture packs are not included.

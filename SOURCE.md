@@ -34,6 +34,11 @@ Current implementation references are in `tools/mm3d/INTERPOLATION.md` and
 `docs/mm3d/classic-saving.md`. Release checks are in `tools/mm3d/RELEASE-CHECKS.txt`;
 opt-in performance capture instructions are in `tools/mm3d/deck/DIAGNOSTICS.md`.
 
+In the desktop developer build, F1 opens the editor, F2 edits the running player
+profile, and F3 edits defaults for new desktop installs. Click **Save player
+defaults** in F3 and include `tools/mm3d/player-defaults.json` when packaging
+the next release. Both supported cartridges use these defaults during setup.
+
 ## Release source and notices
 
 Each binary release must include complete corresponding source for the revision

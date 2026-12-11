@@ -2,7 +2,7 @@ Dekui for Linux
 
 1. Extract the download into a writable location. If downloading from GitHub
    Actions, extract the ZIP first, then the tar.gz inside it. Open the dekui folder.
-2. Put exactly one decrypted USA v1.1 game-card dump (.cci or .3ds) beside
+2. Put exactly one decrypted USA or European Rev 1 game-card dump (.cci or .3ds) beside
    AppRun. Any filename is accepted. Use a card with v1.1 preinstalled.
 3. Open AppRun. If needed, enable Properties > Permissions > Is executable.
    First launch silently checks the game and prepares the included Restoration
@@ -35,7 +35,7 @@ the game beside the AppImage and launch that executable instead.
 
 Optional custom textures: use F1 > Graphics > Open texture folder, install a
 compatible pack, enable Use custom textures, then restart Dekui. The folder is
-user/load/textures/0004000000125500/. Texture packs are not included.
+user/load/textures/0004000000125500/ (USA) or user/load/textures/0004000000125600/ (Europe). Texture packs are not included.
 
 Project Restoration includes its license and matching source under
 resources/mm3d/project-restoration. Game files are not included. Source and

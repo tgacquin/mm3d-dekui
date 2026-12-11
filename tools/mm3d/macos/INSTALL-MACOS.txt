@@ -2,7 +2,7 @@ Dekui for Apple Silicon Macs (M1 or newer), macOS 13.4 or newer
 
 1. Extract the ZIP. Move the entire dekui folder to a writable location such
    as Documents using Finder; keep the app, tools and resources together.
-2. Place your decrypted Majora's Mask 3D USA Rev 1 (.cci or .3ds) game-card
+2. Place your decrypted Majora's Mask 3D USA or European Rev 1 (.cci or .3ds) game-card
    dump beside Dekui.app. Supply your own game; none is included.
 3. Open Dekui.app. If macOS blocks it because the developer cannot be verified,
    open System Settings > Privacy & Security and choose Open Anyway, then Open.
@@ -25,5 +25,4 @@ release into a separate writable folder, then copy user/ and your game beside
 the new application.
 Launch the new version. Saves, preferences, textures and unrelated mods are preserved.
 Recognized older menu layouts update with backups; customized layouts are kept.
-General > Reset menu layouts restores the current menu layouts if needed.
 If an upgrade is interrupted, relaunch to retry. Keep user/ and upgrade backups.

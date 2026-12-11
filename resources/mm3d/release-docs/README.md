@@ -22,7 +22,7 @@ A custom fork of Azahar is used as the backing engine.
 - HUD scaling, positioning, spacing, and visibility controls
 - Difficulty options (damage multiplier, adjustable red potion, blue potion, and bottled fairy healing, no heart, rupee, fairy, or magic drops, disabled ammo pickups, rupee loss, a six-hour time advance, or moon crash on death, fast first-cycle time, and 2×/3× purchase prices). The optional six-hour death penalty ends the world if it reaches or passes the final dawn.
 - A 60 Hz display and 1× draw distances are recommended for interpolation
-- Widescreen, increased FOV, and slider to adjust camera distance
+- Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience
 - Correct rupee sounds for HLE audio (for the first time through a 3DS emulator!)
 - Pause menu background image adapts to resolution (3DS/emulators default to 240p)
@@ -61,7 +61,7 @@ A custom fork of Azahar is used as the backing engine.
 ## Getting started
 
 1. Download the latest release corresponding to your platform
-2. Put Majora's Mask 3D (USA 1.1) in the same folder as the application
+2. Put Majora's Mask 3D (USA or European Rev 1) in the same folder as the application
 3. Run the app. First launch silently checks the game and prepares its files automatically.
 
 **Press F1 to open settings and adjust camera zoom, HUD layout, controls, audio, graphics, and difficulty.**
@@ -76,7 +76,7 @@ See [Installation and settings](INSTALL.md#settings) for optional stick-click co
 3. Copy your existing `user` folder and game file beside the new application.
 4. Launch the new version.
 
-Saves, custom HUD settings, graphics preferences, custom textures, and unrelated mods are preserved. Recognized older menu layouts and stock magic-bar height/minimap opacity values update automatically with backups; custom values are kept. Existing audio preferences migrate to **Balanced** once; selecting **Accurate HLE** afterward is remembered.
+Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs.
 
 If the upgrade fails or is interrupted, the game will not open; relaunch to retry. Resource backups are retained under `user/setup/resource-upgrade-backup-*` after success, or `user/setup/resource-upgrade-pending/backup` while an upgrade is pending. Do not delete your `user` folder or these backups to troubleshoot.
 
