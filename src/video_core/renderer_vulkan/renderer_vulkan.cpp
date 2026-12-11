@@ -153,7 +153,14 @@ RendererVulkan::~RendererVulkan() {
     vk::Device device = instance.GetDevice();
     scheduler.Finish();
     main_present_window.WaitPresent();
+#ifdef HAVE_LIBRETRO
     device.waitIdle();
+#else
+    main_present_window.StopPresent();
+    if (secondary_present_window_ptr) {
+        secondary_present_window_ptr->StopPresent();
+    }
+#endif
 
     device.destroyShaderModule(present_vertex_shader);
     for (u32 i = 0; i < PRESENT_PIPELINES; i++) {

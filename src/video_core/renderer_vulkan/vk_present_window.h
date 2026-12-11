@@ -60,6 +60,9 @@ public:
     /// Recreates the render frame to match provided parameters.
     void RecreateFrame(Frame* frame, u32 width, u32 height);
 
+    /// Drain and stop the presenter before destroying renderer resources.
+    void StopPresent();
+
     /// Queues the provided frame for presentation.
     void Present(Frame* frame);
 

@@ -178,17 +178,15 @@ PresentWindow::PresentWindow(Frontend::EmuWindow& emu_window_, const Instance& i
 }
 
 PresentWindow::~PresentWindow() {
-    scheduler.Finish();
+    // RendererVulkan flushed while its pipeline cache and descriptor queue were alive.
+    // A scheduler submission here would invoke their callbacks after destruction.
+    StopPresent();
+    {
+        std::scoped_lock lock{scheduler.submit_mutex, instance.PresentQueueMutex()};
+        instance.GetDevice().waitIdle();
+    }
 #ifdef ENABLE_MM3D_PRESENTATION
     if (mm3d_overlay) {
-        WaitPresent();
-        if (present_thread.joinable()) {
-            present_thread.request_stop();
-            frame_cv.notify_all();
-            present_thread.join();
-        }
-        std::scoped_lock lock{scheduler.submit_mutex,instance.PresentQueueMutex()};
-        instance.GetDevice().waitIdle();
         mm3d_overlay.reset();
         auto& background = mm3d_background;
         instance.GetDevice().destroyFramebuffer(background.framebuffer);
@@ -403,6 +401,15 @@ void PresentWindow::PresentThread(std::stop_token token) {
             std::exchange(lock, std::unique_lock{swapchain_mutex});
             if (mm3d_retained && MM3D::inspection_paused.load()) {
                 const auto device = instance.GetDevice();
+void PresentWindow::StopPresent() {
+    if (!present_thread.joinable()) return;
+    WaitPresent();
+    // Even with an empty queue the paused overlay can still request an idle redraw.
+    present_thread.request_stop();
+    frame_cv.notify_all();
+    present_thread.join();
+}
+
                 (void)device.waitForFences(mm3d_retained->present_done, true, UINT64_MAX);
                 device.resetFences(mm3d_retained->present_done);
                 CopyToSwapchain(mm3d_retained, true);

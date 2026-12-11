@@ -138,9 +138,12 @@ int main(int argc, char** argv) {
         Vulkan::Instance instance(window, 0);
         Vulkan::Scheduler scheduler(instance);
         // The full renderer normally installs these callbacks.
-        scheduler.RegisterOnSubmit([] {});
+        bool renderer_stopped = false;
+        bool late_submit = false;
+        scheduler.RegisterOnSubmit([&] { late_submit |= renderer_stopped; });
         scheduler.RegisterOnDispatch([] {});
         for (const bool asynchronous : {false, true}) {
+            renderer_stopped = false;
             Settings::values.async_presentation = asynchronous;
             MM3D::ResetGuestFrames();
             window.resize(960, 540);
@@ -233,7 +236,9 @@ int main(int argc, char** argv) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(8));
                 }
                 scheduler.Finish();
-                presentation.WaitPresent();
+                MM3D::SetInspectionPaused(true);
+                presentation.StopPresent();
+                renderer_stopped = true;
                 instance.GetDevice().waitIdle();
                 if (MM3D::host_present_attempts <= 190 || MM3D::guest_frames != 0)
                     throw std::runtime_error("Present hook count mismatch or guest advanced");
@@ -241,6 +246,8 @@ int main(int argc, char** argv) {
                           << " host_attempts=" << MM3D::host_present_attempts.load()
                           << " guest_frames=0; paused redraw, dragging, scroll, hide/restore requests, F1 and resize\n";
             }
+            MM3D::SetInspectionPaused(false);
+            if (late_submit) throw std::runtime_error("Presenter submitted during renderer teardown");
             if (MM3D::presentation_available) throw std::runtime_error("Overlay survived teardown");
         }
     } catch (const std::exception& error) {
