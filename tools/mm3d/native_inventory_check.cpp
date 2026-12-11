@@ -1,16 +1,23 @@
+#include "mm3d/notebook_portrait.h"
 #include "mm3d/cursor_interpolation.h"
+#include "mm3d/shop_cursor.h"
 // Focused guest-memory checks: clang++ -std=c++20 -Isrc tools/mm3d/native_inventory_check.cpp -o /tmp/inventory-check
 #include <cassert>
 #include <fstream>
 #include <iostream>
 #include <unordered_map>
 #include "mm3d/native_inventory.h"
+#include "mm3d/minimap_parchment.h"
 #include "mm3d/camera_live.h"
+#include "mm3d/camera_distance.h"
 #include "mm3d/item_preview.h"
 #include "mm3d/native_notebook.h"
 #include "mm3d/native_file_select.h"
+#include "mm3d/native_menu_rate.h"
 #include "mm3d/file_select_input.h"
+#include "mm3d/game_controls.h"
 #include "mm3d/file_select_prompt.h"
+#include "mm3d/show_pictograph.h"
 #include "mm3d/ocarina_prompt.h"
 #include "mm3d/items_map_prompt.h"
 #include "mm3d/menu_help.h"
@@ -24,11 +31,15 @@
 #include "mm3d/song_reset.h"
 #include "mm3d/hud_buttons.h"
 #include "mm3d/hud_item_background.h"
+#include "mm3d/item_numbers.h"
+#include "mm3d/pause_icon_focus.h"
+#include "mm3d/pause_cursor_layers.h"
 #include "mm3d/widescreen_probe.h"
 #include "mm3d/banners.h"
 #include "mm3d/song_effect.h"
 #include "mm3d/dungeon_map.h"
 #include "mm3d/inventory_shadow.h"
+#include "mm3d/submenu_header.h"
 #include "mm3d/message_layout.h"
 #include "mm3d/native_item_present.h"
 #include "mm3d/inventory_navigation.h"
@@ -37,6 +48,8 @@ using namespace MM3D::NativeInventory;
 struct Memory {
     std::unordered_map<U32,U32> words;
     U32 next=0x1000000;
+    U32 outline_sheet=0;
+    bool HasNameOutline(U32 at) const {return at && at==outline_sheet;}
     std::optional<U32> Read(U32 p) { auto i=words.find(p);return i==words.end()?std::nullopt:std::optional<U32>(i->second); }
     void Write(U32 p,U32 v) { assert(words.contains(p));words[p]=v; }
     U32 Alloc(U32 size) { U32 p=next;next+=(size+3)&~3u;for(U32 i=p;i<next;i+=4)words[i]=0;return p; }
@@ -71,6 +84,1627 @@ struct Memory {
         words[p+0x808]=nodes.size();words[p+0x844]=nodes.size();
     }
 };
+void PauseIconChecks() {
+    namespace F=MM3D::PauseIconFocus;
+    namespace R=MM3D::NativeMenuRate;
+    const auto old_scene=R::scene.load();const float old_time=F::seconds.load();
+    for(auto scene:{R::Scene::Items,R::Scene::Masks,R::Scene::Gear}) {
+        Memory m;Hook inv;F::Hook focus;
+        const bool gear=scene==R::Scene::Gear;
+        R::scene=scene;F::seconds=.1f;
+        const U32 page=m.Alloc(0x200),button=m.Layout("ItemIconButton"),icon=m.Layout("ItemIcon");
+        m.words[0x72f5c4]=page;m.words[button+0x1c0]=icon;
+        const U32 all=m.Widget("all"),sprite=m.Widget("item_icon"),pane=m.Widget("item_icon_pane",51,80);
+        const U32 geo=m.Alloc(0x7c);m.words[pane+0x28]=geo;m.words[geo+4]=6;
+        const auto set=[&](U32 addr,float v){m.words[addr]=std::bit_cast<U32>(v);};
+        set(geo+0x14,-21);set(geo+0x18,-21);set(geo+0x20,42);set(geo+0x24,42);
+        m.Children(icon+8,{all});m.Children(all,{sprite});m.Children(sprite,{pane});
+        if(gear) {
+            inv.gear_page=page;inv.panel=m.Layout("MenuCollect");
+            m.words[page+0x194]=2;m.words[page+0x134]=button;
+        } else {
+            inv.inventory_owner=page;inv.icons[0]=button;inv.panel=m.Layout(scene==R::Scene::Masks?"MenuMask":"MenuItem");
+            inv.grid_columns=scene==R::Scene::Masks?6:5;
+            m.words[page+0x9c]=2u<<24;
+            set(pane+0xe0,1.2f);set(pane+0xf4,1.2f);
+        }
+        const auto draw=[&](int time,float expected,bool panel_draw=false) {
+            const auto before=m.words;inv.frames.emplace_back();
+            focus.Draw(m,inv,gear||panel_draw?inv.panel:button,time);
+            assert(std::abs(std::bit_cast<float>(m.words.at(pane+0xe0))-expected)<.0001f);
+            assert(m.words.at(pane+0xec)==before.at(pane+0xec));
+            inv.End(m);assert(m.words==before);
+        };
+        const float growth=gear?8.f/42:.2f;
+        if(gear)m.words[page+0x194]=1;else m.words[page+0x9c]=1u<<24;
+        draw(0,1+growth,true);
+        if(gear)m.words[page+0x194]=2;else m.words[page+0x9c]=2u<<24;
+        draw(50000,1+growth);draw(100000,1+growth);
+        if(gear)m.words[page+0x194]=2|(1<<8);
+        else m.words[page+0x18]=1;
+        set(pane+0xe0,1);set(pane+0xf4,1);
+        draw(100000,1+growth);draw(150000,1+growth*.5f);
+        if(gear)m.words[page+0x194]=2;
+        else m.words[page+0x18]=0;
+        draw(150000,1+growth*.5f);draw(200000,1+growth*.75f);
+        draw(0,1+growth);F::seconds=0;draw(100000,1);
+    }
+    R::scene=old_scene;F::seconds=old_time;
+}
+void PauseTabSwitchFocusChecks() {
+    namespace F=MM3D::PauseIconFocus;
+    namespace R=MM3D::NativeMenuRate;
+    const auto previous_scene=R::scene.load();
+    const float previous_duration=F::seconds.exchange(.1f);
+    Memory m;
+    Hook inv;
+    F::Hook focus;
+    for(bool masks:{true,false}) {
+        const auto current=masks?R::Scene::Masks:R::Scene::Items;
+        const U32 page=m.Alloc(0x200);
+        const unsigned columns=masks?6:5;
+        m.Write(page+0xc0,m.Layout(masks?"MenuMask":"MenuItem"));
+        for(unsigned i=0;i<columns*4;++i)
+            m.Write(page+0xd0+4*i,m.Layout("ItemIconButton"));
+        for(unsigned i=0;i<4;++i)
+            m.Write(page+0x2c+4*i,m.Layout("ItemIconButton"));
+        inv.Capture(m,page);
+        assert(inv.inventory_owner==page);
+        m.words[0x72f5c4]=page;
+        for(unsigned row=0;row<4;++row) for(unsigned col:{0u,1u,columns}) {
+            const unsigned selected=col==columns?24+row:row*columns+col;
+            m.Write(page+0x18,(row<<8)|col);
+            m.Write(page+0x9c,1u<<24);
+            R::scene=masks?R::Scene::Items:R::Scene::Masks;
+            inv.frames.emplace_back();
+            focus.Draw(m,inv,inv.panel,0);
+            assert(focus.selected==selected);
+            m.Write(page+0x9c,2u<<24);
+            R::scene=current;
+            focus.Draw(m,inv,selected<24?inv.icons[selected]:inv.bar_icons[row],16000);
+            for(unsigned i=0;i<F::Hook::Slots;++i)
+                assert(focus.transitions[i].Amount(16000,.1f)==float(i==selected));
+            inv.End(m);
+        }
+    }
+    R::scene=previous_scene;
+    F::seconds=previous_duration;
+}
+void EquipFlashChecks() {
+    namespace Rate=MM3D::NativeMenuRate;
+    const auto saved=Rate::scene.load();
+    Memory m;Hook hook;
+    const U32 button=m.Layout("ItemIconButton"),icon=m.Layout("ItemIcon"),all=m.Widget("all");
+    const U32 effect=m.Widget("effect_icon"),pane=m.Widget("effect_icon_pane",78,44);
+    m.Children(icon+8,{all});m.Children(all,{effect});m.Children(effect,{pane});
+    const U32 player=m.Alloc(0x18),clip=m.Alloc(0x18),tracks=m.Alloc(12);
+    m.words[icon+0x1b0]=player;m.words[button+0x1c0]=icon;
+    m.words[icon+0x1c4]=m.words[player+12]=clip;m.words[player+8]=1;
+    m.words[clip+12]=8;m.words[clip+16]=tracks;m.words[clip+20]=3;
+    const auto set=[&](U32 at,float v){m.words[at]=std::bit_cast<U32>(v);};
+    const auto get=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+    const std::array<unsigned,3> props{3,4,18};
+    const auto value=[](unsigned prop,float frame) {
+        return prop==18?std::max(0.f,std::min({frame*.5f,1.f,(8.f-frame)/3})):
+                        1.f+std::min(frame,5.f)*.1f;
+    };
+    for(unsigned n=0;n<3;++n) {
+        const U32 wrapper=m.Alloc(8),data=m.Alloc(48);
+        m.words[tracks+4*n]=wrapper;m.words[wrapper+4]=data;m.words[data]=7|(props[n]<<16);
+        m.words[data+4]=2u<<16;m.words[data+8]=8;
+        for(unsigned i=0;i<=8;++i)set(data+12+4*i,value(props[n],i));
+    }
+    hook.inventory_page=true;hook.bar_icons[2]=button;
+    set(all+0x134,.75f);set(pane+0xd0,.8f);
+    for(auto scene:{Rate::Scene::Items,Rate::Scene::Masks,Rate::Scene::Gear}) {
+        Rate::scene=scene;
+        for(int hz:{30,60,120})for(int tick=0;tick<=8*hz/30;++tick) {
+            const float t=tick*30.f/hz,k=std::floor(t);
+            set(player+16,t);set(pane+0xe0,2*value(3,k));set(pane+0xf4,3*value(4,k));
+            set(effect+0x134,.75f*value(18,k));set(pane+0x134,get(effect+0x134)*.8f);
+            const auto before=m.words;
+            hook.Begin(m,button);
+            const float sample=Rate::Inventory(scene)?t:k;
+            assert(std::abs(get(pane+0xe0)-2*value(3,sample))<.00001f);
+            assert(std::abs(get(pane+0xf4)-3*value(4,sample))<.00001f);
+            assert(std::abs(get(effect+0x134)-.75f*value(18,sample))<.00001f);
+            assert(std::abs(get(pane+0x134)-.6f*value(18,sample))<.00001f);
+            assert(get(pane+0xec)==78 && get(pane+0xfc)==44);
+            hook.End(m);assert(m.words==before);
+        }
+    }
+    Rate::scene=saved;
+}
+void ItemLabelOrderChecks() {
+    namespace H=MM3D::HudAdjustments;
+    Memory m;MM3D::HudItemBackground::Hook hook;
+    const auto layout=m.Layout("HudItemIconSet"),all=m.Widget("all");
+    m.Children(layout+8,{all});
+    const auto group=m.Widget("icon_item_2_g"),item=m.Widget("icon_c_btn03");
+    const auto glyph=m.Widget("disp_2_pane"),base=m.Widget("icon_2_base");
+    m.Children(all,{group});m.Children(group,{item,glyph,base});
+    m.words[glyph+0x10c]=std::bit_cast<U32>(-3.f);
+    const auto before=m.words;const auto list=m.words.at(group+0x14);
+    const bool original=H::mirror_item_buttons.load();
+    for(bool mirror:{false,true}) {
+        H::mirror_item_buttons=mirror;
+        hook.Root(m,layout,layout+8,0);
+        assert(m.words.at(list)==glyph && m.words.at(list+4)==item && m.words.at(list+8)==base);
+        assert(std::bit_cast<float>(m.words.at(glyph+0x10c))==3.f);
+        hook.scratch.End(m);assert(before==m.words);
+    }
+    H::mirror_item_buttons=original;
+}
+void ItemNumberChecks() {
+    using namespace MM3D;
+    CounterFont::Ammo defaults;
+    const auto saved=CounterFont::GetAmmo();
+    const bool fonts=HDFont::enabled.exchange(true);
+    defaults.hud_spacing=-4.7f;
+    for (unsigned screen=0; screen<8; ++screen) {
+        Memory m;
+        ItemNumbers::Hook hook;
+        const bool gear=screen==2;
+        const bool b_button=screen==7, embedded=screen>=3 && !b_button, masks=screen>=5;
+        const bool menu=screen!=0 && !b_button;
+        const U32 layout=m.Layout(b_button?"Hud":embedded?(masks?"MenuMask":"MenuItem"):
+                                  gear?"MenuCollect":screen?"ItemIconButton":"Hud2");
+        const U32 all=m.Widget("all"), group=m.Widget(gear?"left_base_g":"icon_number");
+        if (gear) {m.Children(layout+8,{all});m.Children(all,{group});}
+        else {
+            const U32 icon=m.Layout("ItemIcon"), instance=m.Widget(b_button?"a_action_icon_l":"item_icon_l");
+            m.words[instance+0x20]=icon;
+            const U32 icon_all=m.Widget("all");
+            m.Children(icon+8,{icon_all});m.Children(icon_all,{group});
+            if (b_button) {
+                const U32 buttons=m.Widget("action_button_g"), b=m.Widget("b_action_button");
+                const U32 action=m.Layout("BActionIcon"), item=m.Widget("a_action_icon");
+                m.Children(layout+8,{all});m.Children(all,{buttons});m.Children(buttons,{b});
+                m.words[b+0x20]=action;m.Children(action+8,{item});m.Children(item,{instance});
+            } else if (embedded) {
+                const U32 slot=m.Widget("slot"), button=m.Layout("ItemIconButton");
+                m.Children(button+8,{instance});m.words[slot+0x20]=button;
+                m.Children(layout+8,{all});
+                if (screen%2) {
+                    const U32 grid=m.Widget(masks?"mask_set_pos_g":"item_set_pos_g");
+                    m.Children(all,{grid});m.Children(grid,{slot});
+                } else {
+                    const U32 strip=m.Widget("right_item_set_l"), bar=m.Layout("ItemIconSet2");
+                    m.Children(all,{strip});m.words[strip+0x20]=bar;m.Children(bar+8,{slot});
+                }
+            } else if (screen) m.Children(layout+8,{instance});
+            else {
+                const U32 buttons=m.Widget("item_button_g");
+                m.Children(layout+8,{all});m.Children(all,{buttons});m.Children(buttons,{instance});
+            }
+        }
+        const U32 ten=m.Widget(gear?"f_tickets_rank10":"rank_ten");
+        const U32 one=m.Widget(gear?"f_tickets_rank1":"rank_a");
+        const U32 a=m.Widget(gear?"f_tickets_rank10_pane":"rank_ten_pane",50,70);
+        const U32 b=m.Widget(gear?"f_tickets_rank1_pane":"rank_a_pane",59,70);
+        m.Children(group,{ten,one});m.Children(ten,{a});m.Children(one,{b});
+        for(U32 pane:{a,b}) {
+            const U32 geo=m.Alloc(0x7c);m.words[pane+0x28]=geo;m.words[geo+4]=6;
+            m.words[pane+0x12c]=std::bit_cast<U32>(1.f); // green at capacity
+            m.words[pane+0x134]=std::bit_cast<U32>(.5f);
+            m.words[geo+0x30]=std::bit_cast<U32>(11.f/128);
+            m.words[geo+0x34]=std::bit_cast<U32>(12.f/128);
+        }
+        const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        for(bool pair:{false,true}) {
+            m.words[ten+0xd4]=pair?15:14;
+            const auto& style=defaults;CounterFont::Apply(style);
+            const auto before=m.words;const auto pose=menu?style.menu:style.hud;
+            const bool overrides=HDFont::custom_overrides.exchange(true);
+            hook.Begin(m,layout,screen==1,true);
+            assert(m.words==before);
+            hook.scratch.End(m);
+            HDFont::custom_overrides=false;
+            hook.Begin(m,layout,screen==1,true);
+            assert(m.words!=before);
+            hook.scratch.End(m);
+            HDFont::custom_overrides=overrides;
+            hook.Begin(m,layout,screen==1);
+            assert(m.words.at(one+0x18)==1);
+            assert(std::abs(f(b+0xec)+11*pose.scale-(70+pose.x))<.0001f);
+            if(pair)assert(std::abs(f(b+0xec)-f(a+0xec)-(12+(menu?style.spacing:style.hud_spacing))*pose.scale)<.0001f);
+            else assert(f(a+0xe0)==1);
+            assert(f(b+0x134)==.5f && f(b+0x128)==0 && f(b+0x12c)==1);
+            assert(m.words.at(ten+0x18)==1);
+            hook.scratch.End(m);assert(m.words==before);
+        }
+        for (bool enable_pass : {false, true}) {
+            auto style = defaults;
+            style.fishing_pass_enabled = enable_pass;
+            style.enabled = !enable_pass;
+            CounterFont::Apply(style);
+            const auto before = m.words;
+            hook.Begin(m, layout, screen == 1);
+            assert((m.words != before) == (gear ? enable_pass : !enable_pass));
+            hook.scratch.End(m);
+            assert(m.words == before);
+        }
+        m.words[one+0xd4]=m.words[ten+0xd4]=14;
+        const auto before=m.words;
+        hook.Begin(m,layout,screen==1);assert(m.words==before);
+        hook.scratch.End(m);
+    }
+    HDFont::enabled=fonts;CounterFont::Apply(saved);
+}
+void OpeningLayerChecks() {
+    for(std::string_view name:{"MenuItem","MenuMask","MenuCollect"}) {
+        Memory m;Hook inv;
+        const U32 page=m.Alloc(0x200),panel=m.Layout(name.data()),cursor=m.Layout("CursorItemCollect");
+        const U32 all=m.Widget("all"),grid=m.Widget(name=="MenuMask"?"mask_set_pos_g":"item_set_pos_g");
+        std::array<U32,4> frames{};
+        unsigned i=0;
+        for(auto label:{"set_frame3_g","set_frame2_g","set_frame1_g","set_frame0_g"})frames[i++]=m.Widget(label);
+        m.Children(panel+8,{all});m.Children(all,{frames[0],frames[1],frames[2],frames[3],grid});
+        inv.panel=panel;inv.gear=name=="MenuCollect";inv.inventory_page=!inv.gear;
+        inv.inventory_owner=page;inv.cursors[0]=cursor;inv.pass=3;m.words[0x72f5c4]=page;
+        for(U32 phase:{1u,2u}) {
+            m.Write(page+0x9c,phase<<24);
+            for(U32 layout:{panel,cursor}) {
+                const auto before=m.words;inv.frames.emplace_back();
+                MM3D::PauseCursorLayers::OrderEquippedFrames(m,inv,layout);
+                if(phase==1 && !inv.gear && layout==panel) {
+                    const U32 list=*m.Read(all+0x14);
+                    assert(m.Read(list)==grid);
+                    for(unsigned j=0;j<4;++j)assert(m.Read(list+4*(j+1))==frames[j]);
+                } else assert(m.words==before);
+                inv.End(m);assert(m.words==before);
+            }
+        }
+    }
+}
+
+void NotebookEventCardFocusChecks() {
+    namespace N=MM3D::NativeNotebook;
+    using MM3D::NotebookPortrait::IsCell;
+    for(int row=0;row<5;++row) {
+        for(int col=0;col<16;++col) {
+            assert(IsCell(32.f*col,346.f+32*row+.001f,32,32)==(row>0 || col>=8));
+        }
+    }
+    assert(!IsCell(32,377,32,32) && !IsCell(33,378,32,32) && !IsCell(32,378,16,32));
+    Memory m;N::Hook notebook;
+    const U32 up=m.Layout("UpQuestlist"),row=m.Layout("QuestPlate"),all=m.Widget("all");
+    const U32 category=m.Widget("category_color_sheet_g"),title=m.Widget("e_quest_title_g");
+    const U32 small=m.Widget("quest_plate_default"),large=m.Widget("quest_plate_selected");
+    const U32 normal_face=m.Widget("quest_plate_def_pane"),selected_face=m.Widget("quest_plate_sel_pane");
+    const U32 seal=m.Widget("char_seal"),portrait=m.Widget("char_seal_pane");
+    m.Children(row+8,{all});m.Children(all,{small,large,title,category,seal});m.Children(seal,{portrait});
+    m.Children(small,{normal_face});m.Children(large,{selected_face});
+    const auto geometry=[&](U32 face,float left,float width) {
+        const U32 geo=m.Alloc(0x7c);m.words[face+0x28]=geo;
+        m.words[geo+0x14]=std::bit_cast<U32>(left);m.words[geo+0x20]=std::bit_cast<U32>(width);
+    };
+    geometry(normal_face,-146,316);geometry(selected_face,-170,344);
+    const auto atlas=[&](U32 pane,float u,float du) {
+        const U32 geo=m.words.at(pane+0x28);
+        m.Write(geo+4,6);m.Write(geo+0x28,std::bit_cast<U32>(u/512));m.Write(geo+0x30,std::bit_cast<U32>(du/512));
+    };
+    atlas(normal_face,0,316);atlas(selected_face,0,344);
+    const U32 cursor=m.Layout("CursorQuestPlate"),cursor_all=m.Widget("all");
+    const U32 base=m.Widget("cursor_quest_base_g"),pulse=m.Widget("cursor_quest_anim_g");
+    m.Children(cursor+8,{cursor_all});m.Children(cursor_all,{base,pulse});
+    m.words[pulse+0x134]=std::bit_cast<U32>(.4f);
+    std::array<std::array<U32,3>,2> strips{};
+    for(unsigned i=0;i<strips.size();++i) {
+        for(unsigned j=0;j<3;++j) {
+            const auto name=std::string(i?"cursor_quest_anim00_pane0":"cursor_quest_pane0")+char('0'+j);
+            strips[i][j]=m.Widget(name.c_str());
+        }
+        m.Children(i?pulse:base,{strips[i][0],strips[i][1],strips[i][2]});
+        geometry(strips[i][0],-176,32);atlas(strips[i][0],448,32);
+        geometry(strips[i][1],-144,292);
+    }
+    notebook.list.resize(14);notebook.list[0]=up;notebook.list[1]=row;notebook.list.back()=cursor;
+    notebook.pass=2;notebook.active=true;notebook.frame[0]={0,0,1};m.words[row+0x178]=5;
+    const auto old_sampling=MM3D::HudSampling::active.load();
+    for(auto mode:{MM3D::HudSampling::Mode::Nearest,MM3D::HudSampling::Mode::Linear,MM3D::HudSampling::Mode::GameDefault}) {
+        MM3D::HudSampling::active=mode;
+        const float inset=mode==MM3D::HudSampling::Mode::Nearest?0.f:.5f;
+        for(auto layout:{row,cursor}) {
+            const auto before=m.words;notebook.Begin(m,layout);
+            const auto check=[&](U32 pane,float start,float width) {
+                const U32 geo=m.words.at(pane+0x28);
+                assert(std::bit_cast<float>(m.words.at(geo+0x28))*512==start+inset);
+                assert(std::bit_cast<float>(m.words.at(geo+0x30))*512==width-inset);
+            };
+            if(layout==row){check(normal_face,0,316);check(selected_face,0,344);}
+            else for(auto strip:strips)check(strip[0],448,32);
+            notebook.End(m);assert(before==m.words);
+        }
+    }
+    MM3D::HudSampling::active=old_sampling;
+    const float old=N::event_focus_seconds.exchange(.1f);
+    const auto step=[&](bool selected,int time,float amount) {
+        m.words[large+0xd4]=selected?15:14;
+        m.words[portrait+0xec]=std::bit_cast<U32>(selected?167.f:170.f);
+        ++notebook.event_pass;notebook.TrackEventCards(m,time);
+        assert(std::abs(notebook.event_cards[0].amount-amount)<.0001f);
+        const auto before=m.words;
+        notebook.Begin(m,row);
+        const U32 face=selected?selected_face:normal_face;
+        const float scale=std::bit_cast<float>(m.words[face+0xe0]);
+        const float x=std::bit_cast<float>(m.words[face+0xec]);
+        assert(std::abs(scale*(selected?344.f:316.f)-std::lerp(316.f,344.f,amount))<.001f);
+        assert(std::abs(x+scale*(selected?-170.f:-146.f)-std::lerp(-146.f,-170.f,amount))<.001f);
+        const float portrait_x=std::bit_cast<float>(m.words.at(portrait+0xec));
+        assert(std::abs(portrait_x-(170.f-3.f*amount))<.001f);
+        assert(m.words[category+0xe0]==before.at(category+0xe0));
+        assert(m.words[category+0xec]==before.at(category+0xec));
+        notebook.End(m);assert(m.words==before);
+        // Both cursor layers must have the same moving seams as the card at
+        // every list scale, including after changing direction mid-transition.
+        notebook.frame[0]={17,5,.75f};
+        notebook.Begin(m,cursor);
+        for(const auto& strip:strips) {
+            const auto x=[&](unsigned part,float local) {
+                return std::bit_cast<float>(m.words[strip[part]+0xec])+
+                       local*std::bit_cast<float>(m.words[strip[part]+0xe0]);
+            };
+            const float rest=selected?1.f-amount:0.f;
+            assert(std::abs(x(0,-144)-(17+.75f*(-144+24*rest)))<.001f);
+            assert(std::abs(x(1,-144)-x(0,-144))<.001f);
+            assert(std::abs(x(2,148)-(17+.75f*(148-4*rest)))<.001f);
+            assert(std::abs(x(1,148)-x(2,148))<.001f);
+            assert(std::abs(x(0,-144)-x(0,-176)-24.f)<.001f);
+        }
+        assert(m.words[pulse+0x134]==before.at(pulse+0x134));
+        notebook.End(m);assert(m.words==before);
+        notebook.frame[0]={0,0,1};
+    };
+    step(true,0,1);step(false,20000,1);step(false,70000,.5f);
+    step(true,70000,.5f);step(true,120000,.75f);
+    m.words[row+0x178]=7;step(false,130000,0); // Recycled for a different event.
+    step(true,150000,0);step(true,250000,1);
+    N::event_focus_seconds=old;
+}
+void ScheduleMotionChecks() {
+    namespace S=MM3D::ScheduleRows;
+    Memory m;S::Hook h;const U32 owner=m.Alloc(0x800),up=m.Layout("UpSchedule"),panel=m.Layout("MenuSchedule");
+    const U32 frame=m.Layout("CursorScheFrame",0,339),pointer=m.Layout("CursorPointer",0,359);
+    m.Write(owner+0x38,up);m.Write(owner+0x44,panel);m.Write(owner+0x508,frame);m.Write(owner+0x514,pointer);
+    h.owner=owner;h.layout=up;h.total=12;
+    const auto bits=[](float v){return std::bit_cast<U32>(v);};
+    const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+    std::array<U32,8> rows{},portraits{},stamps{};
+    for(unsigned i=0;i<8;++i) {
+        rows[i]=m.Widget("slot",0,59+40*i);m.Write(owner+0x4d8+4*i,rows[i]);
+        const U32 g=m.Alloc(0x7c);m.Write(rows[i]+0x28,g);m.Write(g+4,6);m.Write(g+0x24,bits(40));
+        m.Write(g+0x34,bits(.25f));m.Write(rows[i]+0x120,bits(1));m.Write(rows[i]+0x134,bits(1));
+        const U32 seal=m.Widget("char_seal",21,79+40*i),face=m.Widget("face",21,79+40*i);
+        const U32 artwork=m.Layout("portrait"),geo=m.Alloc(0x7c);
+        m.Children(rows[i],{seal});m.Write(seal+0x20,artwork);m.Children(artwork+8,{face});
+        m.Write(face+0x28,geo);m.Write(geo+4,6);m.Write(geo+0x24,bits(32));m.Write(geo+0x18,bits(-16));
+        m.Write(face+0x134,bits(.8f));portraits[i]=face;
+        stamps[i]=m.Widget("stamp",33,89+40*i);
+        const U32 stamp_geo=m.Alloc(0x7c);
+        m.Write(stamp_geo+4,6);m.Write(stamp_geo+0x18,bits(-6));m.Write(stamp_geo+0x24,bits(12));
+        m.Write(owner+0x570+4*i,stamps[i]);m.Write(stamps[i]+0x28,stamp_geo);m.Write(stamps[i]+0x134,bits(.75f));
+    }
+    S::smooth_scroll=true;S::scroll_seconds=.1f;
+    m.Write(owner+0x10,7u<<8);h.TrackScroll(m,panel,1,0);assert(!h.scroll.offset);
+    h.scroll.BeforeBind(m,owner,up,0,1,12);assert(h.scroll.leaving.size()==1);
+    h.first=1;m.Write(owner+0x10,8u<<8);h.TrackScroll(m,panel,2,10000);assert(h.scroll.offset==1);
+    const auto fade=[&](unsigned entering,float expected) {
+        const auto before=m.words;std::vector<Hook::Write> writes;h.Slide(m,up,writes);
+        for(unsigned i=0;i<portraits.size();++i) {
+            const bool at_pinned_edge=h.scroll.offset>0?i==6:i==1;
+            const float amount=i==entering?expected/.8f:(at_pinned_edge?1.f-std::abs(h.scroll.offset):1.f);
+            assert(std::abs(f(portraits[i]+0x134)-.8f*amount)<.0001f);
+            const float stamp_fraction=at_pinned_edge && h.scroll.offset==.5f?0.f:amount;
+            assert(std::abs(f(stamps[i]+0x134)-.75f*std::min(stamp_fraction,amount))<.0001f);
+            assert(f(rows[i]+0x134)==1.f);
+        }
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(before==m.words);
+    };
+    fade(7,0.f);
+    h.TrackScroll(m,panel,3,60000);assert(h.scroll.offset==.5f);
+    fade(7,.6f);
+    for(U32 submitted:{up,pointer,frame}) {
+        const auto before=m.words;std::vector<Hook::Write> writes;h.Slide(m,submitted,writes);
+        if(submitted==up) {
+            assert(f(rows[2]+0xfc)==159.f && f(rows[7]+0xf4)==1.f && f(rows[7]+0x120)==1.f);
+            assert(f(rows[6]+0xfc)+40*f(rows[6]+0xf4)==339.f);
+            assert(f(rows[7]+0xfc)+40*f(rows[7]+0xf4)==379.f);
+        } else assert(m.words.at(submitted+8+0xfc)==before.at(submitted+8+0xfc));
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(before==m.words);
+    }
+    const auto sp=(m.Alloc(0x6000)+0x6000)&~7u;const auto before=m.words;
+    MM3D::NotebookPrompt::Hook scratch;scratch.frames.emplace_back();
+    const auto root=h.scroll.DrawEdge(m,scratch.frames.back(),up+8,sp,h.focus);assert(root!=up+8);
+    const auto list=m.words.at(root+0x14);
+    const auto stamp=m.words.at(list+4),outgoing=m.words.at(list+8);
+    assert(f(stamp+0x134)==.375f);
+    assert(f(outgoing+0xfc)==59.f && f(outgoing+0xf4)==.5f && f(outgoing+0x124)==.125f);
+    assert(scratch.End(m)==sp && before==m.words);
+    h.first=0;m.Write(owner+0x10,7u<<8);h.TrackScroll(m,panel,4,60000);
+    assert(h.scroll.offset==-.5f);
+    h.scroll.window.selection=h.first;
+    fade(0,0.f);
+    {
+        const auto original=m.words;std::vector<Hook::Write> writes;h.Slide(m,up,writes);
+        assert(f(rows[0]+0xfc)==59.f && f(rows[0]+0xf4)==1.f && f(rows[0]+0x120)==1.f);
+        assert(f(rows[1]+0xfc)==99.f && f(rows[1]+0xf4)==.5f);
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(original==m.words);
+    }
+    h.TrackScroll(m,panel,5,160000);assert(!h.scroll.offset && h.scroll.leaving.empty());
+    m.Write(owner+0x10,(7u<<8)|3);h.TrackScroll(m,panel,6,165000);assert(!h.scroll.offset);
+    S::smooth_scroll=false;h.first=1;h.TrackScroll(m,panel,7,170000);assert(!h.scroll.offset);
+    S::smooth_scroll=true;S::scroll_seconds=0;h.TrackScroll(m,panel,8,175000);assert(!h.scroll.offset);
+    S::scroll_seconds=.1f;h.TrackScroll(m,panel,9,180000);
+    // The pending first row may commit after the selection has already advanced.
+    h.first=2;h.TrackScroll(m,panel,10,185000);assert(h.scroll.offset==1.f);
+    S::enlarge_selected=true;
+    for(bool moving:{true,false}) {
+        if(!moving){S::smooth_scroll=false;h.TrackScroll(m,panel,11,190000);}
+        for(U32 day:{0u,1u}) {
+            m.Write(owner+0x10,(7u<<8)|day);
+            for(U32 submitted:{up,frame,pointer}) {
+                const auto before=m.words;std::vector<Hook::Write> writes;h.Slide(m,submitted,writes);
+                if(submitted==up) {
+                    assert(f(rows[5]+0xf4)==1.125f && f(rows[5]+0xe0)==1.f);
+                    assert(f(portraits[5]+0xe0)==1.125f && f(portraits[5]+0xf4)==1.125f);
+                    assert(f(portraits[5]+0xec)==21 && f(portraits[5]+0xfc)==281.5f+(moving?40:0));
+                    assert(f(rows[4]+0xfc)==219+(moving?40:0) && f(rows[6]+0xfc)==304+(moving?40:0));
+                } else {
+                    assert(f(submitted+8+0xf4)==1.125f && f(submitted+8+0xe0)==(day==0?1.125f:1.f));
+                }
+                for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+                assert(before==m.words);
+            }
+        }
+    }
+    // The native alarm is a separate widget. Its day/time X and pulsing
+    // alpha survive scrolling and a signed row above the window can slide out.
+    const U32 marker=m.Widget("chat_seal",96,0),glow=m.Widget("chat_seal_pane",96,0),geo=m.Alloc(0x7c);
+    m.Children(marker,{glow});m.Write(owner+0x5b0,marker);m.Write(glow+0x28,geo);
+    m.Write(geo+4,6);m.Write(geo+0x18,bits(-12));m.Write(geo+0x24,bits(24));m.Write(glow+0x134,bits(.6f));
+    S::smooth_scroll=true;
+    h.first=2;h.scroll.window.layout=up;h.scroll.window.first=2;h.scroll.window.selection=7;
+    const auto alarm=[&](int row,float offset,float expected_y,bool visible) {
+        const float native_y=79.f+row*40;
+        m.Write(marker+0xfc,bits(native_y));m.Write(glow+0xfc,bits(native_y));
+        assert(h.PlaceAlarm(owner,h.first,h.first+row,true));
+        h.scroll.offset=offset;
+        const auto before=m.words;std::vector<Hook::Write> writes;
+        h.DrawAlarm(m,up,true,writes);
+        const bool shown=(m.words.at(marker+0xd4)&m.words.at(glow+0xd4)&1)!=0;
+        assert(shown==visible && (!shown || std::abs(f(glow+0xfc)-expected_y)<.001f));
+        assert(f(glow+0xec)==96 && f(glow+0x134)==.6f);
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(before==m.words);
+    };
+    alarm(5,.5f,301.5f,true);alarm(6,-.5f,304.f,true);
+    S::enlarge_selected=false;
+    alarm(2,.5f,179.f,true);alarm(2,-.5f,139.f,true);
+    alarm(8,0,0,false);alarm(-1,0,0,false);
+    alarm(-1,.5f,65.f,true);alarm(8,-.5f,373.f,true);
+    assert(!h.PlaceAlarm(owner,h.first,h.first-1,false));
+    // A barely visible outgoing stamp at either edge must fade even after
+    // its timed entrance has finished. The selected cursor remains opaque.
+    S::enlarge_selected=false;h.first=1;h.scroll.window.first=1;
+    for(bool top:{false,true}) {
+        h.scroll.window.selection=top?2:7;
+        h.scroll.offset=top?-.975f:.975f;
+        const unsigned row=top?0:7;
+        const auto original=m.words;std::vector<Hook::Write> writes;
+        h.Slide(m,up,writes);
+        assert(f(stamps[row]+0x134)<=.75f*.025f+.0001f);
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(original==m.words);
+    }
+    // Compare the actual Schedule drawing with Event Notes' focus curve,
+    // including an interrupted reversal and a zero-duration edit.
+    S::enlarge_selected=true;S::smooth_scroll=false;
+    h.first=0;h.total=4;h.scroll={};
+    MM3D::NativeNotebook::EventCardFocus event[2];
+    std::uint64_t pass=0;
+    const auto focus=[&](unsigned selection,int time,float duration) {
+        ++pass;m.Write(owner+0x10,selection<<8);
+        h.focus.Track(up,h.total,selection,pass,time,duration);
+        for(unsigned i=0;i<2;++i)event[i].Update(rows[i],i,i==selection,pass,time,duration);
+        const auto original=m.words;std::vector<Hook::Write> writes;h.Slide(m,up,writes);
+        for(unsigned i=0;i<2;++i) {
+            const float scale=1.f+S::SelectedGrowth*event[i].amount;
+            assert(std::abs(f(rows[i]+0xf4)-scale)<.00001f);
+            assert(std::abs(f(portraits[i]+0xe0)-scale)<.00001f);
+        }
+        assert(std::abs(f(rows[1]+0xfc)-99.f-5.f*event[0].amount)<.0001f);
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(original==m.words);
+        writes.clear();h.Slide(m,frame,writes);
+        assert(std::abs(f(frame+8+0xf4)-(1+S::SelectedGrowth*event[selection].amount))<.00001f);
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        assert(original==m.words);
+    };
+    focus(0,0,.2f);focus(1,10000,.2f);focus(1,60000,.2f);
+    focus(0,60000,.2f);focus(0,160000,.2f);focus(0,260000,.2f);focus(1,270000,0.f);
+    S::enlarge_selected=false;S::smooth_scroll=true;
+}
+void BannerClockMotionChecks() {
+    namespace H=MM3D::SubmenuHeader;
+    Memory m;H::ClockMotion motion;Hook draw;
+    const auto path=[&](U32 root,std::initializer_list<const char*> names) {
+        for(const char* name:names){const U32 child=m.Widget(name);m.Children(root,{child});root=child;}return root;
+    };
+    const U32 header=m.Layout("SubMenuTitle"),grid=m.Layout("UpSchedule"),detail=m.Layout("MenuSchedule");
+    const U32 pane=path(header+8,{"all","time_g","icon_noon_night","icon_noon_night_pane"});
+    const U32 geo=m.Alloc(0x7c);m.Write(pane+0x28,geo);m.Write(geo+4,6);
+    const auto bits=[](float v){return std::bit_cast<U32>(v);};
+    m.Write(pane+0xec,bits(10));m.Write(pane+0xfc,bits(20));m.Write(geo+0x14,bits(-12));
+    m.Write(geo+0x20,bits(24));m.Write(geo+0x24,bits(24));m.Write(geo+0x28,bits(400.f/512));
+    m.Write(geo+0x30,bits(24.f/512));m.Write(geo+0x34,bits(24.f/128));
+    H::ConfigureClock({true,true,15.f,4.f,6.f});
+    const auto check=[&](U32 layout,std::int64_t now,float degrees) {
+        const auto before=m.words;draw.frames.emplace_back();motion.Draw(m,draw,layout,now);
+        const auto f=[&](U32 off){return std::bit_cast<float>(m.words.at(pane+off));};
+        const float angle=degrees*.01745329252f;
+        assert(std::abs(f(0xf0)-std::sin(angle))<.0001f && std::abs(f(0xe0)-std::cos(angle))<.0001f);
+        const bool moon=f(0x118)!=0,filtered=m.words.at(geo+0x2c)!=0;
+        const float ratio=filtered?24.f/23.f:1.f;
+        const float x=(moon?.75f:0.f)*ratio,y=12.f+(moon?2.f:1.f)*ratio;
+        assert(std::abs(f(0xec)+x*f(0xe0)+y*f(0xe4)-(10+x))<.001f);
+        assert(std::abs(f(0xfc)+x*f(0xf0)+y*f(0xf4)-(20+y))<.001f);
+        draw.End(m);assert(before==m.words);
+    };
+    check(header,0,0);check(header,1000000,90);check(grid,1000000,0);check(detail,1000000,0);
+    m.Write(geo+0x28,bits(400.5f/512));m.Write(geo+0x2c,bits(.5f/128));
+    m.Write(geo+0x30,bits(23.f/512));m.Write(geo+0x34,bits(23.f/128));
+    check(header,2000000,180);check(header,3000000,270);check(header,4000000,0);
+    m.Write(pane+0x118,bits(24.f/512));
+    check(header,1000000,0);check(header,2500000,4);check(header,4000000,0);
+    check(header,5500000,-4);check(header,7000000,0);
+    H::ConfigureClock({});check(header,8500000,0);
+}
+void NotebookEventScrollChecks() {
+    namespace R=MM3D::NotebookRows;
+    Memory m;MM3D::NativeNotebook::Hook notebook;
+    const U32 owner=m.Alloc(0x800),up=m.Layout("UpQuestlist"),cursor=m.Layout("CursorQuestPlate",212,165);
+    const U32 entries=m.Alloc(28),arrow=m.Widget("direct_down",400,150);
+    m.Write(owner+0x34,up);m.Write(owner+0x68,entries);m.Write(owner+0x70,14u<<24);
+    notebook.list={up};notebook.notebook_owner=owner;notebook.active=true;
+    auto& rows=notebook.row_window;rows.layout=up;rows.observed_owner=owner;rows.full_nine=true;
+    constexpr std::array<unsigned,9> order{7,5,3,1,0,2,4,6,8};
+    std::vector<U32> children{arrow};
+    std::array<U32,9> colors{};
+    for(unsigned i=0;i<order.size();++i) {
+        const U32 slot=m.Widget("slot",212,51+i*38),row=m.Layout(i==2?"QuestCategoryPlate":"QuestPlate",212,51+i*38);
+        rows.anchors[i]=slot;m.Write(owner+0x138+4*order[i],slot);m.Write(slot+0x20,row);
+        const U32 geo=m.Alloc(0x7c);m.Write(row+8+0x28,geo);m.Write(geo+4,6);m.Write(row+8+0x134,std::bit_cast<U32>(1.f));
+        if(i!=2) {
+            const U32 sheet=m.Widget(R::EventColorPane,212,51+i*38),geometry=m.Alloc(0x7c);
+            m.Write(sheet+0x28,geometry);m.Write(geometry+4,4);m.Write(sheet+0x134,std::bit_cast<U32>(.8f));
+            m.Write(geometry+0x18,std::bit_cast<U32>(-19.f));m.Write(geometry+0x24,std::bit_cast<U32>(38.f));
+            m.Write(geometry+0x3c,std::bit_cast<U32>(i?.7f:.25f));m.Children(row+8,{sheet});colors[i]=sheet;
+            m.Write(row+0x154,m.words.at(row+8+0x14));m.Write(row+0x158,1);
+        }
+        children.push_back(slot);notebook.list.push_back(row);
+    }
+    notebook.list.push_back(cursor);m.Children(up+8,children);
+    const bool enabled=R::smooth_scroll.exchange(true),expanded=R::enabled.exchange(true);
+    const float duration=R::scroll_seconds.exchange(.1f);
+    const auto state=[&](int first,int selected){m.Write(owner+0x254,(selected<<8)|(first&255));};
+    const auto track=[&](int time,float expected) {
+        ++notebook.event_pass;notebook.TrackEventScroll(m,time);
+        assert(std::abs(rows.scroll.offset-expected)<.0001f);
+    };
+    const auto draw=[&](U32 layout,U32 node,float expected) {
+        std::vector<Hook::Write> writes;const auto before=m.words;
+        notebook.frames.emplace_back();notebook.SlideEventRows(m,layout,writes);
+        assert(std::abs(std::bit_cast<float>(m.words[node+0xfc])-expected)<.001f);
+        assert(m.words[arrow+0xfc]==before.at(arrow+0xfc));
+        for(auto sheet:colors)if(sheet)assert(m.words[sheet+0x134]==before.at(sheet+0x134));
+        notebook.frames.back()=std::move(writes);notebook.End(m);assert(m.words==before);
+    };
+    state(-2,1);track(0,0);state(-1,2);track(10000,0); // Padding, same visible rows.
+    state(0,4);track(20000,0);state(1,5);
+    rows.scroll.BeforeBind(m,owner,{},{});assert(rows.scroll.leaving.size()==1);
+    track(30000,1);track(80000,.5f);
+    draw(cursor,cursor+8,184);draw(up,rows.anchors[0],70);draw(notebook.list[1],notebook.list[1]+8,70);
+    MM3D::NotebookPrompt::Hook scratch;scratch.frames.emplace_back();
+    const U32 stack=m.Alloc(0x10000)+0xc000;
+    const auto before=m.words;
+    const U32 root=rows.scroll.DrawLeaving(m,scratch.frames.back(),up+8,stack);
+    assert(root!=up+8);
+    const U32 ghost=m.words[m.words[root+0x14]+4];
+    assert(std::bit_cast<float>(m.words[ghost+0xfc])==32.f);
+    assert(std::bit_cast<float>(m.words[ghost+0x134])==.5f);
+    const U32 backing=m.words[m.words[root+0x14]+8];
+    assert(std::bit_cast<float>(m.words[backing+0x134])==.8f);
+    assert(std::bit_cast<float>(m.words[m.words[backing+0x28]+0x3c])==.25f);
+    const float backing_y=std::bit_cast<float>(m.words[backing+0xfc]);
+    const float backing_sy=std::bit_cast<float>(m.words[backing+0xf4]);
+    assert(std::abs(backing_y+19.f*backing_sy-51.f)<.0001f);
+    scratch.End(m);assert(before==m.words);
+    notebook.pass=2;
+    for(float scale:{.625f,.7f,1.15f}) {
+        notebook.frame[0]={8,3.75f,scale};
+        const auto original=m.words;
+        notebook.Begin(m,up);
+        const auto read=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        const auto edge=[&](U32 sheet,float side){return read(sheet+0xfc)+side*19.f*read(sheet+0xf4);};
+        const float shared=edge(colors[0],1.f);
+        assert(std::abs(shared-edge(colors[1],-1.f))<.0001f && std::abs(shared-std::round(shared))<.0001f);
+        const U32 wrapper=notebook.PromptRoot(m,up,stack);
+        assert(wrapper!=up+8);
+        const U32 departing=m.words.at(m.words.at(wrapper+0x14)+8);
+        assert(std::abs(edge(departing,1.f)-edge(colors[0],-1.f))<.0001f);
+        assert(notebook.prompt_hook.End(m)==stack);
+        notebook.End(m);assert(m.words==original);
+        notebook.Begin(m,notebook.list[1]);
+        assert(std::abs(edge(colors[0],1.f)-shared)<.0001f);
+        notebook.End(m);assert(m.words==original);
+    }
+    state(3,7);track(80000,2.5f);track(130000,1.25f); // Held down past a heading.
+    state(2,6);track(130000,.25f);track(230000,0); // Reverse mid-slide.
+    state(3,7);track(240000,1);R::smooth_scroll=false;track(250000,0);
+    R::smooth_scroll=true;track(260000,0);R::scroll_seconds=0;state(4,8);track(270000,0);
+    R::scroll_seconds=.1f;state(1,5);track(280000,0);
+    state(2,6);++notebook.event_pass;track(290000,0); // Reopening starts settled.
+    R::enabled=false;state(0,4);track(300000,0);
+    state(1,5);track(310000,1);track(360000,.5f);draw(cursor,cursor+8,184);
+    R::scroll_seconds=duration;R::smooth_scroll=enabled;R::enabled=expanded;
+}
+void NotebookCloseStartChecks() {
+    namespace R=MM3D::NotebookRows;
+    Memory m;const U32 clip=m.Alloc(0x18);
+    assert(R::Instruction(R::CloseStartPC,R::CloseStartWord)==(0xef000000u|R::CloseStartSVC));
+    for(bool fast:{false,true}) {
+        R::immediate_event_exit=fast;
+        for(std::string_view name:{"out_up_questlist_anim","in_up_questlist_anim","out_update_anim"}) {
+            m.Write(clip+8,m.String(name.data()));
+            const float start=std::bit_cast<float>(R::CloseStartFrame(m,clip,0));
+            assert(start==(fast && name=="out_up_questlist_anim"?2.f:0.f));
+            assert(R::CloseStartFrame(m,clip,std::bit_cast<U32>(1.f))==std::bit_cast<U32>(1.f));
+            if(name=="out_up_questlist_anim") {
+                const R::Hook::RowTransition exit{false,start+.5f};
+                assert((exit.Offset(0,10,300.f)<0)==fast && exit.Offset(9,10,300.f)==0.f);
+            }
+        }
+    }
+    R::immediate_event_exit=false;
+}
+
+void OpeningCursorChecks() {
+    for(bool masks:{false,true}) {
+        Memory m;Hook hook;
+        const U32 page=m.Alloc(0x200),cursor=m.Layout("CursorItemCollect",212,51);
+        hook.inventory_owner=page;hook.panel=m.Layout(masks?"MenuMask":"MenuItem");
+        hook.cursors[0]=cursor;hook.frame_bar=true;
+        // The moving panel has its button layouts attached at local origins.
+        // Check both the last grid column and the equipped strip in this state.
+        const unsigned columns=masks?6:5;
+        hook.grid_columns=columns;
+        m.Write(page+0x9c,1u<<24);m.Write(page+0x18,0x300+columns-1);
+        assert(hook.GridCursor(m,cursor) && hook.BarSlot(m,cursor)==-1);
+        m.Write(page+0x18,0x200+columns);
+        assert(!hook.GridCursor(m,cursor) && hook.BarSlot(m,cursor)==2);
+        m.Write(page+0x9c,2u<<24);
+        assert(!hook.GridCursor(m,cursor) && hook.BarSlot(m,cursor)==-1);
+    }
+    assert(Instruction(OpeningCursorPC,0xea000005u)==(0xef000000u|OpeningCursorSVC));
+    assert(Instruction(OpeningCursorPC+4,0xea000005u)==0xea000005u);
+    assert(Instruction(OpeningCursorPC,0xea000006u)==0xea000006u);
+    for(auto [caller,refresh]:std::array<std::pair<U32,U32>,4>{{
+        {0x59e754,0x59e234},{0x59f964,0x59f32c},{0x59e730,0},{0,0}}}) {
+        Memory m;
+        std::array<U32,16> regs{};
+        for(unsigned i=0;i<regs.size();++i)regs[i]=0x107000+i*4;
+        if(caller)m.words[regs[13]+20]=caller;
+        auto expected=regs;
+        expected[15]=refresh?refresh:0x5c265c;
+        if(refresh){expected[0]=regs[4];expected[14]=0x5c2650;}
+        const auto words=m.words;
+        ShowOpeningCursors(m,regs);
+        assert(regs==expected && m.words==words);
+    }
+}
+void PauseAtlasSeamChecks() {
+    namespace H=MM3D::HudSampling;
+    namespace N=MM3D::NativeMenuRate;
+    Memory m;
+    Hook hook;
+    const auto old_filter=H::active.load();
+    const auto old_scene=N::scene.load();
+    auto cell=[&](U32 node,std::array<float,4> uv) {
+        U32 geo=m.Alloc(0x38);
+        m.words[node+0x28]=geo;
+        m.words[geo+4]=6;
+        for(unsigned i=0;i<4;++i)m.words[geo+0x28+i*4]=std::bit_cast<U32>(uv[i]);
+        return geo;
+    };
+    auto uv=[&](U32 geo,unsigned i){return std::bit_cast<float>(m.words.at(geo+0x28+i*4));};
+    for(bool masks:{false,true}) {
+        auto layout=m.Layout(masks?"MenuMask":"MenuItem"),all=m.Widget("all");
+        auto group=m.Widget(masks?"mask_panel_g":"item_panel_g");
+        auto left=m.Widget(masks?"mask_panel_pane00":"item_panel_pane00");
+        auto right=m.Widget(masks?"mask_panel_pane01":"item_panel_pane01");
+        auto attach=m.Widget("right_item_set_l"),strip=m.Layout("ItemIconSet2"),strip_all=m.Widget("all");
+        m.Children(layout+8,{all});m.Children(all,{group,attach});m.Children(group,{left,right});
+        m.words[attach+0x20]=strip;m.Children(strip+8,{strip_all});
+        auto top=m.Widget("panel_base_r0"),bottom=m.Widget("panel_base_r1"),icon=m.Widget("disp_1_pane");
+        m.Children(strip_all,{top,bottom,icon});
+        const float join=masks?128:124;
+        auto lg=cell(left,{0,0,join/256,200.f/256});
+        auto rg=cell(right,{join/256,0,-(masks?126.f:124.f)/256,200.f/256});
+        const std::array<float,4> rect{.25f,0,-.25f,120.f/128};
+        auto tg=cell(top,rect),bg=cell(bottom,rect),ig=cell(icon,rect);
+        const auto before=m.words;
+        N::scene=masks?N::Scene::Masks:N::Scene::Items;
+        for(auto mode:{H::Mode::Nearest,H::Mode::GameDefault}) {
+            H::active=mode;hook.Begin(m,layout);assert(m.words==before);hook.End(m);
+        }
+        H::active=H::Mode::Linear;hook.Begin(m,layout);
+        assert(uv(lg,0)+uv(lg,2)==(join-.5f)/256 && uv(rg,0)==(join-.5f)/256);
+        for(auto g:{tg,bg})assert(uv(g,1)==.5f/128 && uv(g,1)+uv(g,3)==119.5f/128);
+        assert(uv(ig,1)==0);
+        const auto drawing=m.words;
+        hook.Begin(m,strip);hook.End(m);assert(m.words==drawing);
+        hook.End(m);assert(m.words==before);
+        N::scene=N::Scene::Other;hook.Begin(m,layout);assert(m.words==before);hook.End(m);
+    }
+    auto layout=m.Layout("SubMenuTitle"),all=m.Widget("all"),clock=m.Widget("time_g");
+    auto day=m.Widget("title_day"),label=m.Widget("title_day_pane"),sun=m.Widget("icon_noon_night");
+    auto face=m.Widget("icon_noon_night_pane"),cap=m.Widget("bb00"),body=m.Widget("bb01");
+    m.Children(layout+8,{all});m.Children(all,{clock});m.Children(clock,{day,sun,cap,body});
+    m.Children(day,{label});m.Children(sun,{face});
+    auto lg=cell(label,{0,0,42.f/128,.75f}),fg=cell(face,{400.f/512,0,24.f/512,24.f/128});
+    auto cg=cell(cap,{440.f/512,24.f/128,8.f/512,28.f/128});
+    auto bg=cell(body,{445.f/512,24.f/128,0,28.f/128});
+    N::scene=N::Scene::Other; // Song of Double Time draws the same header outside pause.
+    for(float offset:{0.f,42.f/128,84.f/128}) {
+        m.words[label+0x118]=std::bit_cast<U32>(offset);
+        const auto before=m.words;
+        hook.Begin(m,layout);
+        assert(uv(lg,0)==.5f/128 && uv(lg,0)+uv(lg,2)==41.5f/128);
+        assert(m.words[label+0x118]==std::bit_cast<U32>(offset));
+        assert(uv(fg,1)+uv(fg,3)==23.5f/128);
+        assert(uv(cg,0)+uv(cg,2)==447.5f/512 && uv(bg,0)==445.5f/512 && uv(bg,2)==0);
+        assert(uv(cg,1)+uv(cg,3)==51.5f/128 && uv(bg,1)+uv(bg,3)==51.5f/128);
+        hook.End(m);assert(m.words==before);
+    }
+    const U32 summary=m.Layout("UpPlateDetail"),widgets=m.Alloc(12);
+    m.words[summary+0x154]=widgets;m.words[summary+0x158]=3;
+    const U32 heart=m.Widget("heart_kakera_pane"),sun_icon=m.Widget("noon_night_pane"),note=m.Widget("song_of_time_pane");
+    m.words[widgets]=heart;m.words[widgets+4]=sun_icon;m.words[widgets+8]=note;
+    const U32 heart_geo=cell(heart,{168.f/512,136.f/256,42.f/512,40.f/256});
+    const U32 sun_geo=cell(sun_icon,{184.f/512,112.f/256,18.f/512,18.f/256});
+    const U32 note_geo=cell(note,{96.f/512,196.f/256,16.f/512,std::nextafter(16.f/256,1.f)});
+    for(U32 g:{heart_geo,sun_geo,note_geo}){
+        m.words[g+0x20]=std::bit_cast<U32>(uv(g,2)*512);
+        m.words[g+0x24]=std::bit_cast<U32>(std::round(uv(g,3)*256));
+    }
+    N::scene=N::Scene::FileSelect;
+    for(auto mode:{H::Mode::Nearest,H::Mode::Linear}) {
+        H::active=mode;
+        m.words[heart+0x118]=std::bit_cast<U32>(42.f/512);
+        const auto before=m.words;
+        hook.Begin(m,summary);
+        if(mode==H::Mode::Linear) {
+            assert(uv(heart_geo,0)+uv(heart_geo,2)==209.5f/512);
+            assert(uv(sun_geo,0)==184.5f/512 && uv(note_geo,1)+uv(note_geo,3)==211.5f/256);
+            assert(m.words[heart+0x118]==before.at(heart+0x118));
+        } else assert(m.words==before);
+        hook.End(m);assert(m.words==before);
+    }
+    const U32 panel=m.Layout("MenuSchedule"),root=m.Widget("all");
+    const U32 popup=m.Widget("popup_window00_g"),box=m.Widget("popup_window00");
+    const U32 edge=m.Widget("popup_win00_pane02"),group=m.Widget("sche_base_anim");
+    const U32 link=m.Widget("sche_base_anim_base"),base=m.Layout("ScheBaseBottom");
+    const U32 days=m.Widget("all"),day_one=m.Widget("sche_base0"),line=m.Widget("sb0_pane00_line");
+    m.Children(panel+8,{root});m.Children(root,{group,popup});
+    m.Children(popup,{box});m.Children(box,{edge});
+    m.Children(group,{link});m.words[link+0x20]=base;m.Children(base+8,{days});
+    m.Children(days,{day_one});m.Children(day_one,{line});
+    const U32 edge_geo=cell(edge,{452.f/512,72.f/256,20.f/512,120.f/256});
+    const U32 line_geo=cell(line,{120.f/512,96.f/256,8.f/512,67.f/256});
+    N::scene=N::Scene::Notebook;
+    for(auto mode:{H::Mode::Nearest,H::Mode::Linear}) {
+        H::active=mode;
+        const auto before=m.words;
+        hook.Begin(m,panel);
+        if(mode==H::Mode::Linear) {
+            assert(uv(edge_geo,0)+uv(edge_geo,2)==471.5f/512);
+            assert(uv(line_geo,0)+uv(line_geo,2)==127.5f/512);
+        } else assert(m.words==before);
+        hook.End(m);assert(m.words==before);
+    }
+    const U32 song=m.Layout("LapTimeSong");
+    m.Children(song+8,{root});
+    std::array<U32,6> slices{};
+    std::vector<U32> panes;
+    for(unsigned i=0;i<slices.size();++i) {
+        const auto pane=m.Widget(("popup_window00_pane0"+std::to_string(i)).c_str());
+        panes.push_back(pane);
+        slices[i]=cell(pane,{(i%3==0?432.f:452.f)/512,(i<3?72.f:148.f)/256,
+                              (i%3==1?0.f:20.f)/512,44.f/256});
+    }
+    m.Children(box,panes);N::scene=N::Scene::Other;
+    for(auto mode:{H::Mode::Nearest,H::Mode::Linear,H::Mode::GameDefault}) {
+        H::active=mode;const auto before=m.words;
+        hook.Begin(m,song);
+        if(mode==H::Mode::Nearest)assert(m.words==before);
+        else for(unsigned i=0;i<slices.size();++i) {
+            assert(uv(slices[i],0)==(i%3==0?432.5f:452.5f)/512);
+            assert(uv(slices[i],1)==(i<3?72.5f:148.5f)/256);
+            assert(uv(slices[i],2)==(i%3==1?0.f:19.f)/512 && uv(slices[i],3)==43.f/256);
+        }
+        hook.End(m);assert(m.words==before);
+    }
+    const U32 file=m.Layout("FileSelect"),message=m.Widget("message_g"),frame=m.Widget("bb_message_g");
+    m.Children(file+8,{root});m.Children(root,{message});m.Children(message,{frame});
+    panes.clear();
+    for(unsigned i=0;i<3;++i) {
+        const auto pane=m.Widget(("bb_message_pane0"+std::to_string(i)).c_str());
+        panes.push_back(pane);
+        slices[i]=cell(pane,{(i==0?360.f:392.f)/512,144.f/256,(i==1?0.f:32.f)/512,40.f/256});
+    }
+    m.Children(frame,panes);
+    for(auto mode:{H::Mode::Nearest,H::Mode::Linear,H::Mode::GameDefault}) {
+        H::active=mode;const auto before=m.words;
+        hook.Begin(m,file);
+        if(mode==H::Mode::Nearest)assert(m.words==before);
+        else for(unsigned i=0;i<3;++i) {
+            assert(uv(slices[i],0)==(i==0?360.5f:392.5f)/512);
+            assert(uv(slices[i],2)==(i==1?0.f:31.f)/512);
+            assert(uv(slices[i],1)==144.5f/256 && uv(slices[i],3)==39.f/256);
+        }
+        hook.End(m);assert(m.words==before);
+    }
+    H::active=old_filter;N::scene=old_scene;
+}
+void NativeMenuRateChecks(const char* binary) {
+    namespace N = MM3D::NativeMenuRate;
+    namespace C = MM3D::CameraMidpoint;
+    struct MenuMemory : Memory {
+        std::optional<U32> Read32OrNullopt(U32 address) { return Read(address); }
+        U32 Read32(U32 address) { return words.at(address); }
+        void Write32(U32 address, U32 value) { words[address] = value; }
+        std::uint8_t Read8(U32 address) { return words.at(address & ~3u) >> ((address & 3) * 8); }
+        void Write8(U32 address, std::uint8_t value) {
+            auto& word=words.at(address & ~3u);
+            const unsigned shift=(address & 3)*8;
+            word=(word & ~(255u<<shift)) | (U32(value)<<shift);
+        }
+        std::uint16_t Read16(U32 address) { return words.at(address & ~3u) >> ((address & 2) * 8); }
+        void Write16(U32 address, std::uint16_t value) {
+            auto& word = words[address & ~3u];
+            unsigned shift = (address & 2) * 8;
+            word = (word & ~(0xffffu << shift)) | (U32(value) << shift);
+        }
+    } m;
+    if (binary) {
+        std::ifstream file(binary, std::ios::binary);
+        struct Binary {
+            std::ifstream& file;
+            U32 changed_pc = 0;
+            std::optional<U32> Read32OrNullopt(U32 pc) {
+                U32 word;
+                file.seekg(pc - 0x100000);
+                if (!file.read(reinterpret_cast<char*>(&word), sizeof(word))) return {};
+                return pc == changed_pc ? word ^ 1 : word;
+            }
+        } image{file};
+        // Both native page open handlers call the same routine that writes
+        // VBlank divisor 1. Its paired exit writes 2 to the same address.
+        assert(image.Read32OrNullopt(0x59e750) == 0xeb008f6b);
+        assert(image.Read32OrNullopt(0x59f960) == 0xeb008ae7);
+        assert(image.Read32OrNullopt(0x5c2664) == 0xe59f2024);
+        assert(image.Read32OrNullopt(0x5c2668) == 0xe3a01001);
+        assert(image.Read32OrNullopt(0x5c2670) == 0xe5821000);
+        assert(image.Read32OrNullopt(0x5c2690) == 0x6a3a14);
+        assert(image.Read32OrNullopt(0x5c2474) == 0xe59f2030);
+        assert(image.Read32OrNullopt(0x5c2478) == 0xe3a01002);
+        assert(image.Read32OrNullopt(0x5c2480) == 0xe5821000);
+        assert(image.Read32OrNullopt(0x5c24ac) == 0x6a3a14);
+        assert(N::Matches(image));
+        for(auto edit:MM3D::OptionsMenu::DetailEdits) {
+            assert(image.Read32OrNullopt(edit.pc)==edit.original);
+            assert(MM3D::OptionsMenu::Instruction(edit.pc,edit.original)==edit.replacement);
+        }
+        for (const auto& site : N::Sites) {
+            image.changed_pc = site.pc;
+            assert(!N::Matches(image));
+        }
+    }
+    constexpr U32 menu = 0x8000000, actor = 0x8010000, timer = 0x8020000;
+    constexpr U32 track = actor + 0x400, overlay = actor + 0x800;
+    m.words[0x72f5c4] = menu;
+    {
+        namespace G=MM3D::GameControls;
+        constexpr U32 base=0x7781d8;
+        for(U32 a=base+0x51c;a<=base+0x52c;a+=4)m.words[a]=0x01010101;
+        m.words[0x5a35f4]=m.words[0x5a3b00]=base;
+        m.Write8(base+0x521,0); // Old file disabled Circle Pad Pro.
+        m.words[menu]=0x63a550;
+        G::Configure({0,3,2,0,0});
+        auto before=m.words;G::Update(m);assert(m.words==before);
+        m.words[menu]=0x639e44;G::Update(m);
+        assert(m.Read8(base+0x521)==1 && m.Read8(base+0x52e)==1);
+        for(unsigned i=0;i<G::Fields.size();++i)assert(m.Read8(base+G::Fields[i].offset)==G::overrides[i]);
+        G::Configure(G::Defaults);G::Update(m);
+        for(unsigned i=0;i<G::Fields.size();++i)assert(m.Read8(base+G::Fields[i].offset)==G::Defaults[i]);
+    }
+    m.words[actor + 0x220] = track;
+    m.words[actor + 0x228] = overlay;
+    m.words[actor + 0x224] = actor + 0xc00;
+    for (auto handle : {track, overlay, actor + 0xc00}) m.words[handle] = 0x63bf00;
+    m.words[menu + 0x1c] = 2;
+    const bool replay = C::enabled.exchange(true);
+    const bool pairs = C::present_60.exchange(true);
+    m.words[menu]=0x63a3bc;
+    m.words[0x63a3dc]=0x5b475c;
+    m.words[0x5b4774]=0xed958a5c;
+    for(unsigned rate:{30u,60u,75u,120u}) {
+        N::target_hz=rate;
+        std::array<U32,16> r{};
+        std::array<U32,32> fp{};
+        r[0]=menu;
+        N::Execute(N::Deadline,m,r,fp);
+        assert(N::Active() && N::TargetHz()==rate && !C::ReplayEnabled() && !C::PresentPairs());
+        r[0]=menu;
+        N::Execute(N::Timestep,m,r,fp);
+        assert(std::bit_cast<float>(m.words[menu+0x170])==1.f/rate);
+        unsigned ticks=0;
+        for(unsigned i=0;i<rate;++i){N::Execute(N::AuxiliaryUpdate,m,r,fp);ticks+=r[8];}
+        assert(ticks==30);
+        N::Execute(N::RepeatThresholds,m,r,fp);
+        assert(r[0]==(64*rate+15)/30 && r[3]==(320*rate+15)/30);
+    }
+    for (unsigned rate : {60u, 75u, 120u}) {
+        N::target_hz = rate;
+        std::array<U32, 16> r{};
+        std::array<U32, 32> fp{};
+        auto execute = [&](N::Site site) { N::Execute(site, m, r, fp); };
+        m.words[menu]=N::ShowPictographVtable;
+        r[0]=menu;execute(N::Deadline);
+        assert(N::Active() && N::TargetHz()==rate && !C::PresentPairs() && r[0]==1);
+        unsigned background_ticks=0;
+        for(unsigned frame=0;frame<rate;++frame) {
+            execute(N::PictographLayout);
+            assert(std::bit_cast<float>(fp[16])==1.f/rate);
+            execute(N::AuxiliaryUpdate);background_ticks+=r[8];
+        }
+        assert(background_ticks==30);
+        m.words[menu]=0;r[0]=menu;execute(N::Deadline);execute(N::PictographLayout);
+        assert(!N::Active() && std::bit_cast<float>(fp[16])==1.f/30);
+        for (U32 vtable : {0x63a330u, 0x63a550u}) {
+            m.words[menu] = vtable;
+            r[0] = menu;
+            execute(N::Deadline);
+            assert(r[0] == 1 && !C::ReplayEnabled() && !C::PresentPairs());
+            assert(N::RefreshMultiplier() == rate / 60);
+            r[0] = menu;
+            execute(N::Timestep);
+            execute(N::StartupLayout);
+            execute(N::FileLayout);
+            execute(N::SharedLayout);
+            assert(std::bit_cast<float>(m.words.at(menu + 0x170)) == 1.f / rate);
+            assert(fp[16] == fp[18] && fp[0] == fp[16] && fp[0] == m.words.at(menu + 0x170));
+            // Only the sprite-sheet player embedded in a popup receives whole
+            // 30 Hz ticks. Other embedded layouts keep the fractional menu time.
+            constexpr U32 popup = actor + 0x2000, widget = popup + 0x400;
+            m.words[widget + 4] = popup;
+            m.words[popup] = N::PopupVtable;
+            m.words[N::ThrobberVtable + 0x10] = 0x161bfc;
+            m.words[N::PopupVtable + 0x10] = 0x5ffb30;
+            r[4]=popup;fp[19]=fp[18];
+            for(unsigned phase=0;phase<=7;++phase) {
+                m.words[popup+0x174]=phase<<8;
+                execute(N::PopupLayout);
+                const float speed=vtable==0x63a550 && phase>=1 && phase<=3?2.f:1.f;
+                assert(std::bit_cast<float>(fp[0])==speed/rate);
+            }
+            unsigned icon_ticks = 0;
+            for (unsigned frame = 0; frame < rate; ++frame) {
+                if (frame) execute(N::FileLayout);
+                r[4] = widget;
+                r[1] = N::ThrobberVtable;
+                fp[0] = fp[18];
+                execute(N::EmbeddedLayoutUpdate);
+                assert(r[12] == 0x161bfc);
+                if (vtable == 0x63a550) {
+                    assert(fp[0] == 0 || fp[0] == std::bit_cast<U32>(1.f / 30));
+                    icon_ticks += fp[0] != 0;
+                    assert(icon_ticks == (frame + 1) * 30 / rate);
+                } else assert(fp[0] == fp[18]);
+                fp[0] = 0; // matrix refresh with the player paused
+                execute(N::EmbeddedLayoutUpdate);
+                assert(fp[0] == 0);
+                r[1] = N::PopupVtable;
+                fp[0] = fp[18];
+                execute(N::EmbeddedLayoutUpdate);
+                assert(fp[0] == fp[18] && r[12] == 0x5ffb30);
+            }
+            if(vtable==0x63a550) {
+                namespace K=MM3D::NameKeyboard;
+                // Back can interrupt the keyboard's entrance. Start from its current
+                // position, clear it to the right, then settle the stones top to bottom.
+                for(float progress:{.25f,.5f,1.f}) {
+                    K::Keyboard keyboard;
+                    auto& view=keyboard.view;
+                    view.from_file_list=true;
+                    view.entrance_time=K::View::StonesGone+progress*K::View::KeyboardDuration;
+                    const float start=view.OffsetX({},400);
+                    K::View offscreen;
+                    offscreen.from_file_list=true;
+                    const float travel=offscreen.OffsetX({},400);
+                    keyboard.Tick(2,0,1.f/rate);
+                    assert(view.OffsetX({},400)==start);
+                    const float half=view.KeyboardReturnDuration()*.5f;
+                    keyboard.Tick(0,0,half);
+                    assert(std::abs(view.OffsetX({},400)-std::lerp(start,travel,.875f))<.001f);
+                    keyboard.Tick(0,0,half);
+                    assert(view.fade==0 && view.StoneExit(0,2)==1);
+                    keyboard.Tick(0,0,K::View::StoneDuration*.5f);
+                    assert(std::abs(view.StoneExit(0,2)-.125f)<.0001f);
+                    assert(view.StoneExit(0,2)<view.StoneExit(1,2) && view.StoneExit(2,2)==1);
+                }
+                // A settled OK exit covers the same distance as the entrance at every tick.
+                K::View entering,leaving;
+                entering.from_file_list=leaving.from_file_list=true;
+                leaving.entrance_time=K::View::StonesGone+K::View::KeyboardDuration;
+                leaving.saving=true;
+                for(auto pose:{K::Pose{},K::Pose{180,5,1.7f}}) {
+                    entering.entrance_time=K::View::StonesGone;
+                    const float start=entering.OffsetX(pose,240.f*16/9);
+                    for(unsigned tick=0;tick<=rate/5;++tick) {
+                        leaving.submit_time=float(tick)/rate;
+                        entering.entrance_time=K::View::StonesGone+leaving.submit_time;
+                        assert(std::abs(entering.OffsetX(pose,240.f*16/9)-start-
+                                        leaving.OffsetX(pose,240.f*16/9))<.002f);
+                    }
+                }
+                r[4]=menu;r[5]=actor;
+                for(auto site:{N::StartFilePanel,N::StartFileDetail}) {
+                    const bool panel=site==N::StartFilePanel;
+                    m.words[menu+(panel?8:0x4e0)]=track;
+                    r[15]=N::Sites[site].pc+4;
+                    execute(site);assert(r[0]==track && r[15]==N::Sites[site].pc+4);
+                    N::Execute(site,m,r,fp,true);assert(r[15]==(panel?0x5b8324:0x5b8350));
+                }
+                m.words[menu+0x5c8]=1;m.words[menu+0x5d8]=0x10001; // Only the middle stone is empty.
+                r[15]=N::Sites[N::EmptyFile].pc+4;
+                execute(N::EmptyFile);
+                assert(r[15]==N::Sites[N::EmptyFile].pc+4 && fp[0]==fp[16]);
+                K::ready=true;
+                m.words[0x5b8d74]=0x010007a7;
+                execute(N::EmptyFile);
+                assert(r[15]==0x5b8b80 && r[0]==0x010007a7);
+                m.words[menu+0x30]=overlay;
+                const auto input=[&](U32 press=0,U32 repeat=0) {
+                    m.words[actor+0x34]=press;m.words[actor+0x8c]=repeat;
+                    r[15]=N::Sites[N::FileInput].pc+4;
+                    execute(N::FileInput);
+                    return K::Snapshot();
+                };
+                for(unsigned i=0;i<rate/5;++i)input(1);
+                auto v=K::Snapshot();
+                assert(v.fade==0 && v.FilePromptOpacity()==0 && v.StoneExit(0,2)>v.StoneExit(1,2) && v.length==4);
+                for(unsigned i=0;i<rate/3;++i)input();
+                v=K::Snapshot();
+                assert(v.StoneExit(2,2)==1 && v.SlideIn()>0 && v.SlideIn()<1);
+                for(unsigned i=0;i<rate/5;++i)input();
+                v=K::Snapshot();
+                assert(v.Opacity()==1 && v.At(v.focus).glyph=='a');
+                assert(v.CanSave() && v.length==4 && std::u16string_view(v.name.data())==u"Link");
+                for(unsigned i=0;i<4;++i)input(2);
+                assert(!K::Snapshot().CanSave());
+                input();assert(r[15]==0x5bbb50 && m.words[overlay+0x200]==actor);
+                v=input(0x10000000);assert(v.At(v.focus).glyph=='b');
+                const auto played=[&](U32 cue){return r[15]==N::FilePlayEffect && r[14]==0x5bbb50 && r[0]==cue;};
+                assert(played(0x010007a5));
+                v=input(0,0x20);assert(v.At(v.focus).glyph=='a' && played(0x010007a5));
+                input(1);assert(played(0x010007a6));
+                input();assert(r[15]==0x5bbb50);
+                v=input(0x10);assert(v.At(v.focus).glyph=='b' && played(0x010007a5));
+                v=input(0x20);assert(v.At(v.focus).glyph=='a');
+                input(1);assert(played(0x010007a6));
+                v=input(0x200);assert(v.accented && v.At(v.focus).glyph==U'à' && played(0x0100076c));
+                input(1);input(1);
+                assert(std::u16string_view(K::Snapshot().name.data())==u"aaàà");
+                input(2);
+                assert(std::u16string_view(K::Snapshot().name.data())==u"aaà");
+                v=input(0x100);assert(!v.accented && played(0x0100076c));
+                for(unsigned i=0;i<4;++i)v=input(0x80);
+                assert(v.At(v.focus).command==K::Command::Caps);
+                v=input(1);assert(v.letter_case==K::Case::Caps);
+                v=input(0x10);assert(v.At(v.focus).command==K::Command::Shift);
+                v=input(1);assert(v.letter_case==K::Case::Shift && v.At(28).glyph=='!');
+                v=input(0x10);assert(v.At(v.focus).command==K::Command::Okay);
+                // The native handler opens Saving and requests its decide sound
+                // in this input tick, while the keyboard starts sliding left.
+                v=input(1);
+                assert(v.fade==1 && v.OffsetX({},400)<0 && v.popup_alpha>0 && v.popup_alpha<1 &&
+                       v.saving && r[15]==N::FileNameHandler && r[0]==menu &&
+                       r[1]==r[7] && r[14]==0x5bbb50);
+                assert(m.words[menu+0x5c0]==1 && m.words[menu+0x5c8]==0);
+                // The game's handler expects a D1Click1 result with a terminated UTF-16 name.
+                const U32 config=menu+0x2000, buffer=menu+0x3000;
+                r[1]=config;r[2]=buffer;r[3]=0x1000;
+                for(unsigned i=0;i<5;++i)m.words[buffer+i*4]=0xaaaaaaaau;
+                r[15]=N::Sites[N::FileNameApplet].pc+4;execute(N::FileNameApplet);
+                assert(r[0]==1 && r[15]==r[14] && m.Read32(config+0x138)==2 &&
+                       m.Read32(config+0x144)==0 && m.Read16(config+0x148)==3);
+                assert(m.Read16(buffer)==u'a' && m.Read16(buffer+2)==u'a' &&
+                       m.Read16(buffer+4)==u'à' && m.Read16(buffer+6)==0);
+                execute(N::FileNameApplet);assert(r[15]==0x5d000c); // One-shot, normal fallback.
+                for(U32 states:{0x0400u,0x0404u}) {
+                    m.words[menu+0x5bc]=states;
+                    v=input();
+                    assert(v.saving==(states!=0) && r[15]==N::Sites[N::FileInput].pc+4 && r[0]==overlay);
+                }
+                for(unsigned i=0;i<rate;++i)input();
+                assert(K::Snapshot().popup_alpha==1 && K::Snapshot().fade==0 && K::Snapshot().button_alpha==0);
+                r[15]=N::Sites[N::FileSaveComplete].pc+4;
+                execute(N::FileSaveComplete);
+                assert(r[0]==overlay && r[15]==N::Sites[N::FileSaveComplete].pc+4);
+                m.words[menu+0x5d8]=0x10101;
+                execute(N::FileSaveComplete);
+                assert(r[14]==0x5b8150 && r[15]==0x5b6e50 && r[0]==menu && r[1]==r[6]);
+                for(unsigned i=0;i<rate/5 && r[15]!=0x5ff794;++i)input(1);
+                assert(r[15]==0x5ff794 && r[0]==overlay && K::Snapshot().popup_alpha==0);
+                m.words[overlay+0x174]=0x070b;
+                m.words[menu+0x2c]=menu+0x400; m.words[menu+0x5d0]=0;
+                input();assert(r[15]==0x133af4 && r[1]==13);
+                input();assert(r[15]==0x5b78cc && r[1]==1);
+                m.words[menu+0x5c8]=1; // FocusSlot guest call.
+                input();assert(r[15]==0x5b8964);
+                execute(N::FileBrowse);assert(r[15]==0x5b8e24 && r[6]==menu+0x5d8);
+                input();assert(r[15]==0x5bbb50); // Closing modal still owns input.
+                m.words[overlay+0x174]=11;
+                input();assert(r[15]==0x5b8964);
+                execute(N::FileBrowse);assert(r[15]==0x5b8a58 && r[8]==1 && r[7]==0);
+                r[14]=0x5bbb50;
+                execute(N::FileDecideSound);assert(r[15]==r[14]); // Automatic stone entrance.
+                r[14]=0x5bb9b4;
+                execute(N::FileDecideSound);assert(r[15]==N::FilePlayEffect); // Manual selection.
+                m.words[menu+0x5bc]=0x0104;
+                v=input();assert(v.entering_detail && r[15]==N::Sites[N::FileInput].pc+4);
+                m.words[menu+0x5bc]=0x0101;
+                for(unsigned i=0;i<rate/5+1;++i) v=input();
+                assert(!v.saving && v.button_alpha==1);
+                input(2);assert(r[15]==N::Sites[N::FileInput].pc+4); // Ordinary B handler.
+                m.words[menu+0x5d8]=0x10001;
+                m.words[menu+0x5c8]=1;
+                execute(N::EmptyFile);
+                for(unsigned i=0;i<rate;++i)input();
+                // Both tab activation and the shoulder shortcuts dispatch the same cue.
+                v=input(0x40);assert(v.At(v.focus).command==K::Command::Accents);
+                v=input(1);assert(v.accented && played(0x0100076c));
+                input();assert(r[15]==0x5bbb50);
+                for(unsigned i=0;i<4;++i){v=input(2);assert(played(0x010007a6) && v.FilePromptOpacity()==0);}
+                v=input(2);assert(played(0x010007a8) && v.fade==1);
+                assert(v.FilePromptOpacity()>0 && v.FilePromptOpacity()<1);
+                float x=v.OffsetX({},400);
+                std::array<float,3> previous{1,1,1};
+                while(K::keyboard.owner) {
+                    v=input(1,0x10);assert(r[15]==0x5bbb50 && v.length==0);
+                    if(v.fade>0) {
+                        assert(v.OffsetX({},400)>=x && v.StoneExit(2,2)==1);
+                        x=v.OffsetX({},400);
+                    }
+                    for(unsigned i=0;i<3;++i) {
+                        const float t=v.StoneExit(i,2);assert(t<=previous[i]);previous[i]=t;
+                    }
+                }
+                assert(x>300 && v.fade==0 && m.Read32(menu+0x5c8)==1);
+                K::ready=false;
+            }
+            execute(N::ButtonRepeat);
+            assert(r[0] == (rate + 15) / 30 && r[1] == 1);
+            constexpr U32 ring = 0x9000000, stack = ring + 0x1000, pad = stack + 0x100;
+            r[4] = pad;
+            r[5] = pad + 4;
+            r[13] = stack;
+            m.words[r[5]] = pad + 8;
+            m.words[pad + 12] = ring;
+            m.words[stack + 20] = 0;
+            m.words[stack + 16] = 10;
+            m.words[stack + 12] = 6;
+            m.words[pad] = 0;
+            execute(N::MenuPad);
+            assert(r[0] == 0);
+            // During the wrap, Down was pressed and released between polls.
+            m.words[ring + 8] = 10;
+            m.words[ring + 12] = 0;
+            m.words[stack + 16] = 20;
+            m.words[stack + 12] = 1;
+            m.words[ring + 0x2c + 7 * 16] = 0x80;
+            m.words[ring + 0x2c] = 0x10000000;
+            m.words[ring + 0x2c + 16] = 0;
+            execute(N::MenuPad);
+            assert(r[0] == 0x80);
+            execute(N::MenuPad);
+            assert(r[0] == 0);
+            m.words[stack + 12] = 2;
+            m.words[ring + 0x2c + 2 * 16] = 0;
+            m.words[pad] = 1;
+            execute(N::MenuPad);
+            assert(r[0] == 1);
+            if (vtable == 0x63a330) {
+                r[0] = 2;
+                r[1] = menu;
+                r[6] = actor;
+                m.words[menu + 8] = 0x3f1a4c;
+                unsigned cues = 0;
+                for (unsigned tick = 0; tick < rate; ++tick) {
+                    m.words[actor + 0x138] = tick;
+                    execute(N::TitleScript);
+                    cues += r[2] == m.words.at(menu + 8);
+                }
+                assert(cues == 30);
+
+                // The title scene's 451..497 white transition is an immediate
+                // draw. Every refresh needs one submission, including the first
+                // and last, while the script advances only on its authored ticks.
+                constexpr U32 context = timer + 0x200, cue = timer + 0x500;
+                m.Write16(cue + 2, 451);
+                m.Write16(cue + 4, 497);
+                for (U32 kind : {14u, 15u, 1u}) {
+                    m.Write16(cue, kind);
+                    U32 script_frame = 449;
+                    for (unsigned frame = 0; frame < 2 * rate; ++frame) {
+                        const bool tick = frame * 30 % rate < 30;
+                        m.words[actor + 0x138] = frame;
+                        r[0] = 2;
+                        r[1] = menu;
+                        r[4] = context;
+                        r[6] = actor;
+                        r[15] = N::Sites[N::TitleScript].pc + 4;
+                        execute(N::TitleScript);
+                        if (tick) {
+                            assert(r[2] == 0x3f1a4c);
+                            m.Write16(context + 0x20, ++script_frame);
+                            r[0] = actor;
+                            r[1] = context;
+                            r[2] = cue;
+                            execute(N::TitleTransition);
+                            assert(r[15] == N::CutsceneTransition &&
+                                   r[14] == N::Sites[N::TitleTransition].pc + 4);
+                        } else if (kind >= 14 && script_frame >= 451 && script_frame <= 497) {
+                            assert(r[15] == N::CutsceneTransition && r[14] == 0x174394 &&
+                                   r[0] == actor && r[1] == context && r[2] == cue);
+                            // Skipping out of the active script must drop the fade immediately.
+                            r[0] = 0;
+                            r[1] = menu;
+                            r[15] = N::Sites[N::TitleScript].pc + 4;
+                            execute(N::TitleScript);
+                            assert(r[15] == N::Sites[N::TitleScript].pc + 4);
+                        } else {
+                            assert(r[15] == N::Sites[N::TitleScript].pc + 4);
+                        }
+                    }
+                    assert(script_frame == 509);
+                }
+                r[4] = actor;
+                execute(N::LogoTracks);
+                assert(r[0] == track);
+                for (auto handle : {track, overlay, actor + 0xc00})
+                    assert(std::bit_cast<float>(m.words.at(handle + 0x14)) == 30.f / rate);
+                r[12] = timer;
+                r[10] = 30;
+                r[2] = 20;
+                execute(N::InitialPulse);
+                execute(N::InitialDebounce);
+                assert(m.words[timer] == (rate << 16) + 20 * rate / 30);
+                execute(N::ResetPulse);
+                execute(N::SkipDebounce);
+                assert(r[1] == rate && r[12] == 20 * rate / 30);
+            }
+        }
+        // Press Back from file select. The two spinning background actors get
+        // fresh angles each refresh, while their native cue dispatch stays at 30 Hz.
+        m.words[menu] = 0x63a330;
+        r[0] = menu;
+        execute(N::Deadline);
+        constexpr U32 game = 0x8100000;
+        r[5] = r[7] = game;
+        const std::array<U32, 2> spinners{actor, actor + 0x1000};
+        for (U32 spinner : spinners) {
+            m.words[spinner + 0x140] = 0x41d9d0;
+            m.Write16(spinner + 0x32, 64000);
+            m.Write16(spinner + 0xc2, 1500);
+        }
+        unsigned dispatches = 0;
+        for (unsigned frame = 0; frame < rate * 2; ++frame) {
+            m.words[game + 0x138] = frame;
+            for (U32 spinner : spinners) {
+                r[4] = spinner;
+                execute(N::TitleActor);
+                if (r[2] == 0x41d9d0) {
+                    ++dispatches;
+                    if (frame < rate) { // disable the rotation cue for the second second
+                        r[1] = m.Read16(spinner + 0x32) + 400;
+                        r[0] = m.Read16(spinner + 0xc2) + 400;
+                        execute(N::TitleSpin);
+                        m.Write16(spinner + 0xc2, r[0]);
+                    }
+                } else {
+                    assert(r[2] == 0x3c5b8c);
+                }
+                const unsigned angle = std::min(frame + 1, rate) * 12000 / rate;
+                assert(m.Read16(spinner + 0x32) == std::uint16_t(64000 + angle));
+                assert(m.Read16(spinner + 0xc2) == 1500 + angle);
+            }
+        }
+        assert(dispatches == 2 * 2 * 30);
+        m.words[menu] = 0;
+        r[0] = menu;
+        execute(N::Deadline);
+        assert(r[0] == 2 && N::RefreshMultiplier() == 1 && C::ReplayEnabled() && C::PresentPairs());
+        fp[16] = std::bit_cast<U32>(1.f / 30);
+        r[0] = menu;
+        execute(N::Timestep);
+        assert(m.words.at(menu + 0x170) == fp[16]);
+    }
+    std::array<U32, 16> regs{};
+    std::array<U32, 32> fp{};
+    auto run = [&](N::Site site) { N::Execute(site, m, regs, fp); };
+    auto enter = [&](U32 vtable) {
+        m.words[menu] = vtable;
+        regs[0] = menu;
+        run(N::Deadline);
+    };
+    for (unsigned rate : {30u, 48u, 60u, 73u, 90u, 120u}) {
+        N::target_hz = rate;
+        for (U32 vtable : {0x639ec4u, 0x639f74u}) {
+            enter(vtable);
+            assert(regs[0] == 1 && N::TargetHz() == rate && N::PauseLayout(N::scene));
+            assert(!C::ReplayEnabled() && !C::PresentPairs());
+            regs[0] = menu;
+            run(N::Timestep);
+            assert(std::bit_cast<float>(m.words.at(menu + 0x170)) == 1.f / rate);
+            // The inventory pad can receive a new direction on consecutive
+            // native polls, even during the three intermediate 120 Hz ticks.
+            constexpr U32 ring = 0x9100000, pad = ring + 0x100, stack = pad + 0x100;
+            regs[4] = pad;
+            regs[5] = pad + 4;
+            regs[13] = stack;
+            m.words[pad + 4] = pad + 8;
+            m.words[pad + 12] = ring;
+            m.words[stack + 16] = m.words[stack + 20] = 0;
+            m.words[stack + 12] = m.words[pad] = 0;
+            run(N::MenuPad);
+            for (unsigned poll = 1; poll <= 4; ++poll) {
+                const U32 direction = (poll & 1) ? 0x10 : 0x40;
+                m.words[stack + 12] = poll;
+                m.words[ring + 0x2c + poll * 16] = direction;
+                run(N::MenuPad);
+                assert(regs[0] == direction);
+            }
+            // Both pages use the same flight and one-pixel native snap.
+            for (float speed : {N::MinEquipSpeed, 1.f, N::DefaultEquipSpeed, N::MaxEquipSpeed}) {
+                N::equip_speed = speed;
+                run(N::EquipEase);
+                const float retain = 1.f - std::bit_cast<float>(fp[5]);
+                float distance = 96.f;
+                unsigned steps = 0;
+                while (distance >= 1.f) {
+                    distance *= retain;
+                    ++steps;
+                    assert(steps <= rate);
+                    const double expected = 96.0 * std::pow(.75, 60.0 * steps * speed / rate);
+                    assert(std::abs(distance - expected) < .0001);
+                }
+                const double crossing = std::log(1.0 / 96) / std::log(.75) * rate / (60 * speed);
+                assert(steps == unsigned(std::ceil(crossing)));
+                if (rate == 60 && speed == 1.f) assert(retain == .75f && steps + 1 == 17);
+            }
+            N::equip_speed = N::DefaultEquipSpeed;
+            regs[1] = 0xffff;
+            run(N::RepeatThresholds);
+            assert(regs[0] == (64 * rate + 15) / 30 && regs[3] == (320 * rate + 15) / 30);
+            regs[4] = menu;
+            regs[5] = regs[7] = actor;
+            U32 count = 60, angle = 0, auxiliary_ticks = 0;
+            for (unsigned frame = 1; frame <= rate; ++frame) {
+                regs[0] = count;
+                run(vtable == 0x639ec4 ? N::ItemCountdown : N::MaskCountdown);
+                count = regs[0];
+                assert(count == 60 - frame * 60 / rate);
+                regs[0] = angle;
+                run(N::PreviewTick);
+                angle = std::uint16_t(regs[0]);
+                for (auto site : {N::PreviewAngle, N::PreviewPartAngle, N::PreviewTilt}) {
+                    const unsigned reg = site == N::PreviewTilt ? 1 : 0;
+                    fp[reg] = angle;
+                    run(site);
+                    assert(std::abs(std::bit_cast<float>(fp[reg]) - frame * 60.f / rate) < 5e-6f);
+                }
+                run(N::AuxiliaryUpdate);
+                auxiliary_ticks += regs[8];
+            }
+            assert(count == 0 && auxiliary_ticks == 30 && angle == 60);
+            // Both pages can start a single-tick countdown, including at
+            // a 30 FPS target where the next update covers two native ticks.
+            regs[0] = 1;
+            for (unsigned i = 0; i < (rate + 59) / 60; ++i)
+                run(vtable == 0x639ec4 ? N::ItemCountdown : N::MaskCountdown);
+            assert(regs[0] == 0);
+        }
+    }
+
+    MM3D::InterpolationRate::display_hz = 119.88f;
+    MM3D::InterpolationRate::match_display = true;
+    N::target_hz = 30;
+    C::enabled = C::present_60 = false; // Original mode still runs the menu natively.
+    enter(0x639ec4);
+    assert(N::TargetHz() == 120 && N::Active());
+    regs[0] = 0;
+    regs[5] = regs[6] = actor;
+    regs[7] = 0;
+    run(N::PreviewTick);
+    run(N::PreviewReset);
+    assert(m.Read16(actor + 0x5a) == 0);
+    fp[0] = 0;
+    regs[7] = actor;
+    run(N::PreviewAngle);
+    assert(fp[0] == 0);
+    enter(0x63a270);
+    assert(N::TargetHz() == 120 && N::Active());
+    MM3D::InterpolationRate::match_display = false;
+    MM3D::InterpolationRate::display_hz = 60;
+    constexpr U32 gear_pad = 0x8104000;
+    for (unsigned input_rate : {30u, 48u, 60u, 73u, 90u, 120u}) {
+        enter(0x639f74);
+        N::target_hz = input_rate;
+        enter(0x63a270);
+        const unsigned hz = std::max(60u, input_rate);
+        assert(N::Active() && N::TargetHz() == hz && regs[0] == 1);
+        unsigned polls = 0, whole_angle = 0, auxiliary_ticks = 0;
+        regs[5] = regs[7] = actor;
+        for (unsigned frame = 1; frame <= hz; ++frame) {
+            regs[0] = gear_pad;
+            m.words[gear_pad + 0x34] = m.words[gear_pad + 0x8c] = 0x40;
+            m.Write16(gear_pad + 0x1e, 1);
+            run(N::PollControls);
+            if (regs[15] == 0x107254) {
+                ++polls;
+                assert(m.words[gear_pad + 0x34] == 0x40 && m.Read16(gear_pad + 0x1e) == 1);
+            } else {
+                assert(regs[15] == regs[14] && !m.words[gear_pad + 0x34] &&
+                       !m.words[gear_pad + 0x8c] && !m.Read16(gear_pad + 0x1e));
+            }
+            run(N::GearLayout);
+            assert(std::bit_cast<float>(fp[16]) == 1.f / hz);
+            run(N::GearCloseLayout);
+            assert(std::bit_cast<float>(fp[16]) == 1.f / hz);
+            regs[0] = whole_angle;
+            run(N::PreviewTick);
+            whole_angle = regs[0];
+            for (auto site : {N::PreviewAngle, N::PreviewPartAngle, N::PreviewTilt}) {
+                const unsigned reg = site == N::PreviewTilt ? 1 : 0;
+                fp[reg] = whole_angle;
+                run(site);
+                assert(std::abs(std::bit_cast<float>(fp[reg]) - frame * 30.f / hz) < 3e-6f);
+            }
+            run(N::AuxiliaryUpdate);
+            auxiliary_ticks += regs[8];
+        }
+        assert(polls == input_rate && whole_angle == 30 && auxiliary_ticks == 30);
+    }
+    for (U32 map_flags : {0u, 0x100u, 0x10000u}) {
+        for (unsigned target : {30u, 48u, 60u, 73u, 90u, 120u}) {
+            enter(0x63a270);
+            m.words[menu + 0x78c] = map_flags;
+            N::target_hz = target;
+            enter(0x639de4);
+            const unsigned hz = std::max(60u, target);
+            assert(N::scene == (map_flags == 0x10000 ? N::Scene::WarpMap : N::Scene::Map));
+            assert(regs[0] == 1 && N::TargetHz() == hz);
+            C::enabled = C::present_60 = true;
+            assert(!C::ReplayEnabled() && !C::PresentPairs());
+            C::enabled = C::present_60 = false;
+            assert(N::Active() && N::TargetHz() == hz);
+            unsigned aux = 0, window_wait = 0, fade = 0, hold = 0, floor = 30;
+            float distance = 0, floor_x = 0, floor_y = 0;
+            regs[4] = menu;
+            m.words[menu + 0x40] = std::bit_cast<U32>(-2.f);
+            for (unsigned i = 1; i <= hz; ++i) {
+                run(N::PollControls);
+                assert(regs[15] == 0x107254);
+                run(N::AuxiliaryUpdate);
+                aux += regs[8];
+                run(N::MapLayout);
+                run(N::MapCloseLayout);
+                assert(std::bit_cast<float>(fp[18]) == 1.f/hz && fp[18] == fp[16]);
+                run(N::MapStickX);
+                distance += std::bit_cast<float>(fp[0]);
+                assert(std::abs(distance - i*240.f/hz) < .0004f);
+                regs[0] = window_wait;
+                run(N::MapMessageWait);
+                window_wait = regs[0];
+                assert(window_wait == 30*i/hz);
+                regs[0] = hold;
+                run(N::MapTouchHold);
+                hold = std::min(regs[0], 8u);
+                assert(hold == std::min(30*i/hz, 8u));
+                regs[0] = fade;
+                run(N::MapFadeIn);
+                fade = regs[0];
+                fp[0] = fade;
+                run(N::MapFadeValue);
+                assert(std::abs(std::bit_cast<float>(fp[0]) - std::min(i*30.f/hz,5.f)) < 1e-5f);
+                regs[0] = floor;
+                fp[1] = std::bit_cast<U32>(1.f);
+                run(N::MapFloorTick);
+                floor = regs[0];
+                floor_x += std::bit_cast<float>(fp[1]);
+                run(N::MapFloorY);
+                floor_y += std::bit_cast<float>(fp[1]);
+                assert(floor == 30-i*30/hz);
+            }
+            assert(aux == 30 && std::abs(floor_x-30.f) < .0001f && std::abs(floor_y+60.f) < .0002f);
+            regs[1] = 0xffff;
+            run(N::RepeatThresholds);
+            assert(regs[0] == (64*hz+15)/30 && regs[3] == (320*hz+15)/30);
+            for (unsigned i = 1; fade && i <= hz; ++i) {
+                regs[0] = fade;
+                run(N::MapFadeOut);
+                fade = regs[0];
+                assert(fade == unsigned(std::max(0,5-int(i*30/hz))));
+            }
+            assert(!fade);
+            if (N::scene == N::Scene::WarpMap) {
+                C::enabled = C::present_60 = true;
+                enter(0);
+                assert(!N::Active() && regs[0] == 2 && C::ReplayEnabled() && C::PresentPairs());
+                fp[16] = std::bit_cast<U32>(1.f / 30);
+                regs[0] = menu;
+                run(N::Timestep);
+                assert(m.words.at(menu + 0x170) == fp[16] && std::bit_cast<float>(fp[16]) == 1.f / 30);
+                C::enabled = C::present_60 = false;
+            }
+        }
+    }
+    N::target_hz = 30;
+    MM3D::InterpolationRate::match_display = true;
+    MM3D::InterpolationRate::display_hz = 119.88f;
+    assert(N::TargetHz() == 120);
+    MM3D::InterpolationRate::match_display = false;
+    MM3D::InterpolationRate::display_hz = 60;
+    // The native menu deadline and layout timestep return to gameplay on exit.
+    m.words.erase(menu + 0x78c);
+    assert(N::Current(m) == N::Scene::Other);
+    for (U32 vtable : {0x639de4u, 0u}) {
+        enter(vtable);
+        assert(!N::Active() && regs[0] == 2 && !N::PauseLayout(N::scene));
+        run(N::GearLayout);
+        assert(std::bit_cast<float>(fp[16]) == 1.f/30);
+        run(N::GearCloseLayout);
+        assert(std::bit_cast<float>(fp[16]) == 1.f/30);
+        run(N::PollControls);
+        assert(regs[14] == N::Sites[N::PollControls].pc+4 && regs[15] == 0x107254);
+        regs[0] = 10;
+        run(N::PreviewTick);
+        assert(regs[0] == 11);
+        fp[0] = 0xffffffffu;
+        run(N::PreviewAngle);
+        assert(std::bit_cast<float>(fp[0]) == -1.f);
+        run(N::EquipEase);
+        assert(std::bit_cast<float>(fp[5]) == .25f);
+        regs[8] = 7;
+        run(N::AuxiliaryUpdate);
+        assert(regs[8] == 7 && fp[0] == regs[0]);
+        run(N::ItemCountdown);
+        assert(regs[0] == 10);
+        regs[1] = 0xffff;
+        regs[3] = 5;
+        run(N::RepeatThresholds);
+        assert(regs[3] == 320 && regs[0] == 10);
+    }
+    N::target_hz = 60;
+    C::enabled = replay;
+    C::present_60 = pairs;
+}
 void SmallGameplayMapChecks(){
     namespace N=MM3D::NativeMinimap;
     Memory m;N::Hook hook;constexpr U32 state=0x6890f4,mode=0x7786f8;
@@ -160,7 +1794,7 @@ void MirroredItemBackgroundChecks(){
         auto actions=m.Layout("Hud"),actual_b=m.Widget("b_action_button");
         m.Children(actions+8,{actual_b});m.words[actual_b+0x28]=geometries[0];
         const auto sp=m.Alloc(0x5000)+0x5000;const auto original=m.words;
-        auto defaults=H::FreshDefaults();defaults.mirror_item_buttons=false;H::Apply(defaults);
+        H::Options defaults;defaults.mirror_item_buttons=false;H::Apply(defaults);
         assert(hook.Root(m,layout,layout+8,sp)==layout+8&&m.words==original);
         assert(hook.scratch.End(m)==0&&m.words==original);
         H::mirror_item_buttons=true;
@@ -341,7 +1975,7 @@ void BannerChecks(){
         assert(*m.Read(p+0x134)==before.at(p+0x134));
     }
     hook.End(m);assert(m.words==before);
-    MM3D::HudAdjustments::Options hud;hud.banner_darkness=.5f;hud.banner_y=24;MM3D::HudAdjustments::Apply(hud);
+    MM3D::HudAdjustments::Options hud;hud.banner_darkness=.5f;hud.player.banner_y=24;MM3D::HudAdjustments::Apply(hud);
     hook.Begin(m,layout,false);
     for(unsigned i=0;i<panes.size();++i) {
         const auto pane=panes[i];
@@ -353,6 +1987,36 @@ void BannerChecks(){
     }
     hook.End(m);assert(m.words==before);MM3D::HudAdjustments::Apply({});
     hook.Begin(m,layout,false);assert(std::bit_cast<float>(*m.Read(panes[0]+0xe0))==1);hook.End(m);assert(m.words==before);
+    {
+        namespace T=MM3D::NativeStartup;
+        const U32 glyphs=m.Widget("e_map_telop_text");
+        m.Children(texts[0],{glyphs});
+        const auto bits=[](float n){return std::bit_cast<U32>(n);};
+        const auto value=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        m.Write(text+0xec,bits(12));m.Write(text+0xfc,bits(4));
+        m.Write(texts[0]+0xec,bits(17));m.Write(texts[0]+0xfc,bits(9));
+        m.Write(glyphs+0xec,bits(57));m.Write(glyphs+0xfc,bits(75));m.Write(glyphs+0x134,bits(.6f));
+        for(auto [addr,word]:T::FadeGuards)m.words[addr]=word;
+        const U32 quad=m.Alloc(0x248);
+        m.Write(quad+0xc,bits(400));m.Write(quad+0x10,bits(240));
+        m.words[T::FadeManager+8]=1;m.words[T::FadeManager+0x338]=quad;
+        for(unsigned q=0;q<8;++q)m.words[T::FadeManager+0x14+4*q]=0;
+        for(auto rgb:{std::array{0.f,0.f,0.f},std::array{1.f,1.f,1.f},std::array{1.f,.5f,1.f}})
+        for(unsigned q:{2u,4u,7u})for(bool settled:{false,true})for(float alpha:{0.f,59.f/255.f,1.f,94.f/255.f,0.f}) {
+            m.words[T::FadeManager+0x14+4*q]=1;m.words[T::FadeManager+0x578+0x600*q]=quad;
+            for(unsigned c=0;c<3;++c)m.Write(quad+0x160+4*c,bits(rgb[c]));
+            m.Write(quad+0x16c,bits(alpha));o.settled_location_text=settled;B::Apply(o);
+            const auto saved=m.words;hook.Begin(m,layout,false);
+            const float vis=q==7 || rgb[0]!=rgb[1]?1.f:1-alpha;
+            assert(value(glyphs+0x134)==.6f*vis && value(panes[0]+0x134)==.75f*vis && value(panes[1]+0x134)==.75f);
+            assert(std::abs(value(glyphs+0xec)-(8+.8f*(settled?52:57)))<.0001f);
+            assert(std::abs(value(glyphs+0xfc)-(13.2f+.8f*(settled?70:75)))<.0001f);
+            hook.End(m);assert(m.words==saved);
+            m.words[T::FadeManager+0x14+4*q]=0;
+        }
+        assert(T::TopVisibility(m)==1.f);
+        m.words=before;o.settled_location_text=false;B::Apply(o);
+    }
     const auto other=m.Layout("Other");const auto unrelated=m.words;hook.Begin(m,other,true);assert(m.words==unrelated);hook.End(m);
     m.words[panes[1]+0x128]=0x7fc00000;const auto invalid=m.words;hook.Begin(m,layout,true);assert(m.words==invalid);hook.End(m);
     B::Apply(B::Options{});
@@ -556,6 +2220,18 @@ void PressStartChecks() {
         assert(m.words[home+0x134]==queued.at(home+0x134));
         hook.End(m);assert(m.words==queued);
     }
+    // Both the idle face and selection flash retain native opacity under a colored tint.
+    T::Options tinted;tinted.press_color={.25f,1.f,0.f};T::Apply(tinted);
+    m.words=fade_original;m.words[quad+0x16c]=std::bit_cast<U32>(.5f);
+    hook.Pass(m,manager,5);hook.Pass(m,manager,3);
+    const auto before_tint=m.words;hook.Begin(m,layout);
+    for(auto node:{text,fx,pane}){
+        assert(std::bit_cast<float>(m.words[node+0x128])==.1f);
+        assert(std::bit_cast<float>(m.words[node+0x12c])==.4f);
+        assert(std::bit_cast<float>(m.words[node+0x130])==0.f);
+        assert(std::bit_cast<float>(m.words[node+0x134])==.4f);
+    }
+    hook.End(m);assert(m.words==before_tint);T::Apply(T::Options{});
     m.words=fade_original;m.words[quad+0x16c]=std::bit_cast<U32>(1.f);
     m.words[T::FadeManager+0x30]=0;assert(T::BottomVisibility(m)==1); // Stale allocated cover.
     m.words[T::FadeManager+0x30]=1;m.words[quad+0xc]=std::bit_cast<U32>(160.f);
@@ -594,7 +2270,19 @@ void NotebookPromptChecks() {
     const auto panel_all=m.Widget("all"),detail=m.Widget("quest_list_detail"),text=m.Widget("description");
     m.Children(layout+8,{panel_all});m.Children(panel_all,{detail});m.Children(detail,{text});
     const auto tg=m.Alloc(0x30c),font=m.Alloc(0x14),header=m.Alloc(0x2c),pages=m.Alloc(8);
-    std::string chars=std::string(P::Label)+std::string(P::MapLabel)+std::string(P::ScheduleLabel)+std::string(P::AlarmLabel)+std::string(P::EventsLabel)+std::string(P::ScheduleDetailsLabel)+"Song listBackReturnMove cursorItemsChange tabChooseEquip to IIZR +/Zoom inout";std::sort(chars.begin(),chars.end());chars.erase(std::unique(chars.begin(),chars.end()),chars.end());
+    using MM3D::PromptText::Codes;
+    using MM3D::PromptText::Translate;
+    std::u32string chars=U"Song listBackReturnConfirmMove cursorItemsChange tabChooseEquip to IIZR +/Zoom inout";
+    for(unsigned lang:{2u,4u,8u,0x20u,0x100u})
+        for(auto label:{P::Label,P::MapLabel,P::ScheduleLabel,P::AlarmLabel,P::EventsLabel,
+                        P::ScheduleDetailsLabel,std::string_view("Back"),std::string_view("Return")})
+            chars+=Codes(Translate(lang,label));
+    for(unsigned lang:{2u,4u,8u,0x20u,0x100u}) {
+        for(auto label:MM3D::MenuHelp::Labels)chars+=Codes(Translate(lang,label));
+        chars+=Codes(Translate(lang,"Cancel"));
+    }
+    std::sort(chars.begin(),chars.end());
+    chars.erase(std::unique(chars.begin(),chars.end()),chars.end());
     const auto records=m.Alloc(chars.size()*12);
     m.words[text+0x28]=tg;m.words[tg+4]=3;m.words[tg+0x28]=font;
     m.words[font+4]=header;m.words[font+0xc]=pages;m.words[font+0x10]=records;
@@ -607,12 +2295,14 @@ void NotebookPromptChecks() {
         m.words[records+i*12+4]=chars[i]==' '?4:8+unsigned(chars[i])%3;
         m.words[records+i*12+8]=1u|(((i%16)|((i/16)<<8))<<16); // bearing1, tiled glyph cells
     }
+    m.words[tg+0x118]=0x12000034; // Preserve neighboring text flags.
     const auto stack=m.Alloc(0x6008),sp=(stack+0x6008)&~7u;
     {
         MM3D::SongList::Options banner_options;
         banner_options.banner={20,10,1};banner_options.banner_width=89;banner_options.banner_height=18;
         MM3D::SongList::Apply(banner_options);
         MM3D::SongList::Hook songs;
+        songs.layout_pose=banner_options;
         songs.panel=m.Layout("MenuMusicList");songs.pass=3;songs.column={20,30,.5f};
         auto group=m.Widget("all"),music=m.Widget("btn_music_g"),title=m.Widget("e_song_title");
         m.words[title+0x28]=tg;m.words[music+0x134]=std::bit_cast<U32>(.75f);
@@ -667,6 +2357,7 @@ void NotebookPromptChecks() {
         }
         // Independent banner controls must not follow later grid edits.
         banner_options.banner={40,25,2};MM3D::SongList::Apply(banner_options);
+        songs.layout_pose=banner_options;
         songs.column={-100,100,1.5f};songs.slide=0;
         {
             const auto before=m.words;
@@ -707,6 +2398,7 @@ void NotebookPromptChecks() {
         m.words[P::Registry+0x24]=m.Alloc(8); // Separate layout-name table.
         m.words[P::Registry+0x28]=groups;m.words[P::Registry+0x2c]=entries;
         m.words[groups]=12;m.words[entries+44]=parts;m.words[parts+4]=11u<<16;
+        auto corner_page=m.Alloc(0x60);m.words[corner_page+4]=6u<<16;m.words[entries+6*4]=corner_page;
         auto manager=m.Alloc(0x30),bottom=m.Alloc(0x848),top=m.Alloc(0x848);
         m.words[manager+28]=bottom;m.words[manager+20]=top;m.Queue(bottom,{oc});
         auto native=m.words;hook.Pass(m,manager,5);
@@ -715,9 +2407,14 @@ void NotebookPromptChecks() {
         // Original lower-screen draw remains untouched.
         assert(hook.Root(m,oc,sp,false)==oc+8);assert(!hook.End(m));assert(m.words==routed);
         hook.Pass(m,manager,3);hook.opened=std::chrono::steady_clock::now()-std::chrono::seconds(1);
-        U32 root=hook.Root(m,oc,sp,false);assert(root==sp-0x2400&&O::status==3);
-        assert(m.words[root+0x18]==8);
+        U32 root=hook.Root(m,oc,sp,false);assert(root==sp-0x25c0&&O::status==3);
+        assert(m.words[root+0x18]==9);
         auto children=m.words[root+0x14];
+        const U32 corner=m.words[children+32],rect=m.words[corner+0x28];
+        assert(m.words[rect+0x10]==corner_page+0xc);
+        assert(std::bit_cast<float>(m.words[corner+0xec])+std::bit_cast<float>(m.words[rect+0x20])==400);
+        assert(std::bit_cast<float>(m.words[corner+0xfc])+std::bit_cast<float>(m.words[rect+0x24])==240);
+        assert(m.words[corner+0x134]==m.words[m.words[children]+0x134]);
         for(unsigned row=0;row<2;++row) {
             U32 icon=m.words[children+row*16],label=m.words[children+row*16+4],icon_shadow=m.words[children+row*16+8],shadow=m.words[children+row*16+12];
             assert(m.words[icon_shadow+0x128]==0&&m.words[icon_shadow+0x130]==0);
@@ -734,6 +2431,8 @@ void NotebookPromptChecks() {
             U32 geometry=m.words[icon+0x28];assert(m.words[geometry+0x10]==parts+0xc);
             assert(std::bit_cast<float>(m.words[geometry+0x28])==float(row?128:208)/256);
             assert(std::bit_cast<float>(m.words[label+0xfc])==(row?222:200));
+            assert(std::bit_cast<float>(m.words[label+0xec])<std::bit_cast<float>(m.words[icon+0xec]));
+            assert(m.words[icon+0xec]==m.words[m.words[children]+0xec]);
         }
         assert(hook.End(m)==sp&&m.words==routed);
         {
@@ -746,7 +2445,8 @@ void NotebookPromptChecks() {
                     for(unsigned axis=0;axis<2;++axis) {
                         const auto value=m.words[n+(axis?0xfcu:0xecu)];
                         if(!positions[i*2+axis])positions[i*2+axis]=value;
-                        assert(positions[i*2+axis]==value);
+                        // Back and Cancel have different widths and share a right edge.
+                        if(i!=3 || axis!=0)assert(positions[i*2+axis]==value);
                     }
                 }
                 hook.End(m);assert(m.words==before);
@@ -756,6 +2456,30 @@ void NotebookPromptChecks() {
         root=hook.Root(m,oc,sp,false);assert(root!=oc+8);
         float a=std::bit_cast<float>(m.words[root+0x134]);assert(a>=.29f&&a<.5f);
         hook.End(m);assert(m.words==routed);
+        {
+            const auto saved=m.words;const auto old_hook=hook;
+            const auto start=O::Hook::Clock::now();
+            // Hide the buttons first, then dequeue the instrument as the song plays.
+            m.words[back+0xd4]=0;
+            for(int ms:{0,100,200,233}) {
+                m.words[top+0x804+15*4]=0;m.words[top+0x844]=0;
+                if(ms)m.Queue(bottom,{});
+                hook.Pass(m,manager,5,start+std::chrono::milliseconds(ms));
+                assert(MM3D::OcarinaInput::InstrumentOpen()==(ms==0));
+                if(ms>=200){assert(!hook.panel && !m.words[top+0x844]);continue;}
+                assert(hook.panel==oc);
+                hook.Pass(m,manager,3);
+                const auto before=m.words;
+                const U32 r=hook.Root(m,oc,sp,false);assert(r!=oc+8);
+                const U32 nodes=m.words[r+0x14];
+                for(unsigned offset:{0u,4u,16u,20u,32u}) {
+                    float opacity=std::bit_cast<float>(m.words[m.words[nodes+offset]+0x134]);
+                    assert(std::abs(opacity-a*(1.f-ms/200.f))<.0001f);
+                }
+                hook.End(m);assert(m.words==before);
+            }
+            m.words=saved;hook=old_hook;
+        }
         {
             const auto saved=m.words;const auto old_hook=hook;
             const auto songs=m.Layout("MenuMusicList"),sa=m.Widget("all"),sm=m.Widget("btn_music_g");
@@ -772,6 +2496,163 @@ void NotebookPromptChecks() {
             assert(m.words[g+0x300]==4); // Back, even when instrument buttons are hidden.
             hook.End(m);assert(m.words==before);
             m.words=saved;hook=old_hook;
+        }
+        {
+            namespace Pic=MM3D::ShowPictograph;
+            // Model the two native branches, including a populated photo pane.
+            Memory scene=m;
+            Pic::Hook presenter;
+            const U32 page=scene.Layout("MenuPhotoPresen"),owner=scene.Alloc(0x50);
+            const U32 all=scene.Widget("all"),empty=scene.Widget("dotted_line_g",160,100);
+            const U32 photo=scene.Widget("presen_photo"),pane=scene.Widget("photo_pane",160,100);
+            const U32 caption=scene.Widget("disp_photo_name"),a=scene.Widget("btn_decide_g"),b=scene.Widget("btn_return_l");
+            scene.Children(page+8,{all});scene.Children(all,{empty,photo,caption,b,a});
+            scene.Children(photo,{pane});scene.Children(caption,{ot});scene.words[pane+0x28]=geo;
+            for(U32 node:{all,empty,photo,pane})scene.words[node+0x134]=std::bit_cast<U32>(1.f);
+            scene.words[0x72f5c4]=owner;scene.words[owner]=0x63a904;scene.words[owner+0x28]=page;
+            const U32 src=scene.Alloc(0x848),dst=scene.Alloc(0x848);
+            scene.words[manager+28]=src;scene.words[manager+20]=dst;
+            scene.words[src+4]=oc;scene.words[src+8]=page;scene.words[src+12]=oi;
+            scene.words[src+0x804]=scene.words[src+0x844]=3;
+            const U32 message=scene.Layout("MessageWindow",0,0,0x480);
+            scene.words[0x6b36f8+0x2c]=message;scene.words[message+0x3f4]=0xff;
+            assert(!presenter.HideInstruction(scene,message));
+            scene.words[owner+0x48]=3; // Choosing Confirm or Return after the native decode.
+            const auto initial=scene.words;
+            const auto number=[&](U32 addr){return std::bit_cast<float>(scene.words.at(addr));};
+            Pic::Apply({{{8,-5,1.25f},{-12,-4,.75f},{4,2,.5f}}});
+            for(bool has_photo:{false,true}) {
+                for(int us:{0,90000,180000}) {
+                    scene.words=initial;
+                    scene.words[(has_photo?empty:photo)+0xd4]&=~1u;
+                    presenter.Pass(scene,manager,5,us);
+                    assert(presenter.panel==page&&scene.words[src+0x844]==2&&scene.words[src+8]==oi);
+                    assert(scene.words[dst+4+15*0x80]==page&&scene.words[dst+0x844]==1);
+                    presenter.Pass(scene,manager,3,us);
+                    const auto queued=scene.words;
+                    const bool hd=has_photo && us==180000;
+                    MM3D::PhotoCapture::layout=hd?page:0;
+                    presenter.Begin(scene,page,true);
+                    const U32 visible=has_photo?pane:empty;
+                    const float fraction=us==0?0.f:us==90000?.75f:1.f;
+                    assert(number(visible+0xec)==208&&number(visible+0xfc)==75+Pic::TravelPixels*(1-Pic::Hook::Move(float(us)/180000)));
+                    assert(number(visible+0x134)==fraction);
+                    assert(std::abs(number(visible+0xe0)-1.25f*(hd?16.f/15.f:1.f))<.0001f);
+                    assert(number(visible+0xf4)==1.25f);
+                    assert(!(scene.words[a+0xd4]&1)&&!(scene.words[b+0xd4]&1)&&!(scene.words[caption+0xd4]&1));
+                    assert(presenter.HideInstruction(scene,message));
+                    scene.words[message+0x3f4]=0x1700;assert(!presenter.HideInstruction(scene,message));
+                    scene.words[message+0x3f4]=0xff;assert(!presenter.HideInstruction(scene,page));
+                    const int percent=us==90000?45:(has_photo?100:0);
+                    Pic::dimness=percent;
+                    const U32 r=presenter.Root(scene,page,page+8,sp,false);
+                    if(us==0)assert(r==page+8);
+                    else {
+                        assert(r==sp-(percent?0x25c0:0x2400));
+                        assert(scene.words[r+0x18]==(percent?10:9));
+                        assert(scene.words[r+0x160]==page+8);
+                        if(percent) {
+                            const U32 shade=scene.words[r+0x164],quad=scene.words[shade+0x28];
+                            assert(number(shade+0x134)==fraction*(percent/100.f));
+                            assert(number(shade+0x128)==0&&scene.words[quad+0x10]==0);
+                            assert(number(quad+0x20)==400&&number(quad+0x24)==240);
+                        }
+                        for(unsigned row=0;row<2;++row) {
+                            const auto list=scene.words[r+0x14];
+                            const U32 icon=scene.words[list+row*16],label=scene.words[list+row*16+4];
+                            assert(number(icon+0xe0)==(row?.5f:.75f)&&number(label+0xec)<number(icon+0xec));
+                            assert(number(icon+0xec)==(row?384.f:364.f)&&number(icon+0xfc)==(row?226.f:200.f));
+                            assert(number(scene.words[icon+0x28]+0x28)==float(row?128:112)/256);
+                        }
+                    }
+                    assert(presenter.End(scene)==(us==0?0:sp)&&scene.words==queued);
+                }
+                MM3D::PhotoCapture::layout=0;
+                scene.words=initial;scene.words[0x72f5c4]=0;
+                presenter.Pass(scene,manager,5,200000);
+                assert(!presenter.panel&&scene.words[dst+0x844]==0);
+            }
+            // A cold open can span several draws between JPEG assignment and
+            // the sidecar becoming ready. Native-only files resume at native width.
+            for(int ready_frame:{3,5})for(bool wide_copy:{false,true}) {
+                presenter={};
+                for(int frame=0;frame<=ready_frame+1;++frame) {
+                    scene.words=initial;scene.words[empty+0xd4]&=~1u;
+                    scene.words[owner+0x48]=frame==0?0:3;
+                    MM3D::PhotoCapture::loading_layout=frame>0 && frame<ready_frame?page:0;
+                    MM3D::PhotoCapture::layout=frame>=ready_frame && wide_copy?page:0;
+                    const auto us=frame*50000;
+                    presenter.Pass(scene,manager,5,us);presenter.Pass(scene,manager,3,us);
+                    const auto queued=scene.words;presenter.Begin(scene,page,true);
+                    const auto t=Pic::Hook::Fraction((frame-ready_frame)*50000,180);
+                    const float fraction=Pic::Hook::Fade(t);
+                    assert(presenter.prompt_progress==Pic::Hook::Fade(Pic::Hook::Fraction(us,180)));
+                    assert(std::abs(number(pane+0xfc)-(75+Pic::TravelPixels*(1-Pic::Hook::Move(t))))<.001f);
+                    if(frame<ready_frame)assert(number(pane+0x134)==0);
+                    else {
+                        assert(number(pane+0x134)==fraction);
+                        assert(std::abs(number(pane+0xe0)-1.25f*(wide_copy?16.f/15.f:1.f))<.0001f);
+                    }
+                    presenter.End(scene);assert(scene.words==queued);
+                }
+            }
+            MM3D::PhotoCapture::layout=0;
+            for(bool populated:{false,true})for(bool confirm:{false,true})for(int hz:{30,60,120}) {
+                presenter={};scene.words=initial;
+                const auto player=scene.Alloc(0x18),out=scene.Alloc(0x18),intro=scene.Alloc(0x18);
+                scene.words[owner+0x3c]=player;scene.words[owner+0x44]=out;scene.words[owner+0x40]=intro;
+                scene.words[intro+12]=scene.words[out+12]=6;scene.words[player+8]=1;
+                scene.words[player+12]=intro;
+                scene.words[(populated?empty:photo)+0xd4]&=~1u;
+                const auto base=scene.words;
+                const U32 delta=std::bit_cast<U32>(1.f/hz),visible=populated?pane:empty;
+                Pic::fade_ms=200;Pic::move_ms=400;
+                for(int frame=0;frame<=hz;++frame) {
+                    const auto us=1000000LL*frame/hz;
+                    scene.words=base;
+                    if(frame>=hz/2) {
+                        scene.words[player+12]=out;
+                        scene.words[owner+0x1c]=(confirm?0x0du:0xffu)<<16;
+                    }
+                    const auto step=presenter.LayoutStep(scene,owner,page,delta,us);
+                    const bool holding=frame>=hz/2 && us<900000;
+                    assert(step==(holding?0:delta));
+                    if(frame && !holding)assert(number(player+0x10)==6);
+                    presenter.Pass(scene,manager,5,us);presenter.Pass(scene,manager,3,us);
+                    const auto queued=scene.words;presenter.Begin(scene,page,true);
+                    const float fade=Pic::Hook::Fraction(us<500000?us:700000-us,200);
+                    const float move=Pic::Hook::Fraction(us<500000?us:900000-us,400);
+                    const float alpha=us<500000 || confirm?Pic::Hook::Fade(fade):fade;
+                    const float position=us<500000?Pic::Hook::Move(move):confirm?1+Pic::Hook::Move(1-move):move;
+                    assert(std::abs(number(visible+0x134)-alpha)<.001f);
+                    assert(std::abs(number(visible+0xfc)-(75+Pic::TravelPixels*(1-position)))<.001f);
+                    assert(std::abs(presenter.prompt_progress-alpha)<.001f);
+                    presenter.End(scene);assert(scene.words==queued);
+                }
+            }
+            // Interrupt a slow entrance. The return covers only the distance
+            // already traveled, even at maximum ease-out and double speed.
+            for(bool confirm:{false,true}) {
+                presenter={};scene.words=initial;
+                const U32 player=scene.Alloc(0x18),out=scene.Alloc(0x18);
+                scene.words[owner+0x3c]=player;scene.words[owner+0x44]=out;
+                scene.words[owner+0x1c]=(confirm?0x0du:0xffu)<<16;
+                scene.words[player+8]=1;scene.words[player+12]=out;scene.words[out+12]=6;
+                const auto base=scene.words;
+                Pic::Apply(Pic::Defaults,45,400,400,200,100);
+                for(int us:{0,50000,51000,101000}) {
+                    scene.words=base;
+                    if(us>50000)assert(presenter.LayoutStep(scene,owner,page,1,us)==0);
+                    presenter.Pass(scene,manager,5,us);
+                    if(us==50000 || us==51000)assert(presenter.movement==.4375f);
+                    if(us==101000)assert(presenter.movement==(confirm?.875f:.1875f));
+                }
+            }
+            assert(Pic::Hook::Fraction(0,0)==1.f); // Each duration can be instant independently.
+            scene.words=initial;scene.words[src+4]=page;
+            const auto duplicate=scene.words;presenter.Pass(scene,manager,5,0);
+            assert(!presenter.panel&&scene.words==duplicate);
+            Pic::Apply(Pic::Defaults);
         }
         // Persistent file select pair: both screens, placement, atlas cells,
         // scratch restoration, bottom/gameplay exclusion and Options priority.
@@ -795,6 +2676,10 @@ void NotebookPromptChecks() {
                     assert(std::bit_cast<float>(m.words[ig+0x28])==float(row?128:112)/256);
                     assert(std::abs(std::bit_cast<float>(m.words[icon+0xe0])-1.2f)<.0001f);
                     assert(std::abs(std::bit_cast<float>(m.words[label+0xfc])-(228-(row?0:24)-4.8f))<.0001f);
+                    const float icon_x=std::bit_cast<float>(m.words[icon+0xec]);
+                    const float label_x=std::bit_cast<float>(m.words[label+0xec]);
+                    assert(std::abs(icon_x-(388.f-16*1.2f))<.0001f && label_x<icon_x);
+                    if(row) assert(label_x>std::bit_cast<float>(m.words[m.words[children+4]+0xec]));
                     assert(m.words[tg+0x300]==(row?4:6));
                 }
                 assert(pair.End(m)==sp&&m.words==before);
@@ -894,6 +2779,42 @@ void NotebookPromptChecks() {
                             (std::bit_cast<float>(m.words[icon+0xec])+18))<.001f);
             const float px=std::bit_cast<float>(m.words[icon+0xec]);
             assert(item.prompt.End(m)==sp&&m.words==before);
+            // Both shoulder directions use the file-name atlas as a complete label.
+            // An unavailable atlas or either disabled setting retains the native shadow.
+            const auto outline_check=[&](bool reverse,bool hd,bool smooth,bool ready) {
+                const bool old_hd=MM3D::HDFont::enabled.exchange(hd);
+                const bool old_smooth=MM3D::HDFont::smooth_file_names.exchange(smooth);
+                auto format=m.words[header+0x1c];m.words[header+0x1c]=0;
+                m.outline_sheet=ready?header+m.words[pages]:0;
+                MM3D::OcarinaPrompt::SinglePrompt single{{0,0,1},content,arrows+0xc};
+                single.reverse=reverse;
+                const auto saved=m.words;
+                const auto draw=item.prompt.Root(m,panel,sp,false,&single);
+                assert(draw==sp-0x2400);
+                const bool outlined=hd&&smooth&&ready;
+                auto nodes=m.words[draw+0x14],text=m.words[nodes+4],shadow=m.words[nodes+12];
+                auto geo=m.words[text+0x28],g=m.words[geo+0x2fc];
+                assert(bool(m.words[shadow+0xd4]&1)==!outlined);
+                assert((m.words[m.words[nodes+8]+0xd4]&1) && (m.words[m.words[nodes+20]+0xd4]&1));
+                float pen=0;
+                for(char c:std::string(reverse?"Items":"Map")) {
+                    auto native=MM3D::NotebookFont::Lookup(m,font,c,pen);assert(native);
+                    assert(m.words[g+4]==(outlined?0x1906u:0x6756u));
+                    assert(std::bit_cast<float>(m.words[g+20])==std::bit_cast<float>(native->words[5])-(outlined?2.f:0.f));
+                    assert(std::bit_cast<float>(m.words[g+32])==(outlined?20.f:16.f));
+                    assert(std::bit_cast<float>(m.words[g+48])==(outlined?-1.f:1.f)/16.f);
+                    pen+=native->advance;g+=60;
+                }
+                assert(item.prompt.End(m)==sp && m.words==saved);
+                m.words[header+0x1c]=format;m.outline_sheet=0;
+                MM3D::HDFont::enabled=old_hd;MM3D::HDFont::smooth_file_names=old_smooth;
+            };
+            for(bool reverse:{false,true}) {
+                outline_check(reverse,true,true,true);
+                outline_check(reverse,false,true,true);
+                outline_check(reverse,true,false,true);
+                outline_check(reverse,true,true,false);
+            }
             for(float opacity:{0.f,.5f}) {
                 I::opacity=opacity;
                 r=item.Root(m,inventory,panel,sp,content,false);
@@ -987,8 +2908,17 @@ void NotebookPromptChecks() {
                 MM3D::NativeItemPresent::Options o;o.help_pose={32,45,scale};o.help_spacing=gap;
                 if(present.mask_menu)MM3D::NativeItemPresent::ApplyMask(o);else MM3D::NativeItemPresent::Apply(o);
                 const auto root=help.Root(m,inventory,panel,stack,panel+8,&present);
-                assert(root==stack-0x8000&&m.words[root+0x18]==9);
+                assert(root==stack-0x8000&&m.words[root+0x18]==10);
                 const auto children=m.words[root+0x14];
+                assert(m.words[children+8*4]==panel+8);
+                const auto corner=m.words[children+9*4],rect=m.words[corner+0x28];
+                const float left=MM3D::Widescreen::Active()?200.f-120.f*MM3D::Widescreen::Aspect:0.f;
+                assert(std::bit_cast<float>(m.words[corner+0xec])==left+present.transition_x);
+                assert(std::bit_cast<float>(m.words[corner+0xfc])==240-MM3D::OcarinaVignette::Height);
+                assert(std::bit_cast<float>(m.words[corner+0x134])==.6f);
+                assert(m.words[rect+0x10]==corner_page+0xc);
+                for(unsigned j=0;j<4;++j)
+                    assert(std::bit_cast<float>(m.words[rect+0x28+j*4])==MM3D::OcarinaVignette::LeftUV[j]);
                 for(unsigned row=0;row<2;++row) {
                     auto n=m.words[children+row*16],g=m.words[n+0x28];
                     assert(std::bit_cast<float>(m.words[g+0x28])==float(row?128:112)/256);
@@ -1030,37 +2960,60 @@ void NotebookPromptChecks() {
                 ((child>=8&&child<12)||child>=16)?.5f:1.f;};
             const auto before=m.words;
             auto root=help.Root(m,inventory,panel,stack,panel+8);
-            assert(root==stack-0x8000&&m.words[root+0x18]==29);
-            auto children=m.words[root+0x14];assert(m.words[children+28*4]==panel+8);
-            const std::array<unsigned,6> indices{0,4,8,12,18,24},uvs{176,192,112,128,144,160};
-            for(unsigned i=0;i<6;++i) {
+            assert(root==stack-0x8000&&m.words[root+0x18]==33);
+            auto children=m.words[root+0x14];assert(m.words[children+32*4]==panel+8);
+            const std::array<unsigned,8> indices{0,4,8,12,16,20,24,28},uvs{176,192,112,128,192,144,192,160};
+            for(unsigned i=0;i<indices.size();++i) {
                 auto n=m.words[children+indices[i]*4],g=m.words[n+0x28];
                 assert(std::bit_cast<float>(m.words[g+0x28])==float(uvs[i])/256);
+                assert(std::bit_cast<float>(m.words[g+0x2c])==(indices[i]==16||indices[i]==24?80.f/128:0.f));
                 assert(std::bit_cast<float>(m.words[n+0x134])==.6f*dim(indices[i]));
             }
-            const std::array<unsigned,8> texts{2,6,10,14,16,20,22,26},lengths{1,10,6,6,4,10,4,11};
+            const std::array<unsigned,8> texts{2,6,10,14,18,22,26,30},lengths{1,10,6,6,1,10,1,11};
             for(unsigned i=0;i<texts.size();++i) {
                 auto n=m.words[children+texts[i]*4],g=m.words[n+0x28];
                 assert(m.words[g+0x300]==lengths[i]);
             }
-            for(unsigned i=0;i<28;++i) {
+            for(unsigned i=0;i<32;++i) {
                 auto n=m.words[children+i*4];
                 assert(std::abs(std::bit_cast<float>(m.words[n+0x134])-.6f*dim(i)*(i%2?.8f:1.f))<.0001f);
             }
             assert(help.scratch.End(m)==stack&&m.words==before);
-            for(float opacity:{0.f,.5f}) {
-                MM3D::ItemsMapPrompt::opacity=opacity;
-                root=help.Root(m,inventory,panel,stack,panel+8);
-                if(opacity==0)assert(root==panel+8);
-                else {
-                    auto children=m.words[root+0x14];
-                    for(unsigned i=0;i<28;++i) {
-                        auto n=m.words[children+i*4];
-                        assert(std::abs(std::bit_cast<float>(m.words[n+0x134])-.3f*dim(i)*(i%2?.8f:1.f))<.0001f);
+            for(float visibility:{0.f,.6f,1.f}) {
+                m.words[all+0x134]=std::bit_cast<U32>(visibility);
+                const auto saved=m.words;
+                for(float other_prompt_opacity:{0.f,.5f,.85f,1.f}) {
+                    MM3D::ItemsMapPrompt::opacity=other_prompt_opacity;
+                    root=help.Root(m,inventory,panel,stack,panel+8);
+                    if(visibility==0) assert(root==panel+8);
+                    else {
+                        assert(root==stack-0x8000);
+                        auto nodes=m.words[root+0x14];
+                        for(unsigned i=0;i<32;++i) {
+                            auto n=m.words[nodes+i*4];
+                            const float expected=visibility*dim(i)*(i%2?.8f:1.f);
+                            assert(std::abs(std::bit_cast<float>(m.words[n+0x134])-expected)<.0001f);
+                        }
                     }
+                    help.scratch.End(m);assert(m.words==saved);
                 }
-                help.scratch.End(m);assert(m.words==before);
             }
+            // The three pages have different root alphas on exit. The legend
+            // fades with travel and is gone once the panel has cleared.
+            for(float progress:{0.f,.5f,1.f}) {
+                inventory.closing_prompt_opacity=1.f-progress;
+                m.words[all+0x134]=std::bit_cast<U32>(std::string_view(name)=="MenuCollect"?1.f:0.f);
+                root=help.Root(m,inventory,panel,stack,panel+8);
+                if(progress==1)assert(root==panel+8);
+                else {
+                    assert(root==stack-0x8000);
+                    const U32 first=m.words[m.words[root+0x14]];
+                    assert(std::bit_cast<float>(m.words[first+0x134])==1.f-progress);
+                }
+                help.scratch.End(m);
+            }
+            inventory.closing_prompt_opacity.reset();
+            m.words=before;
             MM3D::ItemsMapPrompt::opacity=1;
             if(std::string_view(name)=="MenuCollect") {
                 const auto page=m.Alloc(0x198);
@@ -1076,7 +3029,7 @@ void NotebookPromptChecks() {
                     assert(root==stack-0x8000);
                     auto children=m.words[root+0x14];
                     const bool available=slot==4&&photo&&state==2&&active;
-                    for(unsigned i=0;i<28;++i) {
+                    for(unsigned i=0;i<32;++i) {
                         auto n=m.words[children+i*4];
                         const float factor=available&&i>=8&&i<12?1.f:dim(i);
                         assert(std::abs(std::bit_cast<float>(m.words[n+0x134])-
@@ -1086,26 +3039,64 @@ void NotebookPromptChecks() {
                 }
                 m.words=before;
             }
+            auto& panel_pose=MM3D::NativeInventory::background_pose;
+            const float previous_x=panel_pose.x.exchange(-320.f),previous_scale=panel_pose.scale.exchange(1.f);
+            const bool previous_background=MM3D::NativeInventory::background_enabled.exchange(true);
             for(bool across:{false,true}) {
                 H::Options settings;settings.horizontal=across;settings.spacing=13;settings.button_gap=7;
                 settings.button_scale=1.5f;settings.text_scale=.75f;settings.pose={20,35,.5f};H::Apply(settings);
                 root=help.Root(m,inventory,panel,stack,panel+8);children=m.words[root+0x14];
-                const std::array<unsigned,5> starts{0,8,12,16,22},ends{6,10,14,20,26};
-                float expected_x=20;
+                const std::array<unsigned,5> starts{0,8,12,16,24},ends{6,10,14,22,30};
+                const float start_x=std::bit_cast<float>(m.words[m.words[children]+0xec]);
+                float expected_x=start_x;
                 for(unsigned row=0;row<5;++row) {
                     auto n=m.words[children+starts[row]*4],last=m.words[children+ends[row]*4];
                     const float actual_x=std::bit_cast<float>(m.words[n+0xec]);
                     assert(std::abs(actual_x-(across?expected_x:20))<.001f);
-                    const float center_y=std::bit_cast<float>(m.words[n+0xfc])+(row<3?12:4.5f)*.5f;
+                    const float center_y=std::bit_cast<float>(m.words[n+0xfc])+12.f*.5f;
                     assert(std::abs(center_y-(35+12*.5f+(across?0:row*37*.5f)))<.001f);
                     float width=0;for(char c:std::string(H::Labels[row]))width+=MM3D::NotebookFont::Lookup(m,font,c,0)->advance;
                     const float text_factor=std::bit_cast<float>(m.words[last+0xe0]);
                     expected_x=std::bit_cast<float>(m.words[last+0xec])+width*text_factor+13*.5f;
                 }
+                if(across) {
+                    const float end_x=expected_x-13*.5f+.75f*.5f;
+                    assert(std::abs(start_x+end_x-400.f)<.001f);
+                }
                 for(unsigned i:indices){auto n=m.words[children+i*4];assert(std::bit_cast<float>(m.words[n+0xe0])==.75f);}
                 for(unsigned i:texts){auto n=m.words[children+i*4];assert(std::bit_cast<float>(m.words[n+0xe0])==.5f*.75f*12/16);}
                 assert(help.scratch.End(m)==stack&&m.words==before);
             }
+            {
+                namespace W=MM3D::Widescreen;
+                const bool was_wide=W::enabled,was_supported=W::supported_layout,was_clicks=MM3D::StickControls::enabled;
+                W::supported_layout=true;
+                const U32 archive=m.Alloc(16);
+                m.words[0x6b373c]=archive;m.words[archive]=0x47534d47;m.words[archive+4]=1;
+                for(unsigned lang:{2u,4u,8u,0x10u,0x20u,0x40u,0x80u,0x100u})
+                for(bool wide:{false,true})for(bool clicks:{false,true}) {
+                    W::enabled=wide;MM3D::StickControls::enabled=clicks;
+                    m.words[archive+12]=lang;
+                    const float edge=wide?173.f:102.f;
+                    panel_pose.x=edge-320.f;
+                    const auto saved=m.words;
+                    root=help.Root(m,inventory,panel,stack,panel+8);assert(root!=panel+8);
+                    children=m.words.at(root+0x14);
+                    const auto first=m.words.at(children),last_shadow=m.words.at(children+(m.words.at(root+0x18)-2)*4);
+                    const auto coord=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+                    float advance=0;
+                    for(auto c:Codes(MM3D::PromptText::Get(m,H::Labels.back())))
+                        advance+=MM3D::NotebookFont::Lookup(m,font,c,0)->advance;
+                    const float left=coord(first+0xec),right=coord(last_shadow+0xec)+advance*coord(last_shadow+0xe0);
+                    const float screen=wide?200.f+120.f*W::Aspect:400.f;
+                    assert(left>=edge && right<=screen && std::abs(left+right-edge-screen)<.001f);
+                    assert(help.scratch.End(m)==stack && m.words==saved);
+                }
+                m.words=before;
+                W::enabled=was_wide;W::supported_layout=was_supported;MM3D::StickControls::enabled=was_clicks;
+            }
+            panel_pose.x=previous_x;panel_pose.scale=previous_scale;
+            MM3D::NativeInventory::background_enabled=previous_background;
             H::Apply(H::Options{});
             MM3D::HudAdjustments::Options user;user.hide_menu_prompts=true;MM3D::HudAdjustments::Apply(user);
             assert(help.Root(m,inventory,panel,stack,panel+8)==panel+8);
@@ -1122,7 +3113,7 @@ void NotebookPromptChecks() {
         }
         // Map prompts use the verified neutral D-pad cell and retain the map root.
         {
-            MM3D::DungeonMap::Hook map_hook;auto panel=m.Layout("MenuMapDungeon");
+            MM3D::DungeonMap::Hook map_hook;auto panel=m.Layout("MenuMapDungeon",0,0,0x300);
             m.Children(panel+8,{oi,ot});auto bg=m.Layout("BackGround"),bg_group=m.Widget("backGround"),map_pane=m.Widget("map_base");
             m.Children(bg+8,{bg_group});m.Children(bg_group,{map_pane});
             m.words[map_pane+0x134]=std::bit_cast<U32>(.6f);
@@ -1143,6 +3134,8 @@ void NotebookPromptChecks() {
                 assert(m.words[text_geo+0x300]==(row?6u:11u));
                 original_x[row]=std::bit_cast<float>(m.words[icon+0xec]);
                 original_y[row]=std::bit_cast<float>(m.words[icon+0xfc]);
+                assert(original_x[row]>std::bit_cast<float>(m.words[label+0xec]));
+                if(row)assert(original_x[0]==original_x[1]);
                 assert(std::bit_cast<float>(m.words[icon+0xe0])==1.f);
                 assert(std::bit_cast<float>(m.words[icon+0x134])==.6f);
                 assert(std::abs(std::bit_cast<float>(m.words[label+0xfc])-(row?222.f:189.8f))<.001f);
@@ -1190,8 +3183,37 @@ void NotebookPromptChecks() {
             const auto world=m.Layout("UpWorldMapHud"),all=m.Widget("all");
             m.Children(world+8,{all});m.words[all+0x134]=std::bit_cast<U32>(.6f);
             const auto native_in=m.Widget("disp_text_detail",280,220),native_out=m.Widget("disp_text_whole",280,220),title=m.Widget("place_name_g",20,20);
-            m.Children(all,{native_in,native_out,title});
+            const auto base=m.Widget("place_name_base",0,32), parchment=m.Widget("place_name_base_pane",0,32);
+            const auto lettering=m.Widget("place_name_pane",80,58);
+            m.Children(base,{parchment});m.Children(title,{lettering});
+            m.Children(all,{native_in,native_out,title,base});
             m.words[map_hook.owner+0x1c]=world;map_hook.pass=3;
+            {
+                namespace W=MM3D::WorldMapPrompt;
+                W::Hook select;
+                const auto original=m.words;
+                const auto group=m.Widget("disp_warp_select"),pane=m.Widget("disp_warp_select_pane");
+                m.Children(all,{group});m.Children(group,{pane});m.words[pane+0x28]=geo;
+                m.words[pane+0x134]=std::bit_cast<U32>(.6f);
+                map_hook.pass=2;map_hook.valid=false;m.words[map_hook.owner+0x78c]=0x10000;
+                const auto saved=m.words;
+                W::ApplySelect({13,-9,1},{-15,-11,.75f});
+                auto result=select.Root(m,map_hook,world,sp,world+8,false);
+                assert(result==sp-0x2400);
+                const U32 children=m.words[result+0x14],icon=m.words[children],text=m.words[children+4];
+                const U32 geometry=m.words[icon+0x28];
+                const auto scalar=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
+                assert(scalar(geometry+0x28)==208.f/256 && scalar(geometry+0x2c)==16.f/128);
+                assert(scalar(icon+0xec)>scalar(text+0xec) && scalar(icon+0xe0)==.75f);
+                assert(scalar(icon+0xfc)==228-11-8*.75f && scalar(icon+0x134)==.6f);
+                assert(scalar(pane+0xec)==13 && scalar(pane+0xfc)==-9);
+                assert(select.End(m)==sp && m.words==saved);
+                m.words[group+0xd4]=0;
+                assert(select.Root(m,map_hook,world,sp,world+8,false)==world+8);
+                assert(!select.End(m));
+                W::ApplySelect(W::DefaultNativeSelect,W::DefaultSelect);
+                m.words=original;map_hook.pass=3;map_hook.valid=true;
+            }
             I::pose.x=I::DefaultPose.x;I::pose.y=I::DefaultPose.y;I::pose.scale=I::DefaultPose.scale;
             for(unsigned i=0;i<3;++i){I::elements[i].x=I::DefaultElements[i].x;I::elements[i].y=I::DefaultElements[i].y;I::elements[i].scale=I::DefaultElements[i].scale;}
             for(unsigned outside=0;outside<2;++outside) {
@@ -1237,7 +3259,12 @@ void NotebookPromptChecks() {
                 I::opacity=1;
                 {
                     MM3D::WorldMapPrompt::Hook zoom;
-                    for(unsigned state:{0u,1u,0u,2u}) {
+                    const auto player=m.Alloc(12);
+                    m.words[world+0x198]=player;
+                    for(unsigned state:{0u,1u,2u}) for(unsigned gate:{0u,1u,2u,3u}) {
+                        m.words[map_hook.owner+0x78c]=(outside<<8)|(gate!=1);
+                        m.words[panel+0x2c0]=(gate!=2)<<8;
+                        m.words[player+8]=gate==3;
                         m.words[target+0x170]=state;const auto zoom_before=m.words;
                         const auto composed=reverse.MapRoot(m,map_hook,target,sp,target+8,false);
                         const auto zoom_stack=composed==target+8?sp:composed;
@@ -1246,6 +3273,7 @@ void NotebookPromptChecks() {
                             assert(z==zoom_stack-0x2400&&m.words[z+0x18]==5);
                             auto children=m.words[z+0x14],icon=m.words[children],text=m.words[children+4],geo=m.words[text+0x28];
                             assert(m.words[children+16]==composed);
+                            assert(std::bit_cast<float>(m.words[text+0xec]) < std::bit_cast<float>(m.words[icon+0xec]));
                             assert(std::bit_cast<float>(m.words[m.words[icon+0x28]+0x28])==144.f/256);
                             std::string_view label=state?"Zoom out":"Zoom in";
                             assert(m.words[geo+0x300]==label.size());
@@ -1255,11 +3283,14 @@ void NotebookPromptChecks() {
                                 for(unsigned j=0;j<15;++j)assert(m.words[records+i*60+j*4]==glyph->words[j]);
                                 pen+=glyph->advance;
                             }
-                            assert(std::bit_cast<float>(m.words[text+0x134])==.6f);
+                            const float alpha=state || gate!=1 ? .6f : .3f;
+                            assert(std::bit_cast<float>(m.words[text+0x134])==alpha);
+                            assert(std::bit_cast<float>(m.words[icon+0x134])==alpha);
                         } else assert(z==composed);
                         zoom.End(m);reverse.prompt.End(m);assert(m.words==zoom_before);
                     }
                     MM3D::WorldMapPrompt::ApplyNative({25,400,.5f});
+                    MM3D::WorldMapPrompt::ApplyBanner({12,-7,1.5f});
                     const auto texture_before=m.words;
                     zoom.Root(m,map_hook,target,sp,target+8,false);
                     for(auto n:{native_in,native_out}) {
@@ -1267,9 +3298,15 @@ void NotebookPromptChecks() {
                         assert(std::bit_cast<float>(m.words[n+0xfc])==(outside?620:220));
                         assert(std::bit_cast<float>(m.words[n+0xe0])==(outside?.5f:1.f));
                     }
-                    assert(std::bit_cast<float>(m.words[title+0xec])==20);
+                    assert(std::bit_cast<float>(m.words[title+0xec])==(outside?2:20));
+                    assert(std::bit_cast<float>(m.words[lettering+0xec])==(outside?92:80));
+                    assert(std::bit_cast<float>(m.words[lettering+0xfc])==(outside?56:58));
+                    assert(std::bit_cast<float>(m.words[parchment+0xec])==(outside?-28:0));
+                    assert(std::bit_cast<float>(m.words[parchment+0xfc])==(outside?17:32));
+                    assert(std::bit_cast<float>(m.words[parchment+0xe0])==(outside?1.5f:1.f));
                     zoom.End(m);assert(m.words==texture_before);
                     MM3D::WorldMapPrompt::ApplyNative({});
+                    MM3D::WorldMapPrompt::ApplyBanner({});
                 }
                 if(outside) {
                     // The early-game no-map renderer skips UpWorldMapHud but
@@ -1317,17 +3354,21 @@ void NotebookPromptChecks() {
         m.Queue(bottom,{m.Layout("MenuMusicList")});auto songs=m.words;hook.Pass(m,manager,5);
         assert(!hook.panel&&m.words==songs);
     }
+    m.words[owner+0x360]=0x100;
     // Only Event Notes changes Select to X; other notebook pages retain Select.
     for(U32 page:{0u,1u,2u})for(U32 buttons:{0u,1u,4u,0x400u,0x404u,0x800u}) {
         m.words[owner+0xc]=page;m.words[owner+0x40]=layout;
         const U32 cpsr=0xb0000010;
-        const auto flags=MM3D::NativeNotebook::MapInputFlags(m,owner,buttons,cpsr);
+        U32 pc=0x7d04c8;
+        const auto flags=MM3D::NativeNotebook::MapInputFlags(m,owner,buttons,cpsr,pc);
+        assert(pc==(page==0 && (buttons&0x400)?0x7d04e0u:0x7d04c8u));
         assert((flags&0x40000000u)==((buttons&(page==0?0x400u:4u))?0u:0x40000000u));
         assert((flags&~0xc0000000u)==(cpsr&~0xc0000000u));
         assert(!(flags&0x80000000u));
     }
     m.words[owner+0xc]=0;m.words[owner+0x40]=0;
-    assert(MM3D::NativeNotebook::MapInputFlags(m,owner,4,0)==0);
+    U32 pc=0x7d04c8;
+    assert(MM3D::NativeNotebook::MapInputFlags(m,owner,4,0,pc)==0 && pc==0x7d04c8);
     P::schedule_enabled=false;
     P::map_enabled=false;P::enabled=true;P::pose.x=0;P::pose.y=0;P::pose.scale=1;
     P::Hook hook;const auto original=m.words;
@@ -1352,7 +3393,8 @@ void NotebookPromptChecks() {
         assert(m.Read(at+56)==0xffffffff);
         pen+=P::Label[i]==' '?4:8+unsigned(P::Label[i])%3;
     }
-    assert(std::bit_cast<float>(*m.Read(label+0xec))==20.f);
+    assert(std::bit_cast<float>(*m.Read(label+0xec))==0.f);
+    assert(std::bit_cast<float>(*m.Read(icon+0xec))==pen*.75f+4.f);
     assert(hook.End(m)==sp&&m.words==original&&hook.frames.empty());
     P::map_enabled=true;
     for(bool a:{true,false})for(float icons:{.5f,1.f,2.f}) {
@@ -1369,11 +3411,11 @@ void NotebookPromptChecks() {
         assert(m.Read(x_geo+4)==6&&m.Read(x_geo+0x10)==parts+0xc);
         assert(std::bit_cast<float>(*m.Read(x_geo+0x28))==144.f/256.f);
         assert(std::bit_cast<float>(*m.Read(x_geo+0x20))==16.f);
-        assert(std::bit_cast<float>(*m.Read(x_icon+0xec))==10.f);
+        assert(std::bit_cast<float>(*m.Read(x_icon+0xec))>std::bit_cast<float>(*m.Read(map_text+0xec)));
         assert(std::bit_cast<float>(*m.Read(x_icon+0xfc))==168.f-12.f*icons);
         assert(std::bit_cast<float>(*m.Read(x_icon+0xe0))==1.5f*icons);
         assert(std::bit_cast<float>(*m.Read(x_icon+0xf4))==1.5f*icons);
-        assert(std::bit_cast<float>(*m.Read(map_text+0xec))==10.f+(16.f*icons+4.f)*1.5f);
+        assert(std::bit_cast<float>(*m.Read(map_text+0xec))>=10.f);
         assert(std::bit_cast<float>(*m.Read(x_icon+0x134))==.5f);
         assert(hook.End(m)==sp&&m.words==original);
     }
@@ -1387,13 +3429,61 @@ void NotebookPromptChecks() {
     assert(m.Read(*m.Read(schedule_text+0x28)+0x300)==P::ScheduleLabel.size());
     assert(std::bit_cast<float>(*m.Read(y_geo+0x28))==160.f/256.f);
     assert(std::bit_cast<float>(*m.Read(y_icon+0xfc))==160.f);
-    assert(std::bit_cast<float>(*m.Read(schedule_text+0xec))==20.f);
+    assert(std::bit_cast<float>(*m.Read(y_icon+0xec))>std::bit_cast<float>(*m.Read(schedule_text+0xec)));
     auto return_text=*m.Read(entries3+28),return_geo=*m.Read(return_text+0x28);
     assert(m.Read(return_geo+0x300)==6);
     assert(hook.End(m)==sp&&m.words==original);
-    // Schedule reuses the exact Event Notes positions, scales and button cells.
+    // Both pages keep the same row heights and scales and fit their localized labels.
     auto schedule_layout=m.Layout("MenuSchedule"),schedule_all=m.Widget("all"),schedule_detail=m.Widget("sche_quest_detail");
     m.Children(schedule_layout+8,{schedule_all});m.Children(schedule_all,{schedule_detail});m.Children(schedule_detail,{text});
+    const U32 idle=m.words[owner+0x14];
+    for(const auto page:{layout,schedule_layout})for(unsigned phase=1;phase<=10;++phase) {
+        m.words[owner+0x14]=phase<<8|255;
+        const auto before=m.words;
+        assert(hook.Build(m,page,owner,sp,1.f)==page+8);
+        assert(!hook.End(m) && m.words==before);
+    }
+    m.words[owner+0x14]=idle;
+    // Verify the actual localized runs on both pages, including the final
+    // glyph of each row, so another translation cannot overwrite its neighbor.
+    const auto archive=m.Alloc(16);
+    m.words[0x6b373c]=archive;m.words[archive]=0x47534d47;m.words[archive+4]=1;
+    std::array<std::array<U32,2>,4> event_icon_positions{};
+    for(unsigned lang:{2u,4u,8u,0x20u,0x100u}) for(bool schedule:{false,true}) {
+        m.words[archive+12]=lang;
+        const auto before=m.words;
+        const auto page=schedule?schedule_layout:layout;
+        const auto root=hook.Build(m,page,owner,sp,1.f);
+        assert(root!=page+8 && m.Read(root+0x18)==9);
+        const auto children=*m.Read(root+0x14);
+        for(unsigned i=0;i<4;++i) {
+            const auto icon=*m.Read(children+4*std::array<unsigned,4>{0,3,5,6}[i]);
+            const std::array<U32,2> position{*m.Read(icon+0xec),*m.Read(icon+0xfc)};
+            if(schedule)assert(position==event_icon_positions[i]);
+            else event_icon_positions[i]=position;
+        }
+        for(auto [index,label]:std::array<std::pair<unsigned,std::string_view>,4>{{
+                {1,schedule?P::ScheduleDetailsLabel:P::Label},{2,schedule?P::AlarmLabel:P::MapLabel},
+                {4,schedule?P::EventsLabel:P::ScheduleLabel},{7,schedule?"Back":"Return"}}}) {
+            const auto geo=*m.Read(*m.Read(children+4*index)+0x28);
+            assert(m.Read(geo+0x118)==0x12000134);
+            for(U32 offset:{0x34u,0x38u})assert(std::bit_cast<float>(*m.Read(geo+offset))==1.f);
+            for(U32 channel=0;channel<4;++channel)
+                assert(std::bit_cast<float>(*m.Read(geo+0x58+4*channel))==(channel==3?.9f:0.f));
+            const auto record=*m.Read(geo+0x2fc);
+            const auto codes=Codes(Translate(lang,label));
+            assert(m.Read(geo+0x300)==codes.size());
+            float pen=0;
+            for(unsigned i=0;i<codes.size();++i) {
+                const auto glyph=MM3D::NotebookFont::Lookup(m,font,codes[i],pen);
+                assert(glyph);
+                for(unsigned k=0;k<15;++k)assert(m.Read(record+i*60+4*k)==glyph->words[k]);
+                pen+=glyph->advance;
+            }
+        }
+        assert(hook.End(m)==sp && m.words==before);
+    }
+    m.words[archive+12]=2;
     for(float scale:{.75f,1.f,1.5f})for(float gap:{16.1f,20.f}) {
         P::pose.scale=scale;P::map_pose.scale=scale;P::map_pose.y=-gap;
         auto before=m.words;
@@ -1408,7 +3498,7 @@ void NotebookPromptChecks() {
         const auto root=notebook.PromptRoot(m,schedule_layout,sp);
         assert(root!=schedule_layout+8&&m.words[root+0x18]==9);
         const auto children=m.words[root+0x14];
-        for(unsigned i=0;i<6;++i)for(unsigned j=0;j<4;++j)
+        for(unsigned i=0;i<6;++i)for(unsigned j=1;j<4;++j)
             assert((m.words[m.words[children+4*i]+std::array<U32,4>{0xec,0xfc,0xe0,0xf4}[j]]==transforms[i][j]));
         for(auto [slot,label]:std::array<std::pair<unsigned,std::string_view>,4>{{{1,P::ScheduleDetailsLabel},{2,P::AlarmLabel},{4,P::EventsLabel},{7,"Back"}}}) {
             auto geometry=m.words[m.words[children+4*slot]+0x28];
@@ -1416,6 +3506,10 @@ void NotebookPromptChecks() {
             auto glyphs=m.words[geometry+0x2fc];
             for(unsigned i=0;i<label.size();++i)
                 assert(std::bit_cast<float>(m.words[glyphs+i*60+40])==float(chars.find(label[i])%16)/16);
+        }
+        for(auto [icon_index,text_index]:std::array<std::pair<unsigned,unsigned>,4>{{{0,1},{3,2},{5,4},{6,7}}}) {
+            const auto xpos=[&](unsigned index){return std::bit_cast<float>(m.words[m.words[children+4*index]+0xec]);};
+            assert(xpos(icon_index)>xpos(text_index));
         }
         auto a_icon=m.words[children],b_icon=m.words[children+24];
         assert(std::abs(std::bit_cast<float>(m.words[b_icon+0xfc])-std::bit_cast<float>(m.words[a_icon+0xfc])-gap*scale)<.001f);
@@ -1762,13 +3856,14 @@ void InventoryNavigationChecks() {
     };
     const unsigned up[]={0,1,1,2,3},down[]={0,1,3,4};
     for(unsigned c=0;c<5;++c){assert(move(c,0,true,-1));assert((m.words[owner+0x18]&65535)==(5u|(up[c]<<8)));}
+    for(unsigned c=0;c<5;++c){assert(move(c,3,true,1));assert((m.words[owner+0x18]&65535)==(5u|(up[c]<<8)));}
     for(unsigned r=0;r<4;++r){assert(move(5,r,true,1));assert((m.words[owner+0x18]&65535)==down[r]);
-        assert(move(5,r,false,1));assert(((m.words[owner+0x18]>>8)&255)==std::min(r+1,3u));
-        assert(move(5,r,false,-1));assert(((m.words[owner+0x18]>>8)&255)==(r?r-1:0));
-        assert(move(5,r,true,-1));assert((m.words[owner+0x18]&65535)==(5u|(r<<8)));}
+        assert(move(5,r,false,1));assert(((m.words[owner+0x18]>>8)&255)==((r+1)%4));
+        assert(move(5,r,false,-1));assert(((m.words[owner+0x18]>>8)&255)==((r+3)%4));
+        assert(move(5,r,true,-1));assert((m.words[owner+0x18]&65535)==(down[r]|0x300u));}
     assert(!move(2,2,true,-1));assert(!move(2,0,true,1));
-    assert(move(4,2,false,1));assert((m.words[owner+0x18]&65535)==0x204);
-    assert(move(0,2,false,-1));assert((m.words[owner+0x18]&65535)==0x200);
+    assert(move(4,2,false,1));assert((m.words[owner+0x18]&65535)==0x200);
+    assert(move(0,2,false,-1));assert((m.words[owner+0x18]&65535)==0x204);
     bar_x=200;assert(move(4,0,true,-1));assert(((m.words[owner+0x18]>>8)&255)==0);bar_x=0;
     bar_enabled=false;assert(!move(0,0,true,-1));bar_enabled=true;
     m.words[owner+0xc0]=m.Layout("MenuMask");assert(!move(0,0,true,-1));
@@ -1777,14 +3872,16 @@ void InventoryNavigationChecks() {
     const unsigned mask_up[]={0,1,1,2,3,3};
     for(unsigned c=0;c<6;++c) {
         assert(move(c,0,true,-1));assert((m.words[owner+0x18]&65535)==(6u|(mask_up[c]<<8)));
+        assert(move(c,3,true,1));assert((m.words[owner+0x18]&65535)==(6u|(mask_up[c]<<8)));
     }
     for(unsigned r=0;r<4;++r) {
         assert(move(6,r,true,1));assert((m.words[owner+0x18]&65535)==down[r]);
-        assert(move(6,r,false,1));assert(((m.words[owner+0x18]>>8)&255)==std::min(r+1,3u));
-        assert(move(6,r,false,-1));assert(((m.words[owner+0x18]>>8)&255)==(r?r-1:0));
-        assert(move(6,r,true,-1));assert((m.words[owner+0x18]&65535)==(6u|(r<<8)));
+        assert(move(6,r,false,1));assert(((m.words[owner+0x18]>>8)&255)==((r+1)%4));
+        assert(move(6,r,false,-1));assert(((m.words[owner+0x18]>>8)&255)==((r+3)%4));
+        assert(move(6,r,true,-1));assert((m.words[owner+0x18]&65535)==(down[r]|0x300u));
     }
-    assert(move(5,2,false,1));assert((m.words[owner+0x18]&65535)==0x205);
+    assert(move(5,2,false,1));assert((m.words[owner+0x18]&65535)==0x200);
+    assert(move(0,2,false,-1));assert((m.words[owner+0x18]&65535)==0x205);
     assert(!move(5,2,true,-1));
     masks_x=-100;masks_scale=.5f;
     assert(move(5,0,true,-1));assert((m.words[owner+0x18]&65535)==6);
@@ -1806,17 +3903,26 @@ void BottomStripNavigationChecks() {
     MM3D::GearMenu::Options gear;gear.poses[MM3D::GearMenu::Panel]={0,0,1};gear.poses[MM3D::GearMenu::Right]={-260,220,1};MM3D::GearMenu::Apply(gear);
     m.words[owner+0x14]=m.Layout("MenuCollect");
     for(unsigned i=4;i<=20;++i){m.words[owner+0x34+i*12]=std::bit_cast<U32>(29.f+47*((i-4)%7));m.words[owner+0x38+i*12]=std::bit_cast<U32>(i>=14?180.f:60.f);m.words[0x620364+i*4]=0xffffffff;}
-    for(unsigned slot=0;slot<4;++slot){m.words[owner+0x194]=slot<<8;assert(N::GearMove(m,owner,0x10)==std::min(slot+1,3u));assert(N::GearMove(m,owner,0x20)==(slot?slot-1:0));assert(N::GearMove(m,owner,0x80)==slot);
-        auto up=N::GearMove(m,owner,0x40);assert(up&&*up>=14&&*up<=20);m.words[owner+0x194]=*up<<8;assert(N::GearMove(m,owner,0x80)==slot);}
-    m.words[owner+0x194]=4<<8;assert(!N::GearMove(m,owner,0x80));m.words[0x620364+4*4]=0xffffff00;assert(N::GearMove(m,owner,0x40)==4);
-    gear.poses[MM3D::GearMenu::Right].y=-20;MM3D::GearMenu::Apply(gear);
-    for(unsigned slot=0;slot<4;++slot){
-        m.words[owner+0x194]=slot<<8;
-        assert(N::GearMove(m,owner,0x40)==slot);
-        assert(N::GearMove(m,owner,0x10)==std::min(slot+1,3u));
-        auto down=N::GearMove(m,owner,0x80);assert(down&&*down>=4&&*down<14);
-        m.words[owner+0x194]=*down<<8;assert(N::GearMove(m,owner,0x40)==slot);
-        assert(N::GearMove(m,owner,0x40000000)==slot);
+    // Native horizontal links for the top line, ending at the former sidebar.
+    for (auto [slot,links]:std::array<std::pair<unsigned,U32>,4>{{
+        {4,0x0bff0cff},{11,0x08040aff},{8,0x090b14ff},{9,0x000814ff}}})
+        m.words[0x620364+slot*4]=links;
+    for (bool above:{false,true}) {
+        gear.poses[MM3D::GearMenu::Right].y=above?-20.f:220.f;
+        MM3D::GearMenu::Apply(gear);
+        for(unsigned slot=0;slot<4;++slot){
+            m.words[owner+0x194]=slot<<8;
+            assert(N::GearMove(m,owner,0x10)==(slot+1)%4);
+            assert(N::GearMove(m,owner,0x20)==(slot+3)%4);
+            const auto up=N::GearMove(m,owner,0x40),down=N::GearMove(m,owner,0x80);
+            assert(up && *up>=14 && *up<=20 && down && *down>=4 && *down<14);
+            m.words[owner+0x194]=*up<<8;assert(N::GearMove(m,owner,0x80)==slot);
+            m.words[owner+0x194]=*down<<8;assert(N::GearMove(m,owner,0x40000000)==slot);
+        }
+        m.words[owner+0x194]=4<<8;
+        assert(N::GearMove(m,owner,0x20)==9 && !N::GearMove(m,owner,0x10));
+        m.words[owner+0x194]=9<<8;
+        assert(N::GearMove(m,owner,0x10000000)==4);
     }
     MM3D::GearMenu::horizontal=false;assert(!N::GearMove(m,owner,0x40));MM3D::GearMenu::Apply(MM3D::GearMenu::Options{});
 }
@@ -1860,6 +3966,7 @@ void InventoryTransitionChecks() {
         for(unsigned i=0;i<4;++i)put(slots[i]+8+0xec,Hook::Anchors[i][0]+right);
         auto native=m.words;h.Capture(m,page);h.Pass(m,manager,4);
         assert(h.slide_active&&h.routed_background==bg);
+        assert(h.closing_prompt_opacity==(opening?std::nullopt:std::optional{1.f-p}));
         const float t=opening?1-p:p,slide=-574*t;
         near(h.slide_x,slide);
         const float up=-116*t;near(h.bar_slide_y,up);
@@ -1884,6 +3991,31 @@ void InventoryTransitionChecks() {
         near(get(branches[7]+0xec),10+.5f*left);near(get(strip+0xfc),52-.5f*right);h.End(m);
         shared_slide=true;
     }
+    // Opening Items directly from gameplay brings the grid into view early.
+    // Its brown backing must keep the same horizontal inset on every frame.
+    m.words=base;
+    const U32 group=branches[7];
+    const U32 face0=m.Widget("item_panel_pane00"),face1=m.Widget("item_panel_pane01");
+    m.Children(group,{face0,face1});
+    for(auto face:{face0,face1}) {
+        const U32 geometry=m.Alloc(0x7c);m.words[face+0x28]=geometry;m.words[geometry+4]=6;
+        put(geometry+0x20,160);put(geometry+0x24,160);put(face+0x134,1);
+    }
+    const auto opening_fixture=m.words;
+    h.gameplay_items_open=page;
+    for(float frame:{0.f,.5f,1.f,2.f,3.f,4.f}) {
+        m.words=opening_fixture;m.words[anim+8]=in;put(player+0x10,frame);
+        const float native_x=-320.f*(1-frame/4.f);
+        put(group+0xec,native_x);put(face0+0xec,native_x);put(face1+0xec,160+native_x);
+        h.Capture(m,page);h.Pass(m,manager,4);h.Pass(m,manager,5);
+        h.Pass(m,manager,0);h.Begin(m,bg);
+        const float backing_shift=get(bg+8+0xec)-30.f;h.End(m);
+        h.Pass(m,manager,3);h.Begin(m,panel);
+        near(get(group+0xec)-10.f,backing_shift);h.End(m);
+        const float margin=MM3D::Widescreen::Active()?(240.f*MM3D::Widescreen::Aspect-400.f)*.5f:0.f;
+        near(backing_shift,std::min(0.f,574.f*frame/4.f-170.f-margin));
+    }
+    h.gameplay_items_open=0;
     // Header and equipped row share displacement, using the header's native phase.
     m.words=base;m.words[anim+8]=out;put(player+0x10,2);
     auto header=m.Layout("SubMenuTitle"),header_base=m.Widget("menu_title_base",0,0);
@@ -1918,6 +4050,11 @@ void InventoryTransitionChecks() {
         near(get(shadow+0x134),.4f);
         h.End(m);assert(m.words==shadow_before);
     }
+    h.Pass(m,manager,5);h.Pass(m,manager,3);
+    const auto strip_frame=m.words;
+    h.Begin(m,panel);
+    assert(!(m.words.at(shadow+0xd4)&1) && (m.words.at(other+0xd4)&1));
+    h.End(m);assert(m.words==strip_frame);
     // Masks use the same two brown tiles and live strip shadow, with 24 icons.
     m.words=shadow_native;
     m.words[m.words[panel+4]+0x18]=m.String("MenuMask");
@@ -1976,7 +4113,21 @@ void GearTransitionChecks() {
         for(float t:{0.f,.25f,.5f,.75f,1.f}) {
             m.words[left+0xec]=std::bit_cast<U32>(-264*t);m.words[right+0xec]=std::bit_cast<U32>(64*t);
             auto before=m.words;h.ReadGearTransition(m);assert(h.gear_slide_active&&m.words==before);
+            assert(h.closing_prompt_opacity==(std::string_view(name)=="out_menu_collect_anim"?std::optional{1.f-t}:std::nullopt));
             const auto grid=h.GearTransform(MM3D::GearMenu::Panel),strip=h.GearTransform(MM3D::GearMenu::Right);
+            for(unsigned slot:{0u,3u,4u,20u}) {
+                h.gear_cursor_slot=slot;
+                h.gear_cursor_part=slot<4?MM3D::GearMenu::Right:MM3D::GearMenu::Panel;
+                const auto pose=h.GearTransform(h.gear_cursor_part,slot);
+                const float native_shift=slot<4?64*t:-264*t;
+                const U32 cursor=m.Layout("CursorItemCollect",290,29);
+                h.cursors[0]=cursor;
+                std::vector<Hook::Write> edits;
+                assert(h.Prepare(m,cursor,3,edits));
+                for(auto w:edits)m.Write(w.address,w.after);
+                assert(std::abs(std::bit_cast<float>(m.words[cursor+8+0xec])-
+                    (pose.tx+pose.xx*(290+native_shift)+pose.xy*29))<.001f);
+            }
             assert(std::abs(grid.tx+grid.xx*(-264*t)-(options.poses[0].x+h.gear_slide_x))<.001f);
             assert(std::abs(strip.tx-(260+options.poses[1].x+h.gear_slide_x))<.001f);
             assert(std::abs(strip.ty+strip.yx*(262+64*t)-(options.poses[1].y+56*options.poses[1].scale))<.001f);
@@ -2145,9 +4296,51 @@ void FileSelectPresentationChecks() {
         } else assert(h.Mapping(F::Files).tx==100&&h.detail_progress==0);
     }
 }
+void SharedHeaderChecks() {
+    namespace Header = MM3D::SubmenuHeader;
+    Memory m;
+    Hook hook;
+    const U32 layout=m.Layout("SubMenuTitle"), all=m.Widget("all",0,-8);
+    const U32 plate=m.Widget("menu_title_base",0,-8), shadow=m.Widget("ber_shadow",0,-8);
+    const U32 title=m.Widget("title_text",-12,-8), clock=m.Widget("time_g",55,-8);
+    const U32 timeBacking=m.Widget("bb00",55,-8), digit=m.Widget("one_hour",55,-8);
+    m.Children(layout+8,{all}); m.Children(all,{plate,shadow,title,clock}); m.Children(clock,{timeBacking,digit});
+    const U32 bg=m.Alloc(0x7c), edge=m.Alloc(0x7c);
+    m.words[plate+0x28]=bg; m.words[shadow+0x28]=edge;
+    auto put=[&](U32 at,float v){m.words[at]=std::bit_cast<U32>(v);};
+    auto get=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
+    put(bg+0x20,480); put(bg+0x24,32); put(edge+0x18,32); put(plate+0x134,1);
+    // A previously installed title/clock can already be scaled and repositioned.
+    auto base=Header::Options{}, target=base;
+    base.title_scale=.75f; base.title_x=-13.5f; base.title_y=-1;
+    base.time_scale=.875f; base.time_x=5; base.time_y=-1.75f;
+    put(title+0xe0,.75f); put(title+0xf4,.75f);
+    for(U32 n:{clock,timeBacking,digit}) {put(n+0xe0,.875f);put(n+0xf4,.875f);}
+    target.width=440; target.height=20; target.y=5;
+    target.title_scale=1.25f; target.title_x=3; target.title_y=-2;
+    target.time_scale=.75f; target.time_x=8; target.time_y=-1;
+    const auto original=m.words;
+    Header::Configure(base,target);
+    assert(Header::PlateBottom(m,layout)==17.f);
+    for (unsigned frame=0;frame<2;++frame) {
+        hook.Begin(m,layout); Header::Draw(m,hook,layout);
+        assert(get(bg+0x20)==440 && get(bg+0x14)==-20 && get(bg+0x24)==20);
+        assert(get(edge+0x18)==20 && get(edge+0x20)==460 && get(plate+0xfc)==-3);
+        assert(std::abs(get(title+0xec)-1.5f)<.001f && std::abs(get(title+0xfc)+6.f)<.001f);
+        for(U32 n:{clock,timeBacking,digit}) {
+            assert(std::abs(get(n+0xec)-108.f)<.001f && std::abs(get(n+0xfc)+.5f)<.001f);
+            assert(std::abs(get(n+0xe0)-.75f)<.001f);
+        }
+        hook.End(m); assert(m.words==original);
+    }
+    Header::Configure(base,base);
+    hook.Begin(m,layout); Header::Draw(m,hook,layout);
+    assert(m.words==original); hook.End(m);
+}
 void MaskFlightChecks() {
     Memory m;Hook h;h.panel=m.Layout("MenuMask");h.inventory_owner=m.Alloc(0x180);
     h.frame_x=17;h.frame_y=23;h.frame_scale=.6f;h.row_x=40;h.row_y=12;h.row_scale=.8f;h.row_spacing=55;
+    h.bar_items={5,-8,1.25f};
     auto icon=m.Layout("ItemIcon");
     const auto put=[&](U32 at,float v){m.words[at]=std::bit_cast<U32>(v);};
     for(unsigned slot=0;slot<4;++slot)for(bool reverse:{false,true}) {
@@ -2158,7 +4351,8 @@ void MaskFlightChecks() {
             float px=sx+(ex-sx)*t,py=sy+(ey-sy)*t;put(icon+0x44,px);put(icon+0x48,py);put(icon+8+0xec,px);put(icon+8+0xfc,py);
             auto original=m.words;std::vector<Hook::Write> writes;assert(h.Flight(m,icon,writes));for(auto w:writes)m.Write(w.address,w.after);
             float q=reverse?1-t:t;
-            float gx=17+.6f*260,gy=23+.6f*130,bx=40+.8f*(32+slot*55),by=12+.8f*32;
+            float gx=17+.6f*260,gy=23+.6f*130,bx=40+.8f*(32+slot*55+5),by=12+.8f*(32-8);
+            assert(std::abs(std::bit_cast<float>(m.words[icon+8+0xe0])-(.6f+q*(1.f-.6f)))<.001f);
             assert(std::abs(std::bit_cast<float>(m.words[icon+8+0xec])-(gx+(bx-gx)*q))<.001f);
             assert(std::abs(std::bit_cast<float>(m.words[icon+8+0xfc])-(gy+(by-gy)*q))<.001f);
             for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);assert(m.words==original);
@@ -2202,51 +4396,102 @@ void MagicBorderChecks() {
         m.words[node+0xf4]=std::bit_cast<U32>(2.f);
         m.words[node+0x134]=std::bit_cast<U32>(.6f);
     }
+    {
+        Memory hud_copy=m;
+        const U32 resource=hud_copy.words[hud+4],tracks=hud_copy.Alloc(3*0x18);
+        hud_copy.Write(resource+0x10,3u<<16);hud_copy.Write(resource+0x14,tracks);
+        for(unsigned i=0;i<3;++i){
+            const U32 anim=tracks+i*0x18;
+            hud_copy.Write(anim+4,std::bit_cast<U32>(30.f));
+            hud_copy.Write(anim+8,hud_copy.String(i?"magic_use_ani":"gauge_value"));
+            hud_copy.Write(anim+0xc,i==1?15:30);hud_copy.Write(anim+0x14,3);
+        }
+        auto expected=hud_copy.words;expected[tracks+2*0x18+4]=std::bit_cast<U32>(100.f);
+        B::Hook::SetPulseRate(hud_copy,hud);B::Hook::SetPulseRate(hud_copy,hud);
+        assert(hud_copy.words==expected);
+    }
     auto fill=m.Widget("gauge_pane");auto children=panes;children.push_back(fill);m.Children(group,children);
     for(auto node:{hud+8,all,group})m.words[node+0x134]=std::bit_cast<U32>(1.f);
     for(auto [at,value]:std::array<std::pair<U32,U32>,4>{{{0x6561ac,0x0e3f0eef},{0x6561b0,0x804f00c8},{0x6561b4,0},{0x6561b8,0x10000}}})m.words[at]=value;
     auto sp=(m.Alloc(0x6000)+0x6000)&~7u;auto before=m.words;
-    const U32 root=h.Root(m,hud,sp);assert(root!=hud+8);
+    assert(h.Root(m,hud,sp)==hud+8);h.End(m); // renderer unavailable
+    MM3D::HudAppearance::renderer_active=true;
     auto f=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
-    assert(m.words[root+0x18]==13&&m.words[root+0x150]==hud+8);
-    for(unsigned i=0;i<4;++i) {
-        U32 node=root+0x200+i*0x200,geo=node+0x140;
-        assert((m.words[geo+0xc]&0x03000000)==0x01000000);
-        assert(f(node+0x128)==1&&f(node+0x12c)==.5f&&f(node+0x134)==.6f);
-        if(i==0||i==3)assert(f(geo+0x20)==8&&f(geo+0x24)==18);
-        else assert(f(geo+0x20)==80&&f(geo+0x24)==4);
+    for(bool border:{false,true})for(bool shadow:{false,true})for(float blur:{0.f,4.f}) {
+        options.enabled=border;options.opacity=.5f;options.shadow_enabled=shadow;
+        options.shadow_softness=blur;options.shadow_x=-4;options.shadow_y=7;B::Apply(options);
+        const auto styled=h.Root(m,hud,sp);assert(styled!=hud+8);
+        assert(m.words[styled+0x18]==unsigned(2+border+shadow));
+        const U32 track=styled+0x400,ring=styled+0x200,shade=styled+0x600;
+        assert(f(track+0x140+0x28)==MM3D::HudAppearance::TrackTag);
+        // Full capacity spans X=10..90. Only rows 2..7 of the atlas
+        // contribute green, here Y=24..34 at twice the native height.
+        assert(f(track+0xec)==9.5f && f(track+0xfc)==23.5f);
+        assert(f(track+0x160)==81 && f(track+0x164)==11);
+        const float rim=border?options.thickness:0;
+        if(border) {
+            assert(f(ring+0x168)==MM3D::HudAppearance::RingTag && f(ring+0x134)==.3f);
+            assert(f(ring+0xec)==9.5f-rim && f(ring+0x160)==81+2*rim);
+        }
+        if(shadow) {
+            assert(f(shade+0x168)==MM3D::HudAppearance::ShadowTag);
+            assert(f(shade+0x160)==81+2*(rim+blur));
+            assert(f(shade+0xec)==9.5f-rim-blur-4 && f(shade+0xfc)==23.5f-rim-blur+7);
+            assert(f(shade+0x134)==.6f*options.shadow_opacity);
+        }
+        // Hiding the old rim leaves the fill pane and other HUD elements intact.
+        for(auto [at,value]:before)if(at<styled || at>=sp) {
+            bool frame_alpha=false;for(auto pane:panes)frame_alpha|=at==pane+0x134;
+            assert(m.words[at]==(frame_alpha?0:value));
+        }
+        assert(h.End(m)==sp && m.words==before);
     }
-    for(unsigned layer=0;layer<4;++layer)for(unsigned side=0;side<2;++side) {
-        U32 node=root+0xa00+(layer*2+side)*0x200,geo=node+0x140;
-        assert(f(node+0x128)==0&&f(node+0x12c)==0&&f(node+0x130)==0);
-        // Shadows stay outside the translucent meter instead of covering its fill.
-        assert(side ? f(node+0xec)>=18 : f(node+0xfc)>=38);
-        assert(f(geo+0x20)>0&&f(geo+0x24)>0);
-        assert(std::abs(f(node+0x134)-.6f*options.shadow_opacity*.4f*(1-layer/5.f))<.001f);
+    options.enabled=options.shadow_enabled=true;B::Apply(options);
+    for(float brightness:{1.f,160.f/255,64.f/255,160.f/255,1.f}) {
+        for(unsigned c=0;c<3;++c)m.words[panes[1]+0x128+c*4]=std::bit_cast<U32>(brightness);
+        const auto original=m.words;
+        const auto styled=h.Root(m,hud,sp);assert(styled!=hud+8);
+        for(unsigned c=0;c<3;++c)
+            assert(f(styled+0x200+0x128+4*c)==options.color[c]*brightness);
+        assert(f(styled+0x200+0x134)==.6f*options.opacity);
+        assert(f(styled+0x400+0x134)==.6f*.7f&&f(styled+0x600+0x134)==.6f*options.shadow_opacity);
+        assert(h.End(m)==sp&&m.words==original);
     }
-    // Only original frame opacity is adjusted outside scratch; fill is unchanged.
-    for(auto [at,value]:before)if(at<sp-0x2400||at>=sp) {
-        bool frame_alpha=false;for(auto pane:panes)frame_alpha|=at==pane+0x134;
-        if(frame_alpha)assert(std::abs(f(at)-.42f)<.001f);
-        else assert(m.words[at]==value);
+    m.words=before;
+    // At twice the HUD height, the transparent rows of both fill sprites
+    // extend outside the track. Their visible rows must still clip correctly.
+    Memory partial=m;
+    const U32 green=partial.Alloc(0x7c);
+    partial.words[fill+0x28]=green;
+    for(auto [offset,value]:std::array<std::pair<U32,float>,4>{{{0xec,10},{0xfc,20},{0xf4,2},{0x134,1}}})
+        partial.words[fill+offset]=std::bit_cast<U32>(value);
+    partial.words[green+0x24]=std::bit_cast<U32>(8.f);
+    partial.words[green+0x28]=std::bit_cast<U32>(472.f/512);
+    partial.words[green+0x30]=std::bit_cast<U32>(8.f/512);
+    partial.words[green+0x34]=std::bit_cast<U32>(8.f/256);
+    const U32 yellow=partial.Widget("gauge_yellow_pane",10,20),yellow_geo=partial.Alloc(0x7c);
+    partial.words[yellow+0x28]=yellow_geo;
+    partial.words[yellow+0xf4]=partial.words[fill+0xf4];
+    partial.words[yellow+0x134]=partial.words[fill+0x134];
+    for(U32 off=0;off<0x7c;off+=4)partial.words[yellow_geo+off]=partial.words[green+off];
+    partial.words[yellow_geo+0x28]=std::bit_cast<U32>(476.f/512);
+    partial.words[yellow_geo+0x30]=0;
+    children.push_back(yellow);partial.Children(group,children);
+    options.enabled=true;options.roundness=1;B::Apply(options);
+    for(float width:{1.f,40.f,80.f}) {
+        for(auto g:{green,yellow_geo})partial.words[g+0x20]=std::bit_cast<U32>(width);
+        const auto original=partial.words;
+        const auto root=h.Root(partial,hud,sp);
+        const auto read=[&](U32 addr){return std::bit_cast<float>(partial.words.at(addr));};
+        assert(root!=hud+8 && read(root+0x560)==81 && read(root+0x564)==11);
+        for(auto g:{green,yellow_geo}) {
+            const float tag=g==green?-2.f:-5.f;
+            assert(std::abs(read(g+0x28)-tag-.5f/81)<.00001f);
+            assert(read(g+0x2c)==-3.5f/11 && read(g+0x34)==16.f/11);
+            assert(read(g+0x20)==width && read(g+0x30)==width/81);
+        }
+        h.End(partial);assert(partial.words==original);
     }
-    assert(h.End(m)==sp&&m.words==before);
-    // Re-read animated width and fade every draw; shadow works without the border.
-    options.enabled=false;B::Apply(options);
-    auto middle=m.words[panes[1]+0x28];
-    m.words[middle+0x20]=std::bit_cast<U32>(160.f);
-    for(auto pane:panes)m.words[pane+0x134]=std::bit_cast<U32>(.3f);
-    auto animated=m.words;auto extended=h.Root(m,hud,sp);
-    assert(m.words[extended+0x18]==9&&m.words[extended+0x140]==hud+8);
-    assert(f(extended+0xa00+0xfc)>=38.f);
-    assert(std::abs(f(extended+0xa00+0x134)-.3f*options.shadow_opacity*.4f)<.001f);
-    h.End(m);assert(m.words==animated);
-    options.shadow_enabled=false;B::Apply(options);
-    const auto transparent_only=h.Root(m,hud,sp);
-    assert(m.words[transparent_only+0x18]==1&&m.words[transparent_only+0x140]==hud+8);
-    h.End(m);assert(m.words==animated);
-    options.enabled=true;B::Apply(options);
-    auto border_only=h.Root(m,hud,sp);assert(m.words[border_only+0x18]==5);h.End(m);
     options.shadow_enabled=true;B::Apply(options);m.words=before;
     for(auto pane:panes)m.words[pane+0x134]=0;
     auto invisible=m.words;assert(h.Root(m,hud,sp)==hud+8);h.End(m);assert(m.words==invisible);
@@ -2255,6 +4500,7 @@ void MagicBorderChecks() {
     assert(h.Root(m,hud,sp)==hud+8);h.End(m);assert(m.words==hidden);
     m.words=before;m.words[0x6561ac]=0;
     assert(h.Root(m,hud,sp)==hud+8);h.End(m);
+    MM3D::HudAppearance::renderer_active=false;
     B::Apply(B::Options{});
 }
 void SongEffectChecks() {
@@ -2370,10 +4616,9 @@ void SongListChecks() {
         auto music=q.Widget("btn_music_g");q.Children(all,{staff,music});
         q.words[music+0x134]=std::bit_cast<U32>(1.f);
         S::Hook fitted;fitted.panel=layout;fitted.pass=3;fitted.column={20,30,.5f};
-        const auto old_left=S::panel_left.load(),old_right=S::panel_right.load(),old_banner=S::banner_x.load();
-        S::panel_left=-10.f;S::panel_right=130.f;
+        fitted.layout_pose.panel_left=-10.f;fitted.layout_pose.panel_right=130.f;
         for(float bars:{0.f,6.f,12.f}) {
-            fitted.column.x=bars*10;S::banner_x=-bars*20;
+            fitted.column.x=bars*10;fitted.layout_pose.banner.x=-bars*20;
             fitted.bar_height=bars;const auto before=q.words;
             const auto root=fitted.PanelRoot(q,layout,layout+8,sp);
             assert(root!=layout+8);
@@ -2388,7 +4633,6 @@ void SongListChecks() {
             assert(std::bit_cast<float>(q.words[right+0x14])+std::bit_cast<float>(q.words[right+0x20])==130.f);
             fitted.backdrop.scratch.End(q);assert(q.words==before);
         }
-        S::panel_left=old_left;S::panel_right=old_right;S::banner_x=old_banner;
         q.words[geo+0x20]=0;const auto invalid=q.words;
         assert(panel.Root(q,layout,layout+8,sp,10,0,100,240,1)==layout+8);
         panel.scratch.End(q);assert(q.words==invalid);
@@ -2399,13 +4643,13 @@ void SongListChecks() {
         q.words[stone+0x28]=geo;
         for(unsigned c=0;c<4;++c)q.words[stone+0x128+c*4]=std::bit_cast<U32>(.8f);
         const auto before=q.words;
-        S::stone_darkness=.5f;std::vector<MM3D::NativeInventory::Hook::Write> writes;
+        tint.layout_pose.stone_darkness=.5f;std::vector<MM3D::NativeInventory::Hook::Write> writes;
         assert(tint.Move(q,stone,0,writes,true));
         for(auto w:writes)q.Write(w.address,w.after);
         for(unsigned c=0;c<3;++c)assert(q.words[stone+0x128+c*4]==std::bit_cast<U32>(.4f));
         assert(q.words[stone+0x134]==std::bit_cast<U32>(.8f));
         for(auto it=writes.rbegin();it!=writes.rend();++it)q.Write(it->address,it->before);
-        assert(q.words==before);S::stone_darkness=0;
+        assert(q.words==before);
     }
     {
         Memory q;S::Hook capture;
@@ -2484,6 +4728,9 @@ void SongListChecks() {
     m.Children(panel+8,{all});m.Children(all,{notes,anchors,staff,music,instrument,back});
     std::vector<U32> buttons,positions;
     for(unsigned i=0;i<14;++i){auto button=m.Widget(S::Names[i]),pane=m.Widget("pane");m.Children(button,{pane});buttons.push_back(button);}
+    const U32 song_bank=m.Alloc(0x300);m.words[0x5a80fc]=song_bank;m.Write(song_bank+0x2f8,1u<<8);
+    m.Write(panel+0x1b0+13*4,buttons.back());
+    m.Write(buttons.back()+0x80,std::bit_cast<U32>(1.f));
     m.Children(music,buttons);
     for(unsigned i=0;i<13;++i){auto a=S::Anchor(i);positions.push_back(m.Widget("anchor",a[0],a[1]));}m.Children(anchors,positions);
     auto bg=m.Layout("CommonBottomBg");m.Brown(bg);
@@ -2527,12 +4774,33 @@ void SongListChecks() {
         for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);assert(m.words==before);
     }
     m.words=original;S::enabled=false;h.Pass(m,manager,4);assert(!h.panel&&m.words==original);S::enabled=true;
-    for(bool full:{false,true})for(unsigned slot=0;slot<13;++slot){
-        unsigned current=slot<6?slot:slot==6?(full?6:7):slot+1;
-        auto up=S::Selection(current,0x40,full),down=S::Selection(current,0x80,full);
-        assert(S::Slot(up)==(slot==12?10:slot<3?slot:slot-3));assert(S::Slot(down)==(slot>=9?12:slot+3));
-        assert(S::Slot(S::Selection(current,0x20,full))==(slot==12||slot%3==0?slot:slot-1));
-        assert(S::Slot(S::Selection(current,0x10,full))==(slot==12||slot%3==2?slot:slot+1));
+    S::Options profiles;profiles.songs.y=14;profiles.without_scarecrow.songs.y=29;S::Apply(profiles);
+    h.panel=panel;
+    for(bool acquired:{false,true})for(bool recorded:{false,true}) {
+        m.Write(song_bank+0x2f8,recorded?1u<<8:0);
+        m.Write(buttons.back()+0x80,std::bit_cast<U32>(acquired?1.f:0.f));
+        h.SelectLayout(m);const bool present=acquired&&recorded;
+        assert(h.show_scarecrow==present && h.layout_pose.songs.y==(present?14:29));
+        std::vector<Hook::Write> writes;assert(h.Prepare(m,panel,true,writes));
+        assert(std::any_of(writes.begin(),writes.end(),[&](auto w){
+            return w.address==buttons.back()+0xd4 && !(w.after&1);
+        })==!present);
+    }
+    S::Apply({});
+    unsigned column = 0;
+    for (bool full : {false,true}) {
+        const auto id = [full](unsigned slot) { return slot < 6 ? slot : slot == 6 && full ? 6u : slot + 1; };
+        for (unsigned slot = 0; slot < 12; ++slot) {
+            assert(S::Row(slot) == slot / 2 && S::Column(slot) == .5f + slot % 2);
+            assert(S::Selection(id(slot),0x20,full,column) == id(slot - slot % 2));
+            assert(S::Selection(id(slot),0x10,full,column) == id(slot - slot % 2 + 1));
+            assert(S::Selection(id(slot),0x40,full,column) == id(slot < 2 ? slot : slot - 2));
+            assert(S::Selection(id(slot),0x80,full,column) == id(std::min(slot + 2,12u)));
+            if (slot >= 10) assert(S::Selection(id(slot),0x80,full,column,false)==id(slot));
+            if (slot >= 10) assert(S::Selection(13,0x40,full,column) == id(slot));
+        }
+        assert(S::Row(12) == 6 && S::Column(12) == (S::Column(10) + S::Column(11)) / 2);
+        for (auto buttons : {0x20u,0x10u,0x80u}) assert(S::Selection(13,buttons,full,column) == 13);
     }
 }
 void DungeonMapShadowChecks() {
@@ -2545,14 +4813,25 @@ void DungeonMapShadowChecks() {
     m.Children(map+8,{group});m.Children(group,{pane});m.words[pane+0x28]=geometry;
     m.words[geometry+4]=6;m.words[geometry+0x20]=std::bit_cast<U32>(320.f);
     m.words[geometry+0x24]=std::bit_cast<U32>(240.f);
+    m.words[geometry+0x2c]=std::bit_cast<U32>(.8f);
+    m.words[geometry+0x34]=std::bit_cast<U32>(-.6f);
     hook.valid=hook.dungeon=true;hook.pass=1;hook.backgrounds={brown,map};hook.routed={brown,map};
     const auto sp=(m.Alloc(0x8000)+0x8000)&~7u;
-    for(float scale:{.5f,1.f,1.5f})for(float opacity:{.25f,1.f}) {
+    const float previous_extension=MM3D::DungeonMap::shadow_extension_up.load();
+    for(float extension:{0.f,6.f,36.f})for(float scale:{.5f,1.f,1.5f})for(float opacity:{.25f,1.f}) {
+        MM3D::DungeonMap::shadow_extension_up=extension;
         m.words[pane+0xe0]=m.words[pane+0xf4]=std::bit_cast<U32>(scale);
         m.words[pane+0x134]=std::bit_cast<U32>(opacity);
         auto before=m.words;auto root=hook.ShadowRoot(m,map,sp);
-        assert(root!=map+8&&m.words[root+0x18]==25);
+        assert(root!=map+8&&m.words[root+0x18]==26);
         auto children=m.words[root+0x14];assert(m.words[children]==map+8);
+        const auto strip_node=m.words.at(children+25*4),strip_geo=m.words.at(strip_node+0x28);
+        const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        assert(f(strip_node+0x134)==opacity && f(strip_node+0xec)==40.f);
+        assert(std::abs(12.f+scale*f(strip_geo+0x18))<.0001f);
+        assert(std::abs(scale*f(strip_geo+0x24)-12.f)<.0001f);
+        assert(std::abs(f(strip_geo+0x2c)-(.8f-.6f*12.f/(scale*240.f)))<.00001f);
+        assert(std::abs(f(strip_geo+0x2c)+f(strip_geo+0x34)-.8f)<.00001f);
         for(unsigned side=0;side<2;++side) {
         float previous=opacity;
         for(unsigned band=0;band<12;++band) {
@@ -2565,13 +4844,42 @@ void DungeonMapShadowChecks() {
             auto opposite=m.words[children+4+(band+(1-side)*12)*4];
             assert(m.words[node+0x134]==m.words[opposite+0x134]);
             assert(m.words[node+0xfc]==m.words[pane+0xfc]&&m.words[node+0xf4]==m.words[pane+0xf4]);
-            assert(m.words[geo+0x24]==m.words[geometry+0x24]);
+            const float top=f(node+0xfc)+scale*f(geo+0x18);
+            assert(std::abs(top-std::max(0.f,12.f-extension))<.001f);
+            assert(std::abs(top+scale*f(geo+0x24)-(12.f+240.f*scale))<.001f);
             float alpha=std::bit_cast<float>(m.words[node+0x134]);assert(alpha>0&&alpha<previous);previous=alpha;
         }
         }
         assert(hook.shadow_scratch.End(m)==sp&&m.words==before);
         assert(hook.ShadowRoot(m,brown,sp)==brown+8);hook.shadow_scratch.End(m);assert(m.words==before);
     }
+    // The cover shares its top texels with the reflection and reaches zero
+    // opacity inside the actual floor artwork, even with the panels disabled.
+    const float previous_blend=MM3D::DungeonMap::top_blend.load();
+    hook.border_overlay=true;hook.pass=2;
+    m.Write(geometry+0xc,0x00ff0000);m.Write(geometry+0x48,std::bit_cast<U32>(.8f));
+    const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+    for(float height:{0.f,12.f,48.f}) {
+        MM3D::DungeonMap::top_blend=height;
+        const auto original=m.words;
+        const U32 root=hook.ShadowRoot(m,map,sp),children=m.words.at(root+0x14);
+        assert(root!=map+8 && m.words.at(root+0x18)==25+unsigned(height>0));
+        const U32 side=m.words.at(children),side_geo=m.words.at(side+0x28);
+        assert(std::abs(f(side+0xfc)+f(side+0xf4)*f(side_geo+0x18))<.001f);
+        const U32 strip_node=m.words.at(children+24*4),sg=m.words.at(strip_node+0x28);
+        if(height>0) {
+            const U32 cover=m.words.at(children+25*4),cg=m.words.at(cover+0x28);
+            assert(std::abs(f(sg+0x2c)+f(sg+0x34)-f(cg+0x2c))<.00001f);
+            assert(std::abs(f(cover+0xf4)*f(cg+0x24)-height)<.0001f);
+            assert(f(cg+0x18)==f(geometry+0x18) && f(cover+0xfc)==f(pane+0xfc));
+            assert(f(cg+0x48)==.8f && f(cg+0x58)==.8f && !f(cg+0x68) && !f(cg+0x78));
+            assert(f(cg+0x3c)==1.f && f(cg+0x6c)==1.f && f(cover+0x134)==f(pane+0x134));
+            assert(m.words.at(cg+0x10)==m.words.at(geometry+0x10));
+        }
+        assert(hook.shadow_scratch.End(m)==sp && m.words==original);
+    }
+    MM3D::DungeonMap::shadow_extension_up=previous_extension;
+    MM3D::DungeonMap::top_blend=previous_blend;hook.border_overlay=false;
     auto before=m.words;hook.pass=5;
     assert(hook.ShadowRoot(m,map,sp)==map+8);hook.shadow_scratch.End(m);assert(m.words==before);
     hook.pass=1;m.words.erase(sp-0x3400);before=m.words;
@@ -2638,6 +4946,14 @@ void DungeonMapChecks() {
     m.words[owner+0xc]=m.Layout("UpWorldMapBG");m.words[owner+0x1c]=m.Layout("UpWorldMapHud");
     std::vector<U32> groups;
     for(const char* n:{"icon_touch_direct","cursor_loupe_g","disp_no_map_g","disp_wing_g","item_set_base_g","slide_gauge_g","btn_place_name_g","btn_expansion_g","btn_reduction_g","btn_return_l","bb_map_area_g"})groups.push_back(m.Widget(n,80,60));
+    std::vector<U32> shadow_groups,shadow_panes;
+    for(const char* name:{"bb_map_area_right","bb_map_area_left"}) {
+        const U32 group=m.Widget(name),pane=m.Widget((std::string(name)+"_pane").c_str(),0,0);
+        const U32 geo=m.Alloc(0x7c);m.Write(geo+4,6);m.Write(geo+0x20,std::bit_cast<U32>(64.f));
+        m.Write(geo+0x24,std::bit_cast<U32>(240.f));m.Write(pane+0x28,geo);m.Children(group,{pane});
+        shadow_groups.push_back(group);shadow_panes.push_back(pane);
+    }
+    m.Children(groups[10],shadow_groups);
     m.Children(all,groups);
     auto bg=m.Layout("CommonBottomBg"),base=m.Layout("BackGround"),cursor=m.Layout("CursorItemCollect",80,60);
     m.words[owner+0x10]=bg;m.words[owner+0x14]=base;m.words[owner+0x2c]=cursor;
@@ -2663,8 +4979,74 @@ void DungeonMapChecks() {
                 assert(std::abs(std::bit_cast<float>(m.words[groups[i]+0xec])-(80*p.scale+p.x))<.001f);
                 assert(std::abs(std::bit_cast<float>(m.words[groups[i]+0xfc])-(60*p.scale+p.y))<.001f);}
             h.End(m);assert(m.words==routed);
+            for(float height:{0.f,12.f,64.f})for(unsigned mode:{1u,2u,3u})for(unsigned pass:{2u,3u}) {
+                h.Pass(m,manager,pass);
+                m.words[0x36e2a0]=0x7781d8;m.words[0x7781d8+0x520]=mode<<24;
+                o.item_floor_shadow_up=height;D::Apply(o);const auto before=m.words;
+                h.Begin(m,panel);
+                assert(bool(m.words.at(groups[10]+0xd4)&1)==(mode==3 && pass==2));
+                for(U32 pane:shadow_panes) {
+                    const float y=std::bit_cast<float>(m.words.at(pane+0xfc)),scale=std::bit_cast<float>(m.words.at(pane+0xf4));
+                    const auto pose=o.poses[D::Map];
+                    assert(std::abs(y-(pose.y-(mode==3 && pass==2?height:0.f)))<.001f);
+                    assert(std::abs(y+240.f*scale-(pose.y+240.f*pose.scale))<.001f);
+                }
+                h.End(m);assert(before==m.words);
+            }
+            m.words=routed;
             h.Begin(m,cursor);assert(std::abs(std::bit_cast<float>(m.words[cursor+8+0xec])-(80*o.poses[D::Items].scale+o.poses[D::Items].x))<.001f);h.End(m);assert(m.words==routed);
         }
+    }
+    {
+        m.words=initial;
+        const auto pane=m.Widget("disp_no_map_pane"), geo=m.Alloc(0x7c);
+        m.Children(groups[2],{pane});m.words[pane+0x28]=geo;m.words[geo+4]=6;
+        const auto bits=[](float value){return std::bit_cast<U32>(value);};
+        m.words[geo+0x14]=bits(-8);m.words[geo+0x18]=bits(4);
+        m.words[geo+0x20]=bits(96);m.words[geo+0x24]=bits(24);
+        const auto title=m.Layout("SubMenuTitle"),title_all=m.Widget("all");
+        m.Children(title+8,{title_all});m.words[owner+0x20]=title;
+        m.words[title_all+0x134]=bits(.625f);
+        o.no_map_label={12,-7,.5f};D::Apply(o);
+        const auto fixture=m.words;
+        for(bool dungeon:{false,true})for(U32 region:{0u,5u,6u})for(bool native_visible:{false,true}) {
+            m.words=fixture;m.words[owner+0x78c]=dungeon?0:0x100;
+            m.words[owner+0x74c]=region;
+            m.words[groups[2]+0xd4]=m.words[pane+0xd4]=native_visible?15:14;
+            h.Capture(m,owner);h.Pass(m,manager,4);h.Pass(m,manager,3);
+            const auto before=m.words;
+            const bool show=!dungeon && region==6;
+            assert((std::ranges::find(h.routed,panel)!=h.routed.end())==(dungeon||show));
+            h.Begin(m,panel);
+            if(show) {
+                assert(m.words.at(m.words.at(panel+8+0x14))==pane);
+                assert(m.words.at(panel+8+0x18)==1 && (m.words.at(pane+0xd4)&1));
+                assert(m.words.at(pane+0xe0)==bits(.5f) && m.words.at(pane+0xf4)==bits(.5f));
+                assert(m.words.at(pane+0xec)==bits(192) && m.words.at(pane+0xfc)==bits(105));
+                assert(m.words.at(pane+0x134)==bits(.625f));
+                h.Begin(m,unrelated);h.End(m);
+                assert(m.words.at(m.words.at(panel+8+0x14))==pane);
+            } else if(dungeon) {
+                assert(!(m.words.at(groups[2]+0xd4)&1));
+            } else {
+                assert(m.words==before);
+            }
+            h.End(m);assert(m.words==before);
+        }
+        m.words=fixture;m.words[owner+0x78c]=0x100;m.words[owner+0x74c]=6;
+        const auto players=m.Alloc(4),player=m.Alloc(0x18),clip=m.Alloc(0x18);
+        m.Write(title+0x14c,players);m.Write(title+0x150,1);m.Write(players,player);
+        m.Write(player+4,m.String("in_out_anim_player"));m.Write(player+0xc,clip);m.Write(clip+0xc,3);
+        const auto opening=m.String("in_sub_title_anim"),closing=m.String("out_sub_title_anim");
+        h.Capture(m,owner);h.Pass(m,manager,4);h.Pass(m,manager,3);
+        for(auto animation:{closing,opening})for(float time:{0.f,1.5f,3.f}) {
+            m.Write(clip+8,animation);m.Write(player+0x10,bits(time));
+            const auto before=m.words;h.Begin(m,panel);
+            const float alpha=.625f*(animation==closing?1.f-time/3.f:1.f);
+            assert(m.words.at(pane+0x134)==bits(alpha));
+            h.End(m);assert(m.words==before);
+        }
+        o.no_map_label={0,0,1};D::Apply(o);
     }
     // The same standalone cursor selects either the item strip or floor tab.
     m.words=initial;h.Capture(m,owner);h.Pass(m,manager,4);h.Pass(m,manager,3);
@@ -2692,6 +5074,47 @@ void DungeonMapChecks() {
     assert(std::bit_cast<float>(m.words[matrix+4])==-1&&std::bit_cast<float>(m.words[matrix+12])==3);
     assert(std::bit_cast<float>(m.words[matrix+28])==-.75f&&std::bit_cast<float>(m.words[matrix+44])==105.8f);
     h.preview.ModelEnd(m);assert(m.words==original_model);
+    m.words[0x72f5c0]=context;m.words[0x72f5c4]=owner;m.words[owner]=0x639de4;
+    for(U32 flags:{0u,0x100u,0x10000u,0x10100u}){
+        m.words[owner+0x78c]=flags;
+        assert(D::HideWorldItemModel(m,context)==(flags==0x100));
+        assert(!D::HideWorldItemModel(m,context+4));
+    }
+    m.words[owner+0x78c]=0x100;m.words[owner]=0x639ec4;
+    assert(!D::HideWorldItemModel(m,context));
+    for(unsigned i=0;i<D::MarkerSites.size();++i){
+        const auto [load,ret]=D::MarkerSites[i];
+        assert(D::Instruction(load,D::MarkerLoad)==(0xef000000u|(D::MarkerSVC+i)));
+        for(bool precise:{false,true})for(bool matching:{false,true}){
+            std::array<U32,8> fp{};
+            fp[1]=std::bit_cast<U32>(-7.75f);fp[2]=std::bit_cast<U32>(23.375f);
+            fp[6]=std::bit_cast<U32>(-7.f);fp[5]=std::bit_cast<U32>(23.f);
+            h.precise_markers=precise;h.RememberMarker(i,fp);h.RestoreMarker(matching?ret:ret+8,fp);
+            assert((fp[6]==fp[1])==(precise&&matching));
+            assert((fp[5]==fp[2])==(precise&&matching));
+        }
+    }
+    {
+        h.precise_markers=true;
+        h.player_projection_frame=32;
+        h.player_xy={std::bit_cast<U32>(92.25f),std::bit_cast<U32>(-21.625f)};
+        for(bool rotated:{false,true})for(bool current:{false,true}) {
+            std::array<U32,8> fp{};
+            const auto x=rotated?2:6;
+            fp[x]=std::bit_cast<U32>(92.f);fp[5]=std::bit_cast<U32>(-21.f);
+            h.RestorePlayerMarker(current?33:34,rotated?0x59c8a0:0x59c954,fp,rotated);
+            assert((fp[x]==h.player_xy[0])==current&&(fp[5]==h.player_xy[1])==current);
+        }
+        const U32 matrix=m.Alloc(48);
+        h.armed=h.valid=h.dungeon=true;
+        m.words[matrix]=std::bit_cast<U32>(16.f/128);
+        m.words[matrix+12]=std::bit_cast<U32>(32.f/128);
+        m.words[matrix+20]=std::bit_cast<U32>(16.f/64);
+        m.words[matrix+28]=std::bit_cast<U32>(1.25f);
+        h.InsetRadarCell(m,matrix);
+        assert(m.words[matrix]==std::bit_cast<U32>(15.f/128)&&m.words[matrix+12]==std::bit_cast<U32>(32.5f/128));
+        assert(m.words[matrix+20]==std::bit_cast<U32>(15.f/64)&&m.words[matrix+28]==std::bit_cast<U32>(1.25f+.5f/64));
+    }
     for(unsigned bits:{0x100u,0x10000u}){
         m.words[owner+0x78c]=bits;assert(!h.IsDescription(m,message));h.ModelFrame(m,context);assert(!h.preview.drawing);
     }
@@ -2729,41 +5152,142 @@ void DungeonMapChecks() {
     D::Apply(D::Options{});
 }
 void InventoryShadowChecks() {
-    Memory m;MM3D::InventoryShadow::Hook shadow;Hook inventory;
-    inventory.panel=m.Layout("MenuItem");inventory.pass=3;inventory.frame_scale=.5f;inventory.routed={inventory.panel};
-    auto a=m.Widget("item_panel_pane00",10,100),b=m.Widget("item_panel_pane01",70,100);
-    m.Children(inventory.panel+8,{a,b});
-    for(auto node:{a,b}){auto geo=m.Alloc(0x7c);m.words[node+0x28]=geo;m.words[geo+4]=6;m.words[geo+0x20]=std::bit_cast<U32>(120.f);m.words[geo+0x24]=std::bit_cast<U32>(192.f);m.words[node+0xf4]=std::bit_cast<U32>(.5f);m.words[node+0x134]=std::bit_cast<U32>(.8f);}
-    const auto sp=(m.Alloc(0x4000)+0x4000)&~7u;const auto original=m.words;
-    enabled=true;auto root=shadow.Root(m,inventory,inventory.panel,sp);assert(root!=inventory.panel+8);
-    assert(m.words[root+0x18]==7&&m.words[root+0x158]==inventory.panel+8);
-    for(unsigned i=0;i<6;++i){auto n=root+0x200+i*0x200;
-        assert(std::bit_cast<float>(m.words[n+0xec])==(i%2?70:10));
-        assert(std::bit_cast<float>(m.words[n+0xfc])==196+i/2);
-        assert(std::abs(std::bit_cast<float>(m.words[n+0x134])-.8f*(.32f-.09f*(i/2)))<.0001f);
-        assert(m.words[n+0x128]==0);
-        assert(std::bit_cast<float>(m.words[m.words[n+0x28]+0x24])==1.f);}
-    assert(shadow.scratch.End(m)==sp&&m.words==original);
-    inventory.pass=5;assert(shadow.Root(m,inventory,inventory.panel,sp)==inventory.panel+8);shadow.scratch.End(m);assert(m.words==original);
+    namespace Tabs=MM3D::MenuTabs;
+    for(const std::string_view name:{"MenuItem","MenuMask","MenuCollect"}) {
+        Memory m;MM3D::InventoryShadow::Hook shadow;Hook inv;
+        const bool gear=name=="MenuCollect",masks=name=="MenuMask";
+        enabled=true;MM3D::GearMenu::enabled=true;
+        inv.gear=gear;inv.gear_horizontal=gear;inv.inventory_page=!gear;inv.frame_bar=true;
+        inv.panel=m.Layout(name.data());inv.routed={inv.panel};
+        inv.background=inv.routed_background=m.Layout("CommonBottomBg");
+        const U32 all=m.Widget("all"),grid=m.Widget(gear?"left_base_g":masks?"mask_panel_g":"item_panel_g");
+        const U32 slots=m.Widget(gear?"right_base_g":"right_item_set_l");
+        m.Children(inv.panel+8,{all});m.Children(all,{grid,slots});
+        const auto f=[&](U32 at,float v){m.words[at]=std::bit_cast<U32>(v);};
+        const auto get=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        const auto geometry=[&](U32 node,float w,float h) {
+            const auto geo=m.Alloc(0x7c);m.words[node+0x28]=geo;m.words[geo+4]=6;
+            f(geo+0x20,w);f(geo+0x24,h);f(node+0x134,.8f);
+        };
+        if(gear) {
+            const auto main=m.Widget("left_base_pane",10,50),bar=m.Widget("right_base_pane",20,38);
+            m.Children(grid,{main});m.Children(slots,{bar});geometry(main,60,40);geometry(bar,8,40);
+            f(bar+0xe0,0);f(bar+0xe4,1);f(bar+0xf0,-1);f(bar+0xf4,0);
+        } else {
+            const auto a=m.Widget(masks?"mask_panel_pane00":"item_panel_pane00",10,50);
+            const auto b=m.Widget(masks?"mask_panel_pane01":"item_panel_pane01",40,50);
+            m.Children(grid,{a,b});geometry(a,30,40);geometry(b,30,40);
+            const auto strip=m.Layout("ItemIconSet2"),group=m.Widget("all");
+            m.words[slots+0x20]=strip;m.Children(strip+8,{group});
+            const auto left=m.Widget("panel_base_r0",20,38),right=m.Widget("panel_base_r1",40,38);
+            m.Children(group,{left,right});
+            for(auto n:{left,right}) {
+                geometry(n,8,20);f(n+0xe0,0);f(n+0xe4,1);f(n+0xf0,-1);f(n+0xf4,0);
+            }
+        }
+        const auto groups=m.Alloc(4),entries=m.Alloc(21*4),record=m.Alloc(0x60);
+        m.words[0x13ace8]=0x7cdc9c;m.words[0x7cdc9c+0x28]=groups;m.words[0x7cdc9c+0x2c]=entries;
+        m.words[groups]=21;m.words[entries+14*4]=record;m.words[record+4]=14u<<16;
+        for(unsigned id:{15u,20u}) {
+            const auto atlas=m.Alloc(0x60);m.words[entries+4*id]=atlas;m.words[atlas+4]=id<<16;
+        }
+        f(all+0x134,.8f);
+        // Submit the actual backdrop path with translated and scaled native panes.
+        const auto lower=m.Brown(inv.background);
+        const auto upper=VisiblePath(m,inv.background+8,{"all","common_bottom_bg_pane0"});
+        geometry(upper,160,240);geometry(lower,160,240);f(lower+0xec,160);
+        inv.frame_background={4,55,.25f};inv.pass=inv.background_pass;
+        const auto sp=(m.Alloc(0x8008)+0x8008)&~7u;
+        const auto original=m.words;
+        for(int i=0;i<2;++i){inv.Begin(m,inv.background);inv.End(m);}
+        assert(m.words==original);
+        inv.pass=3;
+        Tabs::Hook tabs;
+        std::array<U32,3> faces{};
+        const bool saved_buttons=buttons_enabled.exchange(true);
+        std::array<ButtonPose,3> old_poses{};
+        for(unsigned i=0;i<3;++i) {
+            auto& pose=i?buttons[i]:Tabs::gear_pose;
+            old_poses[i]={pose.x.load(),pose.y.load(),pose.scale.load()};
+            pose.x=std::array{10.f,-24.f,-84.f}[i];pose.y=-104;pose.scale=.2f;
+        }
+        const auto content=tabs.Root(m,inv,inv.panel,sp,inv.panel+8,faces);
+        assert(content!=inv.panel+8);
+        const auto root=shadow.PauseRoot(m,inv,inv.panel,content,content,faces);
+        assert(root!=content);
+        const auto list=m.words.at(root+0x14),count=m.words.at(root+0x18);
+        assert(m.words.at(list)==content && count>9);
+        const PanelRect brown{4,-5,84,115},main{10,50,70,90},bar{20,30,60,38};
+        // Each edge and corner casts once. The two-piece plates have no seam,
+        // and the left shadow is truncated at X=4 without restarting its falloff.
+        auto sample=[&](float x,float y) {
+            unsigned hits=0;float texel=-1;
+            for(unsigned i=1;i<count;++i) {
+                const auto n=m.words.at(list+4*i),g=m.words.at(n+0x28);
+                const float sx=get(n+0xe0),sy=get(n+0xf4),l=get(n+0xec),t=get(n+0xfc);
+                const PanelRect q{l,t,l+sx,t+sy};
+                assert(l>=brown.left && q.right<=brown.right && t>=brown.top && q.bottom<=brown.bottom);
+                assert(!q.Intersect(main).Visible() && !q.Intersect(bar).Visible());
+                assert(m.words.at(g+0x10)==record+0xc && std::abs(get(n+0x134)-.6f)<.0001f);
+                if(x>=l && x<q.right && y>=t && y<q.bottom) {
+                    ++hits;texel=256*(get(n+0x118)+get(n+0x110)*(x-l)/sx+get(n+0x114)*(y-t)/sy);
+                }
+            }
+            assert(hits<=1);return texel;
+        };
+        for(const auto b:{main}) {
+            const float x=(b.left+b.right)/2,y=(b.top+b.bottom)/2;
+            for(const auto value:{sample(b.left-1,y),sample(b.right+1,y),sample(x,b.top-1),sample(x,b.bottom+1)})
+                assert(std::abs(value-4.f)<.001f);
+            assert(std::abs(sample(b.left-1,b.top-1)-5.5f)<.001f && sample(x,y)<0);
+        }
+        assert(std::abs(sample(40,bar.bottom+1)-4.f)<.001f);
+        assert(sample(40,bar.top-1)<0);
+        for(float x:{bar.left-1,bar.right+1}) {
+            assert(std::abs(sample(x,35)-(gear?4.f:-1.f))<.001f);
+            assert(std::abs(sample(x,bar.bottom+1)-(gear?5.5f:-1.f))<.001f);
+        }
+        for(unsigned i=0;i<faces.size();++i) {
+            assert(faces[i]);
+            const auto card=ReadPanelFace(m,faces[i]).box;
+            const float x=(card.left+card.right)*.5f,y=(card.top+card.bottom)*.5f;
+            const bool selected=i==(gear?0u:masks?1u:2u);
+            assert(std::abs(card.top-(100.f-(selected?1.4f:0.f)))<.001f);
+            for(float texel:{sample(x,card.top-.2f),sample(x,card.bottom+.2f),
+                             sample(card.left-.2f,y),sample(card.right+.2f,y)})
+                assert(std::abs(texel-4.f)<.001f);
+            assert(sample(x,y)<0);
+        }
+        assert(std::abs(sample(4,60)-11.5f)<.001f && sample(3,60)<0);
+        assert(shadow.pause_scratch.End(m)==content);
+        assert(tabs.scratch.End(m)==sp && m.words==original);
+        for(unsigned i=0;i<3;++i) {
+            auto& pose=i?buttons[i]:Tabs::gear_pose;
+            pose.x=old_poses[i].x;pose.y=old_poses[i].y;pose.scale=old_poses[i].scale;
+        }
+        buttons_enabled=saved_buttons;
+        inv.drawn_brown_tiles={};
+        assert(shadow.PauseRoot(m,inv,inv.panel,sp,inv.panel+8,{})==inv.panel+8);
+        shadow.pause_scratch.End(m);assert(m.words==original);
+    }
 }
 void ExpandedPanelShadowChecks() {
     namespace S=MM3D::InventoryShadow;namespace P=MM3D::NativeItemPresent;
-    for(const char* name:{"MenuItem","MenuMask","MenuCollect","MenuItemPresen","MenuMaskPresen"})
+    for(const char* name:{"MenuItemPresen","MenuMaskPresen"})
     for(bool horizontal:{false,true})for(float scale:{.5f,1.f,1.5f})for(float fade:{0.f,.4f,1.f}) {
         Memory m;S::Hook shadow;Hook inventory;P::Hook present;
         auto panel=m.Layout(name);inventory.panel=present.panel=panel;inventory.pass=present.pass=3;
         inventory.routed=present.routed={panel};
-        const bool gear=std::string_view(name)=="MenuCollect",giving_masks=std::string_view(name)=="MenuMaskPresen",
-                   giving=giving_masks||std::string_view(name)=="MenuItemPresen",masks=std::string_view(name)=="MenuMask"||giving_masks;
+        const bool giving_masks=std::string_view(name)=="MenuMaskPresen";
         present.mask_menu=giving_masks;
-        const unsigned count=giving?3:2;
-        const char* names[3]={gear?"left_base_pane":masks?"mask_panel_pane00":"item_panel_pane00",
-                             gear?"right_base_pane":masks?"mask_panel_pane01":"item_panel_pane01",giving_masks?"mask_panel_pane02":"right_base_pane"};
+        constexpr unsigned count=3;
+        const char* names[3]={giving_masks?"mask_panel_pane00":"item_panel_pane00",
+                             giving_masks?"mask_panel_pane01":"item_panel_pane01",giving_masks?"mask_panel_pane02":"right_base_pane"};
         std::vector<U32> panes;std::array<float,3> left{},bottom{},width{};
         const auto f=[&](U32 at,float v){m.words[at]=std::bit_cast<U32>(v);};
         const auto get=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
         for(unsigned i=0;i<count;++i) {
-            const bool strip=gear?i==1:!giving_masks&&i==2;
+            const bool strip=!giving_masks&&i==2;
             auto node=m.Widget(names[i],20.f+30*i,40.f+20*i),geo=m.Alloc(0x7c);panes.push_back(node);
             m.words[node+0x28]=geo;m.words[geo+4]=6;
             f(node+0x134,fade);f(node+0xe0,scale);f(node+0xf4,scale);
@@ -2776,8 +5300,8 @@ void ExpandedPanelShadowChecks() {
         }
         auto all=m.Widget("all");m.Children(panel+8,{all});m.Children(all,panes);
         const auto sp=(m.Alloc(0x19000)+0x19000)&~7u;const auto before=m.words;
-        auto root=shadow.Root(m,inventory,panel,sp,&present);
-        if(giving) {
+        auto root=shadow.GiveRoot(m,inventory,panel,sp,&present);
+        {
             if(fade==0){assert(root==panel+8);shadow.scratch.End(m);assert(m.words==before);continue;}
             assert(root!=panel+8);
             const unsigned children=m.words[root+0x18];assert(children>24&&children<=97);
@@ -2810,30 +5334,37 @@ void ExpandedPanelShadowChecks() {
                     assert(get(tg+0x20)==get(bg+0x20));
                 }
             }
-        } else {
-        assert(root!=panel+8);
-        assert(m.words[root+0x18]==3*count+1&&m.words[root+0x140+12*count]==panel+8);
-        for(unsigned layer=0;layer<3;++layer)for(unsigned part=0;part<count;++part) {
-            auto n=root+0x200+(layer*count+part)*0x200,g=m.words[n+0x28];
-            const float edge=(!gear&&part<2)?std::max(bottom[0],bottom[1]):bottom[part];
-            assert(std::abs(get(n+0xec)-left[part])<.001f);
-            assert(std::abs(get(n+0xfc)-(edge+2*layer*scale))<.001f);
-            assert(std::abs(get(g+0x20)-width[part])<.001f&&get(g+0x24)==2*scale);
-            const float alpha=std::abs(bottom[part]-edge)<.01f?fade*(.32f-.09f*layer):0;
-            assert(std::abs(get(n+0x134)-alpha)<.0001f);
-            assert(get(n+0xe0)==1&&get(n+0xf4)==1&&get(n+0xe4)==0&&get(n+0xf0)==0);
-        }
         }
         assert(shadow.scratch.End(m)==sp&&m.words==before);
         // Routing and material guards fail without touching guest memory.
         inventory.routed.clear();present.routed.clear();
-        assert(shadow.Root(m,inventory,panel,sp,&present)==panel+8);shadow.scratch.End(m);assert(m.words==before);
+        assert(shadow.GiveRoot(m,inventory,panel,sp,&present)==panel+8);shadow.scratch.End(m);assert(m.words==before);
         inventory.routed=present.routed={panel};m.words[m.words[panes[0]+0x28]+4]=5;
-        const auto invalid=m.words;assert(shadow.Root(m,inventory,panel,sp,&present)==panel+8);
+        const auto invalid=m.words;assert(shadow.GiveRoot(m,inventory,panel,sp,&present)==panel+8);
         shadow.scratch.End(m);assert(m.words==invalid);
     }
 }
 void NotebookMixedRowsChecks() {
+    // Recycled slots without an authored X track must leave with the active
+    // exit animation at every list size, even if only the spare slot is bound.
+    for(unsigned count=1;count<=9;++count) {
+        Memory m;MM3D::NotebookRows::Hook rows;Hook helper;
+        const U32 up=m.Layout("UpQuestlist"),owner=m.Alloc(0x800),players=m.Alloc(4);
+        const U32 player=m.Alloc(0x18),animation=m.Alloc(0x18);
+        rows.layout=up;rows.observed_owner=owner;rows.full_nine=true;
+        m.Write(owner+0x70,count<<24);m.Write(up+0x14c,players);m.Write(up+0x150,1);
+        m.Write(players,player);m.Write(player+0xc,animation);m.Write(player+0x10,std::bit_cast<U32>(11.f));
+        m.Write(animation+8,m.String("out_up_questlist_anim"));
+        for(unsigned i=0;i<9;++i) {
+            const U32 slot=m.Widget("slot",212,51+38.f*i);
+            rows.anchors[i]=slot;rows.positions[i]=i;
+            if(i>=9-count)m.Write(slot+0x20,m.Layout("QuestPlate"));
+        }
+        std::vector<Hook::Write> writes;
+        assert(rows.Expand(m,up,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
+        for(unsigned i=9-count;i<9;++i)
+            assert(std::bit_cast<float>(m.words.at(rows.anchors[i]+0xec))==-176.f);
+    }
     // Category headings consume the same vertical space as selectable events.
     for(unsigned total:{9u,10u,20u})for(int start:{-2,0,int(total)-7}) {
         Memory m;MM3D::NotebookRows::Hook hook;Hook helper;
@@ -2882,6 +5413,383 @@ void NotebookMixedRowsChecks() {
         }
     }
 }
+// Drive the actual auxiliary/primary bind entry points. The extra caption must
+// survive recycling its source plate, and the draw must restore every stack word.
+void NotebookExtendedRowsChecks() {
+    using Rows=MM3D::NotebookRows::Hook;
+    for(int start:{-2,0,1,3,9}) {
+        Memory m;Rows rows;Hook helper;std::array<U32,16> regs{};
+        U32 owner=m.Alloc(0x800),layout=m.Layout("UpQuestlist");
+        U32 sp=(m.Alloc(0x10000)+0xc000)&~7u,s0=0;
+        const unsigned total=start==0||start==1?10:16;
+        constexpr std::array<unsigned,9> order{7,5,3,1,0,2,4,6,8};
+        std::array<U32,9> slots{},plates{};
+        const int first=std::clamp(start,0,int(total)-9);
+        const bool extra_first=first==int(total)-9;
+        const U32 state=(U32(first+2)<<8)|U32(start&255);
+        m.Write(owner+0x34,layout);m.Write(owner+0x254,state);m.Write(owner+0x70,total<<24);
+        for(unsigned i=0;i<9;++i) {
+            slots[i]=m.Widget("slot",212,51+i*38);plates[i]=m.Layout("QuestPlate");
+            m.Write(owner+0x138+4*order[i],slots[i]);m.Write(owner+0x7c+4*i,plates[i]);
+            m.Write(plates[i]+0x178,0x100+i);m.Write(slots[i]+0x20,plates[i]);
+            for(U32 node:{slots[i],plates[i]+8})m.Write(node+0x134,std::bit_cast<U32>(1.f));
+        }
+        regs[0]=owner;regs[13]=sp;
+        MM3D::NotebookRows::show_tenth_row=false;
+        rows.Bind(m,regs,true);
+        const U32 header=m.Layout("QuestCategoryPlate"),header_geo=m.Alloc(0x7c);
+        m.Write(header+8+0x28,header_geo);m.Write(header_geo+4,6);
+        m.Write(header+8+0x134,std::bit_cast<U32>(1.f));
+        if(first>0) {
+            assert(rows.phase==Rows::BindPhase::Binding && (m.words[owner+0x254]&255)==unsigned(first-1));
+            m.Write(slots[0]+0x20,header);
+            rows.FinishBind(m,regs,s0);assert(regs[15]==0x161ae8);
+            rows.FinishBind(m,regs,s0);assert(regs[15]==MM3D::NotebookRows::EnterPC);
+            m.Write(slots[0]+0x20,plates[0]);rows.Bind(m,regs,true);
+        }
+        assert(rows.phase==Rows::BindPhase::Idle && rows.full_nine && rows.extra_art.words.empty());
+        rows.Leave(m);
+        std::vector<Hook::Write> nine;
+        assert(rows.Expand(m,layout,helper,nine));
+        for(auto w:nine)m.Write(w.address,w.after);
+        for(unsigned i=0;i<9;++i) {
+            assert(m.words[slots[i]+0xd4]&1);
+            const int rank=start+rows.positions[i]-first;
+            assert(std::bit_cast<float>(m.words[slots[i]+0xfc])==51+38*rank);
+        }
+        for(auto it=nine.rbegin();it!=nine.rend();++it)m.Write(it->address,it->before);
+        const U32 players=m.Alloc(4),player=m.Alloc(0x18),animation=m.Alloc(0x18);
+        m.Write(layout+0x14c,players);m.Write(layout+0x150,1);
+        m.Write(players,player);m.Write(player+0xc,animation);
+        for(const char* name:{"in_up_questlist_anim","out_up_questlist_anim","idle"}) {
+            m.Write(animation+8,m.String(name));m.Write(player+0x10,std::bit_cast<U32>(2.5f));
+            const auto before=m.words;
+            nine.clear();assert(rows.Expand(m,layout,helper,nine));
+            for(auto w:nine)m.Write(w.address,w.after);
+            MM3D::NotebookPrompt::Hook scratch;scratch.frames.emplace_back();
+            const U32 root=rows.DrawExtra(m,scratch.frames.back(),layout+8,sp,1);
+            if(first>0 && std::string_view(name)=="out_up_questlist_anim") {
+                assert(root!=layout+8);
+                const U32 pane=m.words[m.words[root+0x14]+4];
+                const U32 neighbor=m.words[rows.exit_reference+0x20]+8;
+                const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+                assert(std::abs(f(pane+0xec)-(f(neighbor+0xec)-388.f/6))<.001f);
+                assert(f(pane+0xfc)==f(neighbor+0xfc)-38);
+            } else assert(root==layout+8);
+            scratch.End(m);
+            for(auto it=nine.rbegin();it!=nine.rend();++it)m.Write(it->address,it->before);
+            assert(before==m.words);
+        }
+        m.Write(layout+0x150,0);
+        MM3D::NotebookRows::show_tenth_row=true;
+        rows.Bind(m,regs,true);
+        const U32 index=extra_first?first-1:first+9;
+        assert((m.words[owner+0x254]&255)==index && m.words[owner+0x70]>>24==index+1);
+        auto geom=m.Alloc(0x30c),glyph=m.Alloc(60);
+        m.Write(plates[0]+8+0x28,geom);m.Write(geom+4,3);m.Write(geom+0x2fc,glyph);
+        m.Write(geom+0x300,1);m.Write(geom+0x304,64);m.Write(geom+0x308,1);
+        m.Write(glyph,0x12345000+index);
+        const U32 color=m.Widget("category_color_sheet_pane"),sheet=m.Alloc(0x7c);
+        m.Write(color+0x28,sheet);m.Write(sheet+4,4);m.Write(color+0x134,std::bit_cast<U32>(1.f));
+        m.Write(sheet+0x18,std::bit_cast<U32>(-19.f));m.Write(sheet+0x24,std::bit_cast<U32>(38.f));
+        m.Children(plates[0]+8,{color});
+        const U32 members=m.Alloc(8),attachments=m.Alloc(4);
+        m.Write(plates[0]+0x154,members);m.Write(plates[0]+0x158,2);
+        m.Write(members,plates[0]+8);m.Write(members+4,color);
+        m.Write(layout+0x154,attachments);m.Write(layout+0x158,1);m.Write(attachments,slots[0]);
+        rows.FinishBind(m,regs,s0);assert(regs[15]==0x161ae8);
+        rows.FinishBind(m,regs,s0);
+        const bool predecessor=first>int(extra_first);
+        if(predecessor) {
+            assert(regs[15]==MM3D::NotebookRows::EnterPC+4);
+            assert((m.words[owner+0x254]&255)==unsigned(first-int(extra_first)-1));
+            m.Write(slots[0]+0x20,header);rows.FinishBind(m,regs,s0);
+            assert(regs[15]==0x161ae8);rows.FinishBind(m,regs,s0);
+            m.Write(slots[0]+0x20,plates[0]);
+        }
+        assert(regs[15]==MM3D::NotebookRows::EnterPC);
+        assert(m.words[owner+0x254]==state && m.words[owner+0x70]==total<<24 && !m.words[sp+60]);
+        m.Write(glyph,0xdeadbeef); // Native primary bind recycles this glyph buffer.
+        rows.Bind(m,regs,true);rows.FinishBind(m,regs,s0);rows.Leave(m);
+        assert(regs[13]==sp+68 && m.words[owner+0x254]==state);
+        std::vector<Hook::Write> writes;
+        assert(rows.Expand(m,layout,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
+        for(unsigned i=0;i<9;++i) {
+            assert(m.words[slots[i]+0xd4]&1);
+            const int rank=start+rows.positions[i]-first+extra_first;
+            assert(std::bit_cast<float>(m.words[slots[i]+0xfc])==51+38*rank);
+        }
+        // The cached plate gets the first or last rank, including when native
+        // buffer slots have already snapped to rest during the entrance.
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+        m.Write(layout+0x14c,players);m.Write(layout+0x150,1);
+        m.Write(players,player);m.Write(player+0xc,animation);
+        for(bool opening:{false,true}) {
+            m.Write(animation+8,m.String(opening?"in_up_questlist_anim":"out_up_questlist_anim"));
+            const float frame=extra_first?(opening?1.5f:3.5f):9.f;
+            m.Write(player+0x10,std::bit_cast<U32>(frame));
+            const auto before=m.words;
+            writes.clear();assert(rows.Expand(m,layout,helper,writes));
+            for(auto w:writes)m.Write(w.address,w.after);
+            const auto x=[&](unsigned rank) {
+                const unsigned above=unsigned(predecessor && !opening);
+                const float delay=opening?8.f*rank/9.f:2.f+6.f*(rank+above)/(9.f+above);
+                const float t=std::clamp((frame-delay)/3.f,0.f,1.f);
+                return -388.f*(opening?1.f-t:t);
+            };
+            for(unsigned i=0;i<9;++i) {
+                const unsigned rank=start+rows.positions[i]-first+extra_first;
+                assert(std::abs(std::bit_cast<float>(m.words[slots[i]+0xec])-212.f-x(rank))<.001f);
+            }
+            MM3D::NotebookPrompt::Hook scratch;scratch.frames.emplace_back();
+            const auto root=rows.DrawExtra(m,scratch.frames.back(),layout+8,sp,1.f);
+            const U32 caption=m.words[m.words[root+0x14]+4];
+            assert(std::abs(std::bit_cast<float>(m.words[caption+0xec])-x(extra_first?0:9))<.001f);
+            assert(scratch.End(m)==sp);
+            for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
+            assert(m.words==before);
+        }
+        m.Write(layout+0x150,0);writes.clear();
+        assert(rows.Expand(m,layout,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
+        // Place the reference at a scaled list position with room below it.
+        const U32 ref_plate=m.words[rows.reference+0x20];
+        m.Write(ref_plate+8+0xfc,std::bit_cast<U32>(100.4f));
+        m.Write(rows.reference+0xfc,std::bit_cast<U32>(100.f));
+        const auto before=m.words;
+        MM3D::NativeNotebook::Hook notebook;notebook.pass=2;
+        for (bool hide:{false,true,false}) {
+            MM3D::NotebookRows::hide_event_colors=hide;
+            for (U32 submitted:{layout,plates[0]}) {
+                notebook.Begin(m,submitted);
+                assert(bool(m.words[color+0xd4]&1)==!hide && (m.words[plates[0]+8+0xd4]&1));
+                notebook.End(m);assert(m.words==before);
+            }
+            MM3D::NotebookPrompt::Hook scratch;scratch.frames.emplace_back();
+            MM3D::NotebookRows::extend_last_event_color=true;
+            auto root=rows.DrawExtra(m,scratch.frames.back(),layout+8,sp,1.f);
+            assert(root<sp && root!=layout+8 && m.words[root+0x18]==3);
+            const U32 children=m.words[root+0x14],caption=m.words[children+4],bg=m.words[children+8];
+            assert(bool(m.words[bg+0xd4]&1)==!hide && (m.words[caption+0xd4]&1));
+            assert(m.words[m.words[m.words[caption+0x28]+0x2fc]]==0x12345000+index);
+            const float sy=std::bit_cast<float>(m.words[bg+0xf4]),ty=std::bit_cast<float>(m.words[bg+0xfc]);
+            if (total==10 && !extra_first && !hide) assert(std::abs(ty+19*sy-240)<.001f);
+            else {
+                const float top=ty-19*sy,bottom=ty+19*sy;
+                if (extra_first) assert(std::abs(bottom-81)<.0001f && std::abs(top-43)<.001f);
+                else assert(std::abs(top-119)<.0001f && std::abs(bottom-157)<.001f);
+            }
+            assert(scratch.End(m)==sp && m.words==before);
+            MM3D::NotebookRows::fade_last_event_color=true;
+            scratch.frames.emplace_back();
+            const U32 faded=rows.DrawExtra(m,scratch.frames.back(),layout+8,sp,1.f);
+            if (total==10 && !extra_first && !hide) {
+                const U32 children=m.words[faded+0x14],cached=m.words[children],strip=m.words[children+4];
+                assert(faded<cached && cached<sp && m.words[cached+0x18]==3);
+                const U32 cached_sheet=m.words[m.words[cached+0x14]+8];
+                const U32 solid=m.words[cached_sheet+0x28],fade_geo=m.words[strip+0x28];
+                assert(m.words[m.words[cached_sheet+0x14]]==strip);
+                const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+                assert(f(solid+0x18)+f(solid+0x24)==f(fade_geo+0x18));
+                assert(std::abs(f(fade_geo+0x24)*f(strip+0xf4)-19.f)<.1f);
+            } else assert(m.words[faded+0x18]==3);
+            assert(scratch.End(m)==sp && m.words==before);
+            MM3D::NotebookRows::fade_last_event_color=false;
+            MM3D::NotebookRows::extend_last_event_color=false;
+        }
+    }
+}
+void NotebookLastColorChecks() {
+    namespace Rows=MM3D::NotebookRows;
+    Memory m; MM3D::NativeNotebook::Hook h;
+    const U32 owner=m.Alloc(0x800),up=m.Layout("UpQuestlist");
+    h.notebook_owner=owner;h.active=true;h.pass=2;
+    h.frame[0]={12,6,.7f};h.list={up};h.row_window.layout=up;h.row_window.observed_owner=owner;
+    m.Write(owner+0x34,up);
+    std::vector<U32> slots,plates,sheets;
+    const auto number=[](float x){return std::bit_cast<U32>(x);};
+    for (unsigned i=0;i<9;++i) {
+        const float y=51.f+38.f*i;
+        const U32 slot=m.Widget("slot",212,y);slots.push_back(slot);
+        h.row_window.anchors[i]=slot;m.Write(owner+0x138+i*4,slot);
+        if (i>=3) continue;
+        const U32 plate=m.Layout(i?"QuestPlate":"QuestCategoryPlate",212,y);
+        plates.push_back(plate);m.Write(slot+0x20,plate);h.list.push_back(plate);
+        const U32 pane=m.Widget("category_color_sheet_pane",212,y),geo=m.Alloc(0x7c);
+        m.Write(pane+0x28,geo);m.Write(geo+4,4);m.Write(geo+0x18,number(-19));m.Write(geo+0x24,number(38));
+        m.Write(geo+0x14,number(-190.f));m.Write(geo+0x20,number(380.f));
+        m.Children(plate+8,{pane});sheets.push_back(pane);
+        m.Write(plate+0x154,m.words[plate+8+0x14]);m.Write(plate+0x158,1);
+    }
+    m.Children(up+8,slots);
+    m.Write(up+0x154,m.words[up+8+0x14]);m.Write(up+0x158,9);
+    const U32 sp=m.Alloc(0x4000)+0x4000;
+    const U32 sheet=sheets.back(),geometry=m.words[sheet+0x28];
+    m.Write(sheet+0xfc,number(127.55f)); // A recycled pane is offset from its row anchor.
+    m.Write(sheet+0x134,number(.75f));m.Write(geometry+0xc,0x100);
+    for (unsigned i=0;i<4;++i) m.Write(geometry+0x3c+4*i,number(float(i+1)/5));
+    for (bool expanded:{true,false}) for (unsigned total:{3,12}) for (bool hide:{false,true}) {
+        Rows::enabled=expanded;
+        if (!expanded) h.row_window.layout=0;
+        m.Write(owner+0x70,total<<24);
+        Rows::hide_event_colors=hide;
+        for (U32 layout:{up,plates[1],plates[2]}) {
+            const auto before=m.words;
+            Rows::extend_last_event_color=false;h.Begin(m,layout);
+            if (expanded && !hide && layout==up) {
+                const auto read=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+                const float upper_end=read(sheets[1]+0xfc)+19*read(sheets[1]+0xf4);
+                const float lower_start=read(sheet+0xfc)-19*read(sheet+0xf4);
+                assert(std::abs(upper_end-lower_start)<.0001f && std::abs(upper_end-std::round(upper_end))<.0001f);
+            }
+            const auto normal=m.words;h.End(m);assert(m.words==before);
+            Rows::extend_last_event_color=true;h.Begin(m,layout);
+            auto expected=normal;
+            if (total==3 && !hide && layout!=plates[1]) {
+                const U32 pane=sheets.back();
+                const float top=std::bit_cast<float>(normal.at(pane+0xfc))-19*std::bit_cast<float>(normal.at(pane+0xf4));
+                const float sy=std::bit_cast<float>(m.words[pane+0xf4]),ty=std::bit_cast<float>(m.words[pane+0xfc]);
+                assert(std::abs(ty-19*sy-top)<.001f && std::abs(ty+19*sy-240)<.001f);
+                expected[pane+0xf4]=number(sy);expected[pane+0xfc]=number(ty);
+            }
+            assert(expected==m.words);h.End(m);assert(m.words==before);
+            Rows::fade_last_event_color=true;
+            for (float length:{0.f,.5f,4.f}) {
+                Rows::event_fade_rows=length;
+                h.Begin(m,layout);assert(m.words==normal);
+                const U32 root=h.PromptRoot(m,layout,sp);
+                if (length>0 && total==3 && !hide && layout!=plates[1]) {
+                    const U32 children=m.words[root+0x14],solid_node=sheet,strip=m.words[children+4];
+                    const U32 solid=m.words[solid_node+0x28],g=m.words[strip+0x28];
+                    assert(root<sp && m.words[children]==layout+8 && m.words[root+0x18]==1);
+                    const auto f=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
+                    assert(m.words[m.words[sheet+0x14]]==strip);
+                    for(U32 field:{0xe0u,0xecu,0xf4u,0xfcu,0x134u}) {
+                        assert(m.words[solid_node+field]==normal.at(sheet+field));
+                        assert(m.words[strip+field]==normal.at(sheet+field));
+                    }
+                    assert(f(solid+0x14)==f(g+0x14) && f(solid+0x20)==f(g+0x20));
+                    assert(f(solid+0x18)+f(solid+0x24)==f(g+0x18));
+                    const float end=f(strip+0xfc)+f(strip+0xf4)*(f(g+0x18)+f(g+0x24));
+                    assert(std::abs(end-std::min(f(strip+0xfc)+(19+38*length)*f(strip+0xf4),240.f))<.001f);
+                    assert(m.words[solid+0xc]==m.words[geometry+0xc] && !(m.words[g+0xc]&0xffff00));
+                    for(unsigned i=0;i<16;++i)
+                        assert(m.words[g+0x3c+4*i]==((i==11 || i==15)?0:m.words[geometry+0x3c+4*(i%4)]));
+                    assert(h.prompt_hook.End(m)==sp);
+                } else {
+                    assert(root==layout+8 && !h.prompt_hook.End(m));
+                }
+                assert(m.words==normal);h.End(m);assert(m.words==before);
+            }
+            Rows::fade_last_event_color=false;Rows::event_fade_rows=.5f;
+        }
+    }
+    Rows::enabled=true;Rows::hide_event_colors=false;Rows::extend_last_event_color=false;
+    // A scrolled nine-row window ends at 238.75 at this list pose. It is
+    // the last visible event, even though more events exist in the notebook.
+    h.row_window.layout=up;h.row_window.full_nine=true;
+    h.frame[0]={0,5,.625f};m.Write(owner+0x70,30u<<24);m.Write(owner+0x254,4|(9u<<8));
+    for(unsigned i=3;i<9;++i) {
+        const float y=51.f+38.f*i;
+        const U32 row=m.Layout("QuestPlate",212,y),pane=m.Widget(Rows::EventColorPane,212,y);
+        m.Children(row+8,{pane});m.Write(row+0x154,m.words[row+8+0x14]);m.Write(row+0x158,1);
+        m.Write(pane+0x28,geometry);m.Write(slots[i]+0x20,row);
+        h.list.push_back(row);plates.push_back(row);sheets.push_back(pane);
+    }
+    for(bool fade:{false,true})for(U32 submitted:{up,plates.back()}) {
+        Rows::fade_last_event_color=fade;
+        const auto before=m.words;
+        h.Begin(m,submitted);
+        const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+        const U32 backing=sheets.back();
+        assert(std::abs(f(backing+0xfc)+19*f(backing+0xf4)-240.f)<.001f);
+        assert(std::abs(f(backing+0xfc)-19*f(backing+0xf4)-(5+336*.625f))<.001f);
+        assert(std::abs(f(plates.back()+8+0xfc)-(5+355*.625f))<.001f);
+        assert(m.words[geometry+0x3c]==before.at(geometry+0x3c));
+        h.End(m);assert(m.words==before);
+    }
+    Rows::fade_last_event_color=false;
+}
+void NotebookVerticalSelectionChecks() {
+    using Rows=MM3D::NotebookRows::Hook;
+    Memory m;
+    const U32 owner=m.Alloc(0x800),layout=m.Layout("UpQuestlist"),entries=m.Alloc(16);
+    m.Write(owner+0x34,layout);m.Write(owner+0x68,entries);m.Write(owner+0x70,8u<<24);
+    // Heading, event, heading, heading, event, event, heading, event.
+    m.Write(entries,0x10010000);m.Write(entries+4,0);
+    m.Write(entries+8,0x10051004);m.Write(entries+12,0x10070000);
+    for(auto [heading,direction,dest]:std::array<std::array<unsigned,3>,4>{{
+            {2,2,4},{3,1,1},{6,2,7},{6,1,5}}}) {
+        m.Write(owner+0x254,(direction<<24)|0x5a0000|(heading<<8)|0xfe);
+        m.Write(owner+0x258,0xaabbcc01);
+        std::array<U32,16> r{};r[0]=owner;r[14]=0x5b11f0;r[2]=0x27;r[3]=0x123400;
+        assert(Rows::SyncVerticalSelection(m,r));
+        assert(((m.words[owner+0x254]>>8)&255)==dest && m.words[owner+0x258]==0xaabbcc00);
+        assert(r[2]==0x3f && r[3]==0);
+        const auto settled=m.words;
+        assert(!Rows::SyncVerticalSelection(m,r) && m.words==settled);
+        r[2]=0x26;r[14]=0x5ab12c;
+        assert(!Rows::SyncVerticalSelection(m,r) && m.words==settled);
+    }
+    // Seven visible entries: heading, Business Scrub Scramble, Deku Flower,
+    // heading, Ghost, Great Fairy of Clock Town, Code. Native input has
+    // already moved one index and (when scrolling) shifted the window.
+    m.Write(owner+0x70,7u<<24);
+    m.Write(entries,0x10010000);m.Write(entries+4,0x00001002);
+    m.Write(entries+8,0x10051004);m.Write(entries+12,0x00001006);
+    struct Move { unsigned index,direction,phase; int start; unsigned dest; int final_start; };
+    for(const auto move:std::array<Move,7>{{
+            {1,1,2,-2,1,-2},{2,2,2,-2,2,-2},{3,2,2,-2,4,-1},
+            {5,2,1,0,5,0},{6,2,2,0,6,0},{5,1,2,0,5,0},{3,1,2,0,2,-1}}}) {
+        const U32 upper=(move.direction<<24)|0x5a0000;
+        m.Write(owner+0x254,upper|(move.index<<8)|(U32(move.start)&255));
+        m.Write(owner+0x258,0xaabbcc00|move.phase);
+        std::array<U32,16> r{};
+        r[0]=owner;r[14]=0x5b11f0;
+        r[2]=move.phase==1?0x27:0x26;r[3]=move.phase==1?0x5b121c:0;
+        assert(Rows::SyncVerticalSelection(m,r));
+        assert(m.words[owner+0x254]==(upper|(move.dest<<8)|(U32(move.final_start)&255)));
+        assert(m.words[owner+0x258]==0xaabbcc00 && r[3]==0);
+        const bool scrollbar=move.phase==1 || move.start!=move.final_start;
+        assert(r[2]==(scrollbar?0x3f:0x3e));
+    }
+    const auto ignored=[&](unsigned index,unsigned direction,U32 phase,U32 flags,U32 caller) {
+        m.Write(owner+0x254,(direction<<24)|(index<<8)|0xfe);
+        m.Write(owner+0x258,phase);
+        std::array<U32,16> r{};
+        r[0]=owner;r[14]=caller;r[2]=flags;
+        const auto regs=r;
+        const auto before=m.words;
+        assert(!Rows::SyncVerticalSelection(m,r) && r==regs && m.words==before);
+    };
+    ignored(1,1,2,0,0x5b11f0);       // Already at the first event.
+    ignored(5,1,2,0xff,0x5b11f0);    // Page jump.
+    ignored(5,1,2,0x26,0x5ab12c);   // Deferred native update.
+    ignored(5,1,0,0x26,0x5b11f0);    // Already settled.
+    ignored(7,2,2,0x26,0x5b11f0);    // Outside the list.
+    m.Write(entries+12,0);
+    ignored(6,2,2,0x26,0x5b11f0);    // No event following the heading.
+}
+void NotebookCategoryArrowChecks() {
+    Memory m;
+    const U32 header=m.Layout("QuestCategoryPlate"),all=m.Widget("all");
+    const U32 group=m.Widget("category_plate_g"),plate=m.Widget("plate_g");
+    const U32 left=m.Widget("category_plate_pane00"),middle=m.Widget("category_plate_pane01");
+    m.Children(header+8,{all});m.Children(all,{group});m.Children(group,{plate});m.Children(plate,{left,middle});
+    const auto section=[&](U32 node,float x,float width,float u,float uv_width) {
+        U32 g=m.Alloc(0x7c);m.Write(node+0x28,g);m.Write(g+4,6);
+        for(auto [at,v]:{std::pair{0x14u,x},{0x20u,width},{0x28u,u},{0x30u,uv_width}})
+            m.Write(g+at,std::bit_cast<U32>(v));
+        return g;
+    };
+    const U32 cap=section(left,-184,32,0,32.f/512),strip=section(middle,-152,304,32.f/512,0);
+    auto expected=m.words;
+    expected[cap+0x20]=std::bit_cast<U32>(16.f);expected[cap+0x30]=std::bit_cast<U32>(16.f/512);
+    expected[strip+0x14]=std::bit_cast<U32>(-168.f);expected[strip+0x20]=std::bit_cast<U32>(320.f);
+    for(int bind=0;bind<2;++bind) {
+        MM3D::NotebookRows::Hook::RemoveCategoryArrow(m,header);
+        assert(m.words==expected);
+    }
+}
 void NotebookScrollbarChecks() {
     // Exercise the complete Events path, including row expansion, track
     // normalization and final screen pose. Testing Resize alone missed the
@@ -2909,6 +5817,13 @@ void NotebookScrollbarChecks() {
             put(geo+0x14,384);put(geo+0x18,pane==upper?36:228);
             put(geo+0x20,16);put(geo+0x24,8);
         }
+        std::array<U32,3> thumbs{};
+        unsigned part=0;
+        for(auto [parent,name]:{std::pair{top,"bar00_pane"},std::pair{strip,"bar01_pane"},std::pair{bottom,"bar02_pane"}}) {
+            const U32 pane=m.Widget(name,388,41),geo=m.Alloc(0x40);
+            m.words[pane+0x28]=geo;put(geo+0x20,8);
+            m.Children(parent,{pane});thumbs[part++]=pane;
+        }
         put(strip+0xf4,186);
         h.active=true;h.pass=2;h.list={up};
         h.frame[0]={-47.6f,9.6f,list_scale};h.frame[3]={-7.8f,18.6f,.6f};h.frame[8]={179.6f,0,1};
@@ -2917,9 +5832,20 @@ void NotebookScrollbarChecks() {
         const float track_top=value(upper+0xfc)+36*value(upper+0xf4);
         const float track_bottom=value(lower+0xfc)+236*value(lower+0xf4);
         const float thumb_end=value(bottom+0xfc)-value(bottom+0xf4);
+        const float track_middle_top=value(middle+0xfc)+44*value(middle+0xf4);
+        const float track_middle_bottom=value(middle+0xfc)+228*value(middle+0xf4);
+        assert(track_middle_top<track_top+8*value(upper+0xf4) && track_middle_top>track_top);
+        assert(track_middle_bottom>track_bottom-8*value(lower+0xf4) && track_middle_bottom<track_bottom);
         assert(std::abs(track_top-40.2f)<.001f&&std::abs(track_bottom-232.2f)<.001f);
         assert(std::abs(value(top+0xfc)-43.2f)<.001f&&std::abs(thumb_end-229.2f)<.001f);
         assert(std::abs(value(top+0xf4)-.6f)<.001f&&std::abs(value(bottom+0xf4)-.6f)<.001f);
+        const float x=value(upper+0xec)+384*value(upper+0xe0);
+        const float right=std::floor(x+16*value(upper+0xe0));
+        for(auto pane:thumbs) {
+            const float left_gap=std::floor(value(pane+0xec))-std::floor(x);
+            const float right_gap=right-std::floor(value(pane+0xec)+8*value(pane+0xe0));
+            assert(left_gap==right_gap && left_gap>=2);
+        }
         h.End(m);assert(m.words==before);
     }
     for(float scale:{.6f,1.f})for(unsigned total:{3u,8u,9u,10u,20u,61u,67u})
@@ -3028,6 +5954,75 @@ void CursorInterpolationChecks() {
     const auto file_panels=L::ReadCursors(m,menu);assert(file_panels.size()==1&&file_panels[0].source[1]==pane);
     C::Publish(1,100,file_panels);assert(C::Mask(10,99,u,12)==0);
 }
+void ShopCursorChecks(const char* binary) {
+    namespace S=MM3D::ShopCursor;
+    if(binary) {
+        struct Code {
+            std::ifstream file;
+            std::optional<U32> Read(U32 address) {
+                U32 word;
+                file.seekg(address-0x100000);
+                if(file.read(reinterpret_cast<char*>(&word),4))return word;
+                return {};
+            }
+        } code{std::ifstream(binary,std::ios::binary)};
+        assert(S::Matches(code));
+        assert(S::Instruction(S::Draw,*code.Read(S::Draw))==(0xef000000|S::FirstSVC));
+        for(unsigned i=0;i<S::Shelves.size();++i) {
+            const auto& shelf=S::Shelves[i];
+            assert(S::Instruction(shelf.axes_pc,*code.Read(shelf.axes_pc))==(0xef000000|(S::FirstSVC+1+2*i)));
+            assert(S::Instruction(shelf.y_pc,*code.Read(shelf.y_pc))==(0xef000000|(S::FirstSVC+2+2*i)));
+        }
+    }
+    for(const auto& [call,owner]:S::DrawCalls) {
+        S::Reset();
+        Memory m;m.next=0x08010000;
+        const U32 actor=m.Alloc(0x1200),game=m.Alloc(0xb00),ui=m.Alloc(0x170);
+        const U32 first=m.Alloc(0x100),second=m.Alloc(0x100),matrix=m.Alloc(48);
+        const auto& shelf=S::Shelves[owner];
+        m.words[0x72f5c0]=ui;m.words[ui+0x16c]=m.words[game+0x4a8]=game;
+        m.words[0x72f5c4]=m.words[0x656b04]=0x08001000;
+        const auto put=[&](U32 at,float value){m.words[at]=std::bit_cast<U32>(value);};
+        put(game+0x228,80.f);put(second+0x3c,32.f);
+        m.words[actor+shelf.slots]=first;m.words[actor+shelf.slots+4]=second;
+        std::array<U32,16> r{};
+        r[0]=game;r[1]=actor+shelf.models;r[2]=actor+shelf.anchor;r[4]=actor;r[14]=call+4;
+        m.words[actor+shelf.action]=shelf.keeper;
+        S::Navigation nav;
+        nav.Drawn(m,r,4,12,1000);
+        short x=0,y=0;U32 buttons=0x80;
+        nav.Poll(m,buttons,x,y,4,1010);
+        assert(y==-154 && !(buttons&0xf0) && (buttons&0x80000000));
+        m.words[actor+shelf.action]=shelf.browse;r[3]=255;
+        nav.Drawn(m,r,5,12,1100);
+        buttons=0x10;x=y=0;nav.Poll(m,buttons,x,y,5,1140);
+        assert(x==154 && !y && !(buttons&0xf0));
+        buttons=0;x=0;nav.Poll(m,buttons,x,y,5,1150);
+        assert(std::bit_cast<float>(nav.Axis(m,owner,false,actor,game,5))>30);
+        if(owner==2)nav.Axis(m,owner,false,actor,game,5); // action reads last tick's axes
+        const unsigned shift=(shelf.selected%4)*8;
+        m.words[actor+(shelf.selected&~3u)]=1u<<shift;
+        nav.Drawn(m,r,6,12,1200);
+        const auto step=S::steps[6%S::steps.size()];
+        assert(step && std::abs(step->phase-.4f)<.001f && step->previous[0]==0 && step->center[0]>0);
+        assert(S::Recent(7) && !S::Recent(8));
+        assert(std::bit_cast<float>(*m.Read(r[2]))>0);
+        assert(std::bit_cast<float>(nav.Axis(m,owner,false,actor,game,6))==0);
+        auto world=MM3D::CameraMidpoint::Identity();
+        for(unsigned i=0;i<3;++i)world[i][3]=step->center[i];
+        for(unsigned i=0;i<12;++i)put(matrix+4*i,float(world[i/4][i%4]));
+        S::CaptureMatrix(m,r[1],0,matrix,6);
+        const unsigned submitted=call%8?6:7;
+        assert(!S::Resolve(submitted,13,world));
+        assert(S::Resolve(submitted,12,world)->phase==step->phase);
+        assert(!S::Resolve(submitted+1,12,world));
+        world[0][3]+=2;assert(!S::Resolve(submitted,12,world));
+        m.words[actor+shelf.action]=0x111111;buttons=0x10;x=0;
+        nav.Poll(m,buttons,x,y,6,1210);
+        assert(buttons==0x10 && x==0 && !nav.actor);
+    }
+    S::Reset();
+}
 void SharedMessageChecks() {
     namespace L=MM3D::MessageLayout;namespace I=MM3D::MessageInterpolation;
     Memory m;auto layout=m.Layout("MessageWindow",0,0,0x500),all=m.Widget("all"),plate=m.Widget("plate"),pane=m.Widget("window_plate");
@@ -3088,6 +6083,7 @@ void SharedMessageChecks() {
     }
     const auto glyph=m.Alloc(0x7c);m.words[glyph+4]=3;m.words[text+0x28]=glyph;
     put(wait+0xfc,210);put(arrow+0xec,40);
+    m.words[layout+0x430]=0;
     const auto icons=L::Read(m,layout);assert(icons.size()==3);
     I::Publish(200,888,icons);
     for(const auto& icon:icons) {
@@ -3096,6 +6092,23 @@ void SharedMessageChecks() {
         for(unsigned r=0;r<2;++r)u[94+r]=icon.uv[r];
         assert(I::SourceFor(200,888,u)==icon.source);
     }
+    // Changing the native option in either direction must never generate
+    // an in-between row. The wait icon and the plate still have continuous poses.
+    I::History arrow_history;
+    auto arrow_pose=a;
+    for(unsigned row=0;row<3;++row)arrow_pose[11+row]=icons[2].transform[row];
+    assert(!arrow_history.Apply(200,key,arrow_pose,icons[2].source));
+    for(unsigned frame=201;frame<=202;++frame) {
+        const unsigned row=frame%2;
+        m.words[layout+0x430]=row;
+        put(arrow+0xfc,160+24.f*row);
+        const auto moved=L::Read(m,layout);
+        assert(moved.size()==3 && moved[0]==icons[0] && moved[1]==icons[1]);
+        for(unsigned r=0;r<3;++r)arrow_pose[11+r]=moved[2].transform[r];
+        assert(!arrow_history.Apply(frame,key,arrow_pose,moved[2].source));
+    }
+    arrow_pose[11][0]+=2;
+    assert(arrow_history.Apply(203,key,arrow_pose,icons[2].source));
     m.words[wait+0xd4]&=~1u;assert(L::Read(m,layout).size()==2);
     auto icon=a;icon[10][3]=1;icon[93]={100,200,300,400};
     I::History icon_history;
@@ -3109,6 +6122,103 @@ void SharedMessageChecks() {
     assert(!icon_history.Apply(202,key,next_icon,icons[1].source)); // Sprite changes never blend.
     assert(MM3D::CpuInterpolation::CaptureShader(0x9b343fea686d98e0ULL,0xac22b79e29209c01ULL,6,1,200,888));
     assert(!I::Active(202,888)&&!I::Active(200,889));
+    // Real dialogue grows 6 -> 9 across the native eight-glyph draw boundary.
+    // The private midpoint shows eight, with each shadow still paired with its face.
+    const auto text_geo=m.Alloc(0x30c), records=m.Alloc(16*60);
+    const U32 engine=layout+0x368;
+    m.words[layout+0x364]=text_geo;
+    m.words[text_geo+4]=3;
+    m.words[text_geo+0x2fc]=records;
+    m.words[text_geo+0x300]=16;
+    m.words[engine+0x50]=1;
+    for(unsigned i=0;i<16;++i) {
+        put(records+i*60+40,i/16.f);
+        put(records+i*60+44,.25f);
+        put(records+i*60+48,1/16.f);
+        put(records+i*60+52,18/256.f);
+    }
+    const auto publish=[&](unsigned frame,unsigned visible) {
+        put(engine+0x18,float(visible)/30);
+        m.words[text_geo+0x308]=m.words[engine+0x28]=visible;
+        std::shared_ptr<const MM3D::DialogueReveal::Page> page;
+        const auto panes=L::Read(m,layout,true,&page);
+        assert(page && page->visible.size()==visible);
+        I::Publish(frame,888,panes,page);
+    };
+    publish(300,6);
+    publish(301,9);
+    auto cursor=I::RevealFor(p.source,301,888,5);
+    assert(cursor.page && cursor.midpoint==8 && !I::RevealFor(icons[1].source,301,888,5).page);
+    // The render may receive the entire list after one top-screen swap.
+    auto delayed=I::RevealFor(p.source,302,888,5);
+    assert(delayed.page && delayed.midpoint==8 && delayed.frame==302);
+    assert(!I::RevealFor(p.source,303,888,5).page);
+    const auto batch=[&](unsigned first,unsigned count) {
+        I::Values u{};
+        for(unsigned i=0;i<count;++i) {
+            const auto row=94-2*i;
+            u[row]={0,(first+i)/16.f,0,1/16.f};
+            u[row+1]={0,.25f,18/256.f,0};
+            u[10+8*i]={1,3,float(row),-91};
+            u[14+8*i]={1,3,float(row),-90};
+        }
+        return u;
+    };
+    const auto take=[](auto& run,const auto& u,unsigned vertices) {
+        return run.Take(vertices,[&](unsigned r){return u[r];});
+    };
+    auto first=batch(0,8),last=batch(8,1);
+    m.words[0x6b3724]=layout;
+    const U32 glyph_pane=m.Widget("text");
+    m.words[glyph_pane+0x28]=text_geo;
+    assert(MM3D::DialogueScale::GameplayGlyph(m,glyph_pane));
+    assert(!MM3D::DialogueScale::GameplayGlyph(m,p.source[1]));
+    m.words[0x6b3724]=0;
+    assert(!MM3D::DialogueScale::GameplayGlyph(m,glyph_pane));
+    auto fractional_cursor=cursor;
+    auto fractional_batch=first;
+    for(unsigned q=0;q<16;++q)fractional_batch[10+q*4][0]=0;
+    assert(take(fractional_cursor,fractional_batch,96)==96);
+    auto mismatch=cursor;
+    first[14][2]=92;
+    assert(!take(mismatch,first,96) && !mismatch.page);
+    first=batch(0,8);
+    assert(take(cursor,first,96)==96 && take(cursor,last,12)==0 && !cursor.page);
+    publish(302,12);
+    cursor=I::RevealFor(p.source,302,888,5);
+    assert(take(cursor,first,96)==96 && take(cursor,batch(8,4),48)==36);
+    assert(!I::RevealFor(p.source,302,889,5).page);
+    auto prev=L::ReadPage(m,layout);
+    auto changed_page=*prev;
+    changed_page.visible.resize(15);
+    changed_page.clock+=3;
+    assert(MM3D::DialogueReveal::Growing(*prev,changed_page));
+    // MM3D can retain a large clock after an instant-text control. Validate
+    // this tick's increment and permit the native glyph builder to append.
+    put(engine+0x18,99999.3f);
+    assert(L::ReadPage(m,layout));
+    auto before_tick=*prev;
+    before_tick.clock=3000000.5f;
+    changed_page.clock=before_tick.clock+2.75f;
+    ++changed_page.total;
+    assert(MM3D::DialogueReveal::Growing(before_tick,changed_page));
+    changed_page.clock=prev->clock+3;
+    I::Publish(303,888,icons);
+    assert(!I::RevealFor(p.source,303,888,5).page);
+    auto skipped=changed_page;
+    skipped.clock+=32768;
+    assert(!MM3D::DialogueReveal::Growing(*prev,skipped));
+    ++changed_page.index;
+    assert(!MM3D::DialogueReveal::Growing(*prev,changed_page));
+    --changed_page.index;
+    changed_page.visible[0][0]+=.25f;
+    assert(!MM3D::DialogueReveal::Growing(*prev,changed_page));
+    m.words[engine+0x50] |= 1u<<16;
+    assert(!L::ReadPage(m,layout));
+    m.words[engine+0x50]=1;
+    m.words[engine+0x58]=1;
+    assert(!L::ReadPage(m,layout));
+
 
 
 }
@@ -3143,7 +6253,7 @@ void GearPhotoPoseChecks() {
     }
     h.End(m);assert(m.words==before);
     // Shutter preview widens the full photo/frame without applying Gear controls.
-    MM3D::PhotoCapture::enabled=false;
+    MM3D::PhotoCapture::layout=0;
     h.Begin(m,photo,true);
     assert(std::bit_cast<float>(*m.Read(geo+0x20))==208.f);
     for(auto node:{left,right,border,corner}) {
@@ -3151,7 +6261,7 @@ void GearPhotoPoseChecks() {
         assert(std::abs(std::bit_cast<float>(*m.Read(node+0xec))-(300+.5f*(x-200)))<.001f);
     }
     h.End(m);assert(m.words==before);
-    MM3D::PhotoCapture::enabled=true;
+    MM3D::PhotoCapture::layout=photo;
     m.words[0x72f5bc+8]=0;const auto preview=m.words;
     h.Begin(m,photo,true);
     assert(std::bit_cast<float>(*m.Read(geo+0x20))==207.5f);
@@ -3162,20 +6272,122 @@ void GearPhotoPoseChecks() {
     }
     h.End(m);assert(m.words==preview);
     h.Begin(m,photo,false);h.End(m);assert(m.words==preview);
-    MM3D::PhotoCapture::enabled=false;
-    h.Begin(m,photo,true);assert(m.words==preview);h.End(m);
-    MM3D::PhotoCapture::enabled=true;
     MM3D::PhotoCapture::layout=0;
+    h.Begin(m,photo,true);assert(m.words==preview);h.End(m);
+
     // The shared photo layout must retain native placement outside Gear.
     m.words[0x72f5bc+8]=0;const auto outside=m.words;
     h.Begin(m,photo);h.End(m);assert(m.words==outside);
+    // Gameplay owns the exit clip. Its native animation player and photo
+    // geometry stay untouched while the renderer samples the intervening frames.
+    namespace Pic=MM3D::ShowPictograph;
+    const U32 list=m.Alloc(4),player=m.Alloc(0x18),clip=m.Alloc(0x18);
+    m.words[photo+0x150]=1;m.words[photo+0x14c]=list;m.words[list]=player;m.words[player+12]=clip;
+    Pic::Shutter shutter;shutter.layout=photo;
+    for(const char* name:{"out_picture_checking_anim","out_picture_anim"}) {
+        m.words[clip+8]=m.String(name);
+        Pic::ResetSamples();h.Begin(m,photo);const auto native=m.words;
+        shutter.Draw(m,h,photo,300000,9);
+        auto sample=Pic::Sample(9);assert(sample && sample->closing && m.words==native);
+        h.End(m);
+        Pic::PhotoDrawHistory history;
+        Pic::PhotoDraw old{{3,0,0,200},{24,0,120,0},{1,1,1,1},1};
+        Pic::PhotoDraw next{{5,0,0,196},{30,0,117,0},{.75f,.75f,.75f,.75f},.75f};
+        assert(!history.Observe(*sample,9,1,7,old));
+        assert(!history.Observe(*sample,9,2,8,next)); // other eye
+        const auto half=history.Observe(*sample,10,1,7,next);
+        assert(half && half->x[3]==198 && half->y[0]==27 && half->opacity[0]==.875f);
+        for(unsigned fps:{60u,120u}) {
+            MM3D::InterpolationRate::Clock clock;
+            const auto plan=clock.Next(10,fps);
+            for(unsigned j=0;j<plan.IntermediateCount();++j) {
+                const float t=plan.phases[j];
+                assert(MM3D::InterpolationRate::Sample(next.y[0],half->y[0],t)==24+6*t);
+                assert(MM3D::InterpolationRate::Sample(next.tint,half->tint,t)==1-.25f*t);
+            }
+        }
+        assert(!history.Observe(*sample,12,1,7,old));
+    }
+    Pic::ResetSamples();
     MM3D::GearMenu::Apply(MM3D::GearMenu::Options{});
 }
 
+#include "prompt_localization_check.h"
+
+static void MinimapParchmentChecks() {
+    namespace P=MM3D::MinimapParchment;
+    struct TestMemory : Memory {
+        void ReadBlock(U32 at,void* out,size_t bytes) {
+            for (unsigned i=0;i<bytes/4;++i) static_cast<U32*>(out)[i]=words.at(at+4*i);
+        }
+        void WriteBlock(U32 at,const void* in,size_t bytes) {
+            for (unsigned i=0;i<bytes/4;++i) words.at(at+4*i)=static_cast<const U32*>(in)[i];
+        }
+    } m;
+    const U32 manager=m.Alloc(0x30),bottom=m.Alloc(0x848),top=m.Alloc(0x848);
+    m.words[manager+24]=bottom; m.words[manager+12]=top;
+    const U32 layout=m.Layout("BackGround"),group=m.Widget("backGround"),pane=m.Widget("map_base");
+    const U32 g=m.Alloc(0x7c),texture=m.Alloc(0x20);
+    m.Children(layout+8,{group}); m.Children(group,{pane});
+    m.words[pane+0x28]=g; m.words[g+4]=6; m.words[g+0x10]=texture;
+    const auto set=[&](U32 p,float v){m.words[p]=std::bit_cast<U32>(v);};
+    const auto get=[&](U32 p){return std::bit_cast<float>(m.words.at(p));};
+    set(g+0x20,320); set(g+0x24,240); set(g+0x30,.625f); set(g+0x34,.9375f);
+    for (unsigned i=0;i<16;++i) set(g+0x3c+4*i,(i%4==3)?1.f:.3f);
+    m.Queue(bottom,{layout});
+    const U32 sp=(m.Alloc(0x5000)+0x5000)&~7u;
+    const auto previous=m.words;
+    P::Hook hook;
+    MM3D::NativeInventory::Hook reader;
+    std::optional<MM3D::NativeMinimap::Placement> pending;
+    for (float fade:{0.f,.25f,1.f}) {
+        m.words=previous;
+        P::Apply({true,.5f,2.f,fade,7.f,-3.f,2.f});
+        pending=MM3D::NativeMinimap::Placement{layout,260,140,.25f,.6f};
+        hook.Pass(m,reader,manager,4,pending);
+        assert(!pending && !hook.Owns(layout) && m.words[bottom+0x844]==1);
+        assert(m.words[top+0x844]==1 && m.words[top+4+15*0x80]==layout);
+        hook.Pass(m,reader,manager,1,pending);
+        const auto before=m.words;
+        U32 root=hook.Root(m,layout,sp);
+        assert(root && hook.Owns(layout) && !hook.Owns(group));
+        const unsigned count=fade?9:1;
+        assert(m.words[root+0x18]==count);
+        const auto cell=[&](unsigned i){return m.words.at(m.words.at(root+0x14)+i*4);};
+        const U32 first=m.words[cell(0)+0x28],last=m.words[cell(count-1)+0x28];
+        assert(get(first+0x14)==247 && get(first+0x18)==107);
+        assert(get(last+0x14)+get(last+0x20)==367 && get(last+0x18)+get(last+0x24)==227);
+        assert(get(first+0x28)==80.f/512 && get(last+0x28)+get(last+0x30)==240.f/512);
+        assert(get(first+0x2c)==40.f/256 && get(last+0x2c)+get(last+0x34)==200.f/256);
+        assert(m.words[last+0x10]==texture);
+        assert(get(cell(0)+0x134)==.3f && get(first+0x3c)==.6f);
+        assert(get(first+0x48)==(fade?0:1) && get(last+0x78)==(fade?0:1));
+        if (fade) {
+            const U32 center=m.words[cell(4)+0x28];
+            for (unsigned corner=0;corner<4;++corner) assert(get(center+0x48+16*corner)==1);
+            assert(get(center+0x14)-get(first+0x14)==60*fade);
+        }
+        assert(hook.End(m)==sp && m.words==before);
+        hook.Pass(m,reader,manager,4,pending);
+        assert(!hook.map); // No fresh gameplay map on the next frame.
+    }
+    m.words=previous;
+    P::Apply({});
+    pending=MM3D::NativeMinimap::Placement{layout,260,140,.25f,1.f};
+    hook.Pass(m,reader,manager,4,pending);
+    assert(!hook.map && m.words==previous);
+}
+
 int main(int argc,char** argv) {
+    if(argc==2 && std::string_view(argv[1])=="--localized-prompts") {
+        PromptLocalizationChecks<Memory>();
+        return 0;
+    }
     GearPhotoPoseChecks();
     CursorInterpolationChecks();
     SharedMessageChecks();
+    MinimapParchmentChecks();
+    ShopCursorChecks(argc>1?argv[1]:nullptr);
     {
         // Captured low/scaled Gear tabs must start hidden but be visible
         // during the first opening step, not only its final one or two steps.
@@ -3255,15 +6467,29 @@ int main(int argc,char** argv) {
     if(argc>1){
         namespace H=MM3D::HudButtons;
         std::ifstream f(argv[1],std::ios::binary);Memory code;
-        for(U32 pc=0x7d42c0;pc<=0x7d43dc;pc+=4){f.seekg(pc-0x100000);U32 word=0;f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[pc]=word;}
+        for(U32 pc=0x7d40e8;pc<=0x7d44e8;pc+=4){f.seekg(pc-0x100000);U32 word=0;f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[pc]=word;}
         assert(H::VisibilityCodeMatches(code));
         for(unsigned i=0;i<H::VisibilityPCs.size();++i){auto pc=H::VisibilityPCs[i],word=*code.Read(pc);
             assert(H::VisibilityInstruction(pc,word)==(i==1||i==4?0xe35c0002:0xe35c0001));
             assert(H::VisibilityInstruction(pc,word^1)==(word^1));}
-        assert(H::VisibilityInstruction(0x7d42c8,*code.Read(0x7d42c8))==*code.Read(0x7d42c8));
+        for(unsigned i=0;i<H::DisplayPCs.size();++i)
+            assert(H::VisibilityInstruction(H::DisplayPCs[i],*code.Read(H::DisplayPCs[i]))==H::DisplayReplacements[i]);
         code.words[0x7d42f8]^=1;assert(!H::VisibilityCodeMatches(code));
     }
 
+    PauseIconChecks();
+    PauseTabSwitchFocusChecks();
+    EquipFlashChecks();
+    ItemLabelOrderChecks();
+    ItemNumberChecks();
+    OpeningCursorChecks();
+    OpeningLayerChecks();
+    NotebookEventCardFocusChecks();
+    ScheduleMotionChecks();BannerClockMotionChecks();
+    NotebookEventScrollChecks();
+    NotebookCloseStartChecks();
+    PauseAtlasSeamChecks();
+    NativeMenuRateChecks(argc > 1 ? argv[1] : nullptr);
     SmallGameplayMapChecks();
     FlipPeakChecks();
     HudButtonChecks();
@@ -3273,12 +6499,19 @@ int main(int argc,char** argv) {
     BannerChecks();
     DoubleTimeChecks();
     CutsceneFovChecks();
+    MM3D::NotebookRows::show_tenth_row=true;
     NotebookMixedRowsChecks();
+    NotebookExtendedRowsChecks();
+    MM3D::NotebookRows::show_tenth_row=false;
+    NotebookLastColorChecks();
+    NotebookVerticalSelectionChecks();
+    NotebookCategoryArrowChecks();
     NotebookScrollbarChecks();
     InventoryShadowChecks();
     ExpandedPanelShadowChecks();
     DungeonMapShadowChecks();
     DungeonMapChecks();
+    SharedHeaderChecks();
     MaskFlightChecks();
     MinigameHudChecks();
     MagicBorderChecks();
@@ -3307,6 +6540,18 @@ int main(int argc,char** argv) {
         for(auto [at,expected]:MM3D::DungeonMap::OverviewCursorGuards) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f&&word==expected);code.words[at]=word;
         }
+        for(const auto guards:{std::span<const std::pair<U32,U32>>(MM3D::DungeonMap::DetailSites),
+                               std::span<const std::pair<U32,U32>>(MM3D::DungeonMap::DetailGuards)}) {
+            for(auto [at,expected]:guards) {
+                U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f&&word==expected);code.words[at]=word;
+            }
+        }
+        for(auto [load,ret]:MM3D::DungeonMap::MarkerSites)for(U32 at:{load,ret-4}) {
+            U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
+        }
+        for(U32 at:{0x59d020u,0x59d024u,MM3D::DungeonMap::MarkerOutput}){
+            U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
+        }
         assert(MM3D::DungeonMap::CodeMatches(code));
         code.words[MM3D::DungeonMap::PCs[0]]^=1;assert(!MM3D::DungeonMap::CodeMatches(code));
 
@@ -3315,6 +6560,18 @@ int main(int argc,char** argv) {
         }
         assert(MM3D::SongEffect::CodeMatches(code));
         assert(CodeMatches(code));
+        for(U32 at:{OpeningCursorPC,0x5c2504u,0x59e750u,0x59e7a8u,0x59f960u,0x59f9bcu,
+                    0x5c2650u,0x5c2654u,0x5c2658u,0x5c25d4u,0x5a15b8u,0x5a15c0u}) {
+            U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
+        }
+        assert(CodeMatches(code,OpeningCursorPC));
+        for(U32 at:{GearOpeningCursorPC,0x5a699cu,0x5a5f94u,0x5a5fa4u}) {
+            U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
+        }
+        assert(CodeMatches(code,GearOpeningCursorPC));
+        assert(Instruction(GearOpeningCursorPC,*code.Read(GearOpeningCursorPC))==(0xef000000u|GearOpeningCursorSVC));
+        code.words[0x59f9bc]^=1;
+        assert(!CodeMatches(code,OpeningCursorPC));
         for(auto [at,expected]:MM3D::InventoryNavigation::Guards) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
         }
@@ -3331,7 +6588,7 @@ int main(int argc,char** argv) {
         for(U32 at: MM3D::ItemPreview::PCs) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
         }
-        for(U32 at: {0x5c2510u,0x5c27e0u,0x1122e0u,0x1122e8u,0x5a6b48u,0x5a5fccu}) {
+        for(U32 at: {0x5c2510u,0x5c27e0u,0x1122e0u,0x1122e8u,0x112300u,MM3D::ItemPreview::NextModel,0x5a6b48u,0x5a5fccu}) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
         }
         assert(MM3D::ItemPreview::CodeMatches(code));
@@ -3353,13 +6610,22 @@ int main(int argc,char** argv) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
         }
         assert(MM3D::NativeItemPresent::IntroCodeMatches(code));
+        {
+            namespace P=MM3D::NativeItemPresent;
+            for(U32 at:{P::MaskIntroBranch,0x63a64cu,0x5bd728u,0x5bd72cu,0x5bd740u,0x5bd744u,0x5bd83cu,0x5bd844u}) {
+                U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
+            }
+            assert(P::MaskIntroInstruction(code,P::MaskIntroBranch,code.words.at(P::MaskIntroBranch))==0xe320f000);
+            code.words.at(0x5bd844)^=1;
+            assert(P::MaskIntroInstruction(code,P::MaskIntroBranch,P::MaskIntroWord)==P::MaskIntroWord);
+        }
         code.words[0x5bc790]^=1;assert(!MM3D::NativeItemPresent::IntroCodeMatches(code));
 
         for(U32 at=MM3D::NativeNotebook::PC;at<=MM3D::NativeNotebook::PC+12;at+=4) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
         }
         assert(MM3D::NativeNotebook::CodeMatches(code));
-        for(U32 at:{0x7d04b0u,0x7d04b8u,0x7d04c4u,0x7d04c8u,0x7d04ccu,0x7d04d0u,0x7d04ecu,0x7d04f0u}) {
+        for(U32 at:{0x7d04b0u,0x7d04b8u,0x7d04c4u,0x7d04c8u,0x7d04ccu,0x7d04d0u,0x7d04dcu,0x7d04e0u,0x5ac8a4u,0x5ac8dcu,0x5ac93cu,0x7d04ecu,0x7d04f0u}) {
             U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
         }
         assert(MM3D::NativeNotebook::MapCodeMatches(code));
@@ -3371,8 +6637,23 @@ int main(int argc,char** argv) {
     if(argc>1) {
         std::ifstream f(argv[1],std::ios::binary);Memory code;
         auto read=[&](U32 at){U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;};
+        namespace Rows=MM3D::NotebookRows;
+        namespace Distance=MM3D::CameraDistance;
+        for(U32 at=Distance::QueryPC-4;at<=Distance::ResultPC+24;at+=4)read(at);
+        assert(Distance::OrbitQueryMatches(code));
+        code.words[Distance::ResultPC+20]^=1;
+        assert(!Distance::OrbitQueryMatches(code));
+        for(U32 at:{Rows::RefreshPagePC-4,Rows::RefreshPagePC,Rows::RefreshPagePC+4,Rows::RefreshPagePC+8,0x5aa838u,0x161ae8u})read(at);
+        for(U32 at:{0x5b11ecu,0x5b1198u,0x5b111cu,0x5b116cu,0x5ab144u,0x5b378cu,0x5b37a8u,
+                    Rows::MarkPC,Rows::SyncPC-4,Rows::SyncPC,Rows::SyncPC+4,Rows::SyncPC+8,
+                    Rows::EnterPC-8,Rows::EnterPC-4,Rows::EnterPC,Rows::EnterPC+4,
+                    Rows::ExitPC-4,Rows::ExitPC,Rows::ExitPC+4})read(at);
+        assert(Rows::CodeMatches(code));
+        for(U32 at=Rows::CloseStartPC-8;at<=Rows::CloseStartPC+16;at+=4)read(at);
+        assert(Rows::CodeMatches(code,Rows::CloseStartPC));
+        code.words[Rows::CloseStartPC+16]^=1;assert(!Rows::CodeMatches(code,Rows::CloseStartPC));
         for(auto p:MM3D::ScheduleRows::Patches)read(p.pc);
-        for(U32 at:{0x5abbf8u,0x5abc00u,0x5b24c0u,0x5b24c8u,0x5b2614u,0x5b261cu})read(at);
+        for(U32 at:{0x5abbf8u,0x5abc00u,0x5b24c0u,0x5b24c8u,0x5b2614u,0x5b261cu,0x5ac0a4u,0x5ac124u})read(at);
         assert(MM3D::ScheduleRows::CodeMatches(code));
         code.words[0x5b261c]^=1;assert(!MM3D::ScheduleRows::CodeMatches(code));
     }
@@ -3382,11 +6663,11 @@ int main(int argc,char** argv) {
         for(int count=1;count<=28;++count)for(int selected=0;selected<count;++selected)
             for(int requested=-2;requested<=count+2;++requested) {
                 int first=Window(requested,selected,count);
-                assert(first>=0&&first<=std::max(0,count-7));
-                assert(selected>=first&&selected<first+7);
+                assert(first>=0&&first<=std::max(0,count-8));
+                assert(selected>=first&&selected<first+8);
                 int attached=0;
-                for(int i=0;i<count;++i)if(i>=first&&i<first+7){assert(i-(first-1)>=1&&i-(first-1)<=7);++attached;}
-                assert(attached==std::min(count,7));
+                for(int i=0;i<count;++i)if(i>=first&&i<first+8){assert(i-first>=0&&i-first<8);++attached;}
+                assert(attached==std::min(count,8));
             }
         Memory m;MM3D::ScheduleRows::Hook h;MM3D::NativeInventory::Hook helper;
         auto owner=m.Alloc(0x800),up=m.Layout("UpSchedule"),cursor=m.Layout("CursorScheFrame");
@@ -3395,9 +6676,9 @@ int main(int argc,char** argv) {
         for(unsigned i=0;i<8;++i)for(U32 offset:{0x4d8u,0x550u,0x570u})
             m.words[owner+offset+4*i]=offset==0x550?m.Layout("TextNew"):m.Widget("slot");
         m.words[owner+0xc]=0x1c180201;m.words[owner+0x10]=0x991b01;m.words[owner+0x14]=0x123400ff;
-        h.Enter(m,owner);assert(h.owner==owner&&h.first==21&&h.selected==27);
-        assert(m.words[owner+0xc]==0x1c150201&&m.words[owner+0x14]==0x123400ff);
-        for(unsigned i=1;i<8;++i)assert(std::bit_cast<float>(m.words[m.words[owner+0x4d8+4*i]+0x40])==19.f+40.f*i);
+        h.Enter(m,owner);assert(h.owner==owner&&h.first==20&&h.selected==27);
+        assert(m.words[owner+0xc]==0x1c140201&&m.words[owner+0x14]==0x123400ff);
+        for(unsigned i=0;i<8;++i)assert(std::bit_cast<float>(m.words[m.words[owner+0x4d8+4*i]+0x40])==59.f+40.f*i);
         auto footer=m.Widget("display",0,0),ruler=m.Widget("current_time_pane1",46,54);
         m.Children(up+8,{footer,ruler});
         auto bar=m.Layout("ScrollBar"),middle=m.Widget("bb_pane01"),bottom=m.Widget("bb_pane02");
@@ -3405,24 +6686,30 @@ int main(int argc,char** argv) {
         m.Children(bar+8,{middle,bottom,thumb});m.Children(thumb,{top,strip,last});m.words[owner+0x5c0]=bar;
         auto before=m.words;std::vector<MM3D::NativeInventory::Hook::Write> writes;
         assert(h.Expand(m,up,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
-        assert(std::bit_cast<float>(m.words[footer+0xfc])==120.f);
-        assert(std::bit_cast<float>(m.words[bottom+0xfc])==120.f);
-        assert(std::bit_cast<float>(m.words[last+0xfc])==352.f); // rendered cap ends one unit above anchor
+        assert(std::bit_cast<float>(m.words[footer+0xfc])==160.f);
+        assert(std::bit_cast<float>(m.words[bottom+0xfc])==160.f);
+        assert(std::bit_cast<float>(m.words[last+0xfc])==392.f); // rendered cap ends one unit above anchor
         for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);assert(m.words==before);
-        for(int count:{0,1,7,8,9,10,28})for(int first:{0,std::max(0,count-7)}) {
+        enlarge_selected=true;writes.clear();
+        assert(h.Expand(m,up,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
+        assert(std::bit_cast<float>(m.words[footer+0xfc])==165.f);
+        assert(std::bit_cast<float>(m.words[last+0xfc])==397.f);
+        for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);assert(m.words==before);
+        enlarge_selected=false;
+        for(int count:{0,1,7,8,9,10,28})for(int first:{0,std::max(0,count-8)}) {
             h.total=count;h.first=first;writes.clear();
             assert(h.Expand(m,up,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
             const float y=std::bit_cast<float>(m.words[top+0xfc]);
             const float end=std::bit_cast<float>(m.words[last+0xfc])-1.f;
-            const float height=310.f*(count>7?7.f/float(count):1.f);
+            const float height=350.f*(count>8?8.f/float(count):1.f);
             assert(std::abs(end-y-height)<.001f);
             assert(std::abs(std::bit_cast<float>(m.words[strip+0xfc])+std::bit_cast<float>(m.words[strip+0xf4])-(end-1.5f))<.001f);
             if(first==0)assert(std::abs(y-41.f)<.001f);
-            if(first==std::max(0,count-7))assert(std::abs(end-351.f)<.001f);
+            if(first==std::max(0,count-8))assert(std::abs(end-391.f)<.001f);
             for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
             assert(m.words==before);
         }
-        // Recycling a New badge at the bottom of the expanded seven-row list
+        // Recycling a New badge at the bottom of the expanded eight-row list
         // can leave its world matrix at its old/uninitialized origin. Badge
         // validation must never drop the footer/clock/scrollbar adjustments.
         for(int failure:{0,1,2,3}) {
@@ -3436,16 +6723,16 @@ int main(int argc,char** argv) {
             assert(h.Expand(m,up,helper,writes));
             assert(m.words==before); // preparation is read-only
             for(auto w:writes)m.Write(w.address,w.after);
-            assert(std::bit_cast<float>(m.words[footer+0xfc])==120.f);
-            assert(std::abs(std::bit_cast<float>(m.words[ruler+0xf4])-297.f/177.f)<.0001f);
+            assert(std::bit_cast<float>(m.words[footer+0xfc])==160.f);
+            assert(std::abs(std::bit_cast<float>(m.words[ruler+0xf4])-337.f/177.f)<.0001f);
             if(failure==0)assert(std::bit_cast<float>(m.words[badge+8+0xfc])==299.f);
             else for(unsigned off=0xe0;off<0x100;off+=4)assert(m.words[badge+8+off]==before[badge+8+off]);
             for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
             assert(m.words==before);
             m.words=original;
         }
-        h.total=28;h.first=21;
-        // Schedule exit: all seven visible slots, including the untracked
+        h.total=28;h.first=20;
+        // Schedule exit: all eight visible slots, including the untracked
         // native buffer slot, move left with badges/seals and restore exactly.
  auto player=m.Alloc(0x20),anim=m.Alloc(0x20);m.words[owner+0x5c4]=player;m.words[player+0xc]=anim;m.words[anim+8]=m.String("out_up_schedule_anim");
  for(float t:{2.f,3.f,4.5f,6.f,8.f,10.f}) {
@@ -3454,17 +6741,17 @@ int main(int argc,char** argv) {
    for(U32 off:{0x4d8u,0x550u,0x570u}) {auto p=m.words[owner+off+4*i]+(off==0x550?8:0);m.words[p+0x3c]=std::bit_cast<U32>(0.f);m.words[p+0xec]=std::bit_cast<U32>(x);}
   }
   before=m.words;writes.clear();assert(h.Expand(m,up,helper,writes));for(auto w:writes)m.Write(w.address,w.after);
-  for(unsigned i=1;i<8;++i) for(U32 off:{0x4d8u,0x550u,0x570u}) {auto p=m.words[owner+off+4*i]+(off==0x550?8:0);float expected=-400.f*std::clamp((t-float(i+1))/2.f,0.f,1.f);assert(std::abs(std::bit_cast<float>(m.words[p+0xec])-expected)<.001f);}
+  for(unsigned i=0;i<8;++i) for(U32 off:{0x4d8u,0x550u,0x570u}) {auto p=m.words[owner+off+4*i]+(off==0x550?8:0);float expected=-400.f*std::clamp((t-(2.f+6.f*i/7.f))/2.f,0.f,1.f);assert(std::abs(std::bit_cast<float>(m.words[p+0xec])-expected)<.001f);}
   for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);assert(m.words==before);
  }
         m.words[owner+0x5c4]=0;
         // Local cursor Y need not describe the rendered Y: native animation
         // bakes offsets into the base transform. Reproduce both directions of
         // the observed one-row error, including initial and last selections.
-        for(int first:{0,21})for(int row=0;row<7;++row)for(int day:{0,1,3,5})
+        for(int first:{0,20})for(int row=0;row<8;++row)for(int day:{0,1,3,5})
             for(float scale:{.6f,1.f})for(float drift:{-40.f,40.f,120.f}) {
                 h.first=first;m.words[owner+0x10]=U32((first+row)<<8)|U32(day);
-                const auto anchor=m.words[owner+0x4d8+4*(row+1)];
+                const auto anchor=m.words[owner+0x4d8+4*row];
                 const float row_y=30.f+(59.f+row*40.f)*scale;
                 m.words[anchor+0xfc]=std::bit_cast<U32>(row_y);
                 m.words[anchor+0xf4]=std::bit_cast<U32>(scale);
@@ -3487,19 +6774,19 @@ int main(int argc,char** argv) {
     }
     // Both notebook pages share the Schedule track bounds and retain thumb fractions.
     {
- Memory m;MM3D::NativeNotebook::Hook h; h.frame[0]={-47.6f,9.6f,.69f};h.frame[3]={-7.8f,18.6f,.6f};h.frame[8]={179.6f,0,1};
+ Memory m;MM3D::NativeNotebook::Hook h; h.frame[0]={-47.6f,9.6f,.69f};h.frame[3]={-7.8f,18.6f,.6f};h.frame[8]={179.6f,0,1}; h.schedule_rows.layout=1;
  for(bool events:{false,true})for(float fraction:{0.f,.5f,1.f}){
   auto l=m.Layout(events?"UpQuestlist":"UpSchedule"),all=m.Widget("all"),bar=m.Widget("scroll_bar_l");m.Children(l+8,{all});m.Children(all,{bar});
   auto a=m.Widget("bb_pane00"),b=m.Widget("bb_pane02"),thumb=m.Widget("bar_g");m.Children(bar,{a,b,thumb});
   auto put=[&](U32 at,float v){m.words[at]=std::bit_cast<U32>(v);};
   for(auto n:{a,b}){auto g=m.Alloc(0x40);m.words[n+0x28]=g;put(g+0x14,384);put(g+0x18,n==a?40:228);put(g+0x20,8);put(g+0x24,4);}
-  float extension=events?87.f:120.f;put(b+0xfc,extension);put(thumb+0xec,388);put(thumb+0xfc,40+(192+extension)*fraction);
+  float extension=events?87.f:160.f;put(b+0xfc,extension);put(thumb+0xec,388);put(thumb+0xfc,40+(192+extension)*fraction);
   auto original=m.words;std::vector<MM3D::NativeInventory::Hook::Write>writes;assert(h.ScrollbarPosition(m,l,writes));for(auto w:writes)m.Write(w.address,w.after);
-  auto pose=h.frame[events?0:3];auto value=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
-  assert(std::abs(pose.x+pose.scale*(value(a+0xec)+384*value(a+0xe0))-402.2f)<.001f);
-  assert(std::abs(pose.y+pose.scale*(value(a+0xfc)+40*value(a+0xf4))-42.6f)<.001f);
-  assert(std::abs(pose.y+pose.scale*(value(b+0xfc)+232*value(b+0xf4))-229.8f)<.001f);
-  assert(std::abs(pose.y+pose.scale*value(thumb+0xfc)-(42.6f+187.2f*fraction))<.001f);
+  auto pose=h.Mapping(events?0:3);auto value=[&](U32 at){return std::bit_cast<float>(m.words[at]);};
+  assert(std::abs(pose.tx+pose.xx*(value(a+0xec)+384*value(a+0xe0))-402.2f)<.001f);
+  assert(std::abs(pose.ty+pose.yy*(value(a+0xfc)+40*value(a+0xf4))-42.6f)<.001f);
+  assert(std::abs(pose.ty+pose.yy*(value(b+0xfc)+232*value(b+0xf4))-229.8f)<.001f);
+  assert(std::abs(pose.ty+pose.yy*value(thumb+0xfc)-(42.6f+187.2f*fraction))<.001f);
   for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);assert(m.words==original);
  }
     }
@@ -3587,6 +6874,26 @@ int main(int argc,char** argv) {
     }
     hook.Begin(m,sidebar_cursor);assert(f(sidebar_cursor+8+0xec)==26&&f(sidebar_cursor+8+0xfc)==36);
     hook.End(m);assert(m.words==row_routed);
+    // Change content while the page is open. Only the letter and equipped items move.
+    const U32 letter_geo=m.Alloc(0x7c);
+    m.words[label+0x28]=letter_geo;
+    m.words[letter_geo+0x20]=std::bit_cast<U32>(12.f);
+    m.words[letter_geo+0x24]=std::bit_cast<U32>(10.f);
+    const auto before_content=m.words;
+    hook.bar_letters={4,-6,2};hook.bar_items={-6,8,1.5f};
+    hook.Begin(m,panel);
+    assert(f(letter_geo+0x20)==24 && f(letter_geo+0x24)==20 && f(letter_geo+0x14)==-6);
+    assert(f(label+0xec)==47 && f(label+0xfc)==19 && f(frame+0xec)==49.5f && f(frame+0xe0)==.5f);
+    hook.End(m);assert(m.words==before_content);
+    for(unsigned i=0;i<4;++i) {
+        hook.Begin(m,slots[i]);
+        assert(f(slots[i]+8+0xec)==23+i*32 && f(slots[i]+8+0xfc)==40 && f(slots[i]+8+0xe0)==.75f);
+        hook.End(m);
+    }
+    hook.Begin(m,sidebar_cursor);
+    assert(f(sidebar_cursor+8+0xec)==26 && f(sidebar_cursor+8+0xfc)==36);
+    hook.End(m);assert(m.words==before_content);
+    hook.bar_letters={};hook.bar_items={};
     // Two independently queued equip-swap icons follow both visual endpoints.
     m.words=row_original;
     auto fly=entries[1],swap=slots[1];
@@ -3691,6 +6998,11 @@ int main(int argc,char** argv) {
     m.Queue(bottom_bg,{bg});auto screenshot=m.Layout("CommonUpBg");m.Queue(top_bg,{screenshot});
     hook.Capture(m,page);assert(hook.background==bg);
     background_enabled=true;background_pose.x=12;background_pose.y=30;background_pose.scale=.75f;
+    for (auto pane : {left,right}) {
+        for (U32 off : {0x128u,0x12cu,0x130u}) m.words[pane+off]=std::bit_cast<U32>(.75f);
+        m.words[pane+0x134]=std::bit_cast<U32>(.375f);
+    }
+    background_darkness=.5f;
     const auto bg_original=m.words;
     hook.Pass(m,manager,4);assert(hook.routed_background==bg);
     assert(m.words[bottom_bg+0x844]==0&&m.words[top_bg+0x844]==3);
@@ -3699,9 +7011,15 @@ int main(int argc,char** argv) {
     const auto bg_and_grid=m.words;
     hook.Begin(m,bg);assert(f(left+0xec)==12&&f(left+0xfc)==30);
     assert(f(right+0xec)==132&&f(right+0xfc)==30&&f(right+0xe0)==.75f);
+    for (auto pane : {left,right}) {
+        for (U32 off : {0x128u,0x12cu,0x130u}) assert(f(pane+off)==.375f);
+        assert(f(pane+0x134)==.375f);
+    }
     hook.End(m);assert(m.words==bg_and_grid);
     hook.Begin(m,bg);assert(f(left+0xec)==12&&f(left+0xfc)==30-240*.75f);
+    assert(f(left+0x128)==.375f && f(right+0x128)==.375f);
     hook.End(m);assert(m.words==bg_and_grid);
+    background_darkness=0.f;
     // Closing Items can recycle its panel address for Map. Even with that
     // address submitted again, the shared brown backdrop must remain native.
     m.words=bg_original;
@@ -3766,6 +7084,14 @@ int main(int argc,char** argv) {
     MM3D::DialogueScale::background_width=1.4f;
     MM3D::DialogueScale::item_scale=.5f;MM3D::DialogueScale::item_x=60;MM3D::DialogueScale::item_y=-30;
     MM3D::DialogueScale::Hook description;
+    MM3D::HudAdjustments::Options player_layout;
+    player_layout.player.textbox_y=-8.75f;
+    player_layout.player.textbox_scale=1.25f;
+    MM3D::HudAdjustments::Apply(player_layout);
+    description.Begin(m,message);
+    assert(f(composition+0x98)==1.125f && f(composition+0x9c)==1.125f);
+    assert(f(composition+0x8c)==200 && f(composition+0x90)==183.25f);
+    description.End(m,message);
     description.Begin(m,message,preview.Description(m,message));
     assert(f(composition+0x98)==.5f&&f(composition+0x8c)==260&&f(composition+0x90)==150);
     assert(f(plate+0x98)==1.4f); // descriptions share the dialogue background width
@@ -3787,6 +7113,39 @@ int main(int argc,char** argv) {
         assert(f(plate+0x98)==width);
         assert(f(text+0x98)==0&&f(front+0x98)==0); // no glyph/foreground stretching
         description.End(m,message);assert(f(plate+0x98)==1.f);
+    }
+    MM3D::HudAdjustments::Apply({});
+    // Gear's Pictograph description uses the dialogue advance icon, including
+    // its saved position, stable pose and opt-in spring on a page advance.
+    {
+        namespace D=MM3D::DialogueScale;
+        namespace I=MM3D::TextboxIndicator;
+        auto wait=m.Widget("waitIcon"),face=m.Widget("e_waitIcon");
+        m.Children(front,{wait});m.Children(wait,{face});
+        m.words[wait+8]=front;m.words[face+8]=wait;
+        m.words[wait+0x90]=bits(5);
+        m.words[wait+0x98]=m.words[wait+0x9c]=bits(1);
+        m.words[0x6b3724]=message;m.words[message+0x310]=face;
+        m.words[message+0x3dc]=4;m.words[message+0x3f4]=0x170d;
+        auto saved=I::Get(),opts=saved;
+        opts.stable=true;opts.stable_y=-2;opts.scale=1;opts.speed=1;
+        const float old_x=D::indicator_x.exchange(12),old_y=D::indicator_y.exchange(5);
+        for(bool spring:{false,true}) {
+            opts.spring=spring;I::Set(opts);
+            description.Begin(m,message,true,true,nullptr,100000);
+            assert(f(wait+0x8c)==12 && f(wait+0x90)==6);
+            description.End(m,message);
+            assert(f(wait+0x8c)==0 && f(wait+0x90)==5);
+            description.advance.Press(message,100000,opts);
+            description.Begin(m,message,true,true,nullptr,145000);
+            assert(f(wait+0x98)==(spring?opts.small:1.f));
+            description.End(m,message);
+        }
+        ++m.words[message+0x3f4];
+        description.Begin(m,message,true,true,nullptr,150000);
+        assert(f(wait+0x98)==1.f);
+        description.End(m,message);
+        D::indicator_x=old_x;D::indicator_y=old_y;I::Set(saved);
     }
     MM3D::DialogueScale::background_width=1.4f;
     auto matrix=m.Alloc(48);
@@ -3948,6 +7307,7 @@ int main(int argc,char** argv) {
     // Notebook relocates only description/bar branches; rows and categories
     // already on top receive the same list transform as its frame and cursor.
     Memory nm;MM3D::NativeNotebook::Hook nh;MM3D::NativeNotebook::Options no;
+    no.expanded_rows=false;
     no.poses={{{20,30,.5f},{10,20,.5f},{40,5,.75f}}};MM3D::NativeNotebook::Apply(no);
     auto np=nm.Alloc(0x800),nl=nm.Layout("MenuQuestlist"),na=nm.Widget("all");
     nm.words[np+0x40]=nl;nm.Children(nl+8,{na});std::vector<U32> nb;
@@ -3963,6 +7323,21 @@ int main(int argc,char** argv) {
     bottom_entries.push_back(add_n(0x350,"CursorEventCharSeal"));
     auto nmanager=nm.Alloc(0x30),n5=nm.Alloc(0x848),n3=nm.Alloc(0x848);
     nm.words[nmanager+28]=n5;nm.words[nmanager+20]=n3;nm.Queue(n5,bottom_entries);
+    const auto n2=nm.Alloc(0x848),ntitle=nm.Layout("SubMenuTitle"),event_title_all=nm.Widget("all");
+    const auto event_plate=nm.Widget("menu_title_base",0,-8),plate_geo=nm.Alloc(0x7c);
+    nm.words[nmanager+16]=n2;nm.Queue(n2,{up_list,rows.back(),ntitle});
+    nm.Children(ntitle+8,{event_title_all});nm.Children(event_title_all,{event_plate});
+    const auto banner_bits=[](float v){return std::bit_cast<U32>(v);};
+    nm.Write(event_plate+0x28,plate_geo);nm.Write(plate_geo+0x24,banner_bits(32));nm.Write(event_plate+0x134,banner_bits(1));
+    const auto cursor_table=nm.Alloc(8);
+    nm.Write(rows.back()+0x154,cursor_table);nm.Write(rows.back()+0x158,2);
+    const std::vector<U32> outline{nm.Widget("cursor_quest_pane00",0,-28),nm.Widget("cursor_quest_anim00_pane00",0,-28)};
+    nm.Children(rows.back()+8,outline);
+    for(unsigned i=0;i<outline.size();++i) {
+        const U32 pane=outline[i],geo=nm.Alloc(0x7c);nm.Write(cursor_table+4*i,pane);
+        nm.Write(pane+0x28,geo);nm.Write(geo+4,6);nm.Write(geo+0x24,banner_bits(32));
+        nm.Write(geo+0x34,banner_bits(.25f));nm.Write(pane+0x120,banner_bits(1));
+    }
     nh.Capture(nm,np);assert(nh.panel==nl&&nh.list.size()==14&&nh.bar.size()==7);
     auto n_original=nm.words;MM3D::NativeNotebook::enabled=false;nh.Pass(nm,nmanager,5);assert(nm.words==n_original);
     MM3D::NativeNotebook::enabled=true;nh.Pass(nm,nmanager,5);
@@ -3976,6 +7351,18 @@ int main(int argc,char** argv) {
     nh.Pass(nm,nmanager,2);
     for(auto row:rows){nh.Begin(nm,row);assert(std::bit_cast<float>(nm.words[row+8+0xec])==70);nh.End(nm);}
     assert(nm.words==n_routed);
+    assert(nh.event_header==ntitle);
+    for(float y:{-8.f,0.f,-20.f}) {
+        nm.Write(event_plate+0xfc,banner_bits(y));const auto before=nm.words;nh.Begin(nm,rows.back());
+        for(auto pane:outline) {
+            assert(bool(nm.words[pane+0xd4]&1)==(y<0));
+            if(y<0) {
+                assert(nm.words[pane+0xfc]==banner_bits(y==-8?24:16));
+                assert(nm.words[pane+0x120]==banner_bits(y==-8?.5f:1.f));
+            }
+        }
+        nh.End(nm);assert(nm.words==before);
+    }
     nm.words=n_original;nm.words[na+0x18]=7;auto n_invalid=nm.words;nh.Pass(nm,nmanager,5);assert(!nh.active&&nm.words==n_invalid);
     nm.words=n_original;nm.words[n5+0x808]=0;nm.words[n5+0x844]=0;nh.Pass(nm,nmanager,5);assert(!nh.active);
     nm.words=n_original;
@@ -3991,7 +7378,8 @@ int main(int argc,char** argv) {
     nm.words[np+0x44]=sp;nm.words[np+0x38]=su;nm.words[np+0x508]=sc;
     nm.words[np+0x514]=pointer;nm.words[np+0x6b0]=touch;
     nm.Queue(n5,{sp,touch});nm.Queue(n3,{});
-    auto n2=nm.Alloc(0x848);nm.words[nmanager+16]=n2;nm.Queue(n2,{su,sc,pointer});
+    nm.Queue(n2,{su,sc,pointer});
+    no.poses[MM3D::NativeNotebook::ScheduleCard]=no.poses[1];
     no.poses[3]={10,20,.5f};no.poses[4]={200,30,.5f};MM3D::NativeNotebook::Apply(no);
     nh.Capture(nm,0);assert(!nh.panel&&!nh.schedule_panel);nh.Pass(nm,nmanager,5);
     assert(nh.active&&nh.schedule&&nm.words[n5+0x844]==1&&nm.words[n3+0x844]==2);
@@ -4007,6 +7395,94 @@ int main(int argc,char** argv) {
     nh.Pass(nm,nmanager,2);
     for(auto layout:{su,sc,pointer}){nh.Begin(nm,layout);assert(std::bit_cast<float>(nm.words[layout+8+0xec])==60);nh.End(nm);}
     assert(nm.words==schedule_memory);
+    {
+        // Open Schedule first, then Event Notes, using a non-default editor pose.
+        auto hook=nh;
+        auto m=nm;
+        no.expanded_rows=true;MM3D::NativeNotebook::Apply(no);
+        for(bool schedule:{true,false}) {
+            m.Queue(n5,schedule?std::vector<U32>{sp,touch}:bottom_entries);m.Queue(n3,{});
+            hook.Capture(m,np);hook.Pass(m,nmanager,5);
+            assert(hook.active&&hook.schedule==schedule);
+            hook.Pass(m,nmanager,3);
+            const auto before=m.words;
+            hook.Begin(m,schedule?sp:nl);
+            const U32 desc=schedule?sb[10]:nb[3];
+            const auto value=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+            assert(std::abs(value(desc+0xe0)-.615f)<.0001f);
+            assert(std::abs(value(desc+0xec)-35.85f)<.0001f);
+            assert(std::abs(value(desc+0xfc)-53.22f)<.0001f);
+            if(schedule)assert(value(sb[9]+0xec)==60 && value(sb[9]+0xe0)==.5f);
+            hook.End(m);assert(m.words==before);
+        }
+        no.expanded_rows=false;MM3D::NativeNotebook::Apply(no);
+    }
+    {
+        namespace N=MM3D::NativeNotebook;
+        Memory alarm_map=nm;auto alarm_hook=nh;
+        auto& m=alarm_map;
+        const auto black=m.Widget("black_screen_pane"),geo=m.Alloc(0x7c);
+        m.Children(sb[8],{black});m.words[black+0x28]=geo;m.words[geo+4]=4;
+        m.words[black+0xd4]=m.words[sb[8]+0xd4]=14;
+        // Use distinct render buckets on each submission, as in the guest.
+        const auto queues=m.words;
+        auto pass=[&](int time,bool editing) {
+            m.words=queues;m.Queue(n5,{sp,touch});m.Queue(n3,{});
+            m.words[np+0xc]=editing?0x0202:0x0101;
+            alarm_hook.Capture(m,np);
+            alarm_hook.Pass(m,nmanager,5,time);
+            assert(alarm_hook.active);
+            alarm_hook.Pass(m,nmanager,3,time);
+        };
+        const auto old_options=no;
+        pass(0,false);
+        m.words[np+0x10]=1;
+        for(bool empty:{true,false,true}) {
+            m.words[np+0x59c]=empty?0:sp;
+            const auto before=m.words;
+            alarm_hook.Begin(m,sp);
+            for(unsigned role:{0u,1u,2u,5u,6u,9u})assert(bool(m.words[sb[role]+0xd4]&1)==!empty);
+            assert(m.words[sb[10]+0xd4]&1);
+            alarm_hook.End(m);assert(m.words==before);
+            alarm_hook.Begin(m,touch);
+            assert(bool(m.words[touch+8+0xd4]&1)==!empty);
+            alarm_hook.End(m);assert(m.words==before);
+        }
+        no.poses[N::ScheduleCard]={45,-6,.8f};
+        N::Apply(no);
+        pass(0,false);
+        const auto home=alarm_hook.CardMapping();
+        assert(home.tx==45 && home.ty==-6 && home.xx==.8f);
+        assert(alarm_hook.Mapping(1).tx==10 && alarm_hook.Mapping(1).xx==.5f);
+        pass(10000,true);pass(85000,true);
+        auto& motion=alarm_hook.alarm;
+        assert(motion.position>0 && motion.position<.5f && std::abs(motion.dim-.5f)<.001f);
+        const float mid=motion.position;
+        pass(85000,false);assert(mid==motion.position);
+        pass(385000,false);assert(motion.position==0 && motion.dim==0);
+        pass(400000,true);pass(710000,true);assert(motion.position==1 && motion.dim==1);
+        alarm_hook.frame[N::AlarmCard]={5,-3,1.5f};
+        const auto place=alarm_hook.CardMapping();
+        const auto box=alarm_hook.frame[10];
+        assert(std::abs(place.xx-1.5f*alarm_hook.frame[4].scale)<.0001f);
+        assert(std::abs(place.tx+160*place.xx-(box.x+160*box.scale+5))<.0001f);
+        assert(std::abs(place.ty+70*place.yy-(box.y+76*box.scale-8))<.0001f);
+        const auto original=m.words;
+        alarm_hook.Begin(m,sp);
+        assert((m.words.at(black+0xd4)&1) && (m.words.at(sb[8]+0xd4)&1));
+        assert(std::bit_cast<float>(m.words.at(black+0x134))==.55f &&
+               std::bit_cast<float>(m.words.at(sb[8]+0x134))==1.f);
+        for(unsigned role:{0u,1u,2u,5u,6u,9u})
+            assert(std::bit_cast<float>(m.words.at(sb[role]+0xe0))==place.xx);
+        assert(std::bit_cast<float>(m.words.at(sb[7]+0xe0))==box.scale);
+        const auto children=m.words.at(sa+0x14);
+        assert(m.words.at(children+4*6)==sb[9] && m.words.at(children+4*7)==sb[8]);
+        alarm_hook.End(m);assert(m.words==original);
+        pass(720000,false);pass(1070000,false);
+        assert(motion.position==0 && motion.dim==0 && alarm_hook.CardMapping().tx==home.tx && alarm_hook.CardMapping().xx==home.xx);
+        no=old_options;N::Apply(no);
+        for(float t:{0.f,.2f,.7f,1.f})assert(N::AlarmEase(t,0,0)==t);
+    }
     // Fixed Schedule detail: normalize all three days, clip the neighboring
     // panes and crop cross-day bars without changing shared pane resources.
     {
@@ -4081,6 +7557,8 @@ int main(int argc,char** argv) {
         auto owner=fade.Alloc(0x800),map=fade.Layout("UpEventMap"),all=fade.Widget("all");
         auto board=fade.Widget("blackboard_g"),content=fade.Widget("event_map_g"),player=fade.Alloc(0x20);
         fade.Children(map+8,{all});fade.Children(all,{board,content});
+        const auto image=fade.Widget("event_map_pane",200,136);
+        fade.Children(content,{image});
         fade.words[owner+0x54]=map;fade.words[owner+0x58]=player;fade.words[owner+0x4c]=1;h.notebook_owner=owner;
         auto details=fade.Widget("details"),child=fade.Widget("icon");fade.Children(details,{child});
         for(auto node:{details,child})for(U32 off:{0x128u,0x12cu,0x130u,0x134u})fade.words[node+off]=std::bit_cast<U32>(.8f);
@@ -4093,6 +7571,22 @@ int main(int argc,char** argv) {
             assert(std::abs(std::bit_cast<float>(fade.words[child+0x134])-.8f*(1-alpha))<.0001f);
             for(auto i=writes.rbegin();i!=writes.rend();++i)fade.Write(i->address,i->before);
             assert(fade.words==before);
+        }
+        const auto original=fade.words;
+        h.pass=2;h.Begin(fade,map);
+        assert(fade.words==original);h.End(fade);
+        h.frame[MM3D::NativeNotebook::EventMap]={14,-8,.75f};
+        for(U32 pass:{2u,3u,5u}) {
+            h.pass=pass;h.Begin(fade,map);
+            if(pass<4) {
+                assert(std::bit_cast<float>(fade.words.at(image+0xe0))==.75f);
+                assert(std::bit_cast<float>(fade.words.at(image+0xec))==214.f);
+                assert(std::bit_cast<float>(fade.words.at(image+0xfc))==124.f);
+                assert(fade.words.at(board+0xe0)==original.at(board+0xe0));
+                assert(fade.words.at(board+0xec)==original.at(board+0xec));
+                assert(fade.words.at(board+0xfc)==original.at(board+0xfc));
+            } else assert(fade.words==original);
+            h.End(fade);assert(fade.words==original);
         }
         fade.words[owner+0x4c]=255;fade.words[board+0x134]=std::bit_cast<U32>(1.f);
         h.MapFade(fade);assert(h.detail_opacity==1); // stale hidden-map alpha ignored
@@ -4125,12 +7619,24 @@ int main(int argc,char** argv) {
     fm.Children(fb[0],fc);
     std::vector<U32> stones;
     for(unsigned i=0;i<3;++i) {
-        auto node=fm.Widget("plate",100,50+60*i),stone=fm.Layout("FilePlate",100,50+60*i);
+        constexpr std::array stone_names{"plate_x_n","plate_y_n","plate_z_n"};
+        auto node=fm.Widget(stone_names[i],100,50+60*i),stone=fm.Layout("FilePlate",100,50+60*i);
         fm.words[node+0x20]=stone;stones.push_back(stone);
         if(i==0)fm.Children(fb[8],{node});
         else {auto old=fm.words[fb[8]+0x14];std::vector<U32> ns;
             for(unsigned j=0;j<i;++j)ns.push_back(fm.words[old+4*j]);ns.push_back(node);fm.Children(fb[8],ns);}
     }
+    // Use the authored FilePlate.mfl values, including the fractional UV
+    // offset that lets the right-hand neighbor bleed into Twinmold.
+    const auto mask_all=fm.Widget("all"),icons=fm.Widget("icon_g");
+    const auto twin=fm.Widget("icon_twin_g"),twin_pane=fm.Widget("icon_twin_pane00");
+    fm.Children(stones[0]+8,{mask_all});fm.Children(mask_all,{icons});
+    fm.Children(icons,{twin});fm.Children(twin,{twin_pane});
+    const auto twin_geo=fm.Alloc(0x7c);
+    fm.words[twin_pane+0x28]=twin_geo;fm.words[twin_geo+4]=6;
+    const std::array<U32,4> original_uv{1050296322u,1061437431u,
+        std::bit_cast<U32>(14.f/512),std::bit_cast<U32>(14.f/256)};
+    for(unsigned i=0;i<4;++i)fm.words[twin_geo+0x28+4*i]=original_uv[i];
     auto fs=fm.Layout("UpPlateDetail",100,60),fmanager=fm.Alloc(0x30),f5=fm.Alloc(0x848),f3=fm.Alloc(0x848),f2=fm.Alloc(0x848);
     fm.words[fmanager+28]=f5;fm.words[fmanager+20]=f3;fm.words[fmanager+16]=f2;
     fm.Queue(f5,{fl});fm.Queue(f2,{fs});auto f_original=fm.words;
@@ -4142,12 +7648,102 @@ int main(int argc,char** argv) {
     assert(fm.words[fb[9]+0xd4]==15&&fm.words[fb[8]+0xd4]==14);fh.End(fm);assert(fm.words==f_routed);
     fh.Pass(fm,fmanager,3);fh.Begin(fm,fl);
     assert(fm.words[fb[9]+0xd4]==14&&fm.words[fb[1]+0xd4]==14);
+    assert(fm.words[twin_geo+0x28]==std::bit_cast<U32>(154.5f/512));
+    assert(fm.words[twin_geo+0x30]==std::bit_cast<U32>(13.f/512));
     assert(std::bit_cast<float>(fm.words[fb[3]+0xec])==105);
     assert(std::bit_cast<float>(fm.words[fb[6]+0xec])==140);
     assert(std::bit_cast<float>(fm.words[fc[3]+0xec])==60);
-    assert(std::bit_cast<float>(fm.words[fc[0]+0xec])==140);
+    assert(!(fm.words[fc[0]+0xd4]&1)); // The disabled Options action cannot show a cursor.
+    assert(std::bit_cast<float>(fm.words[fc[2]+0xec])==140);
     for(auto stone:stones)assert(std::bit_cast<float>(fm.words[stone+8+0xec])==60);
     fh.End(fm);assert(fm.words==f_routed);
+    {
+        Memory actions=fm;
+        const auto start=actions.Widget("btn_start_g"),copy=actions.Widget("btn_copy_g"),
+                   erase=actions.Widget("btn_delete_g"),options=actions.Widget("btn_option_g");
+        actions.Children(fb[6],{start,copy,erase,options});
+        const auto native=actions.words;
+        fh.Begin(actions,fl);
+        assert(!(actions.words[options+0xd4]&1));
+        assert(!(actions.words[fc[0]+0xd4]&1));
+        for(const auto button:{start,copy,erase})assert(actions.words[button+0xd4]&1);
+        fh.End(actions);assert(actions.words==native);
+    }
+    {
+        Memory names=fm;
+        const U32 owner=names.Alloc(0x5dc);
+        names.words[0x72f5c4]=owner;names.words[owner]=0x63a550;
+        const U32 all=names.Widget("all"),label=names.Widget("e_name_g");
+        names.Children(stones[0]+8,{all});names.Children(all,{label});
+        const U32 edge_layout=names.Layout("EdgeText"),link=names.Widget("e_name_pane");
+        names.Children(label,{link});names.words[link+0x20]=edge_layout;
+        const U32 text=names.Widget("text"),face=names.Widget("name",32,15),edge=names.Widget("edge");
+        names.Children(edge_layout+8,{text,edge});names.Children(text,{face});
+        const U32 face_geo=names.Alloc(0x30c),letters=names.Alloc(8*60);
+        names.words[face+0x28]=face_geo;names.words[face_geo+4]=3;
+        names.words[face_geo+0x2fc]=letters;names.words[face_geo+0x300]=names.words[face_geo+0x308]=8;
+        const U32 sheet=names.Alloc(4);
+        for(U32 i=0;i<8;++i) {
+            const U32 g=letters+i*60;
+            names.words[g]=sheet;names.words[g+4]=0x6756;names.words[g+8]=0x6761;
+            names.words[g+12]=names.words[g+16]=256;
+            names.words[g+20]=std::bit_cast<U32>(12.f*i);names.words[g+32]=std::bit_cast<U32>(16.f);
+            names.words[g+36]=std::bit_cast<U32>(18.f);
+            names.words[g+48]=std::bit_cast<U32>(1.f/16);
+        }
+        std::vector<U32> panes;
+        for(const char* n:{"edge_lt","edge_rt","edge_rb","edge_lb"}) {
+            const U32 node=names.Widget(n),g=names.Alloc(0x30c);
+            names.words[node+0x28]=g;names.words[g+4]=3;panes.push_back(node);
+        }
+        names.Children(edge,panes);
+        const bool hd=MM3D::HDFont::enabled.load(),outline=MM3D::HDFont::smooth_file_names.load();
+        for(bool occupied:{false,true})for(bool font:{false,true})for(bool smooth:{false,true})
+        for(bool available:{false,true})for(float focus:{0.f,.5f,1.f}) {
+            MM3D::HDFont::enabled=font;MM3D::HDFont::smooth_file_names=smooth;
+            names.outline_sheet=available?sheet:0;
+            names.words[owner+0x5d8]=occupied;
+            auto draw=fh;draw.growth=.25f;draw.focus_amount[0]=focus;
+            const auto before=names.words;
+            draw.Begin(names,fl);
+            const bool styled=font && smooth && available;
+            for(U32 node:panes) assert(bool(names.words.at(node+0xd4)&1)!=styled);
+            for(U32 i=0;i<8;++i) {
+                const U32 g=letters+i*60;
+                assert(names.words.at(g+4)==(styled?0x1906:0x6756));
+                assert(std::bit_cast<float>(names.words.at(g+32))==(styled?20.f:16.f));
+                assert(std::bit_cast<float>(names.words.at(g+20))==12.f*i-(styled?2.f:0.f));
+            }
+            draw.End(names);assert(names.words==before);
+        }
+        // Both location labels use an EdgeText binding with a different foreground slot.
+        MM3D::HDFont::enabled=true;
+        MM3D::HDFont::smooth_file_names=true;
+        names.outline_sheet=sheet;
+        const auto location=names.Widget("e_location_g"),contents=names.Widget("contents_g");
+        const auto detail=names.Widget("plate_detail_g"),summary_all=names.Widget("all");
+        names.Children(fs+8,{summary_all});names.Children(summary_all,{detail});
+        names.Children(detail,{contents});names.Children(contents,{location});
+        names.Children(location,{link});names.words[face+0x10]=names.String("location");
+        const auto check_location=[&](auto& hook,U32 layout) {
+            const auto before=names.words;
+            hook.Begin(names,layout);
+            for(U32 node:panes)assert(!(names.words.at(node+0xd4)&1));
+            for(U32 i=0;i<8;++i)assert(names.words.at(letters+i*60+4)==0x1906);
+            hook.End(names);assert(names.words==before);
+        };
+        check_location(fh,fs);
+        const auto map_layout=names.Layout("MenuMapDungeon"),map_all=names.Widget("all");
+        const auto plate=names.Widget("btn_place_name_g"),place=names.Widget("e_place_name_g");
+        names.Children(map_layout+8,{map_all});names.Children(map_all,{plate});
+        names.Children(plate,{place});names.Children(place,{link});names.words[face+0x10]=names.String("place");
+        MM3D::DungeonMap::Hook map;map.valid=true;map.dungeon=true;map.panel=map_layout;map.pass=3;
+        check_location(map,map_layout);
+        names.outline_sheet=0;
+        const auto unavailable=names.words;
+        map.Begin(names,map_layout);assert(names.words==unavailable);map.End(names);
+        MM3D::HDFont::enabled=hd;MM3D::HDFont::smooth_file_names=outline;
+    }
     const auto cursor_base=fm.Widget("cursor_base"),cursor_pane=fm.Widget("corner"),cursor_rect=fm.Alloc(0x80);
     fm.Children(fc[3],{cursor_base});fm.Children(cursor_base,{cursor_pane});fm.words[cursor_pane+0x28]=cursor_rect;
     fm.words[cursor_rect+0x20]=std::bit_cast<U32>(8.f);fm.words[cursor_rect+0x24]=std::bit_cast<U32>(8.f);
@@ -4175,7 +7771,7 @@ int main(int argc,char** argv) {
     fm.words[Startup::FadeManager+0x30]=1;fm.words[Startup::FadeManager+0x2f78]=cover;
     fm.words[cover+0xc]=std::bit_cast<U32>(320.f);fm.words[cover+0x10]=std::bit_cast<U32>(240.f);
     std::vector<U32> faded{fb[3],fb[4],fb[5],fb[6],fb[8]};
-    faded.insert(faded.end(),fc.begin(),fc.end());
+    faded.insert(faded.end(),fc.begin()+1,fc.end()); // Options cursor stays hidden.
     for(auto stone:stones)faded.push_back(stone+8);
     for(auto node:faded)for(U32 off:{0x128u,0x12cu,0x130u,0x134u})fm.words[node+off]=std::bit_cast<U32>(.8f);
     const auto file_fade=fm.words;
@@ -4191,6 +7787,87 @@ int main(int argc,char** argv) {
         assert(fm.words[fs+8+0x134]==before.at(fs+8+0x134));
         fh.End(fm);assert(fm.words==before);
     }
+    // Keyboard crossfade hides the browsing stones and message. The generated
+    // Select/Back prompts and brown panels remain visible while editing.
+    for(float fade:{0.f,.5f,1.f}) {
+        fm.words=file_fade;
+        fm.words[Startup::FadeManager+0x30]=0;
+        fm.words[fb[1]+0xd4]=14;
+        MM3D::NameKeyboard::keyboard.view.fade=fade;
+        fh.Pass(fm,fmanager,5);assert(fh.active);
+        fh.Pass(fm,fmanager,3);const auto before=fm.words;fh.Begin(fm,fl);
+        assert(fh.backdrop_opacity==1.f && fh.stone_opacity==1.f-fade && fh.prompt_opacity==1.f);
+        for(auto node:faded)assert(std::bit_cast<float>(fm.words[node+0x134])==.8f*(1.f-fade));
+        fh.End(fm);assert(fm.words==before);
+    }
+    // Exercise the routed message box and its caption through a real open/cancel.
+    {
+        namespace K=MM3D::NameKeyboard;
+        fm.words=file_fade;
+        fm.words[Startup::FadeManager+0x30]=0;
+        fm.words[fb[1]+0xd4]=14;
+        const auto caption=fm.Widget("caption");
+        fm.words[caption+0x128]=std::bit_cast<U32>(.9f);
+        fm.words[caption+0x134]=std::bit_cast<U32>(.7f);
+        fm.Children(fb[3],{caption});
+        K::Reset();
+        auto& kb=K::keyboard;
+        kb.view.from_file_list=true;
+        fh.Pass(fm,fmanager,5);assert(fh.active);
+        fh.Pass(fm,fmanager,3);
+        const auto check=[&](float elapsed,unsigned button,float expected) {
+            kb.Tick(button,0,elapsed);
+            const auto before=fm.words;fh.Begin(fm,fl);
+            assert(fh.prompt_opacity==1.f && fh.backdrop_opacity==1.f);
+            if(expected==0.f)assert(!(fm.words[fb[3]+0xd4]&1));
+            else for(auto node:{fb[3],caption}) {
+                assert(fm.words[fb[3]+0xd4]&1);
+                const float original=std::bit_cast<float>(before.at(node+0x134));
+                assert(std::abs(std::bit_cast<float>(fm.words[node+0x134])-original*expected)<.0001f);
+                assert(fm.words[node+0x128]==before.at(node+0x128));
+            }
+            fh.End(fm);assert(fm.words==before);
+        };
+        const float half=K::View::FilePromptFadeDuration*.5f;
+        check(half,0,.5f);
+        check(half,0,0.f);
+        check(1.f,0,0.f);
+        check(half,2,.5f);
+        check(half,0,1.f);
+        assert(kb.view.fade==1.f && kb.view.StoneExit(0,2.f)==1.f);
+        K::Reset();
+    }
+    // The native name-result popup can be visible while the bottom cover is opaque.
+    fm.words=file_fade;
+    fm.words[cover+0x16c]=std::bit_cast<U32>(1.f);
+    MM3D::NameKeyboard::keyboard.view.saving=true;
+    MM3D::NameKeyboard::keyboard.view.button_alpha=0;
+    const auto sky_queue=fm.Alloc(0x848),lower_bg=fm.Alloc(0x848);
+    const auto sky=fm.Layout("UpFileSelectBg"),brown=fm.Layout("CommonBottomBg");
+    fm.words[fmanager+8]=sky_queue;fm.words[fmanager+24]=lower_bg;
+    fm.Queue(sky_queue,{sky});
+    fm.words[lower_bg+4]=brown;fm.words[lower_bg+0x804]=1;fm.words[lower_bg+0x844]=1;
+    const bool renderer=MM3D::HudAppearance::renderer_active.exchange(true);
+    fh.Pass(fm,fmanager,5);assert(fh.active);
+    assert(fh.background==brown && fh.panel_copies==2 && fh.backdrop.size()>=2);
+    assert(fh.backdrop[1].tag==MM3D::FileParticles::UVTag);
+    assert(fm.words[sky_queue+0x84]==sky && fm.words[sky_queue+0x88]==brown &&
+           fm.words[sky_queue+0x8c]==brown && fm.words[sky_queue+0x94]==brown);
+    fh.Pass(fm,fmanager,3);fh.Begin(fm,fl);
+    assert(fh.backdrop_opacity==1 && fh.prompt_opacity==0);
+    assert(!(fm.words[fa+0xd4]&1)); // All outgoing file content, including embedded prompts.
+    fh.End(fm);
+    const auto file_owner=fm.Alloc(0x5dc),name_header=fm.Layout("SubMenuTitle");
+    fm.words[0x72f5c4]=file_owner;fm.words[file_owner]=0x63a550;fm.words[file_owner+0x2c]=name_header;
+    const auto old_message=fm.Layout("MessageWindow");
+    fm.words[0x6b36f8+0x2c]=old_message;
+    fh.Pass(fm,fmanager,2);
+    assert(fh.HideNamePrompt(fm,name_header) && fh.HideNamePrompt(fm,old_message));
+    assert(!fh.HideNamePrompt(fm,sky) && !fh.HideNamePrompt(fm,fl));
+    MM3D::NameKeyboard::keyboard.view.entering_detail=true;
+    assert(!fh.HideNamePrompt(fm,name_header) && !fh.HideNamePrompt(fm,old_message));
+    MM3D::HudAppearance::renderer_active=renderer;
+    MM3D::NameKeyboard::Reset();
     // File selection uses the layout's animated black_screen, independently
     // of the global fade queue (the original regression missed this path).
     for(bool shown:{false,true})for(float alpha:{0.f,.5f,1.f,.25f}) {
@@ -4221,6 +7898,36 @@ int main(int argc,char** argv) {
     for(auto name:{"cursor_g","window_touch_range","icon_a_btn","activity_indicator","e_message_g",
                    "btn_delete_g","btn_no_g","btn_yes_g","btn_cancel_g","btn_quit_g","btn_overwrite_g","window_g","black_screen_g"})
         parts.push_back(fm.Widget(name,100,60));
+    {
+        const auto button=fm.Widget("btn_overwrite"),idle=fm.Widget("idle"),press=fm.Widget("pressed");
+        fm.Children(parts[10],{button});fm.Children(button,{idle,press});
+        const auto old_sampling=MM3D::HudSampling::active.load();
+        Hook inventory;
+        for(bool pressed:{false,true}) {
+            const auto cap=fm.Widget(pressed?"btn_overwrite_press_pane":"btn_overwrite_pane");
+            const auto label=fm.Widget(pressed?"btn_overwrite_press_pane01":"btn_overwrite_pane01");
+            fm.Children(pressed?press:idle,{cap,label});
+            fm.Children(pa,parts);
+            fm.Write(idle+0xd4,pressed?14:15);fm.Write(press+0xd4,pressed?15:14);
+            const auto cap_geo=fm.Alloc(0x7c),label_geo=fm.Alloc(0x7c);
+            for(auto [pane,geo]:{std::pair{cap,cap_geo},std::pair{label,label_geo}}) {
+                fm.Write(pane+0x28,geo);fm.Write(geo+4,6);
+                const std::array cell{152,pane==cap?110:144,pane==cap?16:104,34};
+                for(unsigned j=0;j<4;++j)fm.Write(geo+0x28+4*j,std::bit_cast<U32>(cell[j]/256.f));
+            }
+            for(auto mode:{MM3D::HudSampling::Mode::Nearest,MM3D::HudSampling::Mode::Linear,
+                           MM3D::HudSampling::Mode::GameDefault}) {
+                MM3D::HudSampling::active=mode;
+                const auto before=fm.words;inventory.Begin(fm,popup);
+                const float inset=mode==MM3D::HudSampling::Mode::Nearest?0.f:.5f;
+                const auto u=[&](U32 addr){return 256.f*std::bit_cast<float>(fm.words.at(addr));};
+                assert(u(cap_geo+0x28)+u(cap_geo+0x30)==168.f-inset);
+                assert(u(label_geo+0x28)==152.f+inset);
+                inventory.End(fm);assert(fm.words==before);
+            }
+        }
+        MM3D::HudSampling::active=old_sampling;
+    }
     fm.Children(pa,parts);fm.Queue(f5,{fl,popup});
     fo.poses[MM3D::NativeFileSelect::Popup]={40,10,.5f};MM3D::NativeFileSelect::Apply(fo);
     fh.Pass(fm,fmanager,5);assert(fh.active&&fm.words[f3+0x844]==3);
@@ -4235,6 +7942,80 @@ int main(int argc,char** argv) {
     fh.Begin(fm,popup,true);
     assert(std::abs(std::bit_cast<float>(fm.words[parts.back()+0xec])-120.f)<.001f);
     fh.End(fm);assert(fm.words==popup_routed);
+    MM3D::NameKeyboard::keyboard.view.saving=true;
+    fh.Begin(fm,popup);assert(!(fm.words[popup+8+0xd4]&1)); // Empty opening frame.
+    fh.End(fm);assert(fm.words==popup_routed);
+    fm.words[popup+0x174]=0x010b; // Native save progress, opening.
+    const U32 throbber=fm.Layout("Throbber"),group=fm.Widget("all"),sprite=fm.Widget("activity_pane");
+    const U32 rect=fm.Alloc(0x7c);
+    fm.Children(throbber+8,{group});fm.Children(group,{sprite});
+    fm.words[parts[3]+0x20]=throbber;fm.words[sprite+0x28]=rect;
+    const auto putf=[&](U32 at,float v){fm.words[at]=std::bit_cast<U32>(v);};
+    const auto getf=[&](U32 at){return std::bit_cast<float>(fm.words.at(at));};
+    putf(rect+0x14,-16);putf(rect+0x18,-16);putf(rect+0x20,32);putf(rect+0x24,32);
+    const U32 first=fm.Widget("window_pane00"),last_group=fm.Widget("window_pane08_g");
+    const U32 last=fm.Widget("window_pane08"),first_rect=fm.Alloc(0x7c),last_rect=fm.Alloc(0x7c);
+    fm.Children(parts[11],{first,last_group});fm.Children(last_group,{last});
+    fm.words[first+0x28]=first_rect;fm.words[last+0x28]=last_rect;
+    putf(first_rect+0x14,-148);putf(first_rect+0x18,-60);
+    putf(last_rect+0x14,132);putf(last_rect+0x18,68);putf(last_rect+0x20,16);putf(last_rect+0x24,16);
+    for(U32 node:{parts[3],sprite}) {putf(node+0xec,280);putf(node+0xfc,172);}
+    for(U32 node:{first,last}) {putf(node+0xec,160);putf(node+0xfc,112);}
+    for(U32 node:{sprite,first,last,parts[4]})putf(node+0x134,.8f);
+    for(float alpha:{0.f,.5f,1.f}) for(float zoom:{.5f,1.f,1.1f}) {
+        for(U32 node:{first,last}) {putf(node+0xe0,zoom);putf(node+0xf4,zoom);}
+        MM3D::NameKeyboard::keyboard.view.popup_alpha=alpha;
+        const auto before=fm.words;fh.Begin(fm,popup);
+        if(alpha==0)assert(!(fm.words[popup+8+0xd4]&1));
+        else {
+            assert((fm.words[parts[11]+0xd4]&1) && !(fm.words[parts.back()+0xd4]&1));
+            assert(std::abs((getf(first+0xec)+getf(last+0xec))*.5f-120)<.001f);
+            assert(std::abs((getf(first+0xfc)+getf(last+0xfc))*.5f+12*zoom*.5f-70)<.001f);
+            for(U32 node:{sprite,first,last,parts[4]})assert(getf(node+0x134)==.8f*alpha);
+            const float right=getf(last+0xec)+148*getf(last+0xe0);
+            const float bottom=getf(last+0xfc)+84*getf(last+0xf4);
+            assert(std::abs(right-getf(sprite+0xec)-28*.5f)<.001f);
+            assert(std::abs(bottom-getf(sprite+0xfc)-24*.5f)<.001f);
+        }
+        fh.End(fm);assert(fm.words==before);
+    }
+    MM3D::NameKeyboard::Reset();
+    {
+        const U32 sky=fm.Layout("UpFileSelectBg"),sky_all=fm.Widget("all");
+        const U32 cover_group=fm.Widget("black_screen"),cover_pane=fm.Widget("black_screen_pane");
+        const U32 sky_art=fm.Widget("up_title_bg_pane00"),owner=fm.Alloc(0x5dc);
+        fm.Children(sky+8,{sky_all});fm.Children(sky_all,{cover_group,sky_art});fm.Children(cover_group,{cover_pane});
+        fm.words[0x72f5c4]=owner;fm.words[owner]=0x63a550;fm.words[owner+0x28]=sky;
+        fm.words[owner+0x5d0]=2; // B from the file list returns to the title.
+        for(float alpha:{0.f,.25f,.75f,1.f,0.f}) {
+            fm.Queue(f3,{});fm.words[f3+0x804+15*4]=0;fm.Queue(f2,{fs});
+            const bool handoff=fm.words[0x72f5c4]==0;
+            putf(cover_pane+0x134,alpha);
+            for(U32 off:{0x128u,0x12cu,0x130u,0x134u})putf(fb[1]+off,alpha);
+            fh.Pass(fm,fmanager,5);
+            assert(fh.active && fh.exit_sky==sky && fm.words[f3+8+15*0x80]==sky);
+            const auto before=fm.words;
+            fh.Pass(fm,fmanager,0);fh.Begin(fm,sky);assert(!(fm.words[cover_group+0xd4]&1));
+            fh.End(fm);assert(fm.words==before);
+            fh.Pass(fm,fmanager,3);fh.Begin(fm,sky);
+            assert(getf(cover_pane+0x134)==fh.exit_cover && (fm.words[cover_group+0xd4]&1));
+            assert(fh.exit_cover==(handoff?1.f:alpha));
+            assert(!(fm.words[sky_art+0xd4]&1));fh.End(fm);assert(fm.words==before);
+            fh.Begin(fm,fl);assert((fm.words[fl+8+0xd4]&1) && fh.backdrop_opacity==1 && fh.stone_opacity==1);fh.End(fm);
+            if(alpha==1)fm.words[0x72f5c4]=0; // Last file buffer survives scene handoff.
+        }
+        assert(fh.exit_cover==1);
+        // Start may enter an intermediate controller check after reaching black.
+        // Keep the completed cover below any native modal until gameplay takes over.
+        fm.words[0x72f5c4]=owner;fm.words[owner+0x5d0]=0;fm.words[owner+0x5bc]=0x505;
+        fm.Queue(f3,{});fm.words[f3+0x804+15*4]=0;fm.Queue(f2,{fs});
+        putf(cover_pane+0x134,0);
+        fh.Pass(fm,fmanager,5);
+        assert(fh.exit_sky==sky && fh.exit_cover==1 && fm.words[f3+4+15*0x80]==sky &&
+               fm.words[f3+8+15*0x80]==popup);
+        fh.returning_panel=0;fh.exit_cover=0;
+    }
+    MM3D::NameKeyboard::Reset();
     // At the highest priority, the three relocated layouts share one bucket.
     fm.words=popup_routed;fm.Queue(f3,{});fm.words[f3+0x804+15*4]=0;fm.words[f3+0x844]=0;
     fm.Queue(f2,{fs});fm.Queue(f5,{});
@@ -4255,6 +8036,27 @@ int main(int argc,char** argv) {
     assert(std::abs(std::bit_cast<float>(nm.words[backdrop+8+0xec])+13.333333f)<.001f);
     nh.End(nm);assert(nm.words==backdrop_before);
     nh.Begin(nm,backdrop,false);assert(nm.words==backdrop_before);nh.End(nm);
+    {
+        auto all=nm.Widget("all"),wood=nm.Widget("common_bg_up_pane0");
+        nm.Children(backdrop+8,{all});nm.Children(all,{wood});
+        for(U32 channel:{0x128u,0x12cu,0x130u,0x134u})nm.Write(wood+channel,std::bit_cast<U32>(.8f));
+        const auto before=nm.words;
+        const auto previous=MM3D::NativeMenuRate::scene.load();
+        MM3D::NativeNotebook::background_darkness=.5f;
+        for(bool notebook:{false,true})for(bool wide:{false,true}) {
+            using Scene=MM3D::NativeMenuRate::Scene;
+            MM3D::NativeMenuRate::scene=notebook?Scene::Notebook:Scene::Items;
+            nh.Begin(nm,backdrop,wide);
+            for(U32 channel:{0x128u,0x12cu,0x130u})
+                assert(nm.words[wood+channel]==std::bit_cast<U32>(notebook?.4f:.8f));
+            assert(nm.words[wood+0x134]==std::bit_cast<U32>(.8f));
+            nh.End(nm);assert(nm.words==before);
+        }
+        MM3D::NativeNotebook::Apply(no);
+        MM3D::NativeNotebook::background_darkness=0.f;
+        MM3D::NativeMenuRate::scene=previous;
+    }
+    MM3D::NotebookRows::enabled=true;
     MM3D::NotebookRows::Hook rw;Memory rm;
     auto ro=rm.Alloc(0x800),ru=rm.Layout("UpQuestlist");rm.words[ro+0x34]=ru;
     rm.words[ro+0x254]=0x112201fe;rm.words[ro+0x70]=20u<<24;
@@ -4311,6 +8113,35 @@ int main(int argc,char** argv) {
     assert(std::bit_cast<float>(rm.words[buffer_child+0x134])==.75f);
     for(auto i=extra.rbegin();i!=extra.rend();++i)rm.Write(i->address,i->before);
     assert(rm.words==closing_rows);
+    // During the event-update fade slot 08 has no authored opacity
+    // keys, and the zero endpoint on slot 07 is intentional for this clip.
+    {
+        auto fade=rm;
+        const U32 normal=fade.Widget("null_plate00"),spare=fade.Widget("null_plate08");
+        native_groups[1]=normal;native_groups[2]=spare;fade.Children(row_all,native_groups);
+        const U32 players=fade.Alloc(4),player=fade.Alloc(0x18),clip=fade.Alloc(0x18);
+        fade.Write(ru+0x14c,players);fade.Write(ru+0x150,1);fade.Write(players,player);fade.Write(player+12,clip);
+        for(const char* name:{"out_update_anim","in_update_anim","out_up_questlist_anim"}) {
+            fade.Write(clip+8,fade.String(name));
+            for(float opacity:{1.f,.75f,.125f,0.f,.375f,1.f}) {
+                const U32 alpha=std::bit_cast<U32>(opacity);
+                fade.Write(normal+0xd0,alpha);fade.Write(spare+0xd0,std::bit_cast<U32>(1.f));
+                fade.Write(spare+0xd4,15);fade.Write(spare+0xd8,~0u);
+                const auto before=fade.words;
+                rw.PrepareUpdateFade(fade,ru);
+                if(std::string_view(name)=="out_up_questlist_anim") {
+                    assert(!rw.updating_events && fade.words==before);continue;
+                }
+                assert(rw.updating_events==(opacity!=1.f) && fade.Read(spare+0xd0)==alpha);
+                assert(fade.Read(spare+0xd4)==(15u|(1u<<26)));
+                assert(((*fade.Read(spare+0xd8)>>26)&1)==(opacity==1.f));
+                if(opacity==1.f)continue;
+                extra.clear();assert(rw.Expand(fade,buffer_child-8,rh,extra) && extra.empty());
+                extra.clear();assert(rw.Expand(fade,ru,rh,extra));
+                for(auto w:extra)assert(w.address!=buffer_child+0x134 && w.address!=buffer_group+0x134);
+            }
+        }
+    }
     // Visible-rank exit order survives recycled slots after scrolling. Drive
     // the actual seven native tracks at mid-exit and their final frame.
     const auto initial_positions=rw.positions;

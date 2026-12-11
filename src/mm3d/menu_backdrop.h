@@ -8,8 +8,8 @@ using namespace MenuPageSwitch;
 // Its first word is a vtable, not a pointer to another ScreenContext.
 constexpr U32 ScreenContext=0x72f5bc;
 constexpr U32 FirstSVC=0xfffe88;
-constexpr std::array<U32,7> PCs{0x5a6194,0x59930c,0x599350,0x5a5fc8,0x5970b0,0x5a6a1c,0x5a5ff8};
-constexpr std::array<U32,7> Words{0xe18160b7,0xe18100b5,0xe18100b5,0xe1a05000,0xe1a04000,0xeb018d61,0xe5940100};
+constexpr std::array<U32,8> PCs{0x5a6194,0x59930c,0x599350,0x5a5fc8,0x5970b0,0x5a6a1c,0x5a5ff8,0x17fc38};
+constexpr std::array<U32,8> Words{0xe18160b7,0xe18100b5,0xe18100b5,0xe1a05000,0xe1a04000,0xeb018d61,0xe5940100,0xe1c058b6};
 inline U32 Instruction(U32 pc,U32 word) {
     for(unsigned i=0;i<PCs.size();++i)if(pc==PCs[i]&&word==Words[i])return 0xef000000|FirstSVC+i;
     return word;
@@ -18,7 +18,7 @@ template<class M> bool CodeMatches(M& m) {
     if(!MenuMemory::CodeMatches(m))return false;
     for(unsigned i=0;i<PCs.size();++i)if(m.Read(PCs[i])!=Words[i])return false;
     // Inventory Init borrows the persistent UpCommonBG; Close never frees it.
-    for(auto [at,w]:std::array<std::pair<U32,U32>,27>{{
+    for(auto [at,w]:std::array<std::pair<U32,U32>,37>{{
         {0x5bfbd8,0xe5960014},{0x5bfbdc,0xe5840028},{0x5bfbf4,0x6b7b8c},
         {0x5c2554,0xe5940028},{0x5c2558,0xe2812058},
         {0x5f8598,0xe5805010},{0x5f85ac,0xe5804010},{0x59936c,0xaac},
@@ -31,14 +31,29 @@ template<class M> bool CodeMatches(M& m) {
         {0x5a6a20,0xe5c45194},{0x5a6a24,0xe320f000},{0x5a6a28,0xea000001},
         {0x5a6a2c,0xe3a00001},{0x5a6a30,0xe5c40194},
         {0x609fa8,0xe92d4070},{0x609fb8,0xebee3a29},{0x609fd8,0xe3a00006},
-        {0x609fe4,0xe1c108b6},{0x609fec,0x66889c}}})
+        {0x609fe4,0xe1c108b6},{0x609fec,0x66889c},
+        {0x17fbf4,0x17fc48},{0x17fbf8,0x17fc6c},{0x17fc2c,0xe5c45018},
+        {0x17fc48,0xe5d41018},{0x17fc4c,0xe2411001},{0x17fc58,0x03a01003},
+        {0x17fc80,0xeb00474b},{0x17fca0,0xe5d6001e},{0x17fca8,0x0affffe3},
+        {0x180054,0x66889c}}})
         if(m.Read(at)!=w)return false;
+    return true;
+}
+template<class M> bool ReadyPollCodeMatches(M& m) {
+    if(!CodeMatches(m))return false;
+    for(auto [pc,word]:std::array<std::pair<U32,U32>,9>{{
+        {0x17fbfc,0x17fca0},{0x17fb94,0xe92d4ff0},
+        {0x15f2cc,0xe2840a11},{0x15f2d0,0xe1a01004},{0x15f2d8,0xeb00822d},
+        {0x1613cc,0x6b7b6c},{0x1613d0,0x63a210},{0x112410,0xe5c4601e},
+        {0x112418,0xe5c4001d}}})
+        if(m.Read(pc)!=word)return false;
     return true;
 }
 struct Picture { U32 layout=0,textures=0;std::array<U32,2> geometry{}; };
 struct Hook {
     U32 owner=0,game=0,page=0; // Only the extra PauseDraw bit is owned.
     U32 prepare_context=0,prepare_game=0,prepare_source=0,prepare_target=0;
+    U32 world_map_resume_game=0;
     // Gear's saved pictograph and our scene backdrop normally share a native
     // capture object. Retain the scene's resources while that object loads the
     // photo, then restore or destroy them through the native Close lifecycle.
@@ -51,6 +66,93 @@ struct Hook {
         if(!Pointer(ctx,20))return 0;
         auto ui=m.Read(ctx+4);auto g=ui&&Pointer(*ui,0x170)?m.Read(*ui+0x16c):std::nullopt;
         return g&&Pointer(*g,0x11030)&&Byte(m,*g+0x13d)==4?*g:0;
+    }
+    // Both direct openings and last-page recall set the real destination here
+    // while gameplay still owns the screen. Tab changes reuse the existing image.
+    template<class M> static U32 PendingCapturePage(M& m) {
+        const U32 target=m.Read(ScreenContext+12).value_or(0);
+        if(!target || !NativeInventory::enabled.load())return 0;
+        const auto play=m.Read(ScreenContext+8);
+        if(!play || !*play || m.Read(0x656b04)!=play || !Game(m,ScreenContext))return 0;
+        const U32 type=MenuMemory::Hook{}.Page(m,target);
+        if(type==ItemsVtable || type==MasksVtable)return type;
+        if(!GearMenu::enabled.load())return 0;
+        if(type==GearVtable || (type==MapVtable && Byte(m,target+0x78e)==0))return type;
+        return 0;
+    }
+    template<class M> static bool HideCaptureHud(M& m,U32 layout) {
+        if(!PendingCapturePage(m))return false;
+        return LayoutNamed(m,layout,"Hud") || LayoutNamed(m,layout,"Hud2") ||
+               LayoutNamed(m,layout,"HudItemIconSet") || LayoutNamed(m,layout,"HudDpad");
+    }
+    template<class M> static void FinishHudExit(M& m,U32 play) {
+        const U32 hud=m.Read(play+0x38).value_or(0);
+        const U32 player=m.Read(play+0x94).value_or(0);
+        if(!LayoutNamed(m,hud,"TouchPanel") || !Pointer(player,0x18) ||
+           (m.Read(player+8).value_or(0)&0xffff)!=1)return;
+        const U32 anim=m.Read(player+0xc).value_or(0);
+        if(Pointer(anim,0x18) && m.Read(anim+0xc)==5 &&
+           DialogueScale::Name(m,m.Read(anim+8).value_or(0),"out_menu_top_anim"))
+            m.Write(player+0x10,std::bit_cast<U32>(5.f));
+    }
+    // Gameplay PrepareClose has started both exit tracks before notebook PrepareOpen.
+    // The notebook's own ready poll returns true. Gameplay polls these two players
+    // after ticking them (0x59b3f8..0x59b4ac), so let that tick finish them normally.
+    template<class M> static bool PrepareNotebook(M& m,U32 ctx,U32 target,U32 prepare) {
+        if(prepare!=0x5b4908 || ctx!=ScreenContext || !Pointer(target,0x7b0) ||
+           m.Read(ctx+12)!=target || m.Read(0x656b08)!=target || m.Read(target)!=0x63a3bcu ||
+           m.Read(0x63a3cc)!=prepare || m.Read(0x63a3d4)!=0x5b4728u ||
+           m.Read(0x5b4928)!=0xebf06d61u || m.Read(0x1cfef8)!=0x6b7c50u || !Game(m,ctx))return false;
+        const U32 play=m.Read(ctx+8).value_or(0);
+        if(!Pointer(play,0x98) || m.Read(0x656b04)!=play || m.Read(play)!=0x639e44u)return false;
+        // Native 0x1bb380 tests the signed event index at +0x40. A queued
+        // entry starts the automatic award presentation; leave its timing alone.
+        const auto index=m.Read(0x6b7c90);
+        if(!index || !(*index&0x8000))return false;
+        FinishHudExit(m,play);
+        const U32 bg=m.Read(play+0x40).value_or(0);
+        if(Pointer(bg,0x17c)) {
+            const U32 player=m.Read(bg+0x170).value_or(0),anim=m.Read(bg+0x178).value_or(0);
+            if(Pointer(player,0x18) && Pointer(anim,0x18) && m.Read(player+0xc)==anim &&
+               (m.Read(player+8).value_or(0)&0xffff)==1 &&
+               DialogueScale::Name(m,m.Read(anim+8).value_or(0),"out_background_anim")) {
+                const U32 frames=m.Read(anim+0xc).value_or(0);
+                if(frames && frames<=0xffff)m.Write(player+0x10,std::bit_cast<U32>(float(frames)));
+            }
+        }
+        return true;
+    }
+    template<class M> static void FinishCaptureSetup(M& m,U32 state_base,U32 capture,U32 next) {
+        if(next==2 && state_base>=0x100 && m.Read(0x66889c)==state_base-0x100 &&
+           PendingCapturePage(m) && capture==Game(m,ScreenContext)+0x11010 &&
+           m.Read(capture+8)==0 && (m.Read(capture+0x18).value_or(~0u)&0xffff)==2) {
+            // Give gameplay a draw after hiding its HUD. The following update
+            // asks the renderer to transfer the scene through the native path.
+            m.Write8(capture+0x18,0);
+            next=3;
+            // Gameplay's close poll also waits for this now-hidden touch-screen HUD
+            // track. Let its next native update apply the final pose and stop.
+            FinishHudExit(m,m.Read(ScreenContext+8).value_or(0));
+        }
+        m.Write16(state_base+0x86,next);
+    }
+    // The screen manager polls before the next gameplay Update. If both eyes
+    // have already finished transferring, let the normal capture dispatcher
+    // upload them here, then resume at the original page-readiness poll.
+    template<class M,class R> static bool FinishAtReadyPoll(M& m,R& r) {
+        constexpr U32 transfer=0x6b7b6c;
+        if(r[4]!=ScreenContext || !r[0] || !PendingCapturePage(m))return false;
+        const U32 graphics=m.Read(0x66889c).value_or(0);
+        if(!Pointer(graphics,0x188) || (m.Read(graphics+0x184).value_or(0)>>16)!=4 ||
+           m.Read(transfer)!=0x63a210 || (m.Read(transfer+0x1c).value_or(0)&0xffffff)!=0x10000)return false;
+        const U32 g=Game(m,ScreenContext),capture=g+0x11010;
+        if(m.Read(capture+8)!=0 || (m.Read(capture+0x18).value_or(~0u)&0xffff)!=0 ||
+           !Pointer(m.Read(transfer+4).value_or(0),0x40000) ||
+           !Pointer(m.Read(transfer+8).value_or(0),0x40000))return false;
+        // This also restores the native HUD after the capture. State 8 makes
+        // the next dispatcher invocation a no-op and the real page poll succeeds.
+        r[0]=capture;r[1]=g;r[14]=MenuMemory::PCs[3];r[15]=0x17fb94;
+        return true;
     }
     template<class M> static bool Page(M& m,U32 p) {
         return Pointer(p,0x794)&&((m.Read(0x656b0c)==p&&m.Read(p)==GearVtable)||
@@ -69,6 +171,10 @@ struct Hook {
             return type&&(type!=MapVtable||Byte(m,p+0x78e)==0);
         };
         return pause_page(*current)||pause_page(*pending);
+    }
+    template<class M> bool HideResumingMap(M& m,U32 g,U32 play) const {
+        return g && g==world_map_resume_game && m.Read(ScreenContext+8)==play &&
+               m.Read(0x656b04)==play;
     }
     template<class M> static bool Ready(M& m,U32 g) {
         auto graphics=m.Read(0x66889c),t=m.Read(g+0x11018);
@@ -143,6 +249,13 @@ struct Hook {
         m.Write(g+offset,(*flags&0xffff0000u)|(value&0xffff));
     }
     template<class M> void Tick(M& m) {
+        // Tick precedes the native screen switch. On the handoff tick the old
+        // pause page is still current here; on the next tick gameplay owns it.
+        if(world_map_resume_game) {
+            const U32 current=m.Read(ScreenContext+8).value_or(0);
+            if(Game(m,ScreenContext)!=world_map_resume_game || !MenuMemory::Hook{}.Page(m,current))
+                world_map_resume_game=0;
+        }
         if(owner&&!Active(m))Release(m);
         if(prepare_context&&(Game(m,prepare_context)!=prepare_game||
            m.Read(prepare_context+12)!=prepare_target))
@@ -231,6 +344,15 @@ struct Hook {
         Release(m);
         r[4]=r[0]; // original MOV r4,r0, after native PUSH saved the caller's LR
         const U32 g=Game(m,r[1]);
+        if(g && r[1]==ScreenContext && Enabled() && m.Read(ScreenContext+8)==r[0] &&
+           m.Read(0x656b14)==r[0] && m.Read(r[0])==MapVtable &&
+           (m.Read(r[0]+0x78c).value_or(0)&0xffff00)==0x100) {
+            // The first gameplay draw still has the overworld page's map
+            // origin and old HUD alpha. This can also follow a tab handoff.
+            const U32 next=m.Read(ScreenContext+12).value_or(0);
+            if(next && (m.Read(0x656b04)==next || MenuMemory::Hook{}.Page(m,next)))
+                world_map_resume_game=g;
+        }
         if(keep_capture||!g||m.Read(r[0])!=MapVtable||!Page(m,r[0])||!Source(m,g))return;
         // Replay MOV r7,r1 before the native capture destructor clobbers r1.
         // Resume at the following LDR; saved LR and callee-saved registers are

@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
-#include <array>
-#include <cmath>
-#include <cstring>
-#include <vector>
-#include <utility>
-#include <QCryptographicHash>
-#include <QFile>
-#include <QSaveFile>
-#include "common/file_util.h"
-#include "mm3d/qt_user_path.h"
+#include "mm3d/native_inventory.h"
+#include <mutex>
 
 namespace MM3D::SubmenuHeader {
 struct Options {
     float width=480.f, y=0.f;
     float title_scale=1.f, title_x=0.f, title_y=0.f;
     float time_scale=1.f, time_x=0.f, time_y=0.f;
+    float height=32.f;
+    bool operator==(const Options&) const = default;
 };
 struct Field { const char* label; const char* key; float Options::*member; float lo,hi; };
-inline constexpr std::array<Field,8> Fields{{
+inline constexpr std::array<Field,9> Fields{{
     {"Background width","header_width",&Options::width,400,540},
+    {"Background height","header_height",&Options::height,12,64},
     {"Header Y","header_y",&Options::y,-60,40},
     {"Title scale","header_title_scale",&Options::title_scale,.5f,1.3f},
     {"Title X","header_title_x",&Options::title_x,-80,80},
@@ -30,50 +25,160 @@ inline constexpr std::array<Field,8> Fields{{
 }};
 inline Options Original() { Options o; o.width=400; return o; }
 inline Options Widescreen() { return {240.f*16.f/9.f,-6.f,.8f,-13.333333f,1.f,1.f,13.333333f,0.f}; }
-constexpr unsigned Start=0xb2b8, Size=0x1a30;
-// MFL v4 named widget records and geometry verified by inspect_submenu_header.py.
-inline QString Patch(QByteArray& current,const QByteArray& baseline,const Options& o) {
-    for(const auto& f:Fields) if(!std::isfinite(o.*f.member) || o.*f.member<f.lo || o.*f.member>f.hi)
-        return "Header value out of range; no layout written.";
-    if(baseline.size()<Start+Size || current.size()!=baseline.size() ||
-       QCryptographicHash::hash(baseline.mid(Start,Size),QCryptographicHash::Sha256).toHex()!=
-       "5879a0804b9d67b0ea711e2f694812a1dd721747a4104ea6938a5526dc804290")
-        return "Unrecognized SubMenuTitle source; no layout written.";
-    std::vector<std::pair<unsigned,float>> changes;
-    const auto set=[&](unsigned at,float v) { changes.emplace_back(at,v); };
-    const float margin=(o.width-400.f)/2.f;
-    set(0x112c,-margin); set(0x1138,o.width); // menu_title_base geometry
-    set(0x115c,-10.f-margin); set(0x1168,o.width+20.f); // shadow overhang
-    set(0xcec,o.y); set(0xd30,o.y); // background and shadow widget Y
-    const auto title=[&](unsigned widget,float anchor_x,float anchor_y) {
-        set(widget+8,o.title_x+anchor_x*(1.f-o.title_scale));
-        set(widget+12,o.y+o.title_y+anchor_y*(1.f-o.title_scale));
-        set(widget+20,o.title_scale); set(widget+24,o.title_scale);
+
+inline std::mutex settings_mutex;
+inline Options installed, desired;
+inline std::atomic<bool> active{false};
+
+inline void Configure(const Options& base, const Options& target) {
+    std::scoped_lock lock(settings_mutex);
+    installed = base;
+    desired = target;
+    active.store(base != target);
+}
+inline Options InstalledPose() {
+    std::scoped_lock lock(settings_mutex);
+    return installed;
+}
+
+struct ClockMotionOptions {
+    bool rotate_sun=false,rock_moon=false;
+    float sun_rpm=3.f,moon_degrees=4.f,moon_seconds=6.f;
+};
+inline std::atomic<bool> rotate_sun{false},rock_moon{false};
+inline std::atomic<float> sun_rpm{3},moon_degrees{4},moon_seconds{6};
+inline void ConfigureClock(const ClockMotionOptions& o) {
+    rotate_sun=o.rotate_sun;rock_moon=o.rock_moon;
+    sun_rpm=std::clamp(o.sun_rpm,.5f,60.f);
+    moon_degrees=std::clamp(o.moon_degrees,0.f,30.f);
+    moon_seconds=std::clamp(o.moon_seconds,1.f,30.f);
+}
+
+struct ClockMotion {
+    std::optional<std::int64_t> previous;
+    double phase=0;
+    bool was_moon=false;
+    template<class M> void Draw(M& m,NativeInventory::Hook& hook,NativeInventory::U32 layout,std::int64_t now) {
+        using namespace NativeInventory;
+        if(!rotate_sun && !rock_moon){previous.reset();return;}
+        if(!LayoutNamed(m,layout,"SubMenuTitle") || hook.frames.empty())return;
+        const U32 pane=VisiblePath(m,layout+8,{"all","time_g","icon_noon_night","icon_noon_night_pane"});
+        if(!pane){previous.reset();return;}
+        const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0x7fc00000));};
+        // title_noon_night_anim selects the moon by moving one 24px atlas cell.
+        const float u=read(pane+0x118);
+        const bool moon=std::abs(u-24.f/512)<.0001f;
+        if((!moon && !(std::abs(u)<.0001f)) || !(moon?rock_moon.load():rotate_sun.load())) {
+            previous.reset();return;
+        }
+        if(!previous || now<*previous || was_moon!=moon)phase=0;
+        else {
+            const double cycles=moon?1./moon_seconds.load():sun_rpm.load()/60.;
+            phase=std::fmod(phase+double(now-*previous)*cycles/1e6,1.);
+        }
+        previous=now;was_moon=moon;
+        constexpr double tau=6.283185307179586;
+        const float angle=float(moon?std::sin(phase*tau)*moon_degrees.load()*tau/360.:phase*tau);
+        if(angle==0)return;
+        const U32 geo=m.Read(pane+0x28).value_or(0);
+        if(!Pointer(geo,0x38) || (m.Read(geo+4).value_or(0)&65535)!=6)return;
+        // In the 24x24 cells the sun's rays meet at (12,13). The visible
+        // crescent is centered near (12.75,14). Both use the sun's base UVs
+        // before title_noon_night_anim translates the sample to the moon.
+        const float art_u=(400.f+(moon?12.75f:12.f))/512.f;
+        const float art_v=(moon?14.f:13.f)/128.f;
+        const float du=read(geo+0x30),dv=read(geo+0x34);
+        if(!(du>0.f && dv>0.f))return;
+        // Use the drawn UV span, including the half-texel inset for linear filtering.
+        const float x=read(geo+0x14)+read(geo+0x20)*(art_u-read(geo+0x28))/du;
+        const float y=read(geo+0x18)+read(geo+0x24)*(art_v-read(geo+0x2c))/dv;
+        const float cx=read(pane+0xec)+read(pane+0xe0)*x+read(pane+0xe4)*y;
+        const float cy=read(pane+0xfc)+read(pane+0xf0)*x+read(pane+0xf4)*y;
+        const float c=std::cos(angle),s=std::sin(angle);
+        std::vector<U32> seen;std::vector<NativeInventory::Hook::Write> writes;
+        if(!hook.Transform(m,pane,writes,seen,{c,-s,s,c,cx-c*cx+s*cy,cy-s*cx-c*cy}))return;
+        for(auto w:writes)m.Write(w.address,w.after);
+        hook.frames.back().insert(hook.frames.back().end(),writes.begin(),writes.end());
+    }
+};
+
+// The notebook's cursor can cross the banner on a page jump. Use the live
+// plate transform so the visible edge follows its slide and the editor pose.
+template<class M> std::optional<float> PlateBottom(M& m,NativeInventory::U32 layout) {
+    using namespace NativeInventory;
+    const U32 all=VisiblePath(m,layout+8,{"all"});
+    const U32 pane=VisiblePath(m,all,{"menu_title_base"});
+    if(!pane || !m.Read(pane+0x134).value_or(0))return {};
+    const U32 geo=m.Read(pane+0x28).value_or(0);
+    if(!Pointer(geo,0x28))return {};
+    const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0x7fc00000));};
+    float y=read(pane+0xfc),height=read(geo+0x24);
+    if(active.load()) {
+        std::scoped_lock lock(settings_mutex);
+        y+=read(all+0xf4)*(desired.y-installed.y);
+        if(desired.height!=installed.height)height=desired.height;
+    }
+    const float bottom=y+read(pane+0xf4)*(read(geo+0x18)+height);
+    return std::isfinite(bottom)?std::optional<float>(bottom):std::nullopt;
+}
+
+// Compose with the parent's current world pose, including its native entrance,
+// exit and the Items/Masks strip slide. The inventory draw restores every write.
+template<class M> void Draw(M& m, NativeInventory::Hook& hook, NativeInventory::U32 layout) {
+    using namespace NativeInventory;
+    if (!active.load() || !LayoutNamed(m,layout,"SubMenuTitle") || hook.frames.empty()) return;
+    const U32 all = VisiblePath(m,layout+8,{"all"});
+    if (!all) return;
+    Options base, target;
+    {
+        std::scoped_lock lock(settings_mutex);
+        base = installed;
+        target = desired;
+    }
+    const auto scalar = [&](U32 at) {
+        return std::bit_cast<float>(m.Read(at).value_or(0x7fc00000u));
     };
-    title(0x7d4,6.f,4.f); // title_text: visibility and atlas animation kept
-    title(0x74c,4.f,4.f); // alternate hint title
-    title(0xa8,4.f,4.f); // accompanying language-specific completion icon
-    set(0x864,o.time_x+400.f*(1.f-o.time_scale)); // time_g, anchor right edge
-    set(0x868,o.y+o.time_y+14.f*(1.f-o.time_scale));
-    set(0x870,o.time_scale); set(0x874,o.time_scale);
-    std::array<bool,Size> managed{};
-    for(auto [at,v]:changes) for(unsigned byte=0;byte<4;++byte) managed[at+byte]=true;
-    for(unsigned i=0;i<Size;++i) if(!managed[i] && current[Start+i]!=baseline[Start+i])
-        return "SubMenuTitle has other edits; no layout written.";
-    for(auto [at,v]:changes) std::memcpy(current.data()+Start+at,&v,4);
-    return {};
+    const float px=scalar(all+0xec), py=scalar(all+0xfc);
+    const float xx=scalar(all+0xe0), xy=scalar(all+0xe4), yx=scalar(all+0xf0), yy=scalar(all+0xf4);
+    std::vector<Hook::Write> writes;
+    std::vector<U32> seen;
+    const auto group = [&](U32 node, float ratio, float dx, float dy) {
+        if (ratio == 1.f && dx == 0.f && dy == 0.f) return true;
+        return hook.Transform(m,node,writes,seen,{ratio,0,0,ratio,
+            px*(1-ratio)+xx*dx+xy*dy, py*(1-ratio)+yx*dx+yy*dy});
+    };
+    bool valid = true;
+    VisibleChildren(m,all,[&](U32 node) {
+        if (!valid) return;
+        const bool plate=Named(m,node,"menu_title_base"), shadow=Named(m,node,"ber_shadow");
+        if (plate || shadow) {
+            const U32 geo=m.Read(node+0x28).value_or(0);
+            if (!Pointer(geo,0x28)) {valid=false;return;}
+            const auto set = [&](U32 offset,float value) {
+                return hook.Stage(m,writes,geo+offset,std::bit_cast<U32>(value));
+            };
+            if (target.width != base.width) {
+                valid=set(0x14,(400.f-target.width)*.5f-(shadow?10.f:0.f)) &&
+                      set(0x20,target.width+(shadow?20.f:0.f));
+            }
+            if (valid && target.height != base.height)
+                valid=shadow?set(0x18,target.height):set(0x24,target.height);
+            if (valid) valid=group(node,1.f,0.f,target.y-base.y);
+            return;
+        }
+        const bool clock=Named(m,node,"time_g"), title=Named(m,node,"title_text");
+        if (!clock && !title && !Named(m,node,"title_text_hint_menu") && !Named(m,node,"icon_comp_g")) return;
+        const float sx=clock?400.f:(title?6.f:4.f), sy=clock?14.f:4.f;
+        const float ratio=clock?target.time_scale/base.time_scale:target.title_scale/base.title_scale;
+        // Scaling around the fixed title/clock anchor contributes anchor * (1-ratio).
+        const float dx=(clock?target.time_x:target.title_x)-ratio*(clock?base.time_x:base.title_x)+sx*(1-ratio);
+        const float dy=target.y+(clock?target.time_y:target.title_y)-
+                       ratio*(base.y+(clock?base.time_y:base.title_y))+sy*(1-ratio);
+        valid=group(node,ratio,dx,dy);
+    });
+    if (!valid) return;
+    for (const auto& w:writes) m.Write(w.address,w.after);
+    auto& frame=hook.frames.back();
+    frame.insert(frame.end(),writes.begin(),writes.end());
 }
-inline QString Install(const Options& o) {
-    const QString path=QtUserPath(FileUtil::UserPath::LoadDir)+
-        "mods/0004000000125500/romfs/layout/Joker.Main.gar";
-    QFile source(path+".mm3d-header-source"), live(path);
-    if(!source.open(QIODevice::ReadOnly) || !live.open(QIODevice::ReadOnly))
-        return "Header archive or source backup missing; no layout written.";
-    const auto baseline=source.readAll(); auto current=live.readAll(); live.close();
-    const auto error=Patch(current,baseline,o); if(!error.isEmpty()) return error;
-    QSaveFile output(path);
-    if(!output.open(QIODevice::WriteOnly) || output.write(current)!=current.size() || !output.commit())
-        return "Could not save header layout.";
-    return {};
-}
-}
+} // namespace MM3D::SubmenuHeader

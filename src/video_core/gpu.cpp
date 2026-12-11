@@ -12,6 +12,9 @@
 #include "core/loader/loader.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/native_menu_rate.h"
+#endif
 #include "video_core/gpu_debugger.h"
 #include "video_core/gpu_impl.h"
 #include "video_core/pica/pica_core.h"
@@ -99,7 +102,11 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
     impl->pica.BindRasterizer(impl->rasterizer);
 }
 
-GPU::~GPU() = default;
+GPU::~GPU() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::NativeMenuRate::scene = MM3D::NativeMenuRate::Scene::Other;
+#endif
+}
 
 PAddr GPU::VirtualToPhysicalAddress(VAddr addr) {
     if (addr == 0) {
@@ -496,7 +503,11 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     impl->renderer->SwapBuffers();
 
     // Reschedule recurrent event
-    impl->timing.ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
+    auto period = FRAME_TICKS;
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::NativeMenuRate::Active()) period = period * 60 / MM3D::NativeMenuRate::TargetHz();
+#endif
+    impl->timing.ScheduleEvent(period - cycles_late, impl->vblank_event);
 }
 
 void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow* secondary_window) {

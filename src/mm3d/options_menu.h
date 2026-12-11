@@ -9,7 +9,21 @@ constexpr U32 DrawPC=0x5a31c0,DrawWord=0xe1a04000,DrawSVC=0xffff99;
 constexpr U32 PagePC=0x5a1c14;
 constexpr U32 SelectPC=0x5a1e30,SelectSVC=0xffff9a;
 constexpr U32 CalibrationPC=0x5a2cec,CalibrationWord=0x1a000014;
+// File detail has three rows: Start, Copy/Erase, Options. Keep the native
+// left/right handler and cursor sound, and wrap vertically between the first two.
+struct Edit { U32 pc,original,replacement; };
+constexpr std::array<Edit,8> DetailEdits{{
+    {0x5b857c,0xe2800002,0xe2200001}, // up: toggle Start/Copy
+    {0x5b8580,0xe0c12091,0xe2000001}, // keep the result within rows 0..1
+    {0x5b8584,0xe0411fc1,0xea000001}, // branch to the native selection store
+    {0x5b85d8,0x01a00002,0x01a00005}, // down from Erase wraps to Start
+    {0x5b85dc,0x058425c8,0x058455c8},
+    {0x5b85e8,0xe0c12091,0xe2000001}, // down: (row + 1) modulo two
+    {0x5b85ec,0xe0411fc1,0xea000001},
+    {0x5b82b8,0xe5940008,0xea00000c}, // stale Options focus: return before confirmation
+}};
 inline U32 Instruction(U32 pc,U32 word) {
+    for(auto edit:DetailEdits)if(pc==edit.pc && word==edit.original)return edit.replacement;
     if(pc==DrawPC&&word==DrawWord)return 0xef000000|DrawSVC;
     if(pc==SelectPC&&word==0xe1a04000)return 0xef000000|SelectSVC;
     // Always skip the entire activation block, including its sound, service
@@ -27,6 +41,7 @@ template<class M> bool CodeMatches(M& m) {
         {CalibrationPC,CalibrationWord},{CalibrationPC-4,0x03500001},{CalibrationPC+4,0xe3160001},{0x5a2d44,0xe5942144},
         {PagePC,0xe92d4010},{PagePC+4,0xe1a04000},{PagePC+8,0xed2d8b02},{PagePC+12,0xe24dd008}
     }};
+    for(auto edit:DetailEdits)if(m.Read(edit.pc)!=edit.original)return false;
     for(auto [at,word]:guards)if(m.Read(at)!=word)return false;
     return true;
 }

@@ -5,8 +5,8 @@
 namespace MM3D::MenuMemory {
 using namespace MenuPageSwitch;
 constexpr U32 FirstSVC=0xfffe80;
-constexpr std::array<U32,3> PCs{0x10fd58,0x10fd7c,0x5a61a0};
-constexpr std::array<U32,3> Words{0xe12fff32,0xe5c40010,0xe5c06186};
+constexpr std::array<U32,4> PCs{0x10fd58,0x10fd7c,0x5a61a0,0x10fd60};
+constexpr std::array<U32,4> Words{0xe12fff32,0xe5c40010,0xe5c06186,0xe594000c};
 inline U32 Instruction(U32 pc,U32 word) {
     for(unsigned i=0;i<PCs.size();++i)if(pc==PCs[i]&&word==Words[i])return 0xef000000|FirstSVC+i;
     return word;

@@ -20,7 +20,7 @@ struct Hook {
         scratch.frames.emplace_back();auto& frame=scratch.frames.back();
         const auto source=Source(m,layout);if(!source)return content;
         if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(width)||!std::isfinite(height)||
-           width<16||width>1200||height<16||height>600||!std::isfinite(opacity)||opacity<=0||opacity>1)return content;
+           width<=0||height<=0||!std::isfinite(opacity)||opacity<=0||opacity>1)return content;
         if(!std::isfinite(darkness)||darkness<0||darkness>1)return content;
         if(!std::isfinite(color_opacity)||color_opacity<0||color_opacity>1)return content;
         for(float c:color)if(!std::isfinite(c)||c<0||c>1)return content;

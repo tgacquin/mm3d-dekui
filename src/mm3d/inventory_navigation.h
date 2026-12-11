@@ -44,6 +44,9 @@ template<class M> bool PresentMove(M& m,U32 owner,U32 sp,bool vertical,U32 delta
     }
     m.Write(owner+0x18,(*state&0xffff0000u)|nc|(nr<<8));return true;
 }
+inline unsigned WrapColumn(unsigned at, unsigned count, int step) {
+    return (int(at) + int(count) + step) % int(count);
+}
 // Return a native Gear slot, or no override for unchanged navigation.
 template<class M> std::optional<U32> GearMove(M& m,U32 owner,U32 buttons) {
     if(!GearMenu::enabled||!GearMenu::horizontal||!Pointer(owner,0x198))return {};
@@ -58,18 +61,42 @@ template<class M> std::optional<U32> GearMove(M& m,U32 owner,U32 buttons) {
     for(unsigned i=4;i<=20;++i){auto x=m.Read(owner+0x34+i*12),y=m.Read(owner+0x38+i*12);if(!x||!y)return {};xs[i]=panel.x+panel.scale*std::bit_cast<float>(*x);ys[i]=std::bit_cast<float>(*y);if(!std::isfinite(xs[i])||!std::isfinite(ys[i]))return {};bottom=std::max(bottom,ys[i]);top=std::min(top,ys[i]);}
     // Match the editor's rendered strip center (Y + 28 * scale).
     const bool above=bar.y+28*bar.scale<panel.y+(top+bottom)*.5f*panel.scale;
-    const unsigned enter=above?0u:1u,leave=above?1u:0u;
+    const unsigned enter=above?0u:1u;
     const float edge=above?top:bottom;
-    if(slot<4&&dir!=leave)return dir==enter?slot:dir==2?(slot?slot-1:0):std::min(slot+1,3u);
+    if(slot<4 && dir>=2)return WrapColumn(slot,4,dir==2?-1:1);
     if(slot<4) {
         float origin=260+bar.x+bar.scale*(29+47*slot),distance=1e30f;unsigned best=4;
-        for(unsigned i=4;i<=20;++i)if(std::abs(ys[i]-edge)<1.f&&std::abs(xs[i]-origin)<distance){distance=std::abs(xs[i]-origin);best=i;}
+        for(unsigned i=4;i<=20;++i)if(std::abs(ys[i]-(dir==0?bottom:top))<1.f&&std::abs(xs[i]-origin)<distance){distance=std::abs(xs[i]-origin);best=i;}
         return best;
     }
-    if(dir==enter&&std::abs(ys[slot]-edge)<1.f){unsigned best=0;float distance=1e30f;for(unsigned i=0;i<4;++i){float d=std::abs(260+bar.x+bar.scale*(29+47*i)-xs[slot]);if(d<distance){best=i;distance=d;}}return best;}
-    auto word=m.Read((0x620364+slot*4+dir)&~3u);if(!word)return {};
-    unsigned next=(*word>>(dir*8))&255;
-    if(next<4)return slot; // remove old side exits into the relocated strip
+    const auto neighbor = [&](unsigned from, unsigned direction) -> std::optional<unsigned> {
+        const auto word=m.Read(0x620364+from*4);
+        if(!word)return {};
+        return (*word>>(direction*8))&255;
+    };
+    const auto next=neighbor(slot,dir);
+    if(!next)return {};
+    const bool boundary=*next<4 || *next==255;
+    if(dir<2 && (boundary || (dir==enter && std::abs(ys[slot]-edge)<1.f))) {
+        unsigned best=0;
+        float distance=1e30f;
+        for(unsigned i=0;i<4;++i) {
+            const float dx=std::abs(260+bar.x+bar.scale*(29+47*i)-xs[slot]);
+            if(dx<distance){best=i;distance=dx;}
+        }
+        return best;
+    }
+    if(dir>=2 && boundary) {
+        // Gear has staggered rows. Follow its own links to the far end of this row.
+        unsigned last=slot;
+        for(unsigned n=4;n<=20;++n) {
+            const auto other=neighbor(last,dir^1u);
+            if(!other)return {};
+            if(*other<4 || *other==255)return last;
+            if(*other>20)return {};
+            last=*other;
+        }
+    }
     return {};
 }
 // Run between the native deselect and select callbacks. Only replace the
@@ -87,11 +114,11 @@ template<class M> bool Move(M& m,U32 owner,U32 sp,bool vertical,U32 delta) {
     if(max_column!=columns||column>columns||row>=4)return false;
     unsigned next_column=column,next_row=row;
     const int step=delta==1?1:-1;
-    if(column<columns) {
-        if(vertical&&!(row==0&&step<0))return false; // ordinary grid rows remain native
-        if(!vertical){next_column=unsigned(std::clamp(int(column)+step,0,int(columns)-1));}
-    } else if(!vertical)next_row=unsigned(std::clamp(int(row)+step,0,3));
-    if(vertical&&((column<columns&&row==0&&step<0)||(column==columns&&step>0))) {
+    if(!vertical) {
+        if(column<columns)next_column=WrapColumn(column,columns,step);
+        else next_row=WrapColumn(row,4,step);
+    } else {
+        if(column<columns && row!=(step>0?3u:0u))return false;
         float gx=x.load(),gs=scale.load();
         const float bx=bar_x.load(),bs=bar_scale.load(),gap=bar_spacing.load();
         if(!std::isfinite(gx)||!std::isfinite(gs)||!std::isfinite(bx)||!std::isfinite(bs)||!std::isfinite(gap)||gs<.5f||gs>1.5f||bs<.35f||bs>1.5f||gap<40||gap>120)return false;
@@ -115,10 +142,9 @@ template<class M> bool Move(M& m,U32 owner,U32 sp,bool vertical,U32 delta) {
             return best;
         };
         if(column<columns){next_column=columns;next_row=nearest(bar,grid[column]);}
-        else {next_column=nearest(grid,bar[row]);next_row=0;}
+        else {next_column=nearest(grid,bar[row]);next_row=step>0?0:3;}
     }
-    // Up at the equipped row and left/right at edges stay put, without wrapping
-    // into the old vertical sidebar. Retain alternate-selection bytes +1A/+1B.
+    // Retain the native alternate-selection bytes +1A/+1B.
     m.Write(owner+0x18,(*state&0xffff0000u)|next_column|(next_row<<8));
     return true;
 }

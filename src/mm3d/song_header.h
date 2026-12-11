@@ -9,7 +9,7 @@ struct Hook {
     template<class M> U32 Root(M& m,U32 layout,U32 content,U32 sp,float x,float y,float width,float height,float opacity) {
         scratch.frames.emplace_back();auto& frame=scratch.frames.back();
         if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(width)||!std::isfinite(height)||
-           width<2||width>1800||height<1||height>120||!std::isfinite(opacity)||opacity<=0||opacity>1)return content;
+           width<=0||height<=0||!std::isfinite(opacity)||opacity<=0||opacity>1)return content;
         if(!LayoutNamed(m,source_layout,"MenuOcarina"))return content;
         const U32 all=scratch.Child(m,source_layout+8,"all");
         const U32 message=scratch.Child(m,all,"message_g");

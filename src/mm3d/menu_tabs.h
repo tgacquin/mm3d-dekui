@@ -54,7 +54,10 @@ struct Hook {
         if(!record||!Pointer(*record,0x60)||m.Read(*record+4)!=(id<<16))return 0;
         return *record+0xc;
     }
-    template<class M> U32 Root(M& m,NativeInventory::Hook& inventory,U32 layout,U32 sp,U32 content) {
+    template<class M> U32 Root(M& m,NativeInventory::Hook& inventory,U32 layout,U32 sp,U32 content,
+                                   std::array<U32,3>& faces) {
+        faces={};
+        std::array<U32,3> drawn_faces{};
         scratch.frames.emplace_back();auto& frame=scratch.frames.back();
         int selected=LayoutNamed(m,layout,"MenuCollect")?0:LayoutNamed(m,layout,"MenuMask")?1:LayoutNamed(m,layout,"MenuItem")?2:-1;
         if(selected<0||inventory.pass!=3||inventory.panel!=layout||!buttons_enabled||
@@ -67,8 +70,11 @@ struct Hook {
         U32 source=0,all=scratch.Child(m,layout+8,"all"),old_tabs=0;
         for(auto n:nodes){
             if(Named(m,n,"btn_item_omen_g"))old_tabs=n;
-            auto geo=m.Read(n+0x28);if(!geo)continue;auto type=m.Read(*geo+4);
-            if(!source&&type&&(*type&65535)==6&&Pointer(*geo,0x7c))source=n;
+            if(source)continue;
+            const auto geo=m.Read(n+0x28);
+            if(!geo || !Pointer(*geo,0x7c))continue;
+            const auto type=m.Read(*geo+4);
+            if(type && (*type&65535)==6)source=n;
         }
         auto alpha=m.Read((all?all:layout+8)+0x134);if(!source||!alpha)return content;
         float fade=std::bit_cast<float>(*alpha);if(!std::isfinite(fade)||fade<=0||fade>1)return content;
@@ -117,7 +123,7 @@ struct Hook {
             const bool down=int(tab)==selected;
             const auto& pose=tab?buttons[tab]:gear_pose;
             const float dx=pose.x.load(),dy=pose.y.load(),scale=pose.scale.load();
-            if(!std::isfinite(dx)||!std::isfinite(dy)||!std::isfinite(scale)||scale<.25f||scale>2)return content;
+            if(!std::isfinite(dx)||!std::isfinite(dy)||!std::isfinite(scale)||scale<=0)return content;
             // Keep button faces and pressed rims; omit the black backing on every tab.
             const unsigned layers=down?(tab?3u:2u):1u;
             for(unsigned layer=0;layer<layers;++layer){
@@ -128,6 +134,7 @@ struct Hook {
                 U32 at=0x200+count*0x200,gp=at+0x140;
                 if(!copy(at,source,0x140)||!copy(gp,*geo,0x7c))return content;
                 put(0x140+count*4,base+at);++count;
+                if(layer==0)drawn_faces[tab]=base+at;
                 put(at+0x14,0);put(at+0x18,0);put(at+0x20,0);put(at+0x24,0xffff);put(at+0x28,base+gp);put(at+0xd4,15);
                 put(at+0xdc,words[(at+0xdc)/4]&~0xff00u);
                 for(unsigned i=0;i<8;++i)f(at+0xe0+4*i,(i==0||i==5)?scale:0);
@@ -155,7 +162,7 @@ struct Hook {
         put(0x140+count*4,content);put(0x18,count+1);
         if(old_tabs){auto flags=m.Read(old_tabs+0xd4);if(!flags)return content;frame.writes.push_back({old_tabs+0xd4,*flags,*flags&~1u});}
         for(U32 i=0;i<words.size();++i)frame.writes.push_back({base+i*4,*m.Read(base+i*4),words[i]});
-        for(auto w:frame.writes)m.Write(w.address,w.after);frame.sp=sp;return base;
+        for(auto w:frame.writes)m.Write(w.address,w.after);frame.sp=sp;faces=drawn_faces;return base;
     }
 };
 }

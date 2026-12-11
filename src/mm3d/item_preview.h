@@ -8,6 +8,7 @@ inline std::atomic<float> model_x{0.f},model_y{0.f},model_scale{1.f};
 // Restoration + HD HUD v110. Scope to the native Items/Masks page's lifetime.
 constexpr std::array<U32,7> PCs{0x5c250c,0x5c27dc,0x111c6c,0x1122e4,0x1122ec,0x5a6b44,0x5a5fc8};
 constexpr std::array<U32,7> Words{0xe1a04000,0xe1a04000,0xe1a04000,0xe1a01006,0xe320f000,0xe1a04000,0xe1a05000};
+constexpr U32 NextModel=0x112304;
 constexpr U32 FirstSVC=0xffffe0;
 inline U32 Instruction(U32 pc,U32 word) {
     for(unsigned i=0;i<PCs.size();++i)
@@ -23,6 +24,7 @@ template<class Memory> bool CodeMatches(Memory& m) {
         m.Read(0x5c27e0)==std::optional<U32>(0xebff7c9f)&&
         m.Read(0x1122e0)==std::optional<U32>(0xe5980140)&&
         m.Read(0x1122e8)==std::optional<U32>(0xeb03b1ee)&&
+        m.Read(0x112300)==0xeb003348&&m.Read(NextModel)==0xe2855001&&
         m.Read(0x5a6b48)==std::optional<U32>(0xe1a06001)&&
         m.Read(0x5a5fcc)==std::optional<U32>(0xe5910004);
 }
@@ -62,7 +64,7 @@ struct Hook {
         drawing=page&&owner==context;have_anchor=false;
         sx=model_scale.load();dx=model_x.load();dy=model_y.load();
         if(!std::isfinite(sx)||!std::isfinite(dx)||!std::isfinite(dy)) drawing=false;
-        sx=std::clamp(sx,.25f,2.f);dx=std::clamp(dx,-20.f,20.f);dy=std::clamp(dy,-20.f,20.f);
+        sx=std::max(sx,.0001f);
     }
     template<class Memory> void ModelBegin(Memory& m,U32 context,U32 at) {
         matrix=0;

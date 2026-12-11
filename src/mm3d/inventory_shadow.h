@@ -6,26 +6,160 @@
 namespace MM3D::InventoryShadow {
 using namespace NativeInventory;
 struct Hook {
-    NotebookPrompt::Hook scratch;
-    template<class M> U32 Root(M& m,NativeInventory::Hook& inventory,U32 layout,U32 sp,
-                               NativeItemPresent::Hook* present=nullptr) {
+    NotebookPrompt::Hook scratch,pause_scratch;
+    // Draw the panel and card shadows together using the native menu_top_parts00
+    // alpha ramp. The two halves of a single plate have no shadow at their join.
+    template<class M> U32 PauseRoot(M& m,const NativeInventory::Hook& inv,U32 layout,U32 sp,U32 content,
+                                  const std::array<U32,3>& cards) {
+        pause_scratch.frames.emplace_back();
+        const U32 root=layout+8;
+        const bool gear=inv.gear;
+        if(!inv.routed_background || inv.routed_background!=inv.background ||
+           !(gear?GearMenu::enabled.load():enabled.load()) || inv.pass!=3 || layout!=inv.panel || !inv.CurrentPanel(m) ||
+           std::find(inv.routed.begin(),inv.routed.end(),layout)==inv.routed.end())return content;
+        const U32 texture=inv.ShadowRampTexture(m);
+        if(!texture)return content;
+        const U32 all=VisiblePath(m,root,{"all"});
+        std::array<PanelFace,5> panels{};
+        U32 source=0;
+        const auto add=[&](unsigned index,U32 pane) {
+            const auto face=ReadPanelFace(m,pane);
+            if(!face.box.Visible())return;
+            if(!source)source=pane;
+            auto& panel=panels[index];
+            if(!panel.box.Visible()){panel=face;return;}
+            auto& box=panel.box;
+            box={std::min(box.left,face.box.left),std::min(box.top,face.box.top),
+                 std::max(box.right,face.box.right),std::max(box.bottom,face.box.bottom)};
+            panel.opacity=std::min(panel.opacity,face.opacity);
+        };
+        if(gear) {
+            add(0,VisiblePath(m,all,{"left_base_g","left_base_pane"}));
+            add(1,VisiblePath(m,all,{"right_base_g","right_base_pane"}));
+        } else {
+            const bool masks=LayoutNamed(m,layout,"MenuMask");
+            const U32 grid=VisiblePath(m,all,{masks?"mask_panel_g":"item_panel_g"});
+            add(0,VisiblePath(m,grid,{masks?"mask_panel_pane00":"item_panel_pane00"}));
+            add(0,VisiblePath(m,grid,{masks?"mask_panel_pane01":"item_panel_pane01"}));
+            const U32 attach=VisiblePath(m,all,{"right_item_set_l"});
+            const U32 strip=attach?m.Read(attach+0x20).value_or(0):0;
+            if(inv.frame_bar && LayoutNamed(m,strip,"ItemIconSet2")) {
+                const U32 group=VisiblePath(m,strip+8,{"all"});
+                add(1,VisiblePath(m,group,{"panel_base_r0"}));
+                add(1,VisiblePath(m,group,{"panel_base_r1"}));
+            }
+        }
+        for(unsigned i=0;i<cards.size();++i)add(2+i,cards[i]);
+        struct Piece { PanelRect box; float u,du,dv,alpha; };
+        std::vector<Piece> pieces;
+        for(unsigned i=0;i<panels.size();++i) {
+            const auto& panel=panels[i];
+            const auto b=panel.box;
+            if(!b.Visible())continue;
+            const float depth=8.f*panel.scale;
+            const float xs[]{b.left-depth,b.left,b.right,b.right+depth};
+            const float ys[]{b.top-depth,b.top,b.bottom,b.bottom+depth};
+            const bool bottom_only=i==1 && !gear;
+            const bool horizontal_gear=i==1 && gear && inv.gear_horizontal;
+            for(int row=bottom_only?2:horizontal_gear?1:0;row<3;++row)for(int col=0;col<3;++col) {
+                if((row==1 && col==1) || (bottom_only && col!=1))continue;
+                const PanelRect edge{xs[col],ys[row],xs[col+1],ys[row+1]};
+                for(const auto& tile:inv.drawn_brown_tiles) {
+                    const auto clip=edge.Intersect(tile.box);
+                    if(!clip.Visible())continue;
+                    const auto emit=[&](PanelRect r) {
+                        if(!r.Visible())return;
+                        // Texels 2..14 fade from 60% to transparent. The next
+                        // 12 texels are clear, letting both axes fade a corner.
+                        const float rate=12.f/(256.f*depth);
+                        const float dx=col==0?b.left-r.left:col==2?r.left-b.right:0.f;
+                        const float dy=row==0?b.top-r.top:row==2?r.top-b.bottom:0.f;
+                        pieces.push_back({r,2.5f/256.f+(dx+dy)*rate,
+                            (col-1)*(r.right-r.left)*rate,(row-1)*(r.bottom-r.top)*rate,
+                            .75f*std::min(panel.opacity,tile.opacity)});
+                    };
+                    // Each shadow stops at every other panel or card, including
+                    // translucent faces and editor layouts where cards overlap.
+                    const auto uncovered=[&](auto&& self,PanelRect r,unsigned next)->void {
+                        if(!r.Visible())return;
+                        for(;next<panels.size();++next) {
+                            if(next==i)continue;
+                            const auto overlap=r.Intersect(panels[next].box);
+                            if(!overlap.Visible())continue;
+                            self(self,{r.left,r.top,r.right,overlap.top},next+1);
+                            self(self,{r.left,overlap.bottom,r.right,r.bottom},next+1);
+                            self(self,{r.left,overlap.top,overlap.left,overlap.bottom},next+1);
+                            self(self,{overlap.right,overlap.top,r.right,overlap.bottom},next+1);
+                            return;
+                        }
+                        emit(r);
+                    };
+                    uncovered(uncovered,clip,0);
+                }
+            }
+        }
+        if(pieces.empty() || pieces.size()>254)return content;
+        // All pieces share a unit textured rectangle. Each widget carries only
+        // its own position and UV transform, including the clipped ramp origin.
+        const U32 count=static_cast<U32>(pieces.size());
+        constexpr U32 geometry=0x140,list=0x1c0;
+        const U32 first=(list+4*(count+1)+15)&~15u,size=first+count*0x140;
+        if(sp<0x100000+size || (sp&7))return content;
+        const U32 base=sp-size;
+        std::vector<U32> words(size/4);
+        const auto put=[&](U32 at,U32 v){words[at/4]=v;};
+        const auto number=[&](U32 at,float v){put(at,std::bit_cast<U32>(v));};
+        const auto copy=[&](U32 to,U32 from,U32 bytes) {
+            for(U32 j=0;j<bytes;j+=4){auto v=m.Read(from+j);if(!v)return false;put(to+j,*v);}
+            return true;
+        };
+        if(!copy(0,root,0x140) || !copy(geometry,m.Read(source+0x28).value_or(0),0x7c) ||
+           !copy(first,source,0x140))return content;
+        put(0x14,base+list);put(0x18,count+1);put(0x20,0);put(0x24,0xffff);put(0x28,0);
+        put(list,content); // Native traversal draws child zero last, above every shadow.
+        put(geometry+0xc,0x10101);put(geometry+0x10,texture);put(geometry+0x38,0);
+        constexpr std::array<float,9> unit{0,0,0,1,1,0,0,1,1};
+        for(unsigned j=0;j<unit.size();++j)number(geometry+0x14+j*4,unit[j]);
+        for(unsigned j=0;j<16;++j)number(geometry+0x3c+j*4,1);
+        put(first+0x14,0);put(first+0x18,0);put(first+0x20,0);put(first+0x24,0xffff);
+        put(first+0x28,base+geometry);put(first+0xd4,15);put(first+0xdc,words[(first+0xdc)/4]&~0xff00u);
+        for(unsigned j=0;j<12;++j)number(first+0xe0+4*j,j==10?1.f:0.f);
+        for(unsigned j=0;j<6;++j)number(first+0x110+4*j,j==5?124.5f/128.f:0.f);
+        for(unsigned j=0;j<3;++j)number(first+0x128+4*j,0);
+        for(unsigned i=0;i<count;++i) {
+            const auto& piece=pieces[i];
+            const auto r=piece.box;
+            const U32 node=first+i*0x140;
+            if(i)std::copy_n(words.begin()+first/4,0x140/4,words.begin()+node/4);
+            put(list+4*(i+1),base+node);
+            number(node+0xe0,r.right-r.left);number(node+0xec,r.left);
+            number(node+0xf4,r.bottom-r.top);number(node+0xfc,r.top);
+            number(node+0x110,piece.du);number(node+0x114,piece.dv);
+            number(node+0x118,piece.u);number(node+0x134,piece.alpha);
+        }
+        auto& frame=pause_scratch.frames.back();
+        for(U32 j=0;j<size;j+=4) {
+            auto before=m.Read(base+j);
+            if(!before){frame.writes.clear();return content;}
+            if(*before!=words[j/4])frame.writes.push_back({base+j,*before,words[j/4]});
+        }
+        for(auto w:frame.writes)m.Write(w.address,w.after);
+        frame.sp=sp;
+        return base;
+    }
+    template<class M> U32 GiveRoot(M& m,NativeInventory::Hook& inventory,U32 layout,U32 sp,
+                               NativeItemPresent::Hook* present) {
         scratch.frames.emplace_back();auto& frame=scratch.frames.back();const U32 root=layout+8;
-        const bool items=LayoutNamed(m,layout,"MenuItem"),masks=LayoutNamed(m,layout,"MenuMask"),
-            gear=LayoutNamed(m,layout,"MenuCollect"),giving_masks=LayoutNamed(m,layout,"MenuMaskPresen"),
-            giving=giving_masks||LayoutNamed(m,layout,"MenuItemPresen");
-        if(giving) {
-            if(!present||!present->Enabled()||present->pass!=3||layout!=present->panel||
-               std::find(present->routed.begin(),present->routed.end(),layout)==present->routed.end())return root;
-        } else if(!(items||masks||gear)||!(gear?GearMenu::enabled.load():enabled.load())||
-                  inventory.pass!=3||layout!=inventory.panel||
-                  std::find(inventory.routed.begin(),inventory.routed.end(),layout)==inventory.routed.end())return root;
+        if(!present||!present->Enabled()||present->pass!=3||layout!=present->panel||
+           std::find(present->routed.begin(),present->routed.end(),layout)==present->routed.end())return root;
+        const bool giving_masks=LayoutNamed(m,layout,"MenuMaskPresen");
+        if(!giving_masks && !LayoutNamed(m,layout,"MenuItemPresen"))return root;
         std::vector<NativeInventory::Hook::Write> unused;std::vector<U32> nodes;
         if(!inventory.Transform(m,root,unused,nodes,{1,0,0,1,0,0}))return root;
-        const std::array<const char*,3> names=gear?
-            std::array<const char*,3>{"left_base_pane","right_base_pane",nullptr}:
-            (masks||giving_masks)?std::array<const char*,3>{"mask_panel_pane00","mask_panel_pane01",giving_masks?"mask_panel_pane02":nullptr}:
-            std::array<const char*,3>{"item_panel_pane00","item_panel_pane01",giving?"right_base_pane":nullptr};
-        const unsigned count=giving?3:2;
+        const std::array<const char*,3> names=giving_masks?
+            std::array<const char*,3>{"mask_panel_pane00","mask_panel_pane01","mask_panel_pane02"}:
+            std::array<const char*,3>{"item_panel_pane00","item_panel_pane01","right_base_pane"};
+        constexpr unsigned count=3;
         std::array<U32,3> panes{};
         for(auto node:nodes)for(unsigned i=0;i<count;++i)if(Named(m,node,names[i])) {
             if(panes[i])return root;panes[i]=node;
@@ -33,8 +167,7 @@ struct Hook {
         // Use the current world rectangles after the menu's live transforms.
         // Gear / Select Item right strips can be rotated ninety degrees.
         struct Bounds {float left,right,bottom,scale,top;};
-        std::array<Bounds,3> bounds{};std::array<float,2> bottoms{-1e9f,-1e9f};
-        const auto group=[&](unsigned i){return gear?i:(!giving_masks&&i==2?1u:0u);};
+        std::array<Bounds,3> bounds{};
         const auto read=[&](U32 at)->std::optional<float>{auto v=m.Read(at);if(!v)return {};
             float n=std::bit_cast<float>(*v);return std::isfinite(n)?std::optional<float>(n):std::nullopt;};
         for(unsigned i=0;i<count;++i) {
@@ -50,9 +183,8 @@ struct Hook {
             const float x0=*x+*xx**gx+*xy**gy,x1=x0+*xx**w+*xy**h,
                         y0=*y+*yx**gx+*yy**gy,y1=y0+*yx**w+*yy**h;
             bounds[i]={std::min(x0,x1),std::max(x0,x1),std::max(y0,y1),straight?std::abs(*yy):std::abs(*yx),std::min(y0,y1)};
-            bottoms[group(i)]=std::max(bottoms[group(i)],bounds[i].bottom);
         }
-        if(giving) {
+        {
             // Items have two physical panels; masks have one made of three
             // texture pieces. Shade only the exterior of each complete panel.
             constexpr U32 Size=0xc400;
@@ -136,40 +268,6 @@ struct Hook {
             for(U32 i=0;i<words.size();++i)frame.writes.push_back({base+4*i,*m.Read(base+4*i),words[i]});
             for(auto w:frame.writes)m.Write(w.address,w.after);frame.sp=sp;return base;
         }
-        constexpr U32 Size=0x1800;
-        if(sp<0x104000||(sp&7))return root;const U32 base=sp-Size;
-        for(U32 at=base-Size;at<sp;at+=4)if(!m.Read(at))return root;
-        std::array<U32,Size/4> words{};
-        const auto put=[&](U32 at,U32 v){words[at/4]=v;};
-        const auto f=[&](U32 at,float v){put(at,std::bit_cast<U32>(v));};
-        const auto copy=[&](U32 at,U32 from,U32 size){for(U32 j=0;j<size;j+=4){auto v=m.Read(from+j);if(!v)return false;put(at+j,*v);}return true;};
-        if(!copy(0,root,0x140))return root;
-        put(0x14,base+0x140);put(0x18,3*count+1);put(0x20,0);put(0x24,0xffff);put(0x28,0);
-        // Draw the shadow copies before the untouched foreground panel.
-        put(0x140+3*count*4,root);
-        for(unsigned layer=0;layer<3;++layer)for(unsigned part=0;part<count;++part){
-            const U32 source=panes[part],index=layer*count+part,node=0x200+index*0x200,geo=node+0x140;
-            auto geometry=m.Read(source+0x28),alpha=m.Read(source+0x134),x=m.Read(source+0xec),y=m.Read(source+0xfc);
-            if(!geometry||!alpha||!x||!y||!Pointer(*geometry,0x7c))return root;
-            auto type=m.Read(*geometry+4);if(!type||(*type&65535)!=6)return root;
-            const float a=std::bit_cast<float>(*alpha),px=std::bit_cast<float>(*x),py=std::bit_cast<float>(*y);
-            if(!std::isfinite(a)||a<0||a>1||!std::isfinite(px)||!std::isfinite(py))return root;
-            if(!copy(node,source,0x140)||!copy(geo,*geometry,0x7c))return root;
-            put(0x140+index*4,base+node);put(node+0x28,base+geo);
-            put(node+0x14,0);put(node+0x18,0);put(node+0x20,0);put(node+0x24,0xffff);
-            for(unsigned c=0;c<3;++c)f(node+0x128+c*4,0);
-            const auto box=bounds[part];const float bottom=bottoms[group(part)];
-            const bool bottom_piece=std::abs(box.bottom-bottom)<.01f;
-            // Match the existing Items panel: three disjoint two-unit bands,
-            // wholly outside the translucent panel, with inherited fade.
-            f(node+0x134,bottom_piece?a*(.32f-.09f*layer):0.f);
-            f(node+0xe0,1);f(node+0xe4,0);f(node+0xf0,0);f(node+0xf4,1);
-            f(node+0xec,box.left);f(node+0xfc,bottom+2*layer*box.scale);
-            f(geo+0x14,0);f(geo+0x18,0);
-            f(geo+0x20,box.right-box.left);f(geo+0x24,2*box.scale);
-        }
-        for(U32 i=0;i<words.size();++i)frame.writes.push_back({base+4*i,*m.Read(base+4*i),words[i]});
-        for(auto w:frame.writes)m.Write(w.address,w.after);frame.sp=sp;return base;
     }
 };
 }

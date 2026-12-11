@@ -30,8 +30,11 @@ inline U32 Physical(U32 p) {
 }
 constexpr std::array<std::array<U32,2>,6> ProbePoints{{{25,16},{151,16},{325,100},{25,100},{151,220},{325,220}}};
 using Probes=std::array<U32,ProbePoints.size()>;
+using Display = std::array<std::uint8_t,400*240*3>;
 struct Backend {
     virtual ~Backend()=default;
+    virtual void RequestPauseWorld(std::uint64_t frame)=0;
+    virtual bool TakePauseWorld(std::uint64_t frame,Display& display)=0;
     virtual void CapturePause(U32 source,unsigned eye)=0;
     virtual void BindPause(U32 texture,unsigned eye,const Probes& probes)=0;
     virtual void ResetPause()=0;

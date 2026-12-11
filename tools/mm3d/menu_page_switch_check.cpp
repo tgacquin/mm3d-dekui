@@ -34,6 +34,41 @@ Memory Fixture(Route route=Routes[2]) {
     return m;
 }
 int main(int argc,char** argv) {
+    const auto stick=[](Memory& m,Hook& h,float x,float y=0.f,U32 pressed=0) {
+        m.Write(G+0x70,std::bit_cast<U32>(x));m.Write(G+0x74,std::bit_cast<U32>(y));
+        m.Write(G+0x34,pressed);
+        h.Tick(m,C);
+    };
+    {
+        auto m=Fixture();Hook h;
+        stick(m,h,0);stick(m,h,1);assert(m.Read(C+12)==0&&m.Read(G+0x34)==0);
+        right_stick_tabs=true;
+        stick(m,h,1);assert(m.Read(C+12)==0); // held when enabled
+        stick(m,h,0);stick(m,h,.149f);assert(m.Read(C+12)==0 && m.Read(G+0x34)==0);
+        stick(m,h,.35f,.4f);assert(m.Read(C+12)==0 && m.Read(G+0x34)==0);
+        stick(m,h,-.15f);assert(m.Read(G+0x34)==0x200); // native Items -> Masks
+        m.Write(C+8,K);
+        stick(m,h,-1);stick(m,h,-.076f);stick(m,h,-.15f);assert(m.Read(C+12)==0);
+        stick(m,h,-.075f);stick(m,h,.15f);assert(m.Read(G+0x34)==0x100); // Masks -> Items
+        stick(m,h,0);stick(m,h,-1,0,2);assert(m.Read(G+0x34)==2&&m.Read(C+12)==0);
+    }
+    for(auto route:Routes) {
+        auto m=Fixture(route);Hook h;
+        stick(m,h,0);stick(m,h,route.button==0x100?.7f:-.7f);
+        assert(h.PairPending(m,C)&&m.Read(C+12)==route.to&&m.Read(G+0x34)==0);
+    }
+    for(U32 page:{Q,P}) {
+        auto m=Fixture();Hook h;m.Write(C+8,page);
+        stick(m,h,0);stick(m,h,page==Q?-1.f:1.f);
+        assert(m.Read(C+12)==0&&m.Read(G+0x34)==0); // ends of the tab strip
+    }
+    {
+        auto m=Fixture();Hook h;stick(m,h,0);
+        m.Write(C+8,P);m.Byte(P+0x78e,1);stick(m,h,-1);
+        assert(m.Read(C+12)==0&&m.Read(G+0x34)==0); // Song of Soaring
+        m.Byte(P+0x78e,0);stick(m,h,-1);assert(m.Read(C+12)==0);
+    }
+    right_stick_tabs=false;
     for(auto route:Routes) {
         Memory m=Fixture(route);Hook h;h.Tick(m,C);
         assert(h.PairPending(m,C)&&m.Read(C+12)==route.to&&m.Read(G+0x34)==0);

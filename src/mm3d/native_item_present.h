@@ -46,6 +46,18 @@ template<class M> bool SkipIntro(M& m,U32 owner) {
     auto layout=m.Read(owner+0x28),state=m.Read(owner+0x21c);
     return layout&&state&&(*state&255)==0&&LayoutNamed(m,*layout,"MenuItemPresen");
 }
+// The Moon mask picker already has a direct-entry path: it closes the
+// preceding conversation and starts browsing once the panel has slid in.
+// Let both entry modes take it before the alternative opens message 0xff.
+constexpr U32 MaskIntroBranch=0x5bd730, MaskIntroWord=0x0a000041;
+template<class M> U32 MaskIntroInstruction(M& m,U32 pc,U32 word) {
+    if(pc!=MaskIntroBranch || word!=MaskIntroWord ||
+       m.Read(0x63a64c)!=0x5bd3c0u || m.Read(0x5bd728)!=0xe5d40263u ||
+       m.Read(0x5bd72c)!=0xe3500000u || m.Read(0x5bd740)!=0xebf050b4u ||
+       m.Read(0x5bd744)!=0xe5c49260u || m.Read(0x5bd83c)!=0xe3a010ffu ||
+       m.Read(0x5bd844)!=0xebf04576u)return word;
+    return 0xe320f000; // NOP: fall through to the game's direct-entry branch.
+}
 struct Hook {
     NativeInventory::Hook helper;
     using Write=NativeInventory::Hook::Write;
@@ -257,7 +269,7 @@ struct Hook {
             const auto& source=(mask_menu?mask_poses:poses)[i];
             auto& p=frame[i];p={source.x.load(),source.y.load(),source.scale.load()};
             if(i==Background){p.y=background_pose.y.load();p.scale=background_pose.scale.load();}
-            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<.1f||p.scale>2.f){panel=0;return;}
+            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<=0){panel=0;return;}
         }
         ReadTransition(m);
         std::vector<Write> preview;

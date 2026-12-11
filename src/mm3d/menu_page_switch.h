@@ -12,6 +12,7 @@ constexpr U32 FirstSVC=0xffff90;
 constexpr std::array<U32,8> PCs{0x104dd0,0x10fda4,0x161aec,0x5c27b8,0x5c2468,0x5a5ff4,0x5a5ef0,0x59730c};
 constexpr std::array<U32,8> Words{0xe1a04000,0xe12fff32,0xe1a04000,0xeaefe2d8,0x1bef58fd,0xebefca1a,0xeddf0a32,0xebf1a4f4};
 constexpr U32 ItemsVtable=0x639ec4,MasksVtable=0x639f74,GearVtable=0x63a270,MapVtable=0x639de4;
+inline std::atomic<bool> right_stick_tabs{false};
 constexpr std::array<std::pair<U32,U32>,23> Guards{{
     {0x104dd8,0xeb002bad},{0x104e0c,0xe5912030},
     {0x104e24,0xe591201c},{0x104e48,0xe5912020},
@@ -47,6 +48,19 @@ struct Hook {
     U32 context=0,source=0,target=0,target_vtable=0;
     unsigned opening_ticks=0,waiting_ticks=0;
     bool preserve_capture=false;
+    bool stick_armed=false;
+    template<class M> U32 TabFlick(M& m,U32 game,bool was_armed) {
+        // Native pad poll copies the calibrated C-stick axes to game + 0x70/74.
+        const auto raw_x=m.Read(game+0x70),raw_y=m.Read(game+0x74);
+        if(!raw_x||!raw_y)return 0;
+        const float x=std::bit_cast<float>(*raw_x),y=std::bit_cast<float>(*raw_y);
+        if(!std::isfinite(x)||!std::isfinite(y))return 0;
+        const float ax=std::abs(x),ay=std::abs(y);
+        stick_armed=was_armed||std::max(ax,ay)<=.075f;
+        if(!stick_armed||ax<.15f||ax<=ay)return 0;
+        stick_armed=false;
+        return x>0?0x100:0x200;
+    }
     template<class M> bool PairPending(M& m,U32 ctx) const {
         return context&&ctx==context&&m.Read(ctx+8)==source&&m.Read(ctx+12)==target;
     }
@@ -79,6 +93,7 @@ struct Hook {
         }
     }
     template<class M> void Tick(M& m,U32 ctx,bool retained_gear_scene=false) {
+        const bool was_armed=std::exchange(stick_armed,false);
         if(context) {
             if(ctx!=context||++waiting_ticks>120) {*this={};return;}
             if(PairPending(m,ctx))return;
@@ -87,7 +102,9 @@ struct Hook {
             }
             *this={};
         }
-        if(!NativeInventory::enabled.load()||!GearMenu::enabled.load()||!Pointer(ctx,20)||
+        const bool extended=NativeInventory::enabled.load()&&GearMenu::enabled.load();
+        const bool flicks=right_stick_tabs.load();
+        if((!extended&&!flicks)||!Pointer(ctx,20)||
            m.Read(ctx+12)!=0||Byte(m,ctx+16)!=1||Byte(m,ctx+17)!=1)return;
         auto current=m.Read(ctx+8),ui=m.Read(ctx+4);
         if(!current||!ui||!Pointer(*ui,0x170))return;
@@ -99,6 +116,23 @@ struct Hook {
            !Pointer(*items,0xc4)||!Pointer(*masks,0xc4)||!Pointer(*gear,0x198)||!Pointer(*map,0x794)||
            m.Read(*items)!=ItemsVtable||m.Read(*masks)!=MasksVtable||
            m.Read(*gear)!=GearVtable||m.Read(*map)!=MapVtable)return;
+        if(flicks) {
+            const bool inventory=*current==*items||*current==*masks;
+            const auto state=inventory?Byte(m,*current+0x9f):std::nullopt;
+            const bool browsing=(inventory&&(state==2||state==3))||
+                (extended&&*current==*gear&&Byte(m,*gear+0x194)==2)||
+                (extended&&*current==*map&&Byte(m,*map+0x78e)==0);
+            if(browsing) {
+                const U32 edge=TabFlick(m,*game,was_armed);
+                const bool can_left=*current==*items||(extended&&*current!=*gear);
+                const bool can_right=*current==*masks||(extended&&*current!=*map);
+                if(!(*pressed&0xf0f)&&((edge==0x200&&can_left)||(edge==0x100&&can_right))) {
+                    *pressed|=edge;
+                    m.Write(*game+0x34,*pressed);
+                }
+            }
+        }
+        if(!extended)return;
         // Gear <- Masks <-> Items -> Map. The middle pair remains native.
         if(*pressed&0xc0f)return;
         const U32 shoulder=*pressed&0x300;

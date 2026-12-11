@@ -79,10 +79,10 @@ struct Hook {
         }
         for(auto& bucket:bf)for(U32 p:bucket)if(LayoutNamed(m,p,"CommonBottomBg")){if(background){panel=0;return;}background=p;}
         for(unsigned i=0;i<Count;++i){frame[i]={poses[i].x.load(),poses[i].y.load(),poses[i].scale.load()};auto p=frame[i];
-            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<.1f||p.scale>3){panel=0;return;}}
+            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<=0){panel=0;return;}}
         helper.helper.frame_background={background_x.load(),background_pose.y.load(),background_pose.scale.load()};
         const auto bg=helper.helper.frame_background;
-        if(!std::isfinite(bg.x)||!std::isfinite(bg.y)||!std::isfinite(bg.scale)||bg.scale<.25f||bg.scale>2){panel=0;return;}
+        if(!std::isfinite(bg.x)||!std::isfinite(bg.y)||!std::isfinite(bg.scale)||bg.scale<=0){panel=0;return;}
         std::vector<Write> preview;
         if(!Prepare(m,preview)||to[15].size()>=32||(background&&bt[0].size()>30)){panel=0;return;}
         for(auto& bucket:to)if(std::find(bucket.begin(),bucket.end(),panel)!=bucket.end()){panel=0;return;}
