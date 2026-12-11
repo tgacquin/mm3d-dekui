@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include <algorithm>
 #include <cstddef>
 #include "audio_core/dsp_interface.h"
 #include "audio_core/sink.h"
@@ -10,6 +11,9 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/dumping/backend.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/pause_quit.h"
+#endif
 
 namespace AudioCore {
 
@@ -41,6 +45,14 @@ void DspInterface::OutputFrame(StereoFrame16 frame) {
         return;
     }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    const float gain = MM3D::PauseQuit::prompt.AudioGain();
+    if (gain < 1.f) {
+        for (auto& sample : frame)
+            for (auto& channel : sample)
+                channel = static_cast<s16>(channel * gain);
+    }
+#endif
     if (sink->ImmediateSubmission()) {
         sink->PushSamples(frame.data(), frame.size());
     } else {
@@ -58,6 +70,13 @@ void DspInterface::OutputSample(std::array<s16, 2> sample) {
         return;
     }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    const float gain = MM3D::PauseQuit::prompt.AudioGain();
+    if (gain < 1.f) {
+        for (auto& channel : sample)
+            channel = static_cast<s16>(channel * gain);
+    }
+#endif
     if (sink->ImmediateSubmission()) {
         sink->PushSamples(&sample, 1);
     } else {
@@ -98,6 +117,15 @@ void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
         frames_written += fifo.Pop(buffer, num_frames - frames_written);
     }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    // Samples already queued in the FIFO or stretcher predate the producer-side
+    // mute. Drain them normally, including resetting the underrun hold sample.
+    if (MM3D::PauseQuit::prompt.AudioGain() == 0.f) {
+        std::fill_n(buffer, 2 * num_frames, s16{0});
+        last_frame = {};
+        return;
+    }
+#endif
     if (frames_written > 0) {
         std::memcpy(&last_frame[0], buffer + 2 * (frames_written - 1), 2 * sizeof(s16));
     }
