@@ -12,6 +12,8 @@ customizable experience so it could feel fresh for returning players.
 
 A custom fork of Azahar is used as the backing engine.
 
+**Update:** The Ocarina of Time 3D version of this mod has been released! Try it out [here](https://github.com/tgacquin/oot3d-sariaui)
+
 ## Features
 
 - Gear, Masks, Items, and Map accessible all through one screen with item models and descriptions preserved
@@ -84,7 +86,7 @@ Install DekUI from the launcher, select your dump in **Easy Setup**, then launch
 
 3. Open the application. First launch checks the dump and prepares the game files automatically. On Linux, setup requires Python 3.9 or newer.
 
-Press **F1** in game to open settings (**Fn–F1** on Macs using media keys). [Installation and settings](resources/mm3d/release-docs/INSTALL.md)
+Press **F1** in game to open settings, including controls, graphics, and Restoration options (**Fn–F1** on Macs using media keys). [Installation and settings](resources/mm3d/release-docs/INSTALL.md)
 
 ## Updating
 
@@ -97,6 +99,10 @@ On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, includin
 
 ## Troubleshooting
 
+#### RecompLauncher closes with an exit code
+
+Check the last lines of `recompdata/user/log/azahar_log.txt` in the DekUI installation. Launching standalone can also help narrow down the cause.
+
 #### On macOS, DekUI cannot find the game beside the app
 
 Quit DekUI, move the entire extracted `dekui` folder to a writable location such as Documents using Finder, and reopen it. If macOS blocks the app, choose **System Settings → Privacy & Security → Open Anyway**.
@@ -105,28 +111,12 @@ Quit DekUI, move the entire extracted `dekui` folder to a writable location such
 
 Setup requires a decrypted Rev 1 cartridge dump. Renaming the file or changing its extension does not decrypt it.
 
-#### The game freezes right after starting up
+#### The audio is very stuttery and distorted with CPU interpolation on
 
-Try the following:
+CPU interpolation is expensive due to relying on hardware shaders (done to prevent stuttering and hitching).
 
-1. Close DekUI and open `user/` beside the standalone app, or `recompdata/user/` in the RecompLauncher installation.
-2. Open `config/mm3d-local/presentation.json` in a text editor.
-3. Find "interpolation_60fps": true and change it to:
+If this happens, please use GPU interpolation which is much less demanding, but expect hitches as the game builds its shader cache. These should go away after ~2 hours of playing.
 
-```json
-"interpolation_60fps": false
-```
-
-4. Save file and boot up game
-
-The game will run at 30fps, however. I am currently investigating what causes freezing for some users with interpolation on.
-
-#### The I and II buttons seem to have text behind them
-
-There's actually no way around this as MM3D has two bubble textures, and both have A and B baked into them.
-That means for the new I and II buttons, I and II have to be overlaid onto the B button. If this bothers you,
-please use a texture pack that removes the letter B from the B button texture. This is the one Project Restoration
-uses: https://zora.re/dl/tex1_512x256_E2CEBCB19DA2608F_13.png
 
 ## Reporting issues
 
@@ -139,7 +129,5 @@ Include your version, operating system, and steps to reproduce the issue.
 
 AI was used extensively for the purpose of identifying each element the game renders and allowing repositioning, scaling, and transforming of them from the bottom screen to the top screen. This project otherwise would not have been feasible for me to do as the game is not yet decompiled and changes have to be done at the assembly level. However, all repositioning/scaling of the elements for a clean interface was done by me and required a lot of forethought in terms of
 how the layouts should look. For those unwilling to try this project because of this, please play the recompilation which is also an excellent way to enjoy this game.
-
-This project is currently in beta and likely has many bugs I've yet to see so make sure you save frequently!
 
 Thank you to leoetlino for his work on Project Restoration!
