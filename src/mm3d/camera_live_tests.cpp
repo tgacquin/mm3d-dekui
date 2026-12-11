@@ -468,7 +468,7 @@ static void DistanceChecks() {
     // On mask removal FREECAMERA published an adjusted eye, then the player
     // locked and NORMAL published nearly the same native pose for one tick.
     // The TRANSFORM subcamera opened on the following tick.
-    for (const auto [form,native,eye_drift,aim_drift] : {
+    for (const auto& [form,native,eye_drift,aim_drift] : {
              std::tuple{1u,248.30f,.19f,.03f}, std::tuple{2u,232.90f,.04f,.42f}}) {
         for (U32 mode : {0u,31u}) for (int preference : {-17,20}) {
             offset={};view={};
@@ -504,7 +504,7 @@ static void DistanceChecks() {
         D::form_percent[form]=preference;
         const float scale=1.f+preference/100.f;
         ramp(0,form,0x3f,31,250.f,0,float(preference));
-        for (const auto [outside,inside] : {std::pair{253.835f,257.623f},
+        for (const auto& [outside,inside] : {std::pair{253.835f,257.623f},
                                             std::pair{229.807f,231.768f},
                                             std::pair{248.190f,250.525f}}) {
             publish(0,form,0x3f,31,outside,outside*scale,outside*scale);

@@ -147,7 +147,8 @@ struct Hook {
             auto eye=m.Read(cam+0x74+4*axis),at=m.Read(cam+0x50+4*axis);
             if(!eye||!at)return {};
             const float d=std::bit_cast<float>(*eye)-std::bit_cast<float>(*at);
-            if(!std::isfinite(d))return {};squared+=d*d;
+            if (!std::isfinite(d)) return {};
+            squared += d * d;
         }
         const float distance=std::sqrt(squared);
         if(!std::isfinite(distance)||distance>1000)return {};
@@ -315,7 +316,8 @@ struct ArrivalLens {
                 const auto eye=m.Read(cam+0x74+axis*4),at=m.Read(cam+0x50+axis*4);
                 if(!eye||!at)return;
                 const float d=std::bit_cast<float>(*eye)-std::bit_cast<float>(*at);
-                if(!std::isfinite(d))return;squared+=d*d;
+                if (!std::isfinite(d)) return;
+                squared += d * d;
             }
             const float distance=std::sqrt(squared);
             if(!std::isfinite(distance)||distance<30||distance>1000)return;
