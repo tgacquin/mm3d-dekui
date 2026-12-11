@@ -31,8 +31,10 @@ template<class M> bool Resize(M& m,U32 layout,NativeInventory::Hook& helper,
         const float new_bottom=bottom-8.f*scale;
         if(!std::isfinite(new_bottom)||scale<=0||new_bottom<=top)return false;
         std::vector<U32> seen;
-        const float stretch=(new_bottom-top)/(184.f*scale);
-        if(!helper.Transform(m,middle,writes,seen,{1,0,0,stretch,0,top*(1-stretch)}))return false;
+        // The middle repeats one atlas line. Tuck it one local unit inside
+        // each eight-unit cap so independent screen rounding cannot expose wood.
+        const float stretch=(new_bottom-top+2*scale)/(184.f*scale);
+        if(!helper.Transform(m,middle,writes,seen,{1,0,0,stretch,0,top*(1-stretch)-scale}))return false;
         if(!helper.Transform(m,lower,writes,seen,{1,0,0,1,0,new_bottom-old_bottom}))return false;
         // Track caps span 36..44 and 228..236. The thumb begins five
         // units inside the upper cap, so end five inside the lower one too.

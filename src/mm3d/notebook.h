@@ -42,7 +42,7 @@ struct Settings {
     float events_y = 0.f;
     std::string source_archive;
     std::string output_archive;
-    float fade_width = 426.666667f;
+    float fade_width = 426.666667f, fade_width_origin = 426.666667f;
     std::string fade_source;
     float telop_x = 40.f;
     float telop_scale = 1.f;

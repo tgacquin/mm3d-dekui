@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include "mm3d/notebook_prompt.h"
+
+namespace MM3D::NotebookRows {
+using namespace NativeInventory;
+inline std::atomic<bool> hide_event_colors{false};
+inline std::atomic<bool> extend_last_event_color{false};
+inline std::atomic<bool> fade_last_event_color{false};
+inline std::atomic<float> event_fade_rows{.5f};
+inline constexpr char EventColorPane[]="category_color_sheet_pane";
+
+// QuestPlate and the two CursorQuestPlate left caps use cells of a 512-wide
+// atlas. Sample the first column at its center, preserving the right endpoint
+// where each cursor cap meets its middle strip.
+template<class M> bool InsetEventLeftEdge(M& m,U32 name,U32& u,U32& du) {
+    const float start=std::bit_cast<float>(u),width=std::bit_cast<float>(du);
+    const bool face=start==0 && ((width==316.f/512 && DialogueScale::Name(m,name,"quest_plate_def_pane")) ||
+                                 (width==344.f/512 && DialogueScale::Name(m,name,"quest_plate_sel_pane")));
+    const bool cursor=start==448.f/512 && width==32.f/512 &&
+        (DialogueScale::Name(m,name,"cursor_quest_pane00") || DialogueScale::Name(m,name,"cursor_quest_anim00_pane00"));
+    if(!face && !cursor)return false;
+    u=std::bit_cast<U32>(start+.5f/512);du=std::bit_cast<U32>(width-.5f/512);
+    return true;
+}
+
+struct EventCell {
+    float center,height;
+    // Resolve both ends on the native screen pixel grid after list scaling
+    // and scrolling. The shared boundary belongs to exactly one sprite.
+    std::array<U32,2> SheetPose() const {
+        const auto edge=[](float y){return std::floor(y+.5001f);};
+        const float top=edge(center-height*.5f),bottom=edge(center+height*.5f);
+        return {std::bit_cast<U32>((bottom-top)/38.f),std::bit_cast<U32>((top+bottom)*.5f)};
+    }
+};
+
+// Work in final top-screen coordinates. Anchor the sheet's top edge and
+// change its own transform, since the sprite geometry can be shared by rows.
+inline constexpr float BottomGapPixels=3.f;
+inline void ExtendSheet(U32 local_y,U32 height,U32& scale_y,U32& translate_y,float max_gap=std::numeric_limits<float>::infinity()) {
+    const float y=std::bit_cast<float>(local_y),h=std::bit_cast<float>(height);
+    const float scale=std::bit_cast<float>(scale_y),ty=std::bit_cast<float>(translate_y);
+    const float top=ty+scale*y,bottom=top+scale*h;
+    if (!std::isfinite(top) || !std::isfinite(bottom) || h<=0 || scale<=0 || bottom>=240.f || 240.f-bottom>max_gap) return;
+    const float extended=(240.f-top)/h;
+    scale_y=std::bit_cast<U32>(extended);
+    translate_y=std::bit_cast<U32>(top-y*extended);
+}
+
+// A tenth logical entry has no persistent native anchor. Keep the output of
+// the game's localized row binder, including its resolved glyphs and portrait.
+// All texture and font resources still belong to the live notebook.
+struct RowArt {
+    std::vector<U32> words;
+    std::vector<U32> panes, pointers;
+    unsigned nodes = 0;
+    std::optional<U32> color_pane;
+
+    template<class M> bool Copy(M& m, U32 source, U32 bytes) {
+        if (!Pointer(source,bytes) || words.size()*4+bytes>0x4800) return false;
+        for (U32 i=0;i<bytes;i+=4) {
+            auto value=m.Read(source+i);
+            if (!value) return false;
+            words.push_back(*value);
+        }
+        return true;
+    }
+    void Relative(U32 offset,U32 value) {
+        words[offset/4]=value;
+        pointers.push_back(offset);
+    }
+    template<class M> bool CaptureNode(M& m,U32 node) {
+        if (++nodes>96 || !Pointer(node,0x140)) return false;
+        const auto flags=m.Read(node+0xd4), alpha=m.Read(node+0x134);
+        if (!flags || !alpha) return false;
+        if (!(*flags&1) || !*alpha) return true;
+        auto geometry=m.Read(node+0x28);
+        if (!geometry) return false;
+        const U32 type=*geometry?(m.Read(*geometry+4).value_or(0)&0xffff):0;
+        if (type>=3) {
+            const U32 start=U32(words.size()*4);
+            if (type>7) return false;
+            if (!Copy(m,node,0x140) || !Copy(m,*geometry,type==3?0x30c:0x7c)) return false;
+            panes.push_back(start);
+            if (type==4 && Named(m,node,EventColorPane)) color_pane=start;
+            words[(start+0x14)/4]=words[(start+0x18)/4]=words[(start+0x20)/4]=0;
+            words[(start+0x24)/4]=0xffff;
+            Relative(start+0x28,start+0x140);
+            if (type==3) {
+                const U32 records=words[(start+0x140+0x2fc)/4];
+                const U32 count=std::min(words[(start+0x140+0x300)/4],words[(start+0x140+0x308)/4]);
+                if (count>96) return false;
+                Relative(start+0x140+0x2fc,U32(words.size()*4));
+                for (auto off:{0x300u,0x304u,0x308u}) words[(start+0x140+off)/4]=count;
+                if (count && !Copy(m,records,count*60)) return false;
+            }
+        }
+        auto attachment=m.Read(node+0x20),group=m.Read(node+0x24);
+        if (!attachment || !group) return false;
+        if (*attachment) return CaptureNode(m,*attachment+8);
+        if ((*group&65535)!=65535) {
+            auto owner=m.Read(node+4).value_or(0);
+            auto table=m.Read(owner+0x144).value_or(0);
+            const U32 index=*group&65535;
+            if (index>=m.Read(owner+0x148).value_or(0)) return false;
+            auto target=m.Read(table+4*index);
+            return target && (!*target || CaptureNode(m,*target+4));
+        }
+        auto list=m.Read(node+0x14),count=m.Read(node+0x18);
+        if (!list || !count || *count>64) return false;
+        for (unsigned i=0;i<*count;++i) {
+            auto child=m.Read(*list+4*i);
+            if (!child || (*child && !CaptureNode(m,*child))) return false;
+        }
+        return true;
+    }
+    template<class M> void Capture(M& m,U32 layout) {
+        *this={};
+        if (!layout || !CaptureNode(m,layout+8) || panes.empty()) words.clear();
+    }
+
+    template<class M> U32 Draw(M& m,NotebookPrompt::Hook::Frame& frame,U32 content,U32 sp,
+                               float x,float y,float sx,float sy,float opacity,bool extend_color=false,
+                               U32* drawn_color=nullptr,std::optional<EventCell> cell={},float card_visibility=1.f,bool bottom_row=false) const {
+        if (words.empty() || !std::isfinite(x+y+sx+sy+opacity) || opacity<=0) return content;
+        const U32 data=(0x140+4*(1+U32(panes.size()))+7)&~7u;
+        const U32 size=(data+4*U32(words.size())+7)&~7u;
+        if (sp<0x100000+2*size || (sp&7)) return content;
+        const U32 base=sp-size;
+        std::vector<U32> image(size/4);
+        for (U32 i=0;i<0x140;i+=4) {
+            auto v=m.Read(content+i); if (!v) return content;
+            image[i/4]=*v;
+        }
+        image[0x14/4]=base+0x140;
+        image[0x18/4]=U32(panes.size()+1);
+        image[0x20/4]=image[0x28/4]=0;
+        image[0x24/4]=0xffff;
+        image[0x140/4]=content;
+        std::copy(words.begin(),words.end(),image.begin()+data/4);
+        if (hide_event_colors && color_pane)
+            image[(data+*color_pane+0xd4)/4]&=~1u;
+        for (auto pointer:pointers) image[(data+pointer)/4]+=base+data;
+        for (size_t i=0;i<panes.size();++i) {
+            U32 offset=data+panes[i];
+            image[0x144/4+i]=base+offset;
+            auto apply=[&](U32 off,float scale,float shift) {
+                U32& v=image[(offset+off)/4];
+                v=std::bit_cast<U32>(std::bit_cast<float>(v)*scale+shift);
+            };
+            for (unsigned j=0;j<4;++j) {
+                apply(0xe0+4*j,sx,j==3?x:0);
+                apply(0xf0+4*j,sy,j==3?y:0);
+            }
+            // During list scrolling the artwork fades at the window edge, but
+            // the category sheet keeps its own native tint and opacity.
+            apply(0x134,opacity*(color_pane==panes[i]?1.f:card_visibility),0);
+            const U32 geometry=offset+0x140;
+            if(HudSampling::active!=HudSampling::Mode::Nearest && (image[(geometry+4)/4]&0xffff)==6)
+                InsetEventLeftEdge(m,image[(offset+0x10)/4],image[(geometry+0x28)/4],image[(geometry+0x30)/4]);
+            if (cell && color_pane==panes[i]) {
+                const auto pose=cell->SheetPose();
+                image[(offset+0xf4)/4]=pose[0];
+                image[(offset+0xfc)/4]=pose[1];
+            }
+            if ((extend_color || bottom_row) && color_pane==panes[i]) {
+                ExtendSheet(image[(geometry+0x18)/4],image[(geometry+0x24)/4],
+                            image[(offset+0xf4)/4],image[(offset+0xfc)/4],extend_color?std::numeric_limits<float>::infinity():BottomGapPixels);
+            }
+        }
+        // Leave mapped headroom for native draw recursion.
+        if (!m.Read(base-0x1000)) return content;
+        const auto first_write=frame.writes.size();
+        for (unsigned i=0;i<image.size();++i) {
+            auto old=m.Read(base+4*i);
+            if (!old) {frame.writes.resize(first_write);return content;}
+            frame.writes.push_back({base+4*i,*old,image[i]});
+        }
+        for (auto i=first_write;i<frame.writes.size();++i)
+            m.Write(frame.writes[i].address,frame.writes[i].after);
+        if (!frame.sp) frame.sp=sp;
+        if (drawn_color && color_pane) *drawn_color=base+data+*color_pane;
+        return base;
+    }
+};
+
+template<class M> U32 DrawFade(M& m,NotebookPrompt::Hook::Frame& frame,U32 content,U32 sp,U32 pane) {
+    const float length=event_fade_rows.load();
+    if (!pane || !(length>0)) return content;
+    RowArt strip;
+    if (!strip.CaptureNode(m,pane) || strip.color_pane!=0u || strip.panes.size()!=1) return content;
+    // Attach the gradient to the original sheet for this draw. Native
+    // ancestors select pixel snapping, so drawing a detached copy at the
+    // list root can move both edges even with identical world matrices.
+    if(m.Read(pane+0x18)!=0u || m.Read(pane+0x20)!=0u ||
+       (m.Read(pane+0x24).value_or(0)&65535)!=65535)return content;
+    const auto original=strip.words;
+    const auto* solid=original.data()+0x140/4;
+    auto* fade=strip.words.data()+0x140/4;
+    const auto scalar=[](U32 v){return std::bit_cast<float>(v);};
+    const auto bits=[](float v){return std::bit_cast<U32>(v);};
+    const float y=scalar(solid[0x18/4]),h=scalar(solid[0x24/4]);
+    const float sy=scalar(strip.words[0xf4/4]),ty=scalar(strip.words[0xfc/4]);
+    const float bottom=ty+sy*(y+h);
+    if (!(sy>0 && h>0 && bottom<240.f) || !std::isfinite(bottom)) return content;
+    fade[0x18/4]=bits(y+h);
+    fade[0x24/4]=bits(std::min(h*length,(240.f-bottom)/sy));
+    const U32 flags=solid[0xc/4];
+    fade[0xc/4]=flags&~0xffff00u;
+    for(unsigned i=0;i<16;++i) {
+        const unsigned channel=i%4;
+        // Continue the bottom two vertex colors into the fade.
+        const U32 color=(flags&0xff0000)?(channel==3?solid[0x48/4]:bits(1.f)):
+            solid[0x3c/4+((flags&0xff00)?channel:8+i%8)];
+        fade[0x3c/4+i]=(i==11 || i==15)?0:color;
+    }
+    const U32 root=strip.Draw(m,frame,content,frame.sp?content:sp,0,0,1,1,1);
+    if (root!=content) {
+        const U32 list=*m.Read(root+0x14);
+        const auto set=[&](U32 at,U32 value) {
+            frame.writes.push_back({at,*m.Read(at),value});m.Write(at,value);
+        };
+        set(root+0x18,1); // The wrapper reserves scratch stack space.
+        set(root+0xdc,*m.Read(root+0xdc)&~0xff00u);
+        set(pane+0x14,list+4);
+        set(pane+0x18,1);
+
+    }
+    return root;
+}
+}

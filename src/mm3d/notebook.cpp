@@ -29,7 +29,6 @@ constexpr std::size_t kX = 0x99E8;
 constexpr std::size_t kY = 0x99EC;
 constexpr std::size_t kScaleX = 0x99F4;
 constexpr std::size_t kScaleY = 0x99F8;
-constexpr std::uint64_t kMajoraMask3DTitleId = 0x0004000000125500ULL;
 
 QString OriginalLayout(const char* name) {
 #ifdef ENABLE_MM3D_GAME_FOLDER
@@ -63,7 +62,7 @@ float Load(const std::string& bytes, std::size_t offset) {
 
 std::string EventsOverridePath() {
     return QtUserPath(FileUtil::UserPath::LoadDir).toStdString() +
-        fmt::format("mods/{:016X}/romfs/layout/Joker.Main.Play.SubMenu.gar", kMajoraMask3DTitleId);
+        fmt::format("mods/{:016X}/romfs/layout/Joker.Main.Play.SubMenu.gar", MM3D::Region::active_title.load());
 }
 
 std::string DefaultSourceArchive() {
@@ -91,6 +90,8 @@ bool Load(Settings& settings, const std::string& path) {
         "Joker.gar", OriginalLayout("Joker.gar")).toStdString();
     settings.fade_width = float(object.value("fade_width").toDouble(426.666667));
     if(!Valid(settings.fade_width,400.f,1600.f)) settings.fade_width=426.666667f;
+    settings.fade_width_origin=float(object.value("fade_width_origin").toDouble(settings.fade_width));
+    if(!Valid(settings.fade_width_origin,400.f,1600.f))settings.fade_width_origin=settings.fade_width;
     settings.telop_x=float(object.value("telop_x").toDouble(40));
     if(!Valid(settings.telop_x,-400.f,400.f)) settings.telop_x=40.f;
     settings.telop_y=float(object.value("telop_y").toDouble(0));
@@ -116,7 +117,7 @@ bool Save(const Settings& settings, const std::string& path) {
         {"source_archive", Paths::Stored(QString::fromStdString(settings.source_archive), "Joker.Main.Play.SubMenu.gar")},
         {"output_archive", QString::fromStdString(settings.output_archive)},
         {"fade_source", Paths::Stored(QString::fromStdString(settings.fade_source), "Joker.gar")},
-        {"fade_width",settings.fade_width}, {"telop_x",settings.telop_x},
+        {"fade_width",settings.fade_width}, {"fade_width_origin",settings.fade_width_origin}, {"telop_x",settings.telop_x},
         {"telop_scale",settings.telop_scale}, {"telop_text_scale",settings.telop_text_scale}, {"telop_y",settings.telop_y}, {"telop_text_y",settings.telop_text_y}, {"telop_brightness",settings.telop_brightness}}).toJson();
     return file.write(bytes) == bytes.size() && file.commit();
 }
@@ -270,7 +271,7 @@ constexpr std::size_t kTelop=0xCCE8, kTelopX=kTelop+0x354;
 constexpr unsigned kTelopFields[]{0x138,0x13C,0x144,0x148,0x290,0x354,0x36C,0x370,0x3AC,0x3B8,0x3BC,0x3C0,0x3C4,0x3C8,0x3CC};
 QString TelopOutput() {
     return QtUserPath(FileUtil::UserPath::LoadDir) +
-        QString::fromStdString(fmt::format("mods/{:016X}/romfs/layout/Joker.Main.gar",kMajoraMask3DTitleId));
+        QString::fromStdString(fmt::format("mods/{:016X}/romfs/layout/Joker.Main.gar",MM3D::Region::active_title.load()));
 }
 bool OwnTelop(const QString& output) {
     const auto backup=output+".mm3d-telop-source";

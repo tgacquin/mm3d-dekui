@@ -57,6 +57,11 @@ template<class M> std::optional<bool> DetailsAvailable(M& m,U32 owner,bool* tran
     if(!flags||!details)return {};
     return *details!=0&&(*flags&0x80)==0;
 }
+// The game toggles in_btn_map_anim and this flag together when the
+// selected Event Notes stage changes.
+template<class M> bool EventMapButtonShown(M& m,U32 owner) {
+    return (m.Read(owner+0x360).value_or(0)&0xff00u)!=0;
+}
 template<class M> std::optional<bool> ScheduleDetailsAvailable(M& m,U32 owner,U32 layout) {
     if(!Pointer(owner,0x5a0)||m.Read(owner+0x44)!=std::optional<U32>(layout)||
        !LayoutNamed(m,layout,"MenuSchedule"))return {};
@@ -70,6 +75,38 @@ template<class M> std::optional<bool> ScheduleDetailsAvailable(M& m,U32 owner,U3
 }
 struct Hook {
     struct Frame { U32 sp=0; std::vector<NativeInventory::Hook::Write> writes; };
+    template<class M> static U32 BlackPane(M& m,Frame& frame,U32 root,U32 plate,U32 sp,float alpha,
+                                            float left,float top,float width,float height,bool above_content) {
+        constexpr U32 Size=0x800,Node=0x180,Geo=0x2c0;
+        if(sp<0x102000||(sp&7))return root;
+        const U32 base=sp-Size;
+        for(U32 at=base-Size;at<sp;at+=4)if(!m.Read(at))return root;
+        std::array<U32,Size/4> words{};
+        auto put=[&](U32 at,U32 v){words[at/4]=v;};
+        auto number=[&](U32 at,float v){put(at,std::bit_cast<U32>(v));};
+        auto copy=[&](U32 at,U32 from,U32 size){for(U32 n=0;n<size;n+=4){auto v=m.Read(from+n);if(!v)return false;put(at+n,*v);}return true;};
+        if(!copy(0,root,0x140)||!copy(Node,plate,0x140))return root;
+        auto geometry=m.Read(plate+0x28);if(!geometry||!copy(Geo,*geometry,0x7c))return root;
+        put(0x14,base+0x140);put(0x18,2);put(0x20,0);put(0x24,0xffff);put(0x28,0);
+        // Native traversal visits children from last to first.
+        put(0x140,above_content?base+Node:root);put(0x144,above_content?root:base+Node);
+        put(Node+0x14,0);put(Node+0x18,0);put(Node+0x20,0);put(Node+0x24,0xffff);
+        put(Node+0x28,base+Geo);put(Node+0xd4,15);
+        put(Node+0xdc,words[(Node+0xdc)/4]&~0xff00u);
+        for(unsigned i=0;i<8;++i)number(Node+0xe0+i*4,(i==0||i==5)?1.f:0.f);
+        for(unsigned i=0;i<3;++i)number(Node+0x128+i*4,0);
+        number(Node+0x134,std::clamp(alpha,0.f,1.f));
+        // Keep the type-6 sprite/vtable, but remove its optional texture.
+        // The native emitter then selects its untextured color shader.
+        put(Geo+0x10,0);put(Geo+0xc,0x00000100);put(Geo+0x38,0);
+        number(Geo+0x14,left);number(Geo+0x18,top);number(Geo+0x1c,0);
+        number(Geo+0x20,width);number(Geo+0x24,height);
+        for(unsigned c=0;c<16;++c)number(Geo+0x3c+c*4,1.f);
+        for(U32 i=0;i<words.size();++i)frame.writes.push_back({base+4*i,*m.Read(base+4*i),words[i]});
+        for(auto w:frame.writes)m.Write(w.address,w.after);
+        frame.sp=sp;
+        return base;
+    }
     std::vector<Frame> frames;
     U32 details_owner=0,details_layout=0,details_table=0;
     bool last_details_available=false;
@@ -85,7 +122,7 @@ struct Hook {
         if(available)last_details_available=*available;
         return available;
     }
-    template<class M> U32 Child(M& m,U32 node,const char* name) {
+    template<class M> static U32 Child(M& m,U32 node,const char* name) {
         auto list=m.Read(node+0x14),count=m.Read(node+0x18);
         if(!list||!count||*count>32||!Pointer(*list,*count*4))return 0;
         for(unsigned i=0;i<*count;++i){auto child=m.Read(*list+4*i);if(child&&Named(m,*child,name))return *child;}
@@ -103,25 +140,36 @@ struct Hook {
         if(std::isfinite(alpha)&&alpha>=0&&alpha<=1)return alpha;
         return {};
     }
-    template<class M> U32 Build(M& m,U32 layout,U32 owner,U32 sp,float alpha) {
+    template<class M> U32 Build(M& m,U32 layout,U32 owner,U32 sp,float alpha,float brightness=1.f) {
         frames.emplace_back();status=1;
+        // Both pages run their automatic new-entry presentation through the
+        // owner's byte at +0x15. Phase zero is the interactive input path.
+        const auto state=Pointer(owner,0x18)?m.Read(owner+0x14):std::nullopt;
+        if(!state || ((*state>>8)&255)!=0)return layout+8;
         const bool schedule=LayoutNamed(m,layout,"MenuSchedule");
         const auto detail_label=PromptText::Codes(PromptText::Get(m,schedule?ScheduleDetailsLabel:Label));
         const auto map_label=PromptText::Codes(PromptText::Get(m,schedule?AlarmLabel:MapLabel));
         const auto page_label=PromptText::Codes(PromptText::Get(m,schedule?EventsLabel:ScheduleLabel));
         const auto back_label=PromptText::Codes(PromptText::Get(m,schedule?"Back":"Return"));
-        if(detail_label.empty()||detail_label.size()>16||map_label.empty()||map_label.size()>9||
-           page_label.empty()||page_label.size()>18||back_label.empty()||back_label.size()>8)return layout+8;
+        // Store all four runs contiguously after the last pane. Localized rows
+        // share this space; the English labels do not set per-row limits.
+        constexpr U32 Glyphs = 0x1d00, GlyphBytes = 15 * sizeof(U32);
+        if (detail_label.empty() || map_label.empty() || page_label.empty() || back_label.empty() ||
+            detail_label.size() + map_label.size() + page_label.size() + back_label.size() >
+                (ScratchSize - Glyphs) / GlyphBytes) return layout+8;
+        const U32 map_records = Glyphs + detail_label.size() * GlyphBytes;
+        const U32 page_records = map_records + map_label.size() * GlyphBytes;
+        const U32 back_records = page_records + page_label.size() * GlyphBytes;
         const bool show_a=enabled.load(),show_map=map_enabled.load(),show_schedule=schedule_enabled.load();
         if((!show_a&&!show_map&&!show_schedule)||alpha<=0)return layout+8;
         const float x=pose.x.load(),y=pose.y.load(),scale=pose.scale.load();
         const float icons=icon_scale.load(),sy=schedule_y.load();
         if(show_schedule&&!std::isfinite(sy))return layout+8;
-        if(!std::isfinite(icons)||icons<.5f||icons>2.f)return layout+8;
-        if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(scale)||scale<.5f||scale>2.f||
+        if(!std::isfinite(icons)||icons<=0)return layout+8;
+        if(!std::isfinite(x)||!std::isfinite(y)||!std::isfinite(scale)||scale<=0||
            !std::isfinite(alpha)||alpha>1||sp<0x104000||(sp&7))return layout+8;
         const float mx=map_pose.x.load(),my=map_pose.y.load(),ms=map_pose.scale.load();
-        if(show_map&&(!std::isfinite(mx)||!std::isfinite(my)||!std::isfinite(ms)||ms<.5f||ms>2.f))return layout+8;
+        if(show_map&&(!std::isfinite(mx)||!std::isfinite(my)||!std::isfinite(ms)||ms<=0))return layout+8;
         if(m.Read(RegistryLiteral)!=std::optional<U32>(Registry))return layout+8;
         // Pictogram has three nodes and a single textured pane. Use the bound
         // A prompt as a read-only template, even when its character is hidden.
@@ -144,7 +192,7 @@ struct Hook {
         std::vector<NotebookFont::Glyph> map_glyphs(map_label.size());
         std::vector<NotebookFont::Glyph> schedule_glyphs(page_label.size());
         std::vector<NotebookFont::Glyph> back_glyphs(back_label.size());
-        float text_height=0,map_width=0;
+        float text_height=0,detail_width=0,map_width=0,page_width=0,back_width=0;
         for(auto candidate:nodes) {
             auto geo=m.Read(candidate+0x28);if(!geo||!Pointer(*geo,0x30c))continue;
             auto kind=m.Read(*geo+4),font=m.Read(*geo+0x28);
@@ -156,6 +204,7 @@ struct Hook {
                 glyphs[i]=*glyph;pen+=glyph->advance;
             }
             if(valid) {
+                detail_width=pen;
                 const auto lookup=[&](std::u32string_view label,auto& out,float& width) {
                     width=0;
                     for(unsigned i=0;i<label.size();++i) {
@@ -165,7 +214,7 @@ struct Hook {
                     return true;
                 };
                 valid=(!show_map||lookup(map_label,map_glyphs,map_width))&&
-                    (!show_schedule||lookup(page_label,schedule_glyphs,map_width))&&lookup(back_label,back_glyphs,map_width);
+                    (!show_schedule||lookup(page_label,schedule_glyphs,page_width))&&lookup(back_label,back_glyphs,back_width);
             }
             if(valid){text_node=candidate;text_geometry=*geo;
                 text_height=std::bit_cast<float>(glyphs[0].words[9]);break;}
@@ -181,6 +230,14 @@ struct Hook {
         auto copy=[&](U32 dest,U32 source,U32 size){for(U32 i=0;i<size;i+=4){auto v=m.Read(source+i);if(!v)return false;words[(dest+i)/4]=*v;}return true;};
         auto put=[&](U32 offset,U32 value){words[offset/4]=value;};
         auto number=[&](U32 offset,float value){put(offset,std::bit_cast<U32>(value));};
+        // Native text traversal draws the offset glyph using color slot -2,
+        // then its face. The textbox uses a one-glyph-pixel offset and 90% black.
+        const auto textbox_shadow=[&](U32 geo) {
+            number(geo+0x34,1.f);number(geo+0x38,1.f);
+            for(U32 channel=0;channel<4;++channel)
+                number(geo+0x58+4*channel,channel==3?.9f:0.f);
+            put(geo+0x118,(words[(geo+0x118)/4]&~0xff00u)|0x100u);
+        };
         auto node=[&](U32 offset,U32 geo,float tx,float ty){
             put(offset+0x14,0);put(offset+0x18,0);put(offset+0x20,0);put(offset+0x24,0xffff);put(offset+0x28,geo);
             put(offset+0xd4,15);
@@ -190,10 +247,9 @@ struct Hook {
             for(U32 i=0;i<8;++i)number(offset+0xe0+i*4,(i==0||i==5)?scale:0.f);
             number(offset+0xec,tx);number(offset+0xfc,ty);
             for(U32 i=0;i<6;++i)number(offset+0x110+i*4,(i==0||i==4)?1.f:0.f);
-            for(U32 i=0;i<4;++i)number(offset+0x128+i*4,alpha);
+            for(U32 i=0;i<4;++i)number(offset+0x128+i*4,i==3?alpha:alpha*brightness);
         };
-        constexpr U32 Children=0x140,Icon=0x180,IconGeometry=0x2c0,Text=0x340,TextGeometry=0x480,Glyphs=0x1d20;
-        static_assert(Glyphs+16*60<=0x2100); // next pane is BackText
+        constexpr U32 Children=0x140,Icon=0x180,IconGeometry=0x2c0,Text=0x340,TextGeometry=0x480;
         if(!copy(0,layout+8,0x140)||!copy(Icon,pict,0x140)||!copy(IconGeometry,*geometry,0x7c)||
            !copy(Text,text_node,0x140)||!copy(TextGeometry,text_geometry,0x30c))return layout+8;
         node(0,0,0,0);put(0x14,scratch+Children);
@@ -202,14 +258,39 @@ struct Hook {
         if(show_a){child(Icon);child(Text);}
         // Render at 12 native pixels high, using the textbox font's own advances.
         const float font_scale=12.f/text_height;
-        const auto fit=[&](const auto& gs,float left,float group_scale) {
-            float width=0;for(const auto& g:gs)width+=g.advance;
-            if(PromptText::Language(m)==2)return font_scale;
-            const float available=std::max(1.f,400.f-left-(16.f*icons+4.f)*group_scale-4.f);
-            return std::min(font_scale,available/std::max(1.f,width*group_scale));
+        // Keep the icon column inside the screen. Every label extends left
+        // from that column at the configured text size.
+        float column_width=std::max({detail_width,map_width,page_width,back_width})*font_scale;
+        const auto language=PromptText::Language(m);
+        if(schedule) {
+            // Anchor to the same translated Event Notes rows even on direct
+            // Schedule entry. Schedule's own labels extend left of that column.
+            const U32 font=m.Read(text_geometry+0x28).value_or(0);
+            float widest=0;
+            for(auto label:{Label,MapLabel,ScheduleLabel,std::string_view("Return")}) {
+                if((label==MapLabel&&!show_map)||(label==ScheduleLabel&&!show_schedule))continue;
+                float width=0;
+                for(char32_t code:PromptText::Codes(PromptText::Translate(language,label))) {
+                    auto glyph=NotebookFont::Lookup(m,font,code,width);
+                    if(!glyph)return layout+8;
+                    width+=glyph->advance;
+                }
+                widest=std::max(widest,width);
+            }
+            column_width=widest*font_scale;
+        }
+        const auto label_space=[&](float left,float group_scale) {
+            if(language==2)return column_width;
+            const float available=(400.f-left-4.f)/group_scale-16.f*icons-4.f;
+            return std::min(column_width,std::max(1.f,available));
         };
-        const float left=x;
-        node(Icon,scratch+IconGeometry,left,228.f+(y-20.f-8.f*icons)*scale);
+        const auto icon_x=[&](float left,float group_scale) {
+            return left+(label_space(left,group_scale)+4.f)*group_scale;
+        };
+        const auto text_x=[&](float width,float left,float group_scale) {
+            return icon_x(left,group_scale)-(4.f+width*font_scale)*group_scale;
+        };
+        node(Icon,scratch+IconGeometry,icon_x(x,scale),228.f+(y-20.f-8.f*icons)*scale);
         number(Icon+0xe0,scale*icons);number(Icon+0xf4,scale*icons);
         put(IconGeometry+0xc,0x00010101);
         number(IconGeometry+0x14,0);number(IconGeometry+0x18,0);number(IconGeometry+0x1c,0);
@@ -217,91 +298,91 @@ struct Hook {
         number(IconGeometry+0x28,112.f/256);number(IconGeometry+0x2c,0);
         number(IconGeometry+0x30,1.f/16);number(IconGeometry+0x34,1.f/8);put(IconGeometry+0x38,0);
         for(U32 c=0;c<16;++c)number(IconGeometry+0x3c+c*4,1.f);
-        node(Text,scratch+TextGeometry,left+(16.f*icons+4.f)*scale,228.f+(y-26.f)*scale);
-        number(Text+0xe0,scale*fit(glyphs,x,scale));number(Text+0xf4,scale*fit(glyphs,x,scale));
+        node(Text,scratch+TextGeometry,text_x(detail_width,x,scale),228.f+(y-26.f)*scale);
+        number(Text+0xe0,scale*font_scale);number(Text+0xf4,scale*font_scale);
         // Native text renderer consumes these glyph records directly. Uniform
         // white (color index -1), existing font texture, no message ID changes.
-        number(TextGeometry+0x34,0);number(TextGeometry+0x38,0);
-        put(TextGeometry+0x118,words[(TextGeometry+0x118)/4]&~0xff00u);
+        textbox_shadow(TextGeometry);
         put(TextGeometry+0x2fc,scratch+Glyphs);
         for(U32 off:{0x300u,0x304u,0x308u})put(TextGeometry+off,detail_label.size());
         for(unsigned i=0;i<detail_label.size();++i)for(unsigned j=0;j<15;++j)put(Glyphs+i*60+j*4,glyphs[i].words[j]);
         if(show_map) {
-            constexpr U32 MapText=0xb20,MapGeo=0xc60,MapGlyphs=0xf80;
+            constexpr U32 MapText=0xb20,MapGeo=0xc60;
             constexpr U32 MapIcon=0x11a0,MapIconGeo=0x12e0;
-            static_assert(MapGlyphs+AlarmLabel.size()*60<=MapIcon);
             const float left=mx,cy=228.f+(my-20.f)*ms;
             const auto text=[&](U32 at,U32 geo,U32 records,const auto& gs,float tx,float ty,float fs) {
                 if(!copy(at,text_node,0x140)||!copy(geo,text_geometry,0x30c))return false;
                 node(at,scratch+geo,tx,ty);
                 number(at+0xe0,ms*fs);number(at+0xf4,ms*fs);
-                number(geo+0x34,0);number(geo+0x38,0);
-                put(geo+0x118,words[(geo+0x118)/4]&~0xff00u);
+                textbox_shadow(geo);
                 put(geo+0x2fc,scratch+records);
                 for(U32 off:{0x300u,0x304u,0x308u})put(geo+off,gs.size());
                 for(unsigned i=0;i<gs.size();++i)for(unsigned j=0;j<15;++j)put(records+i*60+j*4,gs[i].words[j]);
                 child(at);return true;
             };
-            if(!text(MapText,MapGeo,MapGlyphs,map_glyphs,left+(16.f*icons+4.f)*ms,cy-6.f*ms,fit(map_glyphs,left,ms)))return layout+8;
+            if(!text(MapText,MapGeo,map_records,map_glyphs,text_x(map_width,left,ms),cy-6.f*ms,font_scale))return layout+8;
             // Clone the already prepared A geometry, changing only atlas cell:
             // native parts.ctxb X is x144,y0,16x16 (A is x112).
             for(U32 i=0;i<0x140;i+=4)put(MapIcon+i,words[(Icon+i)/4]);
             for(U32 i=0;i<0x7c;i+=4)put(MapIconGeo+i,words[(IconGeometry+i)/4]);
-            node(MapIcon,scratch+MapIconGeo,left,cy-8.f*icons*ms);
+            node(MapIcon,scratch+MapIconGeo,icon_x(left,ms),cy-8.f*icons*ms);
             number(MapIcon+0xe0,ms*icons);number(MapIcon+0xf4,ms*icons);
             number(MapIconGeo+0x28,144.f/256.f);
             child(MapIcon);
-
+            // Event Notes sets this byte when the selected stage exposes its
+            // native map button (in_btn_map_anim). Schedule uses X for alarms.
+            if(!schedule && !EventMapButtonShown(m,owner)) {
+                for(U32 at:{MapText,MapIcon})for(unsigned channel=0;channel<4;++channel)
+                    number(at+0x128+4*channel,.5f*alpha*(channel==3?1.f:brightness));
+            }
         }
         if(show_schedule) {
-            constexpr U32 MapText=0x1380,MapGeo=0x14c0,MapGlyphs=0x2800;
+            constexpr U32 MapText=0x1380,MapGeo=0x14c0;
             constexpr U32 MapIcon=0x1b40,MapIconGeo=0x1c80;
-            static_assert(MapGlyphs+18*60<=ScratchSize);
+            static_assert(MapIconGeo+0x7c<=Glyphs);
             const float ms=scale;
             const float left=x,cy=228.f+(sy-20.f)*ms;
             const auto text=[&](U32 at,U32 geo,U32 records,const auto& gs,float tx,float ty,float fs) {
                 if(!copy(at,text_node,0x140)||!copy(geo,text_geometry,0x30c))return false;
                 node(at,scratch+geo,tx,ty);
                 number(at+0xe0,ms*fs);number(at+0xf4,ms*fs);
-                number(geo+0x34,0);number(geo+0x38,0);
-                put(geo+0x118,words[(geo+0x118)/4]&~0xff00u);
+                textbox_shadow(geo);
                 put(geo+0x2fc,scratch+records);
                 for(U32 off:{0x300u,0x304u,0x308u})put(geo+off,gs.size());
                 for(unsigned i=0;i<gs.size();++i)for(unsigned j=0;j<15;++j)put(records+i*60+j*4,gs[i].words[j]);
                 child(at);return true;
             };
-            if(!text(MapText,MapGeo,MapGlyphs,schedule_glyphs,left+(16.f*icons+4.f)*ms,cy-6.f*ms,fit(schedule_glyphs,left,ms)))return layout+8;
+            if(!text(MapText,MapGeo,page_records,schedule_glyphs,text_x(page_width,left,ms),cy-6.f*ms,font_scale))return layout+8;
             // Clone the already prepared A geometry, changing only atlas cell:
             // native parts.ctxb Y is x160,y0,16x16 (A is x112).
             for(U32 i=0;i<0x140;i+=4)put(MapIcon+i,words[(Icon+i)/4]);
             for(U32 i=0;i<0x7c;i+=4)put(MapIconGeo+i,words[(IconGeometry+i)/4]);
-            node(MapIcon,scratch+MapIconGeo,left,cy-8.f*icons*ms);
+            node(MapIcon,scratch+MapIconGeo,icon_x(left,ms),cy-8.f*icons*ms);
             number(MapIcon+0xe0,ms*icons);number(MapIcon+0xf4,ms*icons);
             number(MapIconGeo+0x28,160.f/256.f); // Y: native View Schedule shortcut
             child(MapIcon);
 
         }
         // B occupies the former bottom row; the other rows move up one step.
-        constexpr U32 BackText=0x2100,BackIcon=0x2240,BackIconGeo=0x2380,BackGeo=0x800,BackGlyphs=0x2400;
-        static_assert(BackGlyphs+6*60<=ScratchSize);
+        constexpr U32 BackText=0x17e0,BackIcon=0x1920,BackIconGeo=0x1a60,BackGeo=0x800;
+        static_assert(0x14c0+0x30c<=BackText && BackIconGeo+0x7c<=0x1b40);
         if(!copy(BackText,text_node,0x140)||!copy(BackGeo,text_geometry,0x30c))return layout+8;
         const float back_center=228.f+(y-20.f)*scale+(y*scale-my*ms);
-        node(BackText,scratch+BackGeo,x+(16.f*icons+4.f)*scale,back_center-6.f*scale);
-        number(BackText+0xe0,scale*fit(back_glyphs,x,scale));number(BackText+0xf4,scale*fit(back_glyphs,x,scale));
-        number(BackGeo+0x34,0);number(BackGeo+0x38,0);
-        put(BackGeo+0x118,words[(BackGeo+0x118)/4]&~0xff00u);
-        put(BackGeo+0x2fc,scratch+BackGlyphs);
+        node(BackText,scratch+BackGeo,text_x(back_width,x,scale),back_center-6.f*scale);
+        number(BackText+0xe0,scale*font_scale);number(BackText+0xf4,scale*font_scale);
+        textbox_shadow(BackGeo);
+        put(BackGeo+0x2fc,scratch+back_records);
         for(U32 off:{0x300u,0x304u,0x308u})put(BackGeo+off,back_glyphs.size());
-        for(unsigned i=0;i<back_glyphs.size();++i)for(unsigned j=0;j<15;++j)put(BackGlyphs+i*60+j*4,back_glyphs[i].words[j]);
+        for(unsigned i=0;i<back_glyphs.size();++i)for(unsigned j=0;j<15;++j)put(back_records+i*60+j*4,back_glyphs[i].words[j]);
         for(U32 i=0;i<0x140;i+=4)put(BackIcon+i,words[(Icon+i)/4]);
         for(U32 i=0;i<0x7c;i+=4)put(BackIconGeo+i,words[(IconGeometry+i)/4]);
-        node(BackIcon,scratch+BackIconGeo,x,back_center-8.f*icons*scale);
+        node(BackIcon,scratch+BackIconGeo,icon_x(x,scale),back_center-8.f*icons*scale);
         number(BackIcon+0xe0,scale*icons);number(BackIcon+0xf4,scale*icons);
         number(BackIconGeo+0x28,128.f/256.f);
         child(BackIcon);child(BackText);
         // Apply after cloning X/Y so only A and its label receive this factor.
         if(show_a&&(schedule?ScheduleDetailsAvailable(m,owner,layout):EventDetailsAvailable(m,owner,layout))==std::optional<bool>(false))
-            for(U32 at:{Icon,Text})for(U32 i=0;i<4;++i)number(at+0x128+i*4,alpha*.4f);
+            for(U32 at:{Icon,Text})for(U32 i=0;i<4;++i)number(at+0x128+i*4,alpha*.4f*(i==3?1.f:brightness));
         put(Children+4*child_count++,layout+8);put(0x18,child_count);
         auto& frame=frames.back();frame.sp=sp;
         frame.writes.reserve(words.size());

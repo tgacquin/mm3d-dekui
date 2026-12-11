@@ -2,24 +2,28 @@
 #pragma once
 #include "mm3d/native_inventory.h"
 #include "mm3d/notebook_scrollbar.h"
+#include "mm3d/schedule_scroll.h"
 
 namespace MM3D::ScheduleRows {
 using namespace NativeInventory;
-constexpr int Visible=7;
 constexpr U32 FirstSVC=0xffffd4;
 struct Patch { U32 pc,word,replacement; };
 // Verified against Restoration + HD HUD v110, not original-ROM addresses.
-constexpr std::array<Patch,10> Patches{{
+constexpr std::array<Patch,14> Patches{{
     {0x5abbfc,0xe1a04000,0xef000000|FirstSVC},
-    {0x5abc18,0xe2416002,0xe2416001}, // begin = first - one buffer
-    {0x5abc20,0xe2817006,0xe2817007}, // exclusive end = first + seven
-    {0x5abc48,0xe3580002,0xe3580001}, // slot one remains attached when stopped
+    {0x5ad37c,0xe2408002,0xe1a08000}, // initial population uses the same range
+    {0x5ad380,0xe280a006,0xe280a008},
+    {0x5abc18,0xe2416002,0xe1a06001}, // begin = first, using all eight allocated slots
+    {0x5abc20,0xe2817006,0xe2817008}, // exclusive end = first + eight
+    {0x5abc48,0xe3580002,0xe3580000}, // slot zero remains attached when stopped
+    {0x5abc54,0x0a00005f,0xe320f000}, // also bind the former leading buffer
     {0x5b24c4,0xe3a02000,0xef000000|(FirstSVC+1)},
     {0x5b2618,0xe3a02000,0xef000000|(FirstSVC+1)},
-    {0x5b25f8,0xe3520003,0xe3520006}, // scroll at last visible row
-    {0x5b2624,0xe2400002,0xe2400005}, // pending first = selected - five
-    {0x5aabbc,0xe2800004,0xe2800007}, // alarm-mode down arrow
-    {0x5af230,0xe2800004,0xe2800007}, // ordinary down arrow
+    {0x5b25f8,0xe3520003,0xe3520007}, // scroll at last visible row
+    {0x5b2624,0xe2400002,0xe2400006}, // pending first = selected - six
+    {0x5ac0a8,0xca00001d,0xef000000|(FirstSVC+2)}, // alarm character found
+    {0x5aabbc,0xe2800004,0xe2800008}, // alarm-mode down arrow
+    {0x5af230,0xe2800004,0xe2800008}, // ordinary down arrow
 }};
 inline U32 Instruction(U32 pc,U32 word) {
     for(auto p:Patches)if(pc==p.pc&&word==p.word)return p.replacement;
@@ -27,7 +31,9 @@ inline U32 Instruction(U32 pc,U32 word) {
 }
 template<class M> bool CodeMatches(M& m) {
     for(auto p:Patches)if(m.Read(p.pc)!=std::optional<U32>(p.word))return false;
-    return m.Read(0x5abbf8)==std::optional<U32>(0xe92d5ff0)&&
+    return m.Read(0x5ac0a4)==std::optional<U32>(0xe1500005) &&
+        m.Read(0x5ac124)==std::optional<U32>(0xecbd8b02) &&
+        m.Read(0x5abbf8)==std::optional<U32>(0xe92d5ff0)&&
         m.Read(0x5abc00)==std::optional<U32>(0xe3a0b000)&&
         m.Read(0x5b24c0)==std::optional<U32>(0xe8900003)&&
         m.Read(0x5b24c8)==std::optional<U32>(0xebef7ece)&&
@@ -43,7 +49,61 @@ struct Hook {
     using Write=NativeInventory::Hook::Write;
     U32 owner=0,layout=0;
     int first=0,total=0,selected=0;
+    ScheduleScroll scroll;
+    RowFocus focus;
+    U32 alarm_owner=0;
+    int alarm_index=-1;
+
+    // The native alarm lookup has already found the character and checked the
+    // day/time. Keep its native position available just outside a moving window.
+    bool PlaceAlarm(U32 object,int native_first,int index,bool smooth) {
+        alarm_owner=object;
+        alarm_index=index;
+        const int buffer=smooth && smooth_scroll && scroll_seconds>0 && owner==object?Visible-1:0;
+        return index>=native_first-buffer;
+    }
+    template<class M> void DrawAlarm(M& m,U32 current,bool animate,std::vector<Write>& writes) {
+        if(!owner || alarm_owner!=owner || layout!=current || m.Read(owner+0x38)!=layout ||
+           alarm_index<0 || alarm_index>=total)return;
+        const U32 marker=m.Read(owner+0x5b0).value_or(0);
+        const U32 flags=m.Read(marker+0xd4).value_or(0);
+        if(!(flags&1) || !Named(m,marker,"chat_seal"))return;
+
+        const bool moving=animate && smooth_scroll && scroll_seconds>0 && scroll.window.layout==layout && scroll.offset;
+        const int row=alarm_index-first;
+        if(!moving && (row<0 || row>=Visible)) {
+            writes.push_back({marker+0xd4,flags,flags&~1u});
+            m.Write(marker+0xd4,flags&~1u);
+            return;
+        }
+        const int selected_row=int((m.Read(owner+0x10).value_or(~0u)>>8)&255)-first;
+        const bool focused=row==selected_row;
+        const int selection=first+selected_row;
+        const float grow=focus.Height(alarm_index,selection);
+        const float preceding=focus.Before(alarm_index,selection)-focus.Before(first,selection);
+        if(!moving && !grow && !preceding)return;
+        const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0));};
+        const float sy=read(layout+8+0xf4),pitch=RowPitch*sy;
+        if(!(pitch>0) || !std::isfinite(pitch))return;
+        const float top=read(layout+8+0xfc)+FirstRowY*sy;
+        float dy=moving?(focused?scroll.SelectedOffset():scroll.offset)*pitch:0.f;
+        dy+=grow*(read(marker+0xfc)-(top+row*pitch));
+        const float extra=preceding*pitch;
+        NativeInventory::Hook helper;
+        std::vector<U32> panes;
+        std::vector<Write> shift,clip;
+        if(!helper.Transform(m,marker,shift,panes,{1,0,0,1,0,dy+extra}))return;
+        for(const auto& w:shift)m.Write(w.address,w.after);
+        const auto bounds=scroll.DrawBounds(top,pitch,first,selection,focus,moving && !focused);
+        for(U32 pane:panes)
+            ClipScrollPane(m,pane,bounds[0],bounds[1],clip);
+        for(const auto& w:clip)m.Write(w.address,w.after);
+        writes.insert(writes.end(),shift.begin(),shift.end());
+        writes.insert(writes.end(),clip.begin(),clip.end());
+    }
     template<class M> void Enter(M& m,U32 object) {
+        const int previous_first=first;
+        const U32 previous_owner=owner;
         owner=layout=0;
         if(!Pointer(object,0x628))return;
         auto up=m.Read(object+0x38),state=m.Read(object+0xc),selection=m.Read(object+0x10),pending=m.Read(object+0x14);
@@ -54,14 +114,14 @@ struct Hook {
         first=total?Window(next>=0?next:int((*state>>16)&255),selected,total):0;
         NativeInventory::Hook helper;std::vector<Write> writes;
         // Native local positions are established before world calculation. Keep
-        // the first row at Y=59, now in slot 1 rather than slot 2. The character
+        // the first row at Y=59, in physical slot zero. The character
         // timeline, portrait, New label and seal consequently share one origin.
         for(unsigned i=0;i<8;++i)for(U32 offset:{0x4d8u,0x550u,0x570u}) {
             auto p=m.Read(object+offset+4*i);if(!p||!Pointer(*p,0x140))return;
             const U32 node=*p+(offset==0x550?8:0); // TextNew is a layout
             auto flags=m.Read(node+0x84),dirty=m.Read(node+0x88);
             if(!flags||!dirty)return;
-            const float y=19.f+40.f*i-(offset==0x550?1.f:0.f);
+            const float y=59.f+40.f*i-(offset==0x550?1.f:0.f);
             if(!helper.Stage(m,writes,node+0x40,std::bit_cast<U32>(y))||
                !helper.Stage(m,writes,node+0x84,*flags|0x200u)||
                !helper.Stage(m,writes,node+0x88,*dirty&~0x200u))return;
@@ -70,8 +130,119 @@ struct Hook {
         // needed to finish this transition. Preserve unrelated packed bytes.
         helper.Stage(m,writes,object+0xc,(*state&0xff00ffffu)|(U32(first)<<16));
         helper.Stage(m,writes,object+0x14,(*pending&0xffffff00u)|255u);
+        if(object==previous_owner)scroll.BeforeBind(m,object,*up,previous_first,first,total);
         for(auto w:writes)m.Write(w.address,w.after);
         owner=object;layout=*up;
+    }
+    template<class M> void TrackScroll(M& m,U32 panel,std::uint64_t frame,std::int64_t now) {
+        if(!smooth_scroll || scroll_seconds<=0 || !owner || !panel || m.Read(owner+0x44)!=panel ||
+           m.Read(owner+0x38)!=layout || total<=Visible){scroll={};return;}
+        NotebookRows::ScrollWindow next;
+        next.owner=owner;next.layout=layout;next.total=total;next.count=Visible;next.first=first;
+        next.selection=int((m.Read(owner+0x10).value_or(0)>>8)&255);
+        next.entries=m.Read(owner+0x3d8).value_or(0);
+        if(std::abs(next.first-scroll.window.first)>=Visible)scroll={};
+        // Native selection can advance a frame before the pending window commits.
+        scroll.TrackSchedule(next,frame,now,scroll_seconds);
+    }
+    // Apply after expanded-row placement and before the editor's grid pose.
+    template<class M> void Slide(M& m,U32 current,std::vector<Write>& writes) {
+        if(!owner || !layout)return;
+        bool moving=scroll.offset && smooth_scroll && scroll_seconds>0 && scroll.window.layout==layout;
+        const U32 state=m.Read(owner+0x10).value_or(~0u);
+        const int rank=(moving?scroll.window.selection:int((state>>8)&255))-first;
+        const int selection=first+rank;
+        const float growth=focus.Before(first+Visible,selection)-focus.Before(first,selection);
+        if(!moving && !growth)return;
+        const bool cursor=current==m.Read(owner+0x508) || current==m.Read(owner+0x514);
+        if(current!=layout && !cursor)return;
+        const U32 player=m.Read(owner+0x5c4).value_or(0);
+        if(moving && player && (m.Read(player+8).value_or(0)&255)) {
+            const U32 animation=m.Read(player+0xc).value_or(0);
+            if(animation && DialogueScale::Name(m,m.Read(animation+8).value_or(0),"out_up_schedule_anim")) {
+                scroll={};moving=false;
+                if(!growth)return;
+            }
+        }
+        const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0));};
+        const float sy=read(layout+8+0xf4),pitch=RowPitch*sy;
+        if(!(pitch>0.f) || !std::isfinite(pitch))return;
+        const float top=read(layout+8+0xfc)+FirstRowY*sy;
+        const auto bounds=scroll.DrawBounds(top,pitch,first,selection,focus,moving);
+        const float dy=moving?scroll.offset*pitch:0.f;
+        const float selected_dy=moving?scroll.SelectedOffset()*pitch:0.f;
+        NativeInventory::Hook helper;
+        std::vector<U32> seen;
+        struct FadingPane { U32 pane; float opacity; bool focused; };
+        std::vector<FadingPane> fading;
+        std::vector<Write> moved,detail;
+        std::array<std::size_t,Visible+1> boundaries{};
+        for(int i=0;i<Visible;++i) {
+            boundaries[i]=seen.size();
+            if(cursor && i!=rank)continue;
+            const bool focused=i==rank;
+            const float grow=focus.Height(first+i,selection);
+            const float extra=focus.Before(first+i,selection)-focus.Before(first,selection);
+            if(!moving && !grow && !extra)continue;
+            const U32 slot=m.Read(owner+0x4d8+4*i).value_or(0);
+            if(!slot)continue;
+            const float shift=(focused?selected_dy:dy)+extra*pitch;
+            const float ty=shift-grow*read(slot+0xfc);
+            // ScheChr's three_day_base_g starts at X=43, with char_seal centered at -22.
+            const float portrait_x=read(slot+0xec)+21.f*read(slot+0xe0);
+            const auto map=[&](bool portrait) {
+                const float gx=portrait?grow:0.f;
+                return NativeInventory::Hook::Affine{1+gx,0,0,1+grow,-gx*portrait_x,ty};
+            };
+            if(cursor) {
+                if(!helper.Transform(m,current+8,moved,seen,map((state&255)==0)))return;
+                continue;
+            }
+            if(!helper.Transform(m,slot,moved,seen,map(false)))return;
+            const float visibility=moving && !focused?
+                VisibleFraction(read(slot+0xfc)+shift,pitch*(1+grow),bounds):1.f;
+            const float opacity=moving?std::min(visibility,scroll.PortraitOpacity(first+i)):1.f;
+            if(moving || grow) {
+                for(auto j=boundaries[i];j<seen.size();++j) {
+                    const U32 node=seen[j];
+                    if(!Named(m,node,"char_seal") && !Named(m,node,"char_seal_effect_pane"))continue;
+                    // The portrait can be attached through a native group reference.
+                    // Transform follows the same bindings as the renderer.
+                    std::vector<U32> art;std::vector<Write> horizontal;
+                    if(!helper.Transform(m,node,horizontal,art,{1+grow,0,0,1,-grow*portrait_x,0}))return;
+                    for(auto& w:horizontal) {
+                        // The vertical pose is already staged by the row transform.
+                        if(w.before!=w.after)detail.push_back(w);
+                    }
+                    if(moving)for(U32 pane:art)
+                        if(m.Read(pane+0x28).value_or(0))fading.push_back({pane,opacity,focused});
+                }
+            }
+            for(U32 off:{0x570u,0x550u}) {
+                const U32 node=m.Read(owner+off+4*i).value_or(0);
+                const auto start=seen.size();
+                if(node && !helper.Transform(m,node+(off==0x550?8:0),moved,seen,map(true)))return;
+                if(moving)for(auto j=start;j<seen.size();++j)
+                    if(m.Read(seen[j]+0x28).value_or(0))fading.push_back({seen[j],opacity,focused});
+            }
+        }
+        boundaries.back()=seen.size();
+        for(const auto& w:moved)m.Write(w.address,w.after);
+        const auto full_bounds=scroll.DrawBounds(top,pitch,first,selection,focus,false);
+        for(const auto& [pane,opacity,focused]:fading) {
+            // The selected row can be pinned at an edge where the other rows
+            // pass behind it. Measure its panes against the full window.
+            const float alpha=std::min(opacity,PaneVisibility(m,pane,focused?full_bounds:bounds));
+            if(alpha<1.f)helper.Stage(m,detail,pane+0x134,std::bit_cast<U32>(read(pane+0x134)*alpha));
+        }
+        if(moving && !cursor)for(int i=0;i<Visible;++i) {
+            if(i==rank)continue;
+            for(auto j=boundaries[i];j<boundaries[i+1];++j)
+                ClipScrollPane(m,seen[j],bounds[0],bounds[1],detail);
+        }
+        for(const auto& w:detail)m.Write(w.address,w.after);
+        writes.insert(writes.end(),moved.begin(),moved.end());
+        writes.insert(writes.end(),detail.begin(),detail.end());
     }
     template<class M> bool Expand(M& m,U32 current,NativeInventory::Hook& helper,std::vector<Write>& writes) {
         if(!owner||!layout)return true;
@@ -83,7 +254,7 @@ struct Hook {
             if(!node||!selection||!Named(m,*node,"all"))return false;
             const int row=int((*selection>>8)&255)-first;
             if(row<0||row>=Visible||first+row>=total)return false;
-            auto anchor=m.Read(owner+0x4d8+4*(row+1));
+            auto anchor=m.Read(owner+0x4d8+4*row);
             if(!anchor||!Pointer(*anchor,0x140))return false;
             auto row_y=m.Read(*anchor+0xfc),scale=m.Read(*anchor+0xf4),y=m.Read(*node+0xfc);
             if(!row_y||!scale||!y)return false;
@@ -103,8 +274,8 @@ struct Hook {
         if(!std::isfinite(base)||!std::isfinite(scale)||scale<=0)return false;
         // UpSchedule out tracks move slots 0..6 from X=0 to +400, with
         // starts at frames 2..8 and two-frame travel. Slot 7 has no track.
-        // Recover the native clock, then apply the same stagger to our seven
-        // visible slots (1..7), directed left. Leave entrance/scroll clips alone.
+        // Recover the native clock, then apply the same stagger to all eight
+        // visible slots, directed left, within the native clip duration. Leave entrance/scroll clips alone.
         bool exiting=false;
         auto player=m.Read(owner+0x5c4);
         if(player&&Pointer(*player,0x18)) {
@@ -114,6 +285,8 @@ struct Hook {
                 exiting=name&&DialogueScale::Name(m,*name,"out_up_schedule_anim");
             }
         }
+        const int selection=int((m.Read(owner+0x10).value_or(~0u)>>8)&255);
+        const float extra=RowPitch*(focus.Before(first+Visible,selection)-focus.Before(first,selection));
         std::array<float,8> row_dx{};
         if(exiting) {
             auto root_x=m.Read(layout+8+0xec),root_sx=m.Read(layout+8+0xe0);
@@ -133,8 +306,9 @@ struct Hook {
                 if(i<7&&native_x[i]>0)
                     frame=std::max(frame,float(i+2)+2.f*std::min(native_x[i]/400.f,1.f));
             }
-            for(unsigned i=1;i<8;++i) {
-                const float target=-400.f*std::clamp((frame-float(i+1))/2.f,0.f,1.f);
+            for(unsigned i=0;i<8;++i) {
+                const float start=2.f+6.f*float(i)/7.f;
+                const float target=-400.f*std::clamp((frame-start)/2.f,0.f,1.f);
                 row_dx[i]=(target-native_x[i])*sx;
                 for(U32 offset:{0x4d8u,0x570u}) {
                     auto node=m.Read(owner+offset+4*i);if(!node)return false;
@@ -142,7 +316,7 @@ struct Hook {
                 }
             }
         }
-        // Native footer starts below four rows (Y=220); extend by three pitches.
+        // Native footer starts below four rows (Y=220); extend by four pitches.
         std::vector<U32> pending{layout+8},visited;
         while(!pending.empty()) {
             U32 node=pending.back();pending.pop_back();
@@ -158,11 +332,11 @@ struct Hook {
             }
             bool footer=Named(m,node,"display")||Named(m,node,"line_decoration")||Named(m,node,"direct_down")||Named(m,node,"bb_for_icon_pane");
             if(footer) {
-                if(!helper.Transform(m,node,writes,seen,{1,0,0,1,0,120.f*scale}))return false;
+                if(!helper.Transform(m,node,writes,seen,{1,0,0,1,0,(160.f+extra)*scale}))return false;
                 continue;
             }
             if(Named(m,node,"current_time_pane1")) {
-                const float origin=base+61.f*scale,stretch=297.f/177.f;
+                const float origin=base+61.f*scale,stretch=(337.f+extra)/177.f;
                 if(!helper.Transform(m,node,writes,seen,{1,0,0,stretch,0,origin*(1-stretch)}))return false;
                 continue;
             }
@@ -171,15 +345,16 @@ struct Hook {
             for(unsigned i=0;i<*count;++i){auto child=m.Read(*children+4*i);if(!child)return false;pending.push_back(*child);}
         }
         // Same ScrollBar resource as Events, but a separate owner/member and a
-        // seven-character range. Stage all modifications for exact draw restoration.
+        // eight-character range. Stage all modifications for exact draw restoration.
         auto bar=m.Read(owner+0x5c0);if(!bar||!LayoutNamed(m,*bar,"ScrollBar"))return false;
-        const float fraction=total>Visible?float(first)/float(total-Visible):0.f;
+        const float displayed_first=float(first)-(smooth_scroll && scroll_seconds>0?scroll.offset:0.f);
+        const float fraction=total>Visible?std::clamp(displayed_first/float(total-Visible),0.f,1.f):0.f;
         const float coverage=total>Visible?float(Visible)/float(total):1.f;
-        if(!NotebookScrollbar::Resize(m,*bar,helper,writes,base+356.f*scale,fraction,coverage))return false;
+        if(!NotebookScrollbar::Resize(m,*bar,helper,writes,base+(396.f+extra)*scale,fraction,coverage))return false;
 
         // TextNew layouts are recycled independently from their row anchors.
         // A newly revealed badge can still have its previous world origin;
-        // allow the full eight-slot span, including the offscreen buffer row.
+        // allow the full eight-slot span, including the final row.
         // Optional badges must not invalidate the footer, time line or scroll
         // track: that would put the footer back at the native four-row height.
         for(unsigned i=0;i<8;++i) {
