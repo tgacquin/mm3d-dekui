@@ -38,8 +38,8 @@ def dialogue():
     tokens += [(1,), (0x3a, 2), (0x2f, 2), 'Yes', (1,), 'No', (0x3a, 11), (0,)]
     return tokens
 
-def prepare(data):
-    original = text.messages(data)
+def prepare(data, language=2):
+    original = text.messages(data, language)
     raw = original[PROMPT]
     expected = text.encode([(0x3a,0),(0x3a,1),'Save',(0x3a,0),' your progress ',
                             (0x3a,11),'up to this point?',(1,),(0x3a,2),(0x2f,2),
@@ -62,7 +62,7 @@ def prepare(data):
         if struct.unpack_from('<H',data,at)[0] == PROMPT:
             struct.pack_into('<II',out,at+12,offset,CAPACITY)
             break
-    after = text.messages(out)
+    after = text.messages(out, language)
     assert all(after[i] == v for i,v in original.items() if i != PROMPT)
     row = (PROMPT,CAPACITY,text.fnv(padded),replacement,tokens,padded)
     header = text.header([row])

@@ -33,6 +33,6 @@ if (cd /tmp && env -u APPIMAGE APPDIR="$appdir" RECOMPLAUNCHER=1 RECOMPLAUNCHER_
     "$appdir/AppRun" --prepare --game="$check_dir/wrong.cci") >"$check_dir/check.log" 2>&1; then
     exit 1
 fi
-grep -F 'Expected NCSD cartridge container' "$check_dir/check.log"
+grep -F 'wrong.cci”. The file does not contain a 3DS cartridge image.' "$check_dir/check.log"
 test -d "$check_dir/data"
 test ! -e "$appdir/usr/bin/user"

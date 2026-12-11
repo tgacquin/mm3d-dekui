@@ -126,6 +126,11 @@ void QtConfig::Initialize(const std::string& config_name) {
     FileUtil::CreateFullPath(qt_config_loc);
     qt_config =
         std::make_unique<QSettings>(QString::fromStdString(qt_config_loc), QSettings::IniFormat);
+    const auto& local = FileUtil::GetDefaultUserPath(FileUtil::UserPath::ConfigDir);
+    if (global && local != fs_config_loc) {
+        regional_storage_config = std::make_unique<QSettings>(
+            QString::fromStdString(local + config_file), QSettings::IniFormat);
+    }
     Reload();
 }
 
@@ -276,7 +281,7 @@ void QtConfig::ReadValues() {
     if (global) {
         ReadControlValues();
         ReadCameraValues();
-        ReadDataStorageValues();
+        AccessDataStorage(&QtConfig::ReadDataStorageValues);
         ReadMiscellaneousValues();
         ReadDebuggingValues();
         ReadWebServiceValues();
@@ -509,6 +514,14 @@ void QtConfig::ReadCoreValues() {
     }
 
     qt_config->endGroup();
+}
+
+void QtConfig::AccessDataStorage(void (QtConfig::*access)()) {
+    // A paired test install shares controls and appearance. Its NAND and SD paths
+    // still belong to the cartridge's own installation.
+    if (regional_storage_config) qt_config.swap(regional_storage_config);
+    (this->*access)();
+    if (regional_storage_config) qt_config.swap(regional_storage_config);
 }
 
 void QtConfig::ReadDataStorageValues() {
@@ -958,7 +971,7 @@ void QtConfig::SaveValues() {
     if (global) {
         SaveControlValues();
         SaveCameraValues();
-        SaveDataStorageValues();
+        AccessDataStorage(&QtConfig::SaveDataStorageValues);
         SaveMiscellaneousValues();
         SaveDebuggingValues();
         SaveWebServiceValues();

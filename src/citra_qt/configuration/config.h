@@ -36,6 +36,7 @@ private:
     void ReadCameraValues();
     void ReadControlValues();
     void ReadCoreValues();
+    void AccessDataStorage(void (QtConfig::*access)());
     void ReadDataStorageValues();
     void ReadDebuggingValues();
     void ReadLayoutValues();
@@ -136,6 +137,7 @@ private:
 
     ConfigType type;
     std::unique_ptr<QSettings> qt_config;
+    std::unique_ptr<QSettings> regional_storage_config;
     std::string qt_config_loc;
     bool global;
 };

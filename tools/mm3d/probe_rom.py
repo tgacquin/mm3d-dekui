@@ -12,29 +12,29 @@ import struct
 
 def probe(path):
     if path.suffix.lower() not in ('.3ds', '.cci'):
-        raise ValueError('Select a decrypted .3ds or .cci dump')
+        raise ValueError('The file must have a .3ds or .cci extension.')
     with path.open('rb') as stream:
         size = path.stat().st_size
         def read(offset, count):
             if offset < 0 or count < 0 or offset + count > size:
-                raise ValueError('Truncated or invalid container')
+                raise ValueError('The game file is incomplete.')
             stream.seek(offset)
             data = stream.read(count)
             if len(data) != count:
-                raise ValueError('Short read')
+                raise ValueError('The game file could not be read completely.')
             return data
         header = read(0, 512)
         if header[0x100:0x104] != b'NCSD':
-            raise ValueError('Expected NCSD cartridge container')
+            raise ValueError('The file does not contain a 3DS cartridge image.')
         offset, blocks = struct.unpack_from('<II', header, 0x120)
         base, length = offset * 512, blocks * 512
         if base < 512 or length < 0x210 or base + length > size:
-            raise ValueError('Invalid main partition bounds')
+            raise ValueError('The cartridge data is incomplete or damaged.')
         ncch = read(base, 512)
         if ncch[0x100:0x104] != b'NCCH':
-            raise ValueError('Expected main NCCH partition')
+            raise ValueError('The cartridge data is incomplete or damaged.')
         if not ncch[0x18f] & 4:
-            raise ValueError('Main partition is encrypted; no keys or decryption are provided')
+            raise ValueError('The cartridge dump is encrypted.')
         program_id = struct.unpack_from('<Q', ncch, 0x118)[0]
         remaster = struct.unpack('<H', read(base + 0x20e, 2))[0]
         digest = hashlib.sha256()
@@ -43,7 +43,7 @@ def probe(path):
         while remaining:
             data = stream.read(min(1024 * 1024, remaining))
             if not data:
-                raise ValueError('Short partition read')
+                raise ValueError('The game file could not be read completely.')
             digest.update(data)
             remaining -= len(data)
         return {'schema': 1, 'program_id': f'{program_id:016X}',

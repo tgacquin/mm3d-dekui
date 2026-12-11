@@ -31,7 +31,7 @@ class ProbeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 probe(path)
             path.write_bytes(bytes(2048))
-            with self.assertRaisesRegex(ValueError, 'NCSD'):
+            with self.assertRaisesRegex(ValueError, '3DS cartridge image'):
                 probe(path)
 
 if __name__ == '__main__':

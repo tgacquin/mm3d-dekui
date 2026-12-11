@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/region.h"
 #include <QString>
 #include "common/file_util.h"
 #ifdef ANDROID
@@ -15,5 +16,8 @@ inline QString QtUserPath(FileUtil::UserPath path) {
 #else
     return QString::fromStdString(FileUtil::GetUserPath(path));
 #endif
+}
+inline QString TitleDirectory() {
+    return QStringLiteral("%1").arg(Region::active_title.load(), 16, 16, QChar(u'0'));
 }
 } // namespace MM3D

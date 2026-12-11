@@ -106,6 +106,22 @@
       "input_sha256": "ab79c65145c39a24dab8bf795e923ef5a56c1a85670a92ab86819af50402b237",
       "output_sha256": "ab79c65145c39a24dab8bf795e923ef5a56c1a85670a92ab86819af50402b237",
       "size": 6624
+    },
+    {
+      "output": "romfs/scenes/z2_insidetower_info.zsi",
+      "input_root": "original",
+      "input": "romfs/scenes/z2_insidetower_info.zsi",
+      "input_sha256": "75274d6df16620fdbccb630dade61e9c27481580b86bba303b573453fcd7c1f8",
+      "output_sha256": "e86e1c23cf9377b6cb947b2f95c0f64a6f6e8b6ac6df2c9fa14f331f936d9d02",
+      "size": 50076
+    },
+    {
+      "output": "romfs/scenes/z2_insidetower_0_info.zsi",
+      "input_root": "original",
+      "input": "romfs/scenes/z2_insidetower_0_info.zsi",
+      "input_sha256": "272a627c36e3a2d93ee77a166ef1fbf49e05047e1e1225d7617639a677768e38",
+      "output_sha256": "e9a1619919ca2ae3739b9420a27b728c50fb8a730d37ba77877290231624a394",
+      "size": 791796
     }
   ],
   "settings": [

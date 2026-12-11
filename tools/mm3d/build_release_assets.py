@@ -12,6 +12,9 @@ from release_setup import digest, safe, write
 from restore_action_flips import patch as restore_actions
 from stop_map_slides import patch as stop_slides
 from classic_owl_text import prepare as prepare_owl
+import clock_tower
+import european_dialogue
+import single_screen_text as text
 from classic_localized_text import build as prepare_localized
 
 RESOURCES = Path(__file__).resolve().parents[2] / 'resources/mm3d'
@@ -25,6 +28,10 @@ def floats(data, values):
 
 
 def transform(name, source, original_play):
+    if name == clock_tower.SCENE:
+        return clock_tower.remove_intro(source)
+    if name == clock_tower.ROOM:
+        return clock_tower.remove_stone(source)
     if name == 'Joker.Main.Play.gar':
         return restore_actions(original_play, source)
     if name == 'Joker.Main.Play.SubMenu.gar':
@@ -68,6 +75,36 @@ def transform(name, source, original_play):
     return source  # Required clean baselines and unchanged Restoration inputs.
 
 
+ENDING_THANKS = {
+    'use': 'Thank you for playing DekUI!', 'eue': 'Thank you for playing DekUI!',
+    'usf': 'Merci d’avoir joué à DekUI !', 'euf': 'Merci d’avoir joué à DekUI !',
+    'uss': '¡Gracias por jugar a DekUI!', 'eus': '¡Gracias por jugar a DekUI!',
+    'eug': 'Danke fürs Spielen von DekUI!', 'eui': 'Grazie per aver giocato a DekUI!',
+}
+
+
+def ending_credit(data, name):
+    # The last remake staff entry has five empty four-line blocks before the
+    # separate copyright entry. Fill line two of block three, keeping all cues.
+    count, language = struct.unpack_from('<II', data, 8)
+    raw = text.messages(data, language)[0x562f]
+    tokens = text.decode(raw)
+    blank = [(0x3a, 11), (1,), (1,), (1,), (2,)]
+    tail = blank * 4 + blank[:-1] + [(0,)]
+    if tokens[-len(tail):] != tail or 'Satoru Iwata' not in tokens[:-len(tail)]:
+        raise ValueError('Unrecognized final remake credit in ' + name)
+    line = len(tokens) - len(tail) + 2 * len(blank) + 2
+    tokens.insert(line, ENDING_THANKS[name])
+    updated = text.encode(tokens)
+    result = bytearray(data)
+    row = next(at for at in range(16, 16 + count * 20, 20)
+               if struct.unpack_from('<H', data, at)[0] == 0x562f)
+    result.extend(bytes(-len(result) % 4))
+    struct.pack_into('<II', result, row + 12, len(result), len(updated))
+    result.extend(updated)
+    return bytes(result)
+
+
 def build(original, restoration, output):
     manifest = json.loads((RESOURCES / 'setup-fingerprints.json').read_text())
     roots = {'original': original, 'restoration': restoration}
@@ -93,11 +130,20 @@ def build(original, restoration, output):
             write(stage, entry['output'], data)
         # Expand native message storage from the user's verified game. Runtime
         # hooks select classic wording only when the corresponding option is on.
-        message_source = original / 'romfs/message/us'
-        english, _, _ = prepare_owl((message_source / 'use.gmsg').read_bytes())
-        localized, _ = prepare_localized(message_source)
-        for name, data in {'use.gmsg': english, **localized}.items():
-            write(stage, 'romfs/message/us/' + name, data)
+        messages = original / 'romfs/message'
+        if (messages / 'eu').is_dir():
+            english, _, _ = prepare_owl((messages / 'eu/eue.gmsg').read_bytes(), language=16)
+            write(stage, 'romfs/message/eu/eue.gmsg', ending_credit(english, 'eue'))
+            for name in european_dialogue.LOCALES:
+                filename = name + '.gmsg'
+                source = ending_credit((messages/'eu'/filename).read_bytes(), name)
+                data = european_dialogue.prepare(source, name)
+                write(stage, 'romfs/message/eu/'+filename, data)
+        else:
+            english, _, _ = prepare_owl((messages / 'us/use.gmsg').read_bytes())
+            localized, _ = prepare_localized(messages / 'us')
+            for name, data in {'use.gmsg': english, **localized}.items():
+                write(stage, 'romfs/message/us/' + name, ending_credit(data, Path(name).stem))
         stage.rename(output)
     finally:
         if stage.exists():
