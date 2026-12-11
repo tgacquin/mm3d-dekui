@@ -6,7 +6,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your decrypted Majora’s Mask 3D USA v1.1 cartridge dump (.3ds or .cci).",
+      "label": "Your decrypted Majora’s Mask 3D USA or European Rev 1 cartridge dump (.3ds or .cci).",
       "formats": [
         {
           "type": "file",
@@ -137,7 +137,7 @@
         }
       ],
       "defaults": {
-        "Renderer/resolution_factor": "4",
+        "Renderer/resolution_factor": "3",
         "Renderer/resolution_factor\\default": "false"
       }
     },
@@ -290,12 +290,16 @@
   ],
   "saves": [
     "{data}/user/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/00125500/data",
+    "{data}/user/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/00125600/data",
     "{data}/user/config/mm3d-local/pictographs"
   ],
   "folders": {
     "saves": [
       {
         "path": "{data}/user/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/00125500/data"
+      },
+      {
+        "path": "{data}/user/sdmc/Nintendo 3DS/00000000000000000000000000000000/00000000000000000000000000000000/title/00040000/00125600/data"
       }
     ],
     "logs": [

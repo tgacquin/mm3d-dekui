@@ -65,6 +65,7 @@ def package(bundle, output, python_archive):
         for name in ('supported-rom.json', 'setup-fingerprints.json', 'layout-migration.json'):
             shutil.copy2(ROOT / 'resources/mm3d' / name, resources / name)
         shutil.copytree(ROOT / 'resources/mm3d/defaults', resources / 'defaults')
+        shutil.copytree(ROOT/'resources/mm3d/text',resources/'text')
         copy_restoration(ROOT, resources / 'project-restoration')
         for name in ('README.md', 'CHANGELOG.md', 'CREDITS.md', 'KNOWN_ISSUES.md', 'INSTALL.md'):
             shutil.copy2(ROOT / 'resources/mm3d/release-docs' / name, root / name)

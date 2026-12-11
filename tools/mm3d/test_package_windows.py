@@ -27,6 +27,7 @@ class WindowsPackageTest(unittest.TestCase):
                          'resources/mm3d/supported-rom.json', 'resources/mm3d/setup-fingerprints.json',
                          'resources/mm3d/defaults/presentation.json', 'resources/mm3d/layout-migration.json'):
                 p = repo / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('{}')
+            shutil.copytree(package_windows.ROOT/'resources/mm3d/text',repo/'resources/mm3d/text')
             shutil.copytree(package_windows.ROOT / 'resources/mm3d/project-restoration',
                             repo / 'resources/mm3d/project-restoration')
             shutil.copy2(package_windows.ROOT / 'resources/mm3d/setup-fingerprints.json',
