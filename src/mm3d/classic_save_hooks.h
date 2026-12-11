@@ -112,13 +112,7 @@ struct Hook {
         auto s=m.Read(ptr+0x13c);return s&&(*s&0xffff)==(type<<8|2);
     }
     template<class M> void Quit(M& m,U32 ctx) {
-        if(enabled&&ctx) {
-            auto state=m.Read(ctx+0x13c);
-            if(state&&m.Read(ctx+0x10c)) {
-                m.Write(ctx+0x10c,0);
-                m.Write(ctx+0x13c,(*state&0xffff0000)|0x300); // native ChangeState(PrepareTitleScreen1)
-            }
-        }
+        if(enabled) RequestTitle(m,ctx);
         quit=0;
     }
     template<class M,class R,class Service> void Handle(M& m,R& r,unsigned site,Service& service) {
@@ -160,8 +154,18 @@ struct Hook {
         case 3: {
             // Capture the result BEFORE the native error handler can touch it.
             const auto result=m.Read(r[0]+8);r[0]=result.value_or(0);
-            if(r[4]==writer&&kind!=Kind::None)
-                native_success=result&&((*result&0x80000000)==0);
+            const bool success = result && (*result & 0x80000000u) == 0;
+            if(r[4]==writer&&kind!=Kind::None) native_success=success;
+            // The copy dialog polls this writer at 0x5b7fc4. The poller's
+            // PUSH {r4,r5,r6,lr} preserves the file-select owner and caller.
+            if (success && m.Read(r[13]+12)==0x5b7fc8u && m.Read(0x5b7fc4)==0xebef4b5eu) {
+                const auto owner=m.Read(r[13]);
+                if (owner && *owner && m.Read(*owner)==0x63a550u) {
+                    const auto source=m.Read(*owner+0x5c0), destination=m.Read(*owner+0x5c8);
+                    if (source && destination && *source<3 && *destination<3 && *source!=*destination)
+                        service.Copy(*source,*destination);
+                }
+            }
             break;
         }
         case 4:
@@ -195,10 +199,12 @@ struct Hook {
         case 7: {
             // Actual file load, after native read and CommonData copy; not preview.
             r[4]=m.Read(0x346d0c).value_or(0);
-            if(enabled&&load_success) {
+            if(load_success) {
                 load_success=false;
-                std::vector<std::uint8_t> bytes;bytes.reserve(0x13618);
                 if(r[4]!=0x7751d8)break;
+                service.PrefetchPictograph(r[4]);
+                if(!enabled)break;
+                std::vector<std::uint8_t> bytes;bytes.reserve(0x13618);
                 for(U32 n=0;n<0x13618;n+=4) {
                     auto w=m.Read(r[4]+n);if(!w){bytes.clear();break;}
                     for(unsigned b=0;b<4;++b)bytes.push_back((*w>>(b*8))&255);

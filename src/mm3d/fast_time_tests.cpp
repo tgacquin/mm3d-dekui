@@ -32,9 +32,11 @@ Memory MakeMemory(U32 rate = 2, U32 scene = 3) {
 }
 // Execute the verified native additions around the hooks and Restoration's
 // existing schedule copy. Deliberately keep these separate from the rate policy.
-U32 Tick(Memory& m, bool fast, unsigned frame, bool slow) {
+U32 Tick(Memory& m, bool fast, unsigned frame, bool slow, bool pause_temples = false) {
     Registers r{}; r[0] = Static; r[4] = Context;
-    Update(m, r, FirstSVC, fast);
+    Update(m, r, FirstSVC, fast, pause_temples);
+    if (r[15] == AfterClockTick) return *Half(m, Common + 0x20);
+    Require(r[15] == UpdatePC + 4, "incorrect clock update continuation");
     const U32 speed = r[2];
     const U32 extra = speed ? *m.Read(Common + 0x10) : 0;
     const U32 time = (*Half(m, Common + 0x20) + speed + extra) & 0xffffu;
@@ -43,7 +45,7 @@ U32 Tick(Memory& m, bool fast, unsigned frame, bool slow) {
     if (speed) {
         if (slow) {
             r[4] = Common;
-            Update(m, r, FirstSVC + 2, fast);
+            Update(m, r, FirstSVC + 2, fast, pause_temples);
             if (r[15] == InvertedPC + 4 && frame % 3 == 0)
                 StoreHalf(m, Common + 0x20, r[3] - 1u);
         }
@@ -78,6 +80,7 @@ void CheckBinary(const char* path) {
     }
 }
 int main(int argc, char** argv) try {
+    Require(!stop_in_dungeons.load(), "dungeon clock pause defaults off");
     Require(!enabled.load(), "default must be off");
     for (U32 i = 0; i < Hooks.size(); ++i) {
         const auto h = Hooks[i];
@@ -122,7 +125,7 @@ int main(int argc, char** argv) try {
         for (bool fast : {false, true}) {
             m = MakeMemory(); Registers r{}; r[0] = Static; r[6] = speed;
             const auto before = r;
-            Update(m, r, FirstSVC + 1, fast);
+            Update(m, r, FirstSVC + 1, fast, false);
             Require(Half(m, Static + 0x32) == (fast && speed == 2 ? 3u : speed), "scene rate store");
             Require(r[15] == ScenePC + 4, "scene continuation");
             r[15] = before[15]; Require(r == before, "scene registers clobbered");
@@ -134,8 +137,33 @@ int main(int argc, char** argv) try {
     // Frozen time remains frozen even while inverted.
     m = MakeMemory(0, 0); m.words[Common + 0x10] = 0xffffffffu;
     Require(Tick(m, true, 0, true) == 0, "frozen time advanced");
+    for (const auto scene : {0x1b,0x1f,0x21,0x44,0x49,0x5f,0x16,0x18,0x36}) {
+        for (bool fast : {false,true}) for (bool inverted : {false,true}) for (U32 rate : {2u,3u}) {
+            auto temple=MakeMemory(rate,rate==3?5:3);
+            temple.words[Context+0x148]=0x12340000u|scene;
+            temple.words[Common+0x10]=inverted?0xffffffffu:0;
+            StoreHalf(temple,Common+0x20,0x3fff); // immediately before dawn
+            StoreHalf(temple,Common+0x36a2,0x3fff);
+            const auto before=temple.words;
+            for(unsigned frame=0;frame<6;++frame) Tick(temple,fast,frame,inverted,true);
+            Require(temple.words==before,"clock, schedule or rate changed in a temple");
+            auto resumed=temple;
+            temple.words[Context+0x148]=0x46; // Woodfall exterior
+            Tick(temple,fast,1,inverted,true); Tick(resumed,fast,1,inverted,false);
+            Require(Half(temple,Common+0x20)==Half(resumed,Common+0x20)&&
+                    Half(temple,Common+0x20)!=0x3fffu,"clock did not resume on exit or live toggle");
+        }
+    }
+    for(U32 scene:{0x27u,0x28u,0x58u,0x59u,0x5cu,0x6fu}) {
+        auto outside=MakeMemory();outside.words[Context+0x148]=scene;
+        Require(Tick(outside,false,1,false,true)==2,"paused outside a main temple");
+    }
+    auto scripted=MakeMemory(267,3);scripted.words[Context+0x148]=0x1b;
+    Require(Tick(scripted,false,1,false,true)==267,"scripted clock rate suppressed");
+    scripted=MakeMemory();scripted.words[Context+0x148]=0x1b;scripted.words[Common+0x10]=20;
+    Require(Tick(scripted,false,1,false,true)==22,"scripted extra time speed suppressed");
     if (argc > 1) CheckBinary(argv[1]);
-    std::cout << "PASS fast time: rates, schedules, wraparound, toggles, scene setup, frozen/scripted time and hook guards\n";
+    std::cout << "PASS fast time: rates, schedules, wraparound, toggles, scene setup, temple pause/resume, frozen/scripted time and hook guards\n";
 } catch (const std::exception& e) {
     std::cerr << "FAIL fast time: " << e.what() << '\n';
     return 1;

@@ -97,7 +97,7 @@ struct Hook {
         if(!panel)return;
         for(auto& bucket:bf)for(U32 p:bucket)if(LayoutNamed(m,p,"CommonBottomBg")){if(background){panel=0;return;}background=p;}
         for(unsigned i=0;i<Count;++i){frame[i]={poses[i].x.load(),poses[i].y.load(),poses[i].scale.load()};auto p=frame[i];
-            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<.1f||p.scale>3){panel=0;return;}}
+            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<=0){panel=0;return;}}
         std::vector<Write> preview;
         if(!Prepare(m,preview)||to[15].size()>=32||(background&&bt[0].size()>=32)){panel=0;return;}
         for(auto& bucket:to)if(std::find(bucket.begin(),bucket.end(),panel)!=bucket.end()){panel=0;return;}
@@ -134,35 +134,7 @@ struct Hook {
             if(type&&(*type&65535)==6){plate=node;break;}
         }
         if(!plate)return root;
-        constexpr U32 Size=0x800,Node=0x180,Geo=0x2c0;
-        if(sp<0x102000||(sp&7))return root;
-        const U32 base=sp-Size;
-        for(U32 at=base-Size;at<sp;at+=4)if(!m.Read(at))return root;
-        std::array<U32,Size/4> words{};
-        auto put=[&](U32 at,U32 v){words[at/4]=v;};
-        auto number=[&](U32 at,float v){put(at,std::bit_cast<U32>(v));};
-        auto copy=[&](U32 at,U32 from,U32 size){for(U32 n=0;n<size;n+=4){auto v=m.Read(from+n);if(!v)return false;put(at+n,*v);}return true;};
-        if(!copy(0,root,0x140)||!copy(Node,plate,0x140))return root;
-        auto geometry=m.Read(plate+0x28);if(!geometry||!copy(Geo,*geometry,0x7c))return root;
-        put(0x14,base+0x140);put(0x18,2);put(0x20,0);put(0x24,0xffff);put(0x28,0);
-        // Native traversal visits children from last to first.
-        put(0x140,root);put(0x144,base+Node);
-        put(Node+0x14,0);put(Node+0x18,0);put(Node+0x20,0);put(Node+0x24,0xffff);
-        put(Node+0x28,base+Geo);put(Node+0xd4,15);
-        put(Node+0xdc,words[(Node+0xdc)/4]&~0xff00u);
-        for(unsigned i=0;i<8;++i)number(Node+0xe0+i*4,(i==0||i==5)?1.f:0.f);
-        for(unsigned i=0;i<3;++i)number(Node+0x128+i*4,0);
-        number(Node+0x134,std::clamp(alpha,0.f,1.f));
-        // Keep the type-6 sprite/vtable, but remove its optional texture.
-        // The native emitter then selects its untextured color shader.
-        put(Geo+0x10,0);put(Geo+0xc,0x00000100);put(Geo+0x38,0);
-        number(Geo+0x14,-2048);number(Geo+0x18,-2048);number(Geo+0x1c,0);
-        number(Geo+0x20,4096);number(Geo+0x24,4096);
-        for(unsigned c=0;c<16;++c)number(Geo+0x3c+c*4,1.f);
-        for(U32 i=0;i<words.size();++i)frame.writes.push_back({base+4*i,*m.Read(base+4*i),words[i]});
-        for(auto w:frame.writes)m.Write(w.address,w.after);
-        frame.sp=sp;
-        return base;
+        return NotebookPrompt::Hook::BlackPane(m,frame,root,plate,sp,alpha,-2048,-2048,4096,4096,false);
     }
     template<class M> void End(M& m){if(frames.empty())return;
         for(auto i=frames.back().rbegin();i!=frames.back().rend();++i)m.Write(i->address,i->before);frames.pop_back();}

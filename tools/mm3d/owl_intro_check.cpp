@@ -31,7 +31,12 @@ int main(int argc,char** argv) {
         std::array<U32,16> r{};
         for(unsigned i=0;i<r.size();++i)r[i]=0x9000000+i*4;
         const auto before=r;
-        OwlIntro::Enter(r);
+        auto blocked=before;
+        OwlIntro::Enter(blocked,true);
+        auto expected_blocked=before;
+        expected_blocked[4]=owl;expected_blocked[0]=1;expected_blocked[15]=OwlIntro::IntroReturn;
+        assert(blocked==expected_blocked);
+        OwlIntro::Enter(r,false);
         auto expected=before;expected[4]=before[0];
         if(skip){expected[14]=OwlIntro::IntroReturn;expected[15]=OwlIntro::Idle;}
         assert(r==expected); // SP and saved caller frame remain intact for the native pop.

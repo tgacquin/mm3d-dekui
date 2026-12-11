@@ -5,15 +5,18 @@
 #include <optional>
 #include <vector>
 #include "mm3d/classic_saving.h"
+#include "mm3d/prompt_text.h"
 #include "mm3d/single_screen_text_data.h"
 #include "mm3d/classic_owl_text_data.h"
 namespace MM3D::ClassicSaving {
-// Exact USA 1.1 native message objects. No save-file data is changed here.
+// Native message objects for the five-page classic owl prompt.
 struct OwlPresentation {
     using U32=std::uint32_t;
     U32 window=0,context=0,choice_engine=0;
     unsigned frames=0;
-    struct Label { U32 ptr=0; std::vector<unsigned char> bytes; } yes,no;
+    struct Label { U32 ptr=0; std::string bytes; } yes,no;
+    std::u32string choice_glyphs;
+    unsigned yes_glyphs=0;
     static bool Pointer(U32 p) {return p>=0x100000 && p<0x40000000;}
     template<class M> static unsigned Byte(M& m,U32 p) {
         return (m.Read(p&~3u).value_or(0)>>((p&3)*8))&255;
@@ -51,7 +54,7 @@ struct OwlPresentation {
     }
     template<class M> static void LabelText(M& m,const Label& label,bool visible) {
         for(unsigned i=0;i<label.bytes.size();++i)
-            Byte(m,label.ptr+i,visible?label.bytes[i]:' ');
+            Byte(m,label.ptr+i,visible?static_cast<unsigned char>(label.bytes[i]):' ');
     }
     template<class M> bool Confirm(M& m,U32 ctx) {
         const U32 w=FinalWindow(m);
@@ -61,22 +64,35 @@ struct OwlPresentation {
         // MessageSet + 0x28/0x2c (MessageMgr + 0x38).
         auto list=m.Read(0x6b3758),count=m.Read(0x6b375c);
         if(!list||!count||!Pointer(*list)||*count>256)return false;
+        struct Choices { std::string_view yes,no; };
+        static constexpr std::array choices{
+            Choices{"Yes","No"}, Choices{"Oui","Non"}, Choices{"Sí","No"},
+            Choices{"Ja","Nein"}, Choices{"Sì","No"}
+        };
         Label y,n;
         for(U32 i=0;i<*count;++i) {
             auto obj=m.Read(*list+4*i);if(!obj||!Pointer(*obj)||m.Read(*obj)!=0x63d4fc)continue;
             auto ptr=m.Read(*obj+8),size=m.Read(*obj+12);
-            if(!ptr||!size||!Pointer(*ptr)||(*size!=2&&*size!=3))continue;
-            Label l{*ptr,{}};for(U32 j=0;j<*size;++j)l.bytes.push_back(Byte(m,*ptr+j));
-            if(l.bytes==std::vector<unsigned char>{'Y','e','s'}||
-               l.bytes==std::vector<unsigned char>{'O','u','i'}||
-               l.bytes==std::vector<unsigned char>{'S',0xc3,0xad})y=l;
-            if(l.bytes==std::vector<unsigned char>{'N','o'}||
-               l.bytes==std::vector<unsigned char>{'N','o','n'})n=l;
+            if(!ptr||!size||!Pointer(*ptr)||*size<2||*size>4)continue;
+            Label label{*ptr,{}};
+            for(U32 j=0;j<*size;++j)label.bytes.push_back(static_cast<char>(Byte(m,*ptr+j)));
+            for(const auto& pair:choices) {
+                if(label.bytes==pair.yes){y=label;break;}
+                if(label.bytes==pair.no){n=label;break;}
+            }
         }
-        if(!y.ptr||!n.ptr)return false;
-        yes=y;no=n;window=w;context=ctx;frames=0;choice_engine=0;
-        owl_draw_status=0;exit_world_black_drawn=false;
-        return true;
+        for(const auto& pair:choices) {
+            if(y.bytes!=pair.yes || n.bytes!=pair.no)continue;
+            // Use the accepted pair for the draw too. UTF-8 byte counts differ
+            // from the native glyph count for both Spanish Sí and Italian Sì.
+            choice_glyphs=PromptText::Codes(pair.yes);
+            yes_glyphs=static_cast<unsigned>(choice_glyphs.size());
+            choice_glyphs+=PromptText::Codes(pair.no);
+            yes=y;no=n;window=w;context=ctx;frames=0;choice_engine=0;
+            owl_draw_status=0;exit_world_black_drawn=false;
+            return true;
+        }
+        return false;
     }
     template<class M> void Tick(M& m) {
         if(!window)return;
@@ -102,7 +118,7 @@ struct OwlPresentation {
                 exit_world_black_drawn=false;exit_black_rendered=false;
             }
         }
-        window=context=choice_engine=frames=0;yes={};no={};
+        window=context=choice_engine=frames=0;yes={};no={};choice_glyphs.clear();yes_glyphs=0;
     }
 };
 } // namespace MM3D::ClassicSaving

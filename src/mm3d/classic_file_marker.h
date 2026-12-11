@@ -31,7 +31,7 @@ struct FileMarker {
         if(!enabled||!mask||!files.active)return content;
         const bool cards=layout==files.panel&&files.pass==3;
         const bool detail=layout==files.summary&&files.pass<4;
-        if(!cards&&!detail)return content;
+        if((!cards&&!detail) || files.stone_opacity==0)return content;
         OcarinaPrompt::Hook resources;const U32 texture=resources.Parts(m,15);
         if(!texture)return content;
         NativeInventory::Hook helper;

@@ -2,10 +2,13 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include "mm3d/region.h"
 #include <stdexcept>
 #include <utility>
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/classic_saving.h"
 #include "mm3d/translation.h"
+#include "mm3d/control_swap.h"
 #ifdef ANDROID
 #include "common/android_utils.h"
 #endif
@@ -329,7 +332,8 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
 #ifdef ENABLE_MM3D_PRESENTATION
     // Pin a validated translation for this session. UI changes apply on restart.
     MM3D::Translation::active.store(nullptr);
-    if (program_id == 0x0004000000125500ULL) {
+    MM3D::ClassicSaving::StartSession(program_id);
+    if (program_id == MM3D::Region::USA) {
         auto directory = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir) + "mm3d-local/";
 #ifdef ANDROID
         directory = AndroidUtils::TranslateFilePath(directory);
@@ -485,6 +489,9 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
                   static_cast<u32>(load_result));
     }
 
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::ControlSwap::game_active = MM3D::Region::Supported(title_id);
+#endif
     cheat_engine.LoadCheatFile(title_id);
     cheat_engine.Connect(process->process_id);
 
@@ -736,6 +743,9 @@ void System::Shutdown(bool is_deserializing) {
 
     gpu.reset();
     if (!is_deserializing) {
+#ifdef ENABLE_MM3D_PRESENTATION
+        MM3D::ControlSwap::game_active = false;
+#endif
         lle_modules.clear();
 #ifdef ENABLE_GDBSTUB
         GDBStub::Shutdown();

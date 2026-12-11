@@ -33,9 +33,13 @@ inline U32 Instruction(U32 pc, U32 word) {
     if (pc == TatlPC && word == TatlWord) return 0xef000000 | (FirstSVC + 1);
     return word;
 }
-template<class R> void Enter(R& r) {
+template<class R> void Enter(R& r,bool feather_blocked) {
     r[4] = r[0]; // Replay MOV after the native push; use its matching pop.
-    if (disabled) {
+    if (feather_blocked) {
+        // The proximity tutorial can set an activation bit without an A offer.
+        r[0] = 1;
+        r[15] = IntroReturn;
+    } else if (disabled) {
         // Run the normal idle handler to select the correct inactive/active/
         // feather dialogue and return zero (allow A). The native pop then
         // restores the original caller PC saved by the intro prologue.

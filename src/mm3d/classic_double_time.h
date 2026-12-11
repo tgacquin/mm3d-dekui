@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/region.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include "mm3d/classic_double_time_text.h"
 #include "mm3d/classic_localized_text.h"
 #include "mm3d/translation.h"
+#include "mm3d/european_dialogue.h"
 
 namespace MM3D::ClassicDoubleTime {
 using U32=std::uint32_t;
@@ -71,7 +73,10 @@ template<class M> bool Text(M& m,U32 self,int question) {
        *entries!=*base+16||m.Read(*base)!=0x47534d47||m.Read(*base+4)!=1||!m.Read(*base+12))return false;
     auto original=OriginalText;
     const auto* questions=&Questions;
-    const auto language=*m.Read(*base+12);
+    const auto archive=*m.Read(*base+12);
+    if (archive==32 || archive==64 || archive==128 || archive==256)
+        return EuropeanDialogue::Select(m,self,0x1b8a,6,question<0?0:unsigned(question+1));
+    const auto language=Region::TextLanguage(archive);
     if(language!=2) {
         const ClassicLocalizedText::Dialogue* dialogue=nullptr;
         for(const auto& d:ClassicLocalizedText::Dialogues)if(d.language==language)dialogue=&d;

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/notebook_prompt.h"
-#include "mm3d/classic_saving.h"
+#include "mm3d/classic_owl_presentation.h"
 #include <string_view>
 namespace MM3D::ClassicSaving {
 struct OwlDraw {
     using U32=std::uint32_t;
     NotebookPrompt::Hook scratch;
     std::vector<std::vector<NativeInventory::Hook::Write>> frames;
-    template<class M> U32 Root(M& m,U32 layout,U32 root,U32 sp,U32 window,unsigned tick) {
+    template<class M> U32 Root(M& m,U32 layout,U32 root,U32 sp,const OwlPresentation& prompt) {
+        const U32 window=prompt.window;
         frames.emplace_back();auto& edits=frames.back();
         scratch.frames.emplace_back();auto& frame=scratch.frames.back();
         if(!enabled||!window||(layout!=window&&m.Read(window+0x358)!=layout))return root;
@@ -35,22 +36,17 @@ struct OwlDraw {
             if(*count<4||*count>256)continue;
             // Match Unicode glyphs, not UTF-8 bytes (Spanish Sí has two glyphs).
             // Keep positions and glyph counts intact while flashing/hiding choices.
-            std::u32string_view labels;
-            unsigned yes_count=0;
-            for(auto candidate:{std::u32string_view(U"YesNo"),std::u32string_view(U"OuiNon"),
-                                std::u32string_view(U"SíNo")}) {
-                if(*count<candidate.size())continue;
-                bool match=true;
-                for(unsigned i=0;i<candidate.size();++i) {
-                    auto expected=NotebookFont::Lookup(m,*font,candidate[i],0);
-                    if(!expected){match=false;break;}
-                    const U32 at=*glyphs+(*count-candidate.size()+i)*60;
-                    for(unsigned word:{0u,10u,11u,12u,13u})
-                        if(m.Read(at+4*word)!=expected->words[word])match=false;
-                }
-                if(match){labels=candidate;yes_count=candidate==U"SíNo"?2:3;break;}
+            const auto& labels=prompt.choice_glyphs;
+            if(labels.empty() || *count<labels.size())continue;
+            bool match=true;
+            for(unsigned i=0;i<labels.size() && match;++i) {
+                const auto expected=NotebookFont::Lookup(m,*font,labels[i],0);
+                if(!expected){match=false;break;}
+                const U32 at=*glyphs+(*count-labels.size()+i)*60;
+                for(unsigned word:{0u,10u,11u,12u,13u})
+                    if(m.Read(at+4*word)!=expected->words[word])match=false;
             }
-            if(labels.empty())continue;
+            if(!match)continue;
             owl_draw_status.fetch_or(2);
             // Color indices address float RGBA entries at geometry+0x78.
             // Reserve an unused entry, leaving the question's red words intact.
@@ -61,7 +57,7 @@ struct OwlDraw {
             }
             int slot=14;while(slot>=0&&used[slot])--slot;
             if(slot>=0) {
-                const float brightness=.70f+.30f*std::cos(float(tick%36)*6.2831853f/36.f);
+                const float brightness=.70f+.30f*std::cos(float(prompt.frames%36)*6.2831853f/36.f);
                 const auto original_color=m.Read(*glyphs+(*count-labels.size())*60+56);
                 std::array<float,4> rgba{1,1,1,1};
                 bool valid=original_color.has_value();
@@ -82,7 +78,7 @@ struct OwlDraw {
             }
             for(unsigned i=0;i<labels.size();++i) {
                 const U32 glyph=*glyphs+(*count-labels.size()+i)*60;
-                if(i>=yes_count)stage(glyph+32,0); // No: zero width, no reflow
+                if(i>=prompt.yes_glyphs)stage(glyph+32,0); // No: zero width, no reflow
                 else if(slot>=0)stage(glyph+56,U32(slot));
             }
         }

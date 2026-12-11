@@ -13,6 +13,8 @@ struct Guest : Memory {
 struct NoService {
     bool Begin(unsigned,MM3D::ClassicSaving::Kind){return false;}
     bool Finish(unsigned,MM3D::ClassicSaving::Kind){return false;}
+    void Copy(unsigned,unsigned){}
+    void PrefetchPictograph(U32){}
     void Load(unsigned,std::span<const std::uint8_t>){}
 };
 int main(int argc,char** argv) {

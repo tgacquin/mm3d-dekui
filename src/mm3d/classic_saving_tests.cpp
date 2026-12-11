@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "classic_saving.h"
+#include "region.h"
 #include "classic_save_store.h"
 #include <QTemporaryDir>
 #include <cstdlib>
@@ -23,39 +24,66 @@ int main() {
         Require(buttons==(classic&&pending?0u:0xffffffffu),"arrival buttons scoped to verified pending notice");
         Require(x==(classic&&pending?0:154)&&y==(classic&&pending?0:-154),"arrival stick cannot move or turn Link");
     }
-    resume_notice=false;resume_text_active=false;
-    enabled=true;
     QTemporaryDir temp;Require(temp.isValid(),"temp");
-    const QString dir=temp.path()+"/title/00040000/00125500/data/00000001";
-    Require(QDir().mkpath(dir),"directory");const QString file=dir+"/save0.bin";
-    const auto cycle=Snapshot(false,'C'),owl=Snapshot(true,'O');
-    Write(file,cycle);RegisterPath(file.toStdString());
-    Require(!BeginWrite(0,Kind::Owl),"must first cycle save");
-    Require(BeginWrite(0,Kind::Cycle)&&FinishWrite(0,Kind::Cycle),"cycle checkpoint");
-    Require(BeginWrite(0,Kind::Owl),"armed owl");Write(file,owl);
-    Require(FinishWrite(0,Kind::Owl),"suspend committed");
-    Require(PendingMask()==1,"pending owl marker");
-    enabled=false;Require(PendingMask()==0,"disabled classic hides marker");enabled=true;
-    auto span=[](const QByteArray& b){return std::span(reinterpret_cast<const std::uint8_t*>(b.data()),size_t(b.size()));};
-    Require(Resume(0,span(owl)),"consume actual resume");Require(Read(file)==cycle,"native cycle restored");
-    Require(PendingMask()==0,"consumed owl marker cleared");
-    Require(resume_notice,"verified owl resume arms notice");
-    Require(Resume(0,span(owl))&&Read(file)==cycle,"second resume cannot recreate suspend");
-    Require(!resume_notice,"repeated load cannot replay notice");
-    Require(BeginWrite(0,Kind::Owl),"next suspend");Write(file,owl);Require(FinishWrite(0,Kind::Owl),"next owl");
-    const auto replacement=Snapshot(false,'N');Write(file,replacement);
-    RegisterPath(file.toStdString());Require(PendingMask()==0,"replacement does not inherit stale marker");
-    Require(Resume(0,span(replacement))&&Read(file)==replacement,"replaced slot not resurrected");
-    Require(!BeginWrite(0,Kind::Owl),"copied slot requires new cycle checkpoint");
-    Require(FinishWrite(0,Kind::Cycle),"replacement cycle activates safely");
-    auto corrupt=replacement;corrupt[99]^=1;Write(file,corrupt);
-    Require(!FinishWrite(0,Kind::Cycle),"reject invalid native CRC");
-    Store store(dir+"/dekui-classic");Store::State state;QString error;
-    Require(store.Read(0,state,error)&&state.permanent==replacement,"corrupt save does not replace permanent");
-    Write(file,replacement);Require(BeginWrite(0,Kind::Owl),"failure fixture armed");
-    Write(file,owl);Require(FinishWrite(0,Kind::Owl),"failure fixture suspend");
-    // A failed read/copy may leave old CommonData. A mismatch cannot consume.
-    Require(Resume(0,span(cycle))&&Read(file)==owl,"load byte mismatch preserves owl");
-    Require(!resume_notice,"mismatch does not arm notice");
+    const auto check_region = [&](auto title, const QString& low) {
+        StartSession(title);
+        Require(!BeginWrite(0,Kind::Cycle), "a new session must register its own save paths");
+        const auto other = title == MM3D::Region::USA ? "00125600" : "00125500";
+        RegisterPath((temp.path()+"/title/00040000/"+other+"/data/00000001/save0.bin").toStdString());
+        Require(!BeginWrite(0,Kind::Cycle), "another region cannot register a save slot");
+        resume_notice=false;resume_text_active=false;
+        enabled=true;
+        const QString dir=temp.path()+"/title/00040000/"+low+"/data/00000001";
+        Require(QDir().mkpath(dir),"directory");const QString file=dir+"/save0.bin";
+        const auto cycle=Snapshot(false,'C'),owl=Snapshot(true,'O');
+        Write(file,cycle);RegisterPath(file.toStdString());
+        Require(!BeginWrite(0,Kind::Owl),"must first cycle save");
+        Require(BeginWrite(0,Kind::Cycle)&&FinishWrite(0,Kind::Cycle),"cycle checkpoint");
+        Require(BeginWrite(0,Kind::Owl),"armed owl");Write(file,owl);
+        Require(FinishWrite(0,Kind::Owl),"suspend committed");
+        Require(PendingMask()==1,"pending owl marker");
+        enabled=false;Require(PendingMask()==0,"disabled classic hides marker");enabled=true;
+        auto span=[](const QByteArray& b){return std::span(reinterpret_cast<const std::uint8_t*>(b.data()),size_t(b.size()));};
+        Require(Resume(0,span(owl)),"consume actual resume");Require(Read(file)==cycle,"native cycle restored");
+        Require(PendingMask()==0,"consumed owl marker cleared");
+        Require(resume_notice,"verified owl resume arms notice");
+        Require(Resume(0,span(owl))&&Read(file)==cycle,"second resume cannot recreate suspend");
+        Require(!resume_notice,"repeated load cannot replay notice");
+        Require(BeginWrite(0,Kind::Owl),"next suspend");Write(file,owl);Require(FinishWrite(0,Kind::Owl),"next owl");
+        const auto replacement=Snapshot(false,'N');Write(file,replacement);
+        RegisterPath(file.toStdString());Require(PendingMask()==0,"replacement does not inherit stale marker");
+        Require(Resume(0,span(replacement))&&Read(file)==replacement,"replaced slot not resurrected");
+        Require(!BeginWrite(0,Kind::Owl),"copied slot requires new cycle checkpoint");
+        Require(FinishWrite(0,Kind::Cycle),"replacement cycle activates safely");
+        auto corrupt=replacement;corrupt[99]^=1;Write(file,corrupt);
+        Require(!FinishWrite(0,Kind::Cycle),"reject invalid native CRC");
+        Store store(dir+"/dekui-classic");Store::State state;QString error;
+        Require(store.Read(0,state,error)&&state.permanent==replacement,"corrupt save does not replace permanent");
+        Write(file,replacement);Require(BeginWrite(0,Kind::Owl),"failure fixture armed");
+        Write(file,owl);Require(FinishWrite(0,Kind::Owl),"failure fixture suspend");
+        // A failed read/copy may leave old CommonData. A mismatch cannot consume.
+        Require(Resume(0,span(cycle))&&Read(file)==owl,"load byte mismatch preserves owl");
+        Require(!resume_notice,"mismatch does not arm notice");
+        const auto second=dir+"/save1.bin", third=dir+"/save2.bin";
+        const auto copiedOwl=Snapshot(true,'P');
+        RegisterPath(second.toStdString()); RegisterPath(third.toStdString());
+        Write(second,copiedOwl); // A native copy may serialize different padding and CRC.
+        Require(CopySlot(0,1),"copy pending owl");
+        Store::State source,copy;
+        Require(store.Read(0,source,error)&&store.Read(1,copy,error)&&source.receipt!=copy.receipt &&
+                copy.suspend==copiedOwl && copy.permanent==replacement,"independent copied checkpoints");
+        Require(PendingMask()==3,"both stones show pending owl");
+        Require(Resume(1,span(copiedOwl))&&Read(second)==replacement&&Read(file)==owl,"consume only copy");
+        Require(PendingMask()==1&&BeginWrite(1,Kind::Owl),"copy retains its cycle");
+        Write(third,cycle);
+        Require(CopySlot(1,2)&&BeginWrite(2,Kind::Owl),"copy cycle without pending owl");
+        Require(store.Read(2,copy,error)&&copy.permanent==cycle&&copy.suspend.isEmpty(),"cycle-only copy");
+        Require(Resume(0,span(owl))&&Read(file)==replacement,"source owl independently resumes");
+        Write(second,Snapshot(false,'V'));Write(third,Read(second));
+        Require(CopySlot(1,2)&&!BeginWrite(2,Kind::Owl),"ordinary copy retires stale destination checkpoint");
+        Require(!CopySlot(1,1)&&!CopySlot(1,3),"invalid copy cannot alter a slot");
+    };
+    check_region(MM3D::Region::USA, "00125500");
+    check_region(MM3D::Region::Europe, "00125600");
     std::cout<<"Classic native-file coordinator: cycle, owl, consume, repeated resume, copy/erase identity and CRC checks passed.\n";
 }

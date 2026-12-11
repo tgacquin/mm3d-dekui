@@ -15,6 +15,10 @@ struct Service {
     int begin=0,finish=0,load=0;bool allow=true,commit=true;
     bool Begin(unsigned,Kind){++begin;return allow;}
     bool Finish(unsigned,Kind){++finish;return commit;}
+    unsigned copies=0,source=3,destination=3;
+    void Copy(unsigned from,unsigned to){++copies;source=from;destination=to;}
+    unsigned prefetches=0;
+    void PrefetchPictograph(U32 save){Check(save==0x7751d8,"preload active save only");++prefetches;}
     void Load(unsigned,std::span<const std::uint8_t>){++load;}
 };
 int main(int argc,char** argv) {
@@ -34,6 +38,28 @@ int main(int argc,char** argv) {
     Memory m;m.words={{ctx+0x13c,0xa02},{ctx+0x180,4},{ctx+0x188,123},{0x7887f0,1},
       {play+0x13c,0x402},{play+0x10c,123},{ctx+0x148,job},{ctx+0x158,0},{job+8,0}};
     std::array<U32,16> r{};Hook hook;Service service;
+    for(bool classic:{false,true})for(bool success:{false,true}) {
+        enabled=classic;r[5]=job;m.words[job+8]=success?0:0x80000001;
+        m.words[0x346d0c]=0x7751d8;
+        const auto count=service.prefetches;
+        hook.Handle(m,r,8,service);hook.Handle(m,r,7,service);hook.Handle(m,r,7,service);
+        Check(service.prefetches==count+unsigned(success),"preload once per successful file load in either saving mode");
+    }
+    m.words[job+8]=0;
+    // Replay the native poll frame for Copy, another dialog, and a failed job.
+    constexpr U32 sp=0x23004000;
+    m.words[sp]=ctx;m.words[ctx]=0x63a550;m.words[ctx+0x5c0]=2;m.words[ctx+0x5c8]=1;
+    const auto copy_call=0x5b7fc4u;
+    const auto offset=copy_call-0x100000;
+    m.words[copy_call]=U32(b.at(offset))|U32(b.at(offset+1))<<8|U32(b.at(offset+2))<<16|U32(b.at(offset+3))<<24;
+    for (auto caller : {0x5b81dcu,copy_call+4}) for (auto result : {0x80000001u,0u}) {
+        m.words[sp+12]=caller;m.words[job+8]=result;
+        r[0]=job;r[13]=sp;hook.Handle(m,r,3,service);
+        Check(r[0]==result,"poll preserves native result");
+        Check(service.copies==unsigned(caller==copy_call+4 && result==0),"only a successful file copy clones checkpoints");
+    }
+    Check(service.source==2 && service.destination==1,"copy uses the selected slots");
+    r={};
     m.words[0x577b74]=0x62e;
     for(bool classic:{false,true,false}) {
         enabled=classic;
@@ -133,12 +159,25 @@ int main(int argc,char** argv) {
     m.words[objects+8]=labels;m.words[objects+12]=3;
     m.words[objects+0x28]=labels+4;m.words[objects+0x2c]=2;
     m.words[labels]=0x736559;m.words[labels+4]=0x6f4e;
-    for(auto pair: {std::array<U32,3>{0x69754f,0x6e6f4e,3},std::array<U32,3>{0xadc353,0x6f4e,2}}) {
-        m.words[labels]=pair[0];m.words[labels+4]=pair[1];m.words[objects+0x2c]=pair[2];
-        OwlPresentation localized;Check(localized.Confirm(m,play),"localized final choices accepted");
-        localized.Reset(m);
+    auto put_labels=[&](std::string_view yes,std::string_view no) {
+        m.words[objects+12]=yes.size();m.words[objects+0x2c]=no.size();
+        for(unsigned i=0;i<yes.size();++i)OwlPresentation::Byte(m,labels+i,static_cast<unsigned char>(yes[i]));
+        for(unsigned i=0;i<no.size();++i)OwlPresentation::Byte(m,labels+4+i,static_cast<unsigned char>(no[i]));
+    };
+    struct Pair {std::string_view yes,no;std::u32string_view glyphs;unsigned yes_count;};
+    for(const Pair pair:{Pair{"Yes","No",U"YesNo",3},Pair{"Oui","Non",U"OuiNon",3},
+                         Pair{"Sí","No",U"SíNo",2},Pair{"Sì","No",U"SìNo",2},Pair{"Ja","Nein",U"JaNein",2}}) {
+        put_labels(pair.yes,pair.no);
+        const auto before=m.words;OwlPresentation localized;
+        Check(localized.Confirm(m,play),"localized final choices accepted");
+        Check(localized.choice_glyphs==pair.glyphs && localized.yes_glyphs==pair.yes_count,
+              "accepted localized labels select the correct glyphs for drawing");
+        localized.Reset(m);Check(m.words==before,"restore localized UTF-8 spans");
     }
-    m.words[labels]=0x736559;m.words[labels+4]=0x6f4e;m.words[objects+0x2c]=2;
+    put_labels("Yes","Nein");
+    Check(!hook.presentation.Confirm(m,play),"mismatched choices do not retain the prompt");
+    put_labels("Ja","Nein");
+    const auto yes_word=m.words[labels],no_word=m.words[labels+4];
     const U32 engine=win+0x368;
     m.words[engine+0x10]=0x3f800000;m.words[engine+0x1c]=1;m.words[win+0x3d8]=10;
     r[0]=engine;r[2]=1;hook.Handle(m,r,11,service);
@@ -152,7 +191,7 @@ int main(int argc,char** argv) {
     r[0]=play+0x3bec;hook.Handle(m,r,2,service);m.words[job+8]=0;
     Check(hook.presentation.window==win,"capture verified final prompt");
     r[0]=play;r[15]=Sites[12][0]+4;hook.Handle(m,r,12,service);
-    Check(r[15]==Sites[12][0]+4&&m.words[labels+4]==0x6f4e,"retain prompt without corrupting parsed source");
+    Check(r[15]==Sites[12][0]+4&&m.words[labels+4]==no_word,"retain prompt without corrupting parsed source");
     Check(m.words[win+0x3dc]==9 && OwlPresentation::Byte(m,win+0x3b8)==5,
           "confirmation keeps completed page drawable, never inactive");
     constexpr U32 stack=0x28000000;
@@ -168,12 +207,12 @@ int main(int argc,char** argv) {
     Check(exit_fade==ExitFade::Idle,"confirmation holds for first fourteen updates");
     hook.Handle(m,r,9,service);
     Check(m.words[play+0x13c]==0x402&&exit_fade==ExitFade::Out,"verified commit starts fade with prompt retained");
-    Check(m.words[labels]==0x736559,"Yes source remains intact for rendering");
+    Check(m.words[labels]==yes_word,"Yes source remains intact for rendering");
     hook.Handle(m,r,9,service);
     Check(m.words[play+0x13c]==0x402,"wait for renderer black acknowledgement");
     exit_fade=ExitFade::Black;hook.Handle(m,r,9,service);
     Check(m.words[play+0x13c]==0x300&&m.words[play+0x10c]==0&&exit_fade==ExitFade::In,"black returns to actual title");
-    Check(m.words[labels]==0x736559&&m.words[labels+4]==0x6f4e,"restore label bytes before leaving");
+    Check(m.words[labels]==yes_word&&m.words[labels+4]==no_word,"restore label bytes before leaving");
     exit_fade=ExitFade::Idle;
     // Host commit failure must not quit, and no checkpoint means ordinary owl save.
     m.words[play+0x13c]=0x402;service.commit=false;r[0]=play+0x3bec;

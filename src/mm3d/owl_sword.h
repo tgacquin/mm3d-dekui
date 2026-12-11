@@ -35,12 +35,22 @@ template<class M> bool QuietCompletion(M& m,U32 actor) {
     const auto id=m.Read(actor),params=m.Read(actor+0x1c);
     return id&&(*id&65535)==0x1b2&&params&&!(*params&0x200)&&(*params&15)<10;
 }
+// Feather checkpoints share the owl actor but carry the 0x200 parameter bit.
+// Keep this separate from sword activation: Classic Saving disables feathers
+// independently of whether sword activation is enabled.
+template<class M> bool FeatherBlocked(M& m,U32 actor,bool classic_saving) {
+    if(!classic_saving || actor<0x100000 || actor>0x3ffffd70 || (actor&3))return false;
+    const auto id=m.Read(actor),params=m.Read(actor+0x1c);
+    return id && (*id&65535)==0x1b2 && params && (*params&0x200);
+}
 // Restoration normally waits five ticks then forces Talk after a strike. Our
 // direct activation already starts the native cutscene, so that second entry
 // must not run (including a timer queued before the option was enabled).
-template<class M,class R> void StrikeTrigger(M& m,R& r) {
+template<class M,class R> void StrikeTrigger(M& m,R& r,bool classic_saving) {
     const U32 actor=r[0];
-    if(QuietCompletion(m,actor)) {
+    // Restoration's hit timer also runs on feather checkpoints. Stop it before
+    // Talk installs the player conversation, even if sword activation is off.
+    if(FeatherBlocked(m,actor,classic_saving)||QuietCompletion(m,actor)) {
         const auto timer=m.Read(actor+0x28c),element=m.Read(actor+0x238);
         if(timer&&element) {
             m.Write(actor+0x28c,*timer&~0xff00u); // Only activation_timer.
@@ -61,19 +71,6 @@ template<class M> bool Locked(M& m,U32 actor) {
     const unsigned slot=*params&15;if(slot>=10)return false;
     auto bit=m.Read(0x626c3c+slot*4);
     return bit&&*bit&&((*save&65535)&*bit)==0;
-}
-// Feather checkpoints share the owl actor but carry the 0x200 parameter bit.
-// Keep this separate from sword activation: Classic Saving disables feathers
-// independently of whether sword activation is enabled.
-template<class M> bool FeatherBlocked(M& m,U32 actor,bool classic_saving) {
-    if(!classic_saving || actor<0x100000 || actor>0x3ffffd70 || (actor&3))return false;
-    const auto id=m.Read(actor),params=m.Read(actor+0x1c);
-    return id && (*id&65535)==0x1b2 && params && (*params&0x200);
-}
-template<class M> void BlockFeatherAcceptance(M& m,U32 actor,bool classic_saving) {
-    if(!FeatherBlocked(m,actor,classic_saving))return;
-    const auto flags=m.Read(actor+4);
-    if(flags && (*flags&0x100))m.Write(actor+4,*flags&~0x100u);
 }
 template<class M> void Update(M& m,U32 actor) {
     if(!Locked(m,actor))return;

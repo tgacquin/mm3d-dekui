@@ -22,11 +22,23 @@ inline std::atomic_bool resume_text_active{false};
 inline std::atomic<float> exit_world_alpha{0.f};
 inline std::atomic_bool exit_world_black_drawn{false};
 inline std::atomic_uint owl_draw_status{0};
+// The native game-state dispatcher consumes PrepareTitleScreen1 on its next tick.
+template<class M> bool RequestTitle(M& m,std::uint32_t ctx) {
+    if (!ctx) return false;
+    const auto state = m.Read(ctx+0x13c);
+    if (!state || !m.Read(ctx+0x10c)) return false;
+    m.Write(ctx+0x10c,0);
+    m.Write(ctx+0x13c,(*state & 0xffff0000u) | 0x300u);
+    return true;
+}
+
 enum class Kind { None, Cycle, Owl };
+void StartSession(std::uint64_t title);
 void RegisterPath(const std::string& path);
 void ObserveMessage(std::uint32_t id);
 bool BeginWrite(unsigned slot, Kind kind);
 bool FinishWrite(unsigned slot, Kind kind);
+bool CopySlot(unsigned source, unsigned destination);
 bool Resume(unsigned slot, std::span<const std::uint8_t> loaded);
 // Armed by verified checkpoint consumption, consumed before the first idle update.
 inline bool ResumeNoticeArmed() { return enabled.load() && resume_notice.load(); }

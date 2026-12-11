@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "mm3d/region.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_save_store.h"
 #include <array>
@@ -20,8 +21,8 @@ void Trace(const std::string& message) {
     if (log) log << message << '\n';
 }
 bool Fail(const QString& message) { status=message.toStdString(); Trace(status); return false; }
-QByteArray ReadNative(unsigned slot) {
-    QFile file(paths[slot]);
+QByteArray ReadNative(const QString& path) {
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size()!=Store::SnapshotSize) return {};
     return file.readAll();
 }
@@ -44,12 +45,28 @@ void ObserveMessage(std::uint32_t id) {
     last_message=id;
     Trace("message id=0x"+QString::number(id,16).toStdString());
 }
+void StartSession(std::uint64_t title) {
+    std::scoped_lock lock(mutex);
+    Region::active_title = title;
+    paths = {};
+    marker_checked = {};
+    marker_mask = 0;
+    resume_notice = false;
+    resume_text_active = false;
+    last_message = 0xffffffffu;
+    status.clear();
+}
 void RegisterPath(const std::string& path) {
     // Exact title and slot; other games/system archives are never touched.
     const auto full=QDir::fromNativeSeparators(QString::fromStdString(path));
+    std::scoped_lock lock(mutex);
+    const auto title = Region::active_title.load();
+    if (!Region::Supported(title)) return;
+    const auto directory = QStringLiteral("/title/00040000/%1/data/00000001/")
+                               .arg(static_cast<quint32>(title), 8, 16, QChar(u'0'));
     for(unsigned slot=0;slot<3;++slot) {
-        if (!full.endsWith(QString("/title/00040000/00125500/data/00000001/save%1.bin").arg(slot))) continue;
-        std::scoped_lock lock(mutex); paths[slot]=full;marker_checked={};
+        if (!full.endsWith(directory + QStringLiteral("save%1.bin").arg(slot))) continue;
+        paths[slot]=full;marker_checked={};
         Trace("path slot="+std::to_string(slot)+" "+full.toStdString());
     }
 }
@@ -60,7 +77,7 @@ bool BeginWrite(unsigned slot,Kind kind) {
     if(kind==Kind::Cycle) return true;
     Store store(Directory(slot)); Store::State state; QString error;
     if(!store.Read(slot,state,error)) return Fail(error);
-    const auto native=ReadNative(slot);
+    const auto native=ReadNative(paths[slot]);
     if(state.permanent.isEmpty()||!Valid(state.permanent)||
        (native!=state.permanent&&native!=state.suspend))
         return Fail("Classic saving starts after the next successful Song of Time cycle save.");
@@ -69,7 +86,7 @@ bool BeginWrite(unsigned slot,Kind kind) {
 bool FinishWrite(unsigned slot,Kind kind) {
     std::scoped_lock lock(mutex);
     if(slot>=3||paths[slot].isEmpty()) return Fail("Classic saving: save path unavailable.");
-    const auto native=ReadNative(slot);
+    const auto native=ReadNative(paths[slot]);
     Trace("finish slot="+std::to_string(slot)+" kind="+std::to_string(int(kind))+" bytes="+std::to_string(native.size()));
     if(!Valid(native))return Fail("Classic saving: native save verification failed; not quitting.");
     const bool owl=static_cast<unsigned char>(native[0x351e])!=0;
@@ -80,6 +97,38 @@ bool FinishWrite(unsigned slot,Kind kind) {
     marker_checked={};
     status=kind==Kind::Cycle?"Classic cycle checkpoint saved.":"Classic owl save completed.";
     Trace(status);
+    return true;
+}
+bool CopySlot(unsigned source, unsigned destination) {
+    std::scoped_lock lock(mutex);
+    if (source >= 3 || destination >= 3 || source == destination || paths[destination].isEmpty())
+        return Fail("Classic copy: invalid native save slots.");
+
+    // Both slots belong to the archive that just completed the write.
+    const auto dir = QFileInfo(paths[destination]).absoluteDir();
+    Store store(Directory(destination));
+    Store::State state;
+    QString error;
+    if (!store.Read(source, state, error)) return Fail(error);
+    QByteArray permanent, suspend;
+    if (!state.permanent.isEmpty()) {
+        const auto original = ReadNative(dir.filePath(QString("save%1.bin").arg(source)));
+        const bool pending = !state.suspend.isEmpty() && original == state.suspend;
+        if (pending || original == state.permanent) {
+            // The game serializes the destination again and recalculates its
+            // CRC. Bind its active checkpoint to those exact bytes.
+            const auto copy = ReadNative(paths[destination]);
+            if (!Valid(state.permanent) || !Valid(original) || !Valid(copy) ||
+                state.permanent[0x351e] != 0 || (copy[0x351e] != 0) != pending)
+                return Fail("Classic copy: checkpoint verification failed.");
+            permanent = pending ? state.permanent : copy;
+            if (pending) suspend = copy;
+        } else if (!Valid(original)) {
+            return Fail("Classic copy: could not verify the source save.");
+        }
+    }
+    if (!store.ReplaceFromCopy(destination, permanent, suspend, error)) return Fail(error);
+    marker_checked = {};
     return true;
 }
 bool Resume(unsigned slot,std::span<const std::uint8_t> loaded) {
@@ -93,7 +142,7 @@ bool Resume(unsigned slot,std::span<const std::uint8_t> loaded) {
     const QByteArray bytes(reinterpret_cast<const char*>(loaded.data()),loaded.size());
     // Native disk identity prevents a copied/erased/replaced slot from reviving
     // stale checkpoints. File-select previews never call this method.
-    if(bytes!=state.suspend||ReadNative(slot)!=bytes)return true;
+    if(bytes!=state.suspend||ReadNative(paths[slot])!=bytes)return true;
     if(!Valid(state.permanent)||!Valid(bytes))return Fail("Classic resume checksum failed; owl save retained.");
     // Atomically replace the native slot FIRST. A process interruption between
     // these commits leaves a permanent slot plus a stale receipt, never a lost
@@ -118,7 +167,7 @@ unsigned PendingMask() {
         if(paths[slot].isEmpty())continue;
         Store store(Directory(slot));Store::State state;QString error;
         if(store.Read(slot,state,error)&&!state.suspend.isEmpty()&&
-           ReadNative(slot)==state.suspend&&Valid(state.suspend))marker_mask|=1u<<slot;
+           ReadNative(paths[slot])==state.suspend&&Valid(state.suspend))marker_mask|=1u<<slot;
     }
     return marker_mask;
 }

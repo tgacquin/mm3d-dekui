@@ -8,7 +8,7 @@
 
 namespace MM3D::FastTime {
 using U32 = std::uint32_t;
-inline std::atomic_bool enabled{false};
+inline std::atomic_bool enabled{false}, stop_in_dungeons{false};
 constexpr U32 FirstSVC = 0xfffb40;
 constexpr U32 StaticPointer = 0x66889c;
 constexpr U32 Common = 0x7751d8;
@@ -66,10 +66,36 @@ inline U32 LiveRate(U32 current, U32 scene, bool fast) {
     if ((current != 2 && current != 3) || (scene != 3 && scene != 5)) return current;
     return fast || scene == 5 ? 3u : 2u;
 }
-template<class M, class R> void Update(M& m, R& r, U32 svc, bool fast) {
+// MM3D SceneId values for each main temple and its boss arena.
+constexpr bool TempleScene(U32 scene) {
+    switch (scene) {
+    case 0x1b: case 0x1f: // Woodfall, Odolwa
+    case 0x21: case 0x44: // Snowhead, Goht
+    case 0x49: case 0x5f: // Great Bay, Gyorg
+    case 0x16: case 0x18: case 0x36: // Stone Tower (both orientations), Twinmold
+        return true;
+    default:
+        return false;
+    }
+}
+constexpr U32 AfterClockTick = 0x172a68; // native clock-paused branch destination
+template<class M, class R> void Update(M& m, R& r, U32 svc, bool fast, bool stop_in_temples) {
     if (svc == FirstSVC) {
         const auto speed = Half(m, r[0] + 0x32);
         if (speed) {
+            // Skip the ordinary clock tick as a unit, including the schedule
+            // increment and inverted-song correction. Leave the configured
+            // rate intact so an exit or live toggle resumes it immediately.
+            if (stop_in_temples && (*speed == 2 || *speed == 3)) {
+                const auto scene = Half(m, r[4] + 0x148);
+                if (scene && TempleScene(*scene)) {
+                    const auto extra = m.Read(Common + 0x10);
+                    if (extra == 0u || extra == 0xffffffffu) {
+                        r[15] = AfterClockTick;
+                        return;
+                    }
+                }
+            }
             auto rate = *speed;
             if (const auto scene = Half(m, r[4] + SceneSpeedOffset))
                 rate = LiveRate(rate, *scene, fast);

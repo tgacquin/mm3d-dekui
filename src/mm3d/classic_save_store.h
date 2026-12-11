@@ -88,6 +88,25 @@ public:
             state.suspend.clear(); state.receipt.clear(); return true;
         });
     }
+    // Replace both checkpoints in one commit. A copied suspend belongs to the
+    // destination and receives its own one-use receipt.
+    bool ReplaceFromCopy(unsigned slot, const QByteArray& permanent, const QByteArray& suspend,
+                         QString& error) {
+        if (!ValidSlot(slot, error)) return false;
+        if (permanent.isEmpty() && !QDir(directory).exists()) return true;
+        if (!QDir().mkpath(directory)) { error = "Cannot create classic save directory."; return false; }
+        QLockFile lock(Path(slot) + ".lock");
+        if (!lock.tryLock(0)) { error = "Classic save slot is locked."; return false; }
+        if (permanent.isEmpty()) {
+            QFile file(Path(slot));
+            if (!file.exists() || file.remove()) return true;
+            error = "Cannot retire the previous classic checkpoint.";
+            return false;
+        }
+        if (!Snapshot(permanent, error) || (!suspend.isEmpty() && !Snapshot(suspend, error))) return false;
+        return Write(slot, {permanent, suspend, suspend.isEmpty() ? QByteArray{} :
+                                                  QUuid::createUuid().toRfc4122()}, error);
+    }
 private:
     QString directory;
     static QByteArray Digest(const QByteArray& data) {
@@ -112,6 +131,9 @@ private:
         if (!lock.tryLock(0)) { error = "Classic save slot is locked."; return false; }
         State state;
         if (!Read(slot, state, error) || !edit(state)) return false;
+        return Write(slot, state, error);
+    }
+    bool Write(unsigned slot, const State& state, QString& error) {
         QByteArray payload;
         QDataStream stream(&payload, QIODevice::WriteOnly);
         stream.setVersion(QDataStream::Qt_6_0);
