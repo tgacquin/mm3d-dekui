@@ -2,17 +2,101 @@
 
 ## 2.0.0
 
-- Added desktop support for decrypted European Rev 1 cartridges alongside USA Rev 1. Each region uses its own save archive. Use the USA cartridge to continue a 1.1.0 save.
-- Added first-person mouse and right-stick aiming, adjustable stick acceleration and deceleration, and optional shoulder-button firing. Controls also include shoulder and Start/Select swaps and right-stick pause tab switching.
-- Added HD lettering for HUD counters, menus and day titles, with controls for filtering and texture-pack overrides. Graphics options include FXAA and sky bloom.
-- Improved camera distance transitions between forms, entrances and first-person views. Updated interpolation for water, particles and other moving effects.
-- Updated pause menus, dungeon maps and the Bomber’s Notebook, including smoother scrolling and cursor transitions.
-- Improved custom texture upload handling and Vulkan shutdown. First-launch errors now identify ambiguous game files, invalid cartridge dumps and moved RecompLauncher inputs.
+### Highlights
 
-- RecompLauncher keeps settings chosen before Easy Setup. Players upgrading from standalone DekUI 1.1.0 can bring over all three save slots, classic checkpoints, and HD pictographs. [Save transfer instructions](INSTALL.md#bring-your-110-saves-into-recomplauncher)
-- Fixed bottled fairies leaving Link at zero hearts after the revival animation.
-- F1 and F2 support fractional HUD pixel offsets and percentage scaling. Upgrading from 1.1.0 installs the tuned HUD and menu positions, sizes and appearance once. Graphics, controls, difficulty and Restoration preferences carry over.
-- Show Pictograph uses the same even frame around the photo as the Gear viewer.
+- **HD text.** Added high-resolution lettering for dialogue, the HUD clock and counters, action buttons, file select, maps, the Bomber’s Notebook, dawn cards, and minigame messages. Choose a resolution from 1× to 4×, enable HD text by category, and let custom texture packs take priority if you prefer.
+- **Camera overhaul.** Reworked how the free camera carries its distance between gameplay, targeting, first-person items, and form changes. The camera now returns to its intended gameplay distance more consistently, making it much less likely to get stuck close to Link or far away.
+- **Bomber’s Notebook overhaul.** Reproportioned the event cards, schedule rows, and portraits. Cards and rows now animate as they expand, scrolling is smoother, and the cursor and Tatl alarm follow the list through transitions.
+- **Controller rumble.** Added rumble for events including explosions, fishing, nearby secrets, and cutscenes. Rumble strength is adjustable.
+- **European cartridge support.** Desktop DekUI now accepts decrypted European Rev 1 cartridges alongside USA Rev 1. Added support for regional dialogue, button prompts, prices, and fees. Fan translation imports still require the USA version.
+
+### Graphics and interpolation
+
+- **HUD texture filtering.** Choose **Game default**, **Nearest neighbor**, or **Linear** for HUD and menu artwork. Game default uses the game’s original mix of filters. Linear is the DekUI default.
+- **Graphics options.** Added FXAA and a sky bloom toggle. The draw distance setting now covers additional scenery and props, including palm trees, rocks, and Gossip Stones.
+- **Expanded interpolation and added support for up to 120 FPS.** Choose a target frame rate or match your display’s refresh rate.
+
+  <details>
+  <summary><b>Detailed interpolation improvements</b></summary>
+
+  **Characters, enemies, and objects**
+
+  - Tingle’s balloon now stretches and compresses smoothly as he bobs up and down.
+  - The Great Bay turtle’s body and flippers move smoothly as it swims away.
+  - Smoothed the giant Goron’s animation in Snowhead, the Ice ChuChu’s wobble, and the Big Poe’s body and lantern.
+  - Stalchild bones now continue moving smoothly after they detach, including the last piece to fall.
+  - Fixed the tips of Majora’s Wrath’s whips swinging past their intended positions between frames.
+  - Bushes follow Link’s hands smoothly while he carries them.
+  - Smoothed the held Bombchu’s rotation, the spinning Fishing Hole Pass and milk bottle rewards, and the spikes and core of hanging mines.
+  - Honey & Darling’s targets now move smoothly as they split in half and the pieces scatter.
+  - Smoothed an additional sliding door in Pirates’ Fortress as it opens and closes.
+  - Smoothed the ground moving beneath Link as Epona drags him in the opening cutscene.
+
+  **Water and swimming**
+
+  - Smoothed the water surfaces and layered currents in Pirates’ Fortress, along with the rising water spout and its cap.
+  - Smoothed the scrolling green water in Great Bay and additional current layers and pipe water in Great Bay Temple. The layers keep their individual speeds as they loop.
+  - Smoothed the waterfalls in the Great Fairy Fountains, including additional layers in Great Bay.
+  - Smoothed the waterfalls, spray, and pool surface in the Gossip Stone grotto.
+  - The spinning wakes behind the beavers now move continuously during their race.
+  - Smoothed the camera’s field-of-view change as Zora Link enters the water.
+
+  **Particles, lighting, and song effects**
+
+  - Smoothed the scrolling and rotating layers behind the Scarecrow’s Song.
+  - Smoothed the expanding rings and ground shockwave from Goron Link’s pound, including on slopes.
+  - Smoothed Skulltula landing effects under the Swamp Spider House lighting.
+  - Improved falling snow where overlapping groups of flakes previously moved at 30 FPS.
+  - Smoothed cut grass fragments in Snowhead and vine fragments in the Swamp Spider House.
+  - Smoothed the stretching fairy bubbles, bubbles from hitting slimes, and snoring bubbles of different sizes.
+  - Expanded coverage for the ice particles that appear when an enemy freezes.
+  - Smoothed the movement and flicker of individual torches, the green Gibdo flames, and the rotating rays in the sun glare.
+
+  **HUD, dialogue, and screen transitions**
+
+  - Smoothed the black circle as it opens and closes during screen transitions.
+  - Fixed the Lens of Truth causing interpolation to drop to 30 FPS in Snowhead Temple’s pillar room.
+  - Dialogue letters now appear more evenly in both CPU and GPU interpolation modes when several letters are revealed together.
+  - Expanded heart-pulse interpolation to cover more heart states and outlines. The rounded edge of the magic meter now follows the fill smoothly.
+  - Smoothed the floating point values in the Shooting Gallery and the layered “Perfect” lettering in minigames.
+
+  **Title and file-select animation**
+
+  - The title and file-select screens now animate natively at 60–120 FPS. This includes the title logo and background characters, along with the file stones, buttons, and cursor on file select.
+
+  </details>
+
+### Controls
+
+- Added right-stick aiming in first person and optional mouse aiming. Mouse and stick input can be used together. First-person stick acceleration and deceleration are independently adjustable.
+- Added optional shoulder-button firing for the bow, Hookshot, and Pictograph Box. It uses the shoulder button available in your control layout so equipped items stay accessible. Link can still shield while walking with the bow drawn.
+- Added options to swap shoulder buttons, swap Start and Select, and switch pause tabs with a sideways flick of the right stick. Start opens the item menu by default.
+
+### HUD and menus
+
+- Updated the default HUD and pause-menu layouts. HUD elements now support fractional pixel offsets and percentage scaling. Adjusted heart borders, timer placement, and the spacing between the clock and Epona’s carrots at smaller HUD sizes.
+- Added optional leading zeros for rupees based on wallet capacity. Minigame counters use the same digit spacing as rupees.
+- Updated HUD visibility for messages that let you keep playing, including fairy, Skulltula, and Gossip Stone notifications. The clock and minimap fade out for these messages, and the full HUD fades during doors and other transitions. Fixed several dialogue and minigame prompts that showed only the hearts.
+- Epona’s carrots now start fading as Link mounts or dismounts.
+- Equipped-item cursors now appear as the Items and Masks pages open. Improved selection animations and cursor layering across Items, Masks, and Gear, and added wraparound navigation.
+- Stabilized the dungeon-map parchment when switching floors and extended it behind the green banner. Areas without a map now show **No Map** on the top screen.
+- Updated file-select transitions, the name-entry keyboard, and particle colors. Custom-colored particles retain variation in shade.
+- The **Show Pictograph** prompt now uses the same even frame around the photo as the Gear viewer.
+- Added **Return to Title** from the pause menu, with a localized confirmation prompt and an audio fade. Fixed the menu exit sound being cut off after assigning an item or switching tabs.
+
+### Saving, setup, and stability
+
+- With Classic Saving enabled, feather statues stay inactive even when strike activation is enabled. Updated the European save confirmation to match the USA version’s flash and fade.
+- Fixed bottled fairies sometimes leaving Link at zero hearts after revival.
+- Improved custom texture handling during area changes. Pending replacements are discarded when their original textures are no longer in use.
+- Fixed the desktop Quit confirmation buttons and improved Vulkan shutdown on Windows.
+- Startup messages now identify unsupported cartridge dumps, multiple game files in the same folder, and game files moved after RecompLauncher setup.
+
+### Upgrading from 1.1.0
+
+- **The new HUD and menu layouts apply automatically once.** This includes positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume reset to the 2.0.0 defaults. Setup backs up the settings it replaces.
+- **Use a USA Rev 1 cartridge to continue a 1.1.0 save.** The European version uses a separate save archive. The upgrade preserves save slots, classic checkpoints, pictographs, and texture packs.
+- RecompLauncher keeps settings chosen before Easy Setup. Players moving from standalone DekUI can transfer all three save slots, classic checkpoints, and HD pictographs. [Save transfer instructions](INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
 ## 1.1.0
 
