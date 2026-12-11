@@ -44,9 +44,44 @@ inline U32 ProjectionValue(U32 native_bits,float configured) {
     const float result=std::atan(std::tan(native*rad)*std::tan(configured*rad)/std::tan(45.f*rad))/rad;
     return std::bit_cast<U32>(result);
 }
+// FREE0 can hold a copy of the visible gameplay view for several updates
+// before the cutscene places its camera. Keep the lens with that copied pose.
+struct ProjectionHandoff {
+    U32 game{}, projection{}, subcamera{}, native_lens{};
+    std::uint64_t frame{};
+    std::array<float,6> pose{};
+
+    template<class M> bool Inherits(M& m,U32 play,U32 view,U32 index,bool scripted,std::uint64_t tick) {
+        const auto lens=m.Read(view+0x18);
+        std::array<float,6> current{};
+        for(unsigned i=0;i<current.size();++i) {
+            const auto value=m.Read(view+0x28+i*4);
+            if(!value || !std::isfinite(current[i]=std::bit_cast<float>(*value))) {
+                *this={};return false;
+            }
+        }
+        if(!lens) { *this={};return false; }
+        if(index==0 && !scripted) {
+            *this={play,view,0,*lens,tick,current};
+            return false;
+        }
+        if(scripted && index!=0 && game==play && projection==view && native_lens==*lens &&
+           (!subcamera || subcamera==index) && tick>=frame && tick-frame<=1) {
+            const auto displacement=[&](unsigned i) {
+                return std::hypot(current[i]-pose[i],current[i+1]-pose[i+1],current[i+2]-pose[i+2]);
+            };
+            if(displacement(0)<=.05f && displacement(3)<=.05f) {
+                subcamera=index;frame=tick;return true;
+            }
+        }
+        *this={};
+        return false;
+    }
+};
+
 // Restoration's Play camera array: main at408, four198-byte cameras,
 // active index atA7A, Camera::state at156 (DEMO0/FREE0 scripted cameras).
-template<class M> bool ScriptedCamera(M& m) {
+template<class M> bool ScriptedCamera(M& m,U32 projection,ProjectionHandoff* handoff,std::uint64_t tick) {
     auto context=m.Read(0x72f5c0);
     const auto pointer=[](U32 p,U32 size){return p>=0x100000&&!(p&3)&&p<0x40000000&&size<=0x40000000-p;};
     if(!context||!pointer(*context,0x170))return false;
@@ -58,7 +93,9 @@ template<class M> bool ScriptedCamera(M& m) {
     auto owner=m.Read(camera+0xa0),state=m.Read(camera+0x154);
     if(owner!=game||!state)return false;
     const unsigned setting=*state>>16;
-    return setting==9||setting==10;
+    const bool scripted=setting==9||setting==10;
+    if(handoff && handoff->Inherits(m,*game,projection,index,scripted,tick))return false;
+    return scripted;
 }
 // Restoration's verified ChangeMode trampoline, after arguments are restored.
 constexpr U32 ChangeModePC=0x7d0910,ChangeModeWord=0xe2804c01,ChangeModeSVC=0xffffb3;
@@ -72,12 +109,12 @@ template<class M> bool ChangeModeCodeMatches(M& m) {
     for(unsigned i=0;i<code.size();++i)if(m.Read(0x7d08e4+4*i)!=std::optional<U32>(code[i]))return false;
     return true;
 }
-template<class M> float ConfiguredFov(M& m,U32 projection) {
+template<class M> float ConfiguredFov(M& m,U32 projection,ProjectionHandoff* handoff=nullptr,std::uint64_t tick=0) {
     // Only the live top-screen projection, not menu or preview cameras.
     if(m.Read(CameraPointer)==std::optional<U32>(projection)&&
        m.Read(projection+4)==std::optional<U32>(0)&&m.Read(projection+8)==std::optional<U32>(400)&&
        m.Read(projection+12)==std::optional<U32>(0)&&m.Read(projection+16)==std::optional<U32>(240)) {
-        if(ScriptedCamera(m))return desired_cutscene_fov.load();
+        if(ScriptedCamera(m,projection,handoff,tick))return desired_cutscene_fov.load();
     }
     return desired_fov.load();
 }
