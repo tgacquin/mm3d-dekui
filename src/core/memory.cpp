@@ -400,7 +400,11 @@ MemorySystem::Impl::Impl(Core::System& system_)
       n3ds_extra_ram_mem(std::make_shared<BackingMemImpl<Region::N3DS>>(*this)),
       dsp_mem(std::make_shared<BackingMemImpl<Region::DSP>>(*this)) {}
 
-MemorySystem::MemorySystem(Core::System& system) : impl(std::make_unique<Impl>(system)) {}
+// Software rasterizer workers sample textures concurrently. Keep the common
+// FCRAM lookup precomputed and read-only across all rendering threads.
+MemorySystem::MemorySystem(Core::System& system)
+    : impl(std::make_unique<Impl>(system)),
+      phys_mem_region_info_cache{&impl->fcram_mem, FCRAM_PADDR, FCRAM_N3DS_SIZE} {}
 MemorySystem::~MemorySystem() = default;
 
 template <class Archive>
@@ -893,48 +897,20 @@ std::string MemorySystem::ReadCString(VAddr vaddr, std::size_t max_length) {
 
 MemorySystem::PhysMemRegionInfo MemorySystem::GetPhysMemRegionInfo(PAddr address) {
     if (address >= phys_mem_region_info_cache.region_start &&
-        address < phys_mem_region_info_cache.region_end) {
+        address <= phys_mem_region_info_cache.region_end) {
         return phys_mem_region_info_cache;
     }
 
-    constexpr std::array memory_areas = {
-        std::make_pair(VRAM_PADDR, VRAM_SIZE),
-        std::make_pair(DSP_RAM_PADDR, DSP_RAM_SIZE),
-        std::make_pair(FCRAM_PADDR, FCRAM_N3DS_SIZE),
-        std::make_pair(N3DS_EXTRA_RAM_PADDR, N3DS_EXTRA_RAM_SIZE),
-    };
-
-    const auto area = std::find_if(memory_areas.begin(), memory_areas.end(), [&](const auto& area) {
-        // Note: the region end check is inclusive because the user can pass in an address that
-        // represents an open right bound
-        return address >= area.first && address <= area.first + area.second;
-    });
-
-    if (area == memory_areas.end()) [[unlikely]] {
-        LOG_ERROR(HW_Memory, "Unknown GetPhysMemRegionInfo @ {:#08X} at PC {:#08X}", address,
-                  impl->GetPC());
-        phys_mem_region_info_cache = PhysMemRegionInfo();
-        return phys_mem_region_info_cache;
-    }
-
-    switch (area->first) {
-    case VRAM_PADDR:
-        phys_mem_region_info_cache = {&impl->vram_mem, area->first, area->second};
-        break;
-    case DSP_RAM_PADDR:
-        phys_mem_region_info_cache = {&impl->dsp_mem, area->first, area->second};
-        break;
-    case FCRAM_PADDR:
-        phys_mem_region_info_cache = {&impl->fcram_mem, area->first, area->second};
-        break;
-    case N3DS_EXTRA_RAM_PADDR:
-        phys_mem_region_info_cache = {&impl->n3ds_extra_ram_mem, area->first, area->second};
-        break;
-    default:
-        UNREACHABLE();
-    }
-
-    return phys_mem_region_info_cache;
+    // Blits can ask for the one-past-end address of a region.
+    if (address >= VRAM_PADDR && address <= VRAM_PADDR_END)
+        return {&impl->vram_mem, VRAM_PADDR, VRAM_SIZE};
+    if (address >= DSP_RAM_PADDR && address <= DSP_RAM_PADDR_END)
+        return {&impl->dsp_mem, DSP_RAM_PADDR, DSP_RAM_SIZE};
+    if (address >= N3DS_EXTRA_RAM_PADDR && address <= N3DS_EXTRA_RAM_PADDR_END)
+        return {&impl->n3ds_extra_ram_mem, N3DS_EXTRA_RAM_PADDR, N3DS_EXTRA_RAM_SIZE};
+    LOG_ERROR(HW_Memory, "Unknown GetPhysMemRegionInfo @ {:#08X} at PC {:#08X}", address,
+              impl->GetPC());
+    return {};
 }
 
 u8* MemorySystem::GetPhysicalPointer(PAddr address) {
