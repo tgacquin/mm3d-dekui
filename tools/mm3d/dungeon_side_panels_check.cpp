@@ -128,7 +128,7 @@ int main() {
                 assert(!h.shadow_scratch.End(m)&&m.words==border_state);
                 h.Begin(m,map);
                 const auto layered=h.ShadowRoot(m,map,root);
-                assert(layered!=map+8&&m.words[layered+0x18]==24);
+                assert(layered!=map+8&&m.words[layered+0x18]==26);
                 const auto children=m.words[layered+0x14];
                 assert(m.words[root+0x18]==22); // border remains a separate draw
                 for(unsigned side=0;side<2;++side)for(unsigned band=0;band<12;++band) {
@@ -140,6 +140,22 @@ int main() {
                     assert(f(n+0xfc)==28&&f(n+0xf4)==scale);
                 }
                 assert(h.shadow_scratch.End(m)==root);h.End(m);assert(m.words==border_state);
+                // The map strip remains above the brown border with side shadows off.
+                // Its native material and fade are shared with the existing backdrop.
+                {
+                    const float previous=MM3D::NativeInventory::shadow_opacity.exchange(0);
+                    h.Begin(m,map);
+                    const auto only=h.ShadowRoot(m,map,root);
+                    assert(only!=map+8&&m.words.at(only+0x18)==2);
+                    const auto strip=m.words.at(m.words.at(only+0x14)),geo=m.words.at(strip+0x28);
+                    const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
+                    assert(f(strip+0x134)==.6f && f(strip+0xec)==40.f && f(strip+0xe0)==scale);
+                    assert(std::abs(f(strip+0xfc)+f(strip+0xf4)*f(geo+0x18))<.0001f);
+                    assert(std::abs(f(strip+0xf4)*f(geo+0x24)-28.f)<.0001f);
+                    assert(h.shadow_scratch.End(m)==root);h.End(m);
+                    assert(m.words==border_state);
+                    MM3D::NativeInventory::shadow_opacity=previous;
+                }
                 // Native transforms can retain signed zero from an earlier
                 // zoom/minimap pose. Equivalent numeric zeros must draw the
                 // same shadow, without requiring a zoom cycle to rewrite them.
@@ -193,7 +209,7 @@ int main() {
     assert(m.words[queues[2]+4+0x80]==labels);
     assert(m.words[queues[3]+4+0x80]==controls&&m.words[queues[3]+8+0x80]==menu);
     for(auto node:groups)for(unsigned off=0;off<0x140;off+=4)assert(m.words[node+off]==native[node+off]);
-    // Early pass draws only the red direction-arrow branch; late pass keeps
+    // Early pass draws the direction arrows and native map shadows; late pass keeps
     // all controls/nameplates but cannot redraw arrows over the description.
     assert(h.arrows_early);
     const auto routed_state=m.words;
@@ -201,7 +217,7 @@ int main() {
         h.Pass(m,manager,pass);h.Begin(m,menu);
         for(unsigned i=0;i<groups.size();++i) {
             const bool visible=m.words[groups[i]+0xd4]&1;
-            assert(visible==(i!=7&&i!=8&&((pass==2)==(i==0))));
+            assert(visible==(i!=2&&i!=7&&i!=8&&((pass==2)==(i==0||i==10))));
         }
         h.End(m);assert(m.words==routed_state);
     }
@@ -216,7 +232,7 @@ int main() {
         for(unsigned pass:{2u,3u}) {
             h.Pass(m,manager,pass);h.Begin(m,menu);
             for(unsigned i=0;i<groups.size();++i) {
-                const bool expected=i!=7&&i!=8&&((pass==2)==(i==0))&&
+                const bool expected=i!=2&&i!=7&&i!=8&&((pass==2)==(i==0||i==10))&&
                     (i!=10||(visible&&zoom!=1&&zoom!=2));
                 assert(bool(m.words[groups[i]+0xd4]&1)==expected);
             }

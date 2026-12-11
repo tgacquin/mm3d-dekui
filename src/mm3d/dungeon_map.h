@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/native_inventory.h"
+#include "mm3d/file_name_outline.h"
 #include "mm3d/native_minimap.h"
 #include "mm3d/item_preview.h"
 #include <cstdio>
@@ -18,7 +19,11 @@ struct Options {
     bool side_panels=true,top_strip=true;
     ButtonPose top_panel{0,0,.3125f};
     float panel_darkness=0;
+    ButtonPose no_map_label{0,0,1};
     float arrow_scale=1;
+    float edge_fade=12;
+    float top_blend=12;
+    float shadow_extension_up=12, item_floor_shadow_up=12;
     std::array<std::array<float,2>,4> arrow_offsets{}; // up, down, left, right
     OcarinaPrompt::Options prompts{true,0,0,1,1,20};
     // Retained global transform from older profiles; the editor now exposes
@@ -29,8 +34,9 @@ struct Options {
     Options() { for(auto& p:poses)p={40,0,1};poses[Model]=poses[Description]={0,0,1}; }
 };
 inline std::atomic<bool> enabled{true},side_panels{true},top_strip{true};
+inline AtomicButtonPose no_map_label{0,0,1};
 inline AtomicButtonPose top_panel{0,0,.3125f};
-inline std::atomic<float> panel_darkness{0},arrow_scale{1};
+inline std::atomic<float> panel_darkness{0},arrow_scale{1},top_blend{12},shadow_extension_up{12},item_floor_shadow_up{12};
 inline std::array<std::array<std::atomic<float>,2>,4> arrow_offsets{};
 inline constexpr std::array<const char*,4> ArrowNames{"up","down","left","right"};
 inline std::atomic<float> prompt_x{0},prompt_y{0},prompt_scale{1},prompt_icon_scale{1},prompt_spacing{20};
@@ -52,8 +58,13 @@ template<class M> void LogInput(M& m,U32 owner,U32 buttons){
 }
 // waiting, outside, dungeon, guarded
 inline void Apply(const Options& o) {
+    no_map_label.x=o.no_map_label.x;no_map_label.y=o.no_map_label.y;no_map_label.scale=o.no_map_label.scale;
     enabled=o.enabled;side_panels=o.side_panels;panel_darkness=o.panel_darkness;
     arrow_scale=o.arrow_scale;
+    top_blend=std::clamp(o.top_blend,0.f,64.f);
+    shadow_extension_up=std::clamp(o.shadow_extension_up,0.f,240.f);
+    item_floor_shadow_up=std::clamp(o.item_floor_shadow_up,0.f,240.f);
+    DungeonMapInterpolation::edge_fade=o.edge_fade;
     for(unsigned i=0;i<4;++i)for(unsigned c=0;c<2;++c)arrow_offsets[i][c]=o.arrow_offsets[i][c];
     prompt_group_pose.x=o.prompt_group.x;prompt_group_pose.y=o.prompt_group.y;
     prompt_group_pose.scale=o.prompt_group.scale;prompt_group_icon_scale=o.prompt_group.icon_scale;
@@ -86,12 +97,46 @@ constexpr std::array<std::pair<U32,U32>,12> OverviewCursorGuards{{
 }};
 constexpr U32 WorldEnd=0x596ff4;
 constexpr U32 FirstSVC=0xffffa0;
+// Flat radar sprites load projected coordinates as floats, pass them through an
+// integer ABI, then convert them back to float for the draw. Pair each source
+// load with the return address of its zoomed-mode call to the quad builder.
+constexpr U32 MarkerSVC=0xffeb80, MarkerLoad=0xecd10a02;
+constexpr std::array<std::pair<U32,U32>,9> MarkerSites{{
+    {0x59c3d0,0x59c48c},{0x59c4ac,0x59c548},{0x59c5bc,0x59c5dc},
+    {0x59c60c,0x59c62c},{0x59c648,0x59c698},{0x59c6e0,0x59c75c},
+    {0x59cb28,0x59cba0},{0x59cbb8,0x59cc34},{0x59cc4c,0x59ccc8}
+}};
+constexpr U32 MarkerOutput=0x59d028, MarkerOutputWord=0xe28d1010;
+// The player marker reads cached signed halfwords. Keep the original float
+// projection for its two layers, including the rotated directional arrow.
+constexpr U32 DetailSVC=MarkerSVC+16;
+constexpr std::array<std::pair<U32,U32>,3> DetailSites{{
+    {0x1aee8c,0xed9d0a00}, {0x59cdb0,0xe3a04000}, {0x59cb08,0xe28dd030}
+}};
+constexpr std::array<std::pair<U32,U32>,7> DetailGuards{{
+    {0x1aee88,0xeb004533},{0x1aee98,0xe1c405b0},{0x1aeea8,0xe1c405b2},
+    {0x59cd50,0xe92d43f0},{0x59cd60,0xe24dd09c},{0x59cdac,0xeef82ae2},
+    {0x59cb04,0xebf1fb51}
+}};
 inline U32 Instruction(U32 pc,U32 word) {
+    for(unsigned i=0;i<DetailSites.size();++i)
+        if(DetailSites[i]==std::pair{pc,word})return 0xef000000|(DetailSVC+i);
+    if(word==MarkerLoad)for(unsigned i=0;i<MarkerSites.size();++i)
+        if(pc==MarkerSites[i].first)return 0xef000000|(MarkerSVC+i);
+    if(pc==MarkerOutput&&word==MarkerOutputWord)return 0xef000000|(MarkerSVC+MarkerSites.size());
     for(unsigned i=0;i<PCs.size();++i)if(pc==PCs[i]&&word==Words[i])
         return (word & 0xf0000000) | 0x0f000000 | (FirstSVC + i);
     return word;
 }
 template<class M> bool CodeMatches(M& m) {
+    for(auto [at,word]:DetailSites)if(m.Read(at)!=word)return false;
+    for(auto [at,word]:DetailGuards)if(m.Read(at)!=word)return false;
+    for(auto [load,ret]:MarkerSites) {
+        const U32 call=0xeb000000u|(((0x59cfd4u-(ret+4))>>2)&0x00ffffffu);
+        if(m.Read(load)!=MarkerLoad||m.Read(ret-4)!=call)return false;
+    }
+    if(m.Read(MarkerOutput)!=MarkerOutputWord||m.Read(0x59d020)!=0xeeb83ae3||
+       m.Read(0x59d024)!=0xeef82ae2)return false;
     for(unsigned i=0;i<PCs.size();++i)if(m.Read(PCs[i])!=std::optional<U32>(Words[i]))return false;
     for(auto [at,word]:ZoomGuards)if(m.Read(at)!=std::optional<U32>(word))return false;
     for(auto [at,word]:OverviewCursorGuards)if(m.Read(at)!=std::optional<U32>(word))return false;
@@ -110,6 +155,16 @@ template<class M> std::optional<bool> Dungeon(M& m,U32 owner) {
     const unsigned outside=(*bits>>8)&255,soaring=(*bits>>16)&255;
     if(outside>1||soaring!=0)return {}; // Soaring/warp UI keeps its native behavior.
     return outside==0;
+}
+template<class M> bool MaplessArea(M& m,U32 owner,bool dungeon) {
+    // Map initialization resolves this byte from the entrance's region table.
+    // Region 6 bypasses the world-map renderer independently of map ownership.
+    return !dungeon && Pointer(owner,0x794) && (m.Read(owner+0x74c).value_or(~0u)&255)==6;
+}
+template<class M> bool HideWorldItemModel(M& m,U32 context) {
+    if(!enabled||!context||m.Read(0x72f5c0)!=context)return false;
+    const U32 page=m.Read(0x72f5c4).value_or(0);
+    return Pointer(page,0x794)&&m.Read(page)==0x639de4&&Dungeon(m,page)==false;
 }
 template<class M> U32 FilterA(M& m,U32 owner,U32 buttons) {
     auto mode=Dungeon(m,owner);return mode&&!*mode ? buttons&~1u : buttons;
@@ -133,6 +188,51 @@ struct Hook {
     bool dungeon=false,valid=false,armed=false,border_overlay=false,arrows_early=false;
     std::vector<NativeMinimap::Entry> before;
     std::optional<U32> marker_style_restore;
+    bool precise_markers=false;
+    U32 marker_return=0;
+    std::array<U32,2> marker_xy{};
+    template<class F> void RememberMarker(unsigned site,const F& fp) {
+        marker_return=precise_markers?MarkerSites[site].second:0;
+        marker_xy={fp[1],fp[2]};
+    }
+    template<class F> void RestoreMarker(U32 caller,F& fp) {
+        if(!precise_markers||std::exchange(marker_return,0u)!=caller)return;
+        // The native flat quad uses s6/s5 for X/Y at this point.
+        if(std::trunc(std::bit_cast<float>(marker_xy[0]))==std::bit_cast<float>(fp[6])&&
+           std::trunc(std::bit_cast<float>(marker_xy[1]))==std::bit_cast<float>(fp[5])) {
+            fp[6]=marker_xy[0];fp[5]=marker_xy[1];
+        }
+    }
+
+    std::array<U32,2> player_xy{};
+    std::optional<std::uint64_t> player_projection_frame;
+
+    template<class F> void RestorePlayerMarker(std::uint64_t frame,U32 caller,F& fp,bool rotated) const {
+        if(!precise_markers||!player_projection_frame||frame-*player_projection_frame>1)return;
+        if(rotated ? (caller!=0x59c870&&caller!=0x59c8a0) : (caller!=0x59c954&&caller!=0x59c98c))return;
+        const unsigned x=rotated?2:6;
+        if(std::trunc(std::bit_cast<float>(player_xy[0]))==std::bit_cast<float>(fp[x])&&
+           std::trunc(std::bit_cast<float>(player_xy[1]))==std::bit_cast<float>(fp[5])) {
+            fp[x]=player_xy[0];fp[5]=player_xy[1];
+        }
+    }
+
+    // Draw-local atlas matrix from the radar builder. Sample between the
+    // outer texel centers of the icon, including when the quad is rotated.
+    template<class M> void InsetRadarCell(M& m,U32 matrix) const {
+        if(!armed||!valid||!dungeon||!Pointer(matrix,48))return;
+        for(unsigned axis=0;axis<2;++axis) {
+            const U32 basis=matrix+20*axis,translation=matrix+12+16*axis;
+            const auto a=m.Read(basis),b=m.Read(translation);
+            if(!a||!b)continue;
+            const float step=1.f/(axis?64.f:128.f);
+            const float size=std::bit_cast<float>(*a),start=std::bit_cast<float>(*b);
+            if(!(size>step&&size<=1.f)||!std::isfinite(start))continue;
+            m.Write(basis,std::bit_cast<U32>(size-step));
+            m.Write(translation,std::bit_cast<U32>(start+.5f*step));
+        }
+    }
+
     std::vector<U32> routed;
     std::vector<std::vector<Write>> frames;
     struct ZoomChoice {U32 game,scene,mode;};
@@ -173,7 +273,7 @@ struct Hook {
         if(cursor&&!LayoutNamed(m,cursor,"CursorItemCollect"))return;
         for(unsigned i=0;i<Count;++i){
             frame[i]={poses[i].x.load(),poses[i].y.load(),poses[i].scale.load()};
-            auto p=frame[i];if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<.1f||p.scale>3)return;
+            auto p=frame[i];if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<=0)return;
         }
         valid=true;status=dungeon?2:1;
     }
@@ -209,8 +309,7 @@ struct Hook {
         const auto& p=poses[Model];
         preview.sx=p.scale.load();preview.dx=p.x.load();preview.dy=p.y.load();
         if(!std::isfinite(preview.sx)||!std::isfinite(preview.dx)||!std::isfinite(preview.dy))preview.drawing=false;
-        preview.sx=std::clamp(preview.sx,.25f,2.f);
-        preview.dx=std::clamp(preview.dx,-20.f,20.f);preview.dy=std::clamp(preview.dy,-20.f,20.f);
+        preview.sx=std::max(preview.sx,.0001f);
     }
     template<class M> bool SkipWorld(M& m,U32 page) const {
         // Called after the purple UpWorldMapBG is submitted, before the world
@@ -222,7 +321,7 @@ struct Hook {
     }
     template<class M> bool AdjustArrows(M& m,U32 root,std::vector<Write>& writes) {
         const float scale=arrow_scale.load();
-        if(!std::isfinite(scale)||scale<.1f||scale>3)return false;
+        if(!std::isfinite(scale)||scale<=0)return false;
         const auto p=frame[Map];
         for(unsigned i=0;i<4;++i) {
             const float x=arrow_offsets[i][0].load(),y=arrow_offsets[i][1].load();
@@ -249,6 +348,30 @@ struct Hook {
                 p.x+x+p.scale*(1-scale)*cx,p.y+y+p.scale*(1-scale)*cy}))return false;
         }
         return true;
+    }
+    template<class M> void ExtendItemFloorShadows(M& m,U32 group,std::vector<Write>& writes) {
+        const float extension=item_floor_shadow_up.load();
+        if(!(extension>0))return;
+        const auto pose=frame[Map];
+        for(const char* side:{"bb_map_area_left","bb_map_area_right"}) {
+            const U32 branch=panel_scratch.Child(m,group,side);
+            const U32 pane=branch?panel_scratch.Child(m,branch,(std::string(side)+"_pane").c_str()):0;
+            if(!pane)continue;
+            const U32 geo=m.Read(pane+0x28).value_or(0);
+            if(!Pointer(geo,0x28))continue;
+            const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0x7fc00000));};
+            const float y=read(geo+0x18),h=read(geo+0x24);
+            const float scale=pose.scale*read(pane+0xf4),origin=pose.y+pose.scale*read(pane+0xfc);
+            const float first=origin+scale*y,last=origin+scale*(y+h);
+            const float height=std::abs(last-first);
+            if(!std::isfinite(first)||!std::isfinite(last)||!(height>0))continue;
+            // Stretch only the native backdrop pane around its lower edge.
+            // The sibling item icons and floor selector keep their native pose.
+            const float bottom_local=first>last?y:y+h;
+            const float new_scale=scale*(1.f+extension/height);
+            helper.Stage(m,writes,pane+0xf4,std::bit_cast<U32>(new_scale));
+            helper.Stage(m,writes,pane+0xfc,std::bit_cast<U32>(origin+(scale-new_scale)*bottom_local));
+        }
     }
     template<class M> bool Prepare(M& m,U32 layout,std::vector<Write>& writes) {
         std::vector<U32> seen;
@@ -290,18 +413,67 @@ struct Hook {
             auto child=m.Read(*list+i*4);if(!child)return false;
             unsigned j=0;for(;j<names.size();++j)if(Named(m,*child,names[j]))break;
             if(j==names.size()||(found&(1u<<j))||!transform(*child,parts[j]))return false;
+            if(j==10 && !zoomed && pass==(arrows_early?2u:3u))ExtendItemFloorShadows(m,*child,writes);
             if(j==0&&!AdjustArrows(m,*child,writes))return false;
             // The native touch Zoom buttons are replaced by the A/text prompt.
-            // Only the four red direction arrows draw in the earlier pass.
+            // Draw the arrows and the native overview shadows before the header.
             // The item/floor controls and labels retain their normal late pass.
-            if(j==7||j==8||(j==10&&zoomed)||
-               (arrows_early&&(pass==2||pass==3)&&((pass==2)!=(j==0)))) {
+            if(j==2||j==7||j==8||(j==10&&zoomed)||
+               (arrows_early&&(pass==2||pass==3)&&((pass==2)!=(j==0||j==10)))) {
                 auto flags=m.Read(*child+0xd4);
                 if(!flags||!helper.Stage(m,writes,*child+0xd4,*flags&~1u))return false;
             }
             found|=1u<<j;
         }
         return found==0x7ff;
+    }
+    template<class M> float NoMapCloseOpacity(M& m,U32 title) const {
+        // SubMenuTitle animates position only. Follow its native exit player,
+        // including fractional frames when the menu runs at 60 Hz.
+        const U32 players=m.Read(title+0x14c).value_or(0),count=m.Read(title+0x150).value_or(0);
+        if(count>64 || !Pointer(players,count*4))return 1.f;
+        for(unsigned i=0;i<count;++i) {
+            const U32 player=m.Read(players+4*i).value_or(0);
+            if(!Pointer(player,0x18) ||
+               !DialogueScale::Name(m,m.Read(player+4).value_or(0),"in_out_anim_player"))continue;
+            const U32 clip=m.Read(player+0xc).value_or(0);
+            if(!Pointer(clip,0x18) ||
+               !DialogueScale::Name(m,m.Read(clip+8).value_or(0),"out_sub_title_anim"))break;
+            const U32 duration=m.Read(clip+0xc).value_or(0);
+            const float frame=std::bit_cast<float>(m.Read(player+0x10).value_or(0));
+            if(duration && std::isfinite(frame))return 1.f-std::clamp(frame/float(duration),0.f,1.f);
+        }
+        return 1.f;
+    }
+    template<class M> bool PrepareNoMap(M& m,std::vector<Write>& writes) {
+        const U32 root=panel+8;
+        const U32 all=panel_scratch.Child(m,root,"all");
+        const U32 group=panel_scratch.Child(m,all,"disp_no_map_g");
+        const U32 pane=panel_scratch.Child(m,group,"disp_no_map_pane");
+        if(!pane)return false;
+        const U32 geo=m.Read(pane+0x28).value_or(0);
+        if(!Pointer(geo,0x7c) || (m.Read(geo+4).value_or(0)&65535)!=6)return false;
+        const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0x7fc00000u));};
+        const float scale=no_map_label.scale.load(),w=read(geo+0x20),h=read(geo+0x24);
+        const float x=200+no_map_label.x.load()-scale*(read(geo+0x14)+w*.5f);
+        const float y=120+no_map_label.y.load()-scale*(read(geo+0x18)+h*.5f);
+        if(!(scale>0 && w>0 && h>0) || !std::isfinite(x) || !std::isfinite(y))return false;
+        // Submit only the original localized sprite. Its native parent may be
+        // hidden based on ownership even when the current entrance is mapless.
+        const U32 list=m.Read(root+0x14).value_or(0);
+        const auto flags=m.Read(pane+0xd4);
+        if(!Pointer(list) || !flags || !helper.Stage(m,writes,list,pane) ||
+           !helper.Stage(m,writes,root+0x18,1) || !helper.Stage(m,writes,pane+0xd4,*flags|1u))return false;
+        const U32 title=m.Read(owner+0x20).value_or(0);
+        float alpha=1.f;
+        if(LayoutNamed(m,title,"SubMenuTitle")) {
+            const U32 title_all=panel_scratch.Child(m,title+8,"all");
+            if(title_all)alpha=read(title_all+0x134)*NoMapCloseOpacity(m,title);
+        }
+        if(!(alpha>=0.f && alpha<=1.f))return false;
+        for(auto [offset,v]:{std::pair{0xe0u,scale},{0xe4u,0.f},{0xecu,x},{0xf0u,0.f},{0xf4u,scale},{0xfcu,y},{0x134u,alpha}})
+            if(!helper.Stage(m,writes,pane+offset,std::bit_cast<U32>(v)))return false;
+        return true;
     }
     template<class M> void Pass(M& m,U32 manager,U32 screen) {
         pass=screen;if(screen!=4)return;routed.clear();border_overlay=false;arrows_early=false;header_y=0;
@@ -324,8 +496,10 @@ struct Hook {
                 const U32 entry=*it;
                 const bool match=q==0?(entry&& (entry==backgrounds[0]||entry==backgrounds[1])):(entry==panel||(cursor&&entry==cursor));
                 if(!match){++it;continue;}
-                if(dungeon){
-                    std::vector<Write> preview;if(!Prepare(m,entry,preview))return;
+                const bool label=entry==panel && MaplessArea(m,owner,dungeon);
+                if(dungeon || label){
+                    std::vector<Write> preview;
+                    if(label?!PrepareNoMap(m,preview):!Prepare(m,entry,preview))return;
                     auto& target=queues[q+2][p];if(target.size()>=32)return;
                     for(auto& b:queues[q+2])if(std::find(b.begin(),b.end(),entry)!=b.end())return;
                     target.push_back(entry);moved.push_back(entry);
@@ -336,12 +510,18 @@ struct Hook {
         // Native top-screen order is: background layout 1, map/radar batch 4,
         // layout 2 (banner/text), batch 5, layout 3 (menu controls). Insert the
         // border FIRST in layout 2, never around or after the menu's root.
-        const bool overlay=dungeon&&(side_panels.load()||top_strip.load())&&
-            std::find(moved.begin(),moved.end(),backgrounds[0])!=moved.end()&&
-            std::find(moved.begin(),moved.end(),backgrounds[1])!=moved.end()&&MapWindow(m).has_value();
+        const bool panels=side_panels.load()||top_strip.load();
+        const auto window=dungeon?MapWindow(m):std::nullopt;
+        const bool feather=window && (*window)[2]>0 && (*window)[2]<240 && top_blend.load()>0;
+        const bool overlay=window && (panels||feather) &&
+            std::find(moved.begin(),moved.end(),backgrounds[1])!=moved.end() &&
+            (!panels || std::find(moved.begin(),moved.end(),backgrounds[0])!=moved.end());
         const bool early=dungeon&&std::find(moved.begin(),moved.end(),panel)!=moved.end();
         std::vector<U32> prefix;
-        if(overlay)prefix={backgrounds[0],backgrounds[1]};
+        if(overlay) {
+            if(panels)prefix.push_back(backgrounds[0]);
+            prefix.push_back(backgrounds[1]);
+        }
         // Native MessageWindow draws before the final menu layer. Draw the
         // direction arrows before it as well, in their owning layout context.
         if(early)prefix.push_back(panel);
@@ -359,9 +539,35 @@ struct Hook {
         routed=std::move(moved);border_overlay=overlay;arrows_early=early;
     }
     template<class M> void Begin(M& m,U32 layout) {
-        frames.emplace_back();if(!valid||!dungeon||(pass!=1&&pass!=2&&pass!=3)||std::find(routed.begin(),routed.end(),layout)==routed.end())return;
-        std::vector<Write> writes;if(!Prepare(m,layout,writes))return;
-        for(auto w:writes)m.Write(w.address,w.after);frames.back()=std::move(writes);
+        frames.emplace_back();
+        if (!valid) return;
+        if (!dungeon) {
+            if(pass==3 && layout==panel && std::ranges::find(routed,panel)!=routed.end()) {
+                std::vector<Write> writes;
+                if(PrepareNoMap(m,writes)) {
+                    for(auto w:writes)m.Write(w.address,w.after);
+                    frames.back()=std::move(writes);
+                } else if(m.Read(panel+8+0x18)) {
+                    helper.Stage(m,frames.back(),panel+8+0x18,0);
+                    m.Write(panel+8+0x18,0);
+                }
+            }
+            return;
+        }
+        auto& saved = frames.back();
+        if (pass >= 1 && pass <= 3 && std::ranges::find(routed,layout) != routed.end()) {
+            std::vector<Write> writes;
+            if (Prepare(m,layout,writes)) {
+                for (const auto& w : writes) m.Write(w.address,w.after);
+                saved = std::move(writes);
+            }
+        }
+        if constexpr (requires { m.HasNameOutline(U32{}); }) {
+            if (layout == panel && HDFont::enabled.load() && HDFont::smooth_file_names.load()) {
+                const U32 label = VisiblePath(m,layout+8,{"all","btn_place_name_g","e_place_name_g"});
+                FileNameOutline::Apply(m,label,"place",helper,saved);
+            }
+        }
     }
     template<class M> U32 PromptRoot(M& m,U32 layout,U32 sp,bool wide) {
         map_prompts.map_mode=true;map_prompts.pass=~0u;
@@ -390,7 +596,7 @@ struct Hook {
     }
     // Read the map's native backdrop before its temporary draw transform. Its
     // bounds, rather than the scrolling floor artwork, define the fixed window.
-    template<class M> std::optional<std::array<float,3>> MapWindow(M& m) {
+    template<class M> std::optional<std::array<float,4>> MapWindow(M& m) {
         if(!LayoutNamed(m,backgrounds[1],"BackGround"))return {};
         auto group=panel_scratch.Child(m,backgrounds[1]+8,"backGround");
         auto pane=group?panel_scratch.Child(m,group,"map_base"):0;
@@ -400,14 +606,14 @@ struct Hook {
         const auto f=[&](U32 at)->std::optional<float>{auto bits=m.Read(at);if(!bits)return {};
             float v=std::bit_cast<float>(*bits);return std::isfinite(v)?std::optional<float>(v):std::nullopt;};
         auto x=f(pane+0xec),y=f(pane+0xfc),sx=f(pane+0xe0),sy=f(pane+0xf4),
-             xy=f(pane+0xe4),yx=f(pane+0xf0),gx=f(*geo+0x14),gy=f(*geo+0x18),w=f(*geo+0x20);
-        if(!x||!y||!sx||!sy||!xy||!yx||!gx||!gy||!w||*sx<=0||*sy<=0||*w<=0||
+             xy=f(pane+0xe4),yx=f(pane+0xf0),gx=f(*geo+0x14),gy=f(*geo+0x18),w=f(*geo+0x20),h=f(*geo+0x24);
+        if(!x||!y||!sx||!sy||!xy||!yx||!gx||!gy||!w||!h||*sx<=0||*sy<=0||*w<=0||
            std::abs(*xy)>.0001f||std::abs(*yx)>.0001f)return {};
         const auto p=frame[Background];
         const float left=(*x+*sx**gx)*p.scale+p.x,right=left+*sx**w*p.scale,
                     top=(*y+*sy**gy)*p.scale+p.y;
         if(!std::isfinite(left)||!std::isfinite(right)||!std::isfinite(top)||right<=left)return {};
-        return std::array{left,right,top};
+        return std::array{left,right,top,top+*sy**h*p.scale};
     }
     template<class M> U32 PanelRoot(M& m,U32 layout,U32 sp,U32 content=0) {
         panel_scratch.frames.emplace_back();auto& saved=panel_scratch.frames.back();
@@ -429,10 +635,10 @@ struct Hook {
         for(unsigned i=0;i<2;++i) {
             poses[i]={panels[i].x.load(),panels[i].y.load(),panels[i].scale.load()};
             const auto p=poses[i];
-            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<.1f||p.scale>3)return root;
+            if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.scale)||p.scale<=0)return root;
         }
         const ButtonPose strip{top_panel.x.load(),top_panel.y.load(),top_panel.scale.load()};
-        if(top&&(!std::isfinite(strip.x)||!std::isfinite(strip.y)||!std::isfinite(strip.scale)||strip.scale<.1f||strip.scale>3))return root;
+        if(top&&(!std::isfinite(strip.x)||!std::isfinite(strip.y)||!std::isfinite(strip.scale)||strip.scale<=0))return root;
         const unsigned side_count=sides?14:0,count=side_count+(top?8:0);
         constexpr U32 Size=0x3000;
         if(sp<0x104000||(sp&7))return root;const U32 base=sp-Size;
@@ -580,7 +786,7 @@ struct Hook {
         // would darken it twice while the menu fades.
         if(!foreground&&border_overlay)return fallback();
         const float width=NativeInventory::shadow_width.load(),opacity=NativeInventory::shadow_opacity.load();
-        if(!std::isfinite(width)||width<=0||width>3||!std::isfinite(opacity)||opacity<=0||opacity>1)return fallback();
+        const bool shadows=std::isfinite(width)&&width>0&&width<=3&&std::isfinite(opacity)&&opacity>0&&opacity<=1;
         auto all=shadow_scratch.Child(m,backgrounds[1]+8,"backGround");
         auto source=all?shadow_scratch.Child(m,all,"map_base"):0;
         if(!source)return fallback();
@@ -599,8 +805,21 @@ struct Hook {
         const auto background=GearMenu::Pose{};
         const float left=(*x+*gx**sx)*background.scale+background.x,
                     right=left+*gw**sx*background.scale,band_width=16.f**sx*background.scale*width/12.f;
-        const auto description=DescriptionBounds(m);
-        const U32 Size=description?0xc400:0x3200;
+        // Begin applied the live backdrop transform. Fill just the gap between
+        // its top edge and the screen edge while the title slides over it.
+        const auto y=read(source+0xfc),sy=read(source+0xf4),gy=read(*geometry+0x18),
+                   gh=read(*geometry+0x24),v=read(*geometry+0x2c),dv=read(*geometry+0x34);
+        const float top=y&&sy&&gy?*y+*sy * *gy:0;
+        // Extend the two shadow bands in screen pixels at any map scale.
+        // Keep their original bottom edge and clip the added height at screen Y=0.
+        const float extend=sy && *sy>0 && gh && *gh>0 && top>0?
+            std::min(shadow_extension_up.load(),top) / *sy:0.f;
+        const bool strip=top>0 && top<=240 && sy && *sy>0 && gh && *gh>0 && v && dv;
+        const float blend=strip && foreground?std::min({top_blend.load(),240.f-top,*gh * *sy*.5f}):0.f;
+        if(!shadows&&!strip)return fallback();
+        const auto description=shadows?DescriptionBounds(m):std::nullopt;
+        const U32 first_node=description?0x300:0x200;
+        const U32 Size=(shadows?(description?0xc400u:0x3200u):first_node)+(strip?0x200u:0u)+(blend>0?0x200u:0u);
         if(sp<0x104000||(sp&7))return fallback();const U32 base=sp-Size;
         for(U32 at=base-Size;at<sp;at+=4)if(!m.Read(at))return fallback();
         std::vector<U32> words(Size/4);
@@ -608,17 +827,21 @@ struct Hook {
         const auto f=[&](U32 at,float value){put(at,std::bit_cast<U32>(value));};
         const auto copy=[&](U32 at,U32 from,U32 size){for(U32 j=0;j<size;j+=4){auto v=m.Read(from+j);if(!v)return false;put(at+j,*v);}return true;};
         if(!copy(0,root,0x140))return fallback();
-        put(0x14,base+0x140);put(0x18,foreground?24:25);put(0x20,0);put(0x24,0xffff);put(0x28,0);
+        put(0x14,base+0x140);put(0x20,0);put(0x24,0xffff);put(0x28,0);
         if(!foreground)put(0x140,root);
         // Match the brown background's twelve-band quadratic falloff. Bands
         // sit entirely beyond either edge, so they cannot darken the map itself.
         unsigned emitted=0;
-        for(unsigned side=0;side<2;++side)for(unsigned band=0;band<12;++band) {
+        for(unsigned side=0;shadows&&side<2;++side)for(unsigned band=0;band<12;++band) {
             const unsigned index=emitted;
             const U32 node=(description?0x300u:0x200u)+index*0x200,geo=node+0x140;
             if(!copy(node,source,0x140)||!copy(geo,*geometry,0x7c))return fallback();
             put(node+0x28,base+geo);
             put(node+0x14,0);put(node+0x18,0);put(node+0x20,0);put(node+0x24,0xffff);
+            if(extend>0) {
+                f(geo+0x18,*gy-extend);
+                f(geo+0x24,*gh+extend);
+            }
             const float scale=band_width / *gw,t=(band+.5f)/12.f;
             const float x=side?left-(band+1)*band_width:right+band*band_width;
             f(node+0xe0,scale);f(node+0xec,x-*gx*scale);
@@ -660,6 +883,39 @@ struct Hook {
                 }
             }
         }
+        if(strip) {
+            const U32 node=first_node+emitted*0x200,geo=node+0x140;
+            if(!copy(node,source,0x140)||!copy(geo,*geometry,0x7c))return fallback();
+            put(node+0x28,base+geo);put(node+0x14,0);put(node+0x18,0);
+            put(node+0x20,0);put(node+0x24,0xffff);
+            // Sample past the dark rim when feathering. At the seam the cover
+            // below starts on exactly the same texel as the reflected strip.
+            const float local_height=top / *sy,overlap=blend / *sy;
+            const float join_v=*v+*dv*(overlap / *gh);
+            const float uv_height=*dv*std::min(local_height / *gh,1.f-overlap / *gh);
+            f(geo+0x18,*gy-local_height);f(geo+0x24,local_height);
+            f(geo+0x2c,join_v+uv_height);f(geo+0x34,-uv_height);
+            put(0x140+(emitted+++(foreground?0:1))*4,base+node);
+            if(blend>0) {
+                // The early foreground pass draws after the dungeon floor and
+                // before buttons and arrows. Fade this private copy of map_base
+                // over the room art, keeping custom textures and native opacity.
+                const U32 cover=node+0x200,cg=cover+0x140;
+                std::copy_n(words.begin()+node/4,0x200/4,words.begin()+cover/4);
+                put(cover+0x28,base+cg);f(cg+0x18,*gy);f(cg+0x24,overlap);
+                f(cg+0x2c,join_v);f(cg+0x34,*dv*(overlap / *gh));
+                const U32 flags=words[(geo+0xc)/4];
+                put(cg+0xc,flags&~0x00ffff00u);
+                for(unsigned corner=0;corner<4;++corner)for(unsigned channel=0;channel<4;++channel) {
+                    const U32 i=4*corner+channel;
+                    // Uniform white/alpha, uniform RGBA or four vertex colors.
+                    const U32 value=(flags&0xff0000u)?(channel==3?words[(geo+0x48)/4]:std::bit_cast<U32>(1.f)):
+                        words[(geo+0x3c)/4+((flags&0xff00u)?channel:i)];
+                    put(cg+0x3c+4*i,corner>=2 && channel==3?0:value);
+                }
+                put(0x140+(emitted+++(foreground?0:1))*4,base+cover);
+            }
+        }
         put(0x18,emitted+(foreground?0:1));
         for(U32 i=0;i<words.size();++i)saved.writes.push_back({base+4*i,*m.Read(base+4*i),words[i]});
         for(auto w:saved.writes)m.Write(w.address,w.after);saved.sp=sp;return base;
@@ -673,6 +929,7 @@ struct Hook {
     }
     template<class M> void BeforeMap(M& m) {
         RestoreMarkerStyle(m);
+        precise_markers=false;marker_return=0;
         armed=valid&&NativeMinimap::Hook::Queue(m,6,before);
         if(!armed||!dungeon||m.Read(0x36e2a0)!=std::optional<U32>(0x7781d8))return;
         // Native MapTransformUpdate sets Radar+837 from the zoom mode during
@@ -682,10 +939,12 @@ struct Hook {
         // this draw so the gameplay minimap's small icons cannot flash on entry.
         auto mode=m.Read(0x7781d8+0x520),style=m.Read(0x727970+0x834);
         if(!mode||!style||(*mode>>24)<1||(*mode>>24)>3)return;
+        precise_markers=(*mode>>24)==1;
         const U32 current=(*style&0x00ffffffu)|((*mode>>24)==3?0u:0x01000000u);
         if(current!=*style){marker_style_restore=*style;m.Write(0x727970+0x834,current);}
     }
     template<class M> void AfterMap(M& m) {
+        precise_markers=false;marker_return=0;
         RestoreMarkerStyle(m);
         if(!std::exchange(armed,false)||!valid)return;
         using namespace NativeMinimap;

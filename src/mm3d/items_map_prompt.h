@@ -71,8 +71,7 @@ struct Hook {
     template<class M,class MapHook> U32 MapRoot(M& m,MapHook& map,U32 layout,U32 sp,U32 content,bool wide,std::int64_t guest_us=0) {
         prompt.pass=~0u;
         auto mode=DungeonMap::Dungeon(m,map.owner);
-        const auto region=mode?m.Read(map.owner+0x74c):std::optional<U32>{};
-        const bool no_world_map=mode&&!*mode&&region&&(*region&255)==6;
+        const bool no_world_map=mode&&DungeonMap::MaplessArea(m,map.owner,*mode);
         // Native Map Draw submits UpWorldMapHud in top pass2; the
         // relocated dungeon panel uses top pass3. Neither is a bottom draw.
         // Region6 (the early-game no-map view) skips UpWorldMapHud entirely,
