@@ -2,6 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
+#include "mm3d/region.h"
 #include <boost/container/static_vector.hpp>
 
 #include "common/common_paths.h"
@@ -641,7 +642,7 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
 
     auto res = curr_disk_cache->UseFragmentShader(regs, user, atlas);
     hybrid_fragment.reset();
-    if (hybrid_enabled && GetProgramID() == 0x0004000000125500ULL) {
+    if (hybrid_enabled && MM3D::Region::Supported(GetProgramID())) {
         FSConfig config{regs};
         hybrid_uniforms = Pica::Shader::Hybrid::MakeUniforms(config);
         hybrid_fragment = curr_disk_cache->GetHybridShader(config, user, atlas);
