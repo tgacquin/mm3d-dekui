@@ -363,6 +363,28 @@ std::vector<Common::ParamPackage> SDLState::ConnectedControllers() {
     return result;
 }
 
+bool SDLState::SetRumble(std::uint16_t low, std::uint16_t high, std::uint32_t duration_ms) {
+    SDL_JoystickID selected = -1;
+    {
+        std::lock_guard lock{joystick_map_mutex};
+        auto it = connected_controllers.find(active_controller);
+        if (it == connected_controllers.end()) it = connected_controllers.begin();
+        if (it != connected_controllers.end()) selected = it->first;
+    }
+    // SDL owns the native handle. Hold its recursive joystick lock across lookup
+    // and output so a disconnect cannot invalidate a handle between the two.
+    SDL_LockJoysticks();
+    if (rumble_controller >= 0 && rumble_controller != selected) {
+        if (auto* previous = SDL_GameControllerFromInstanceID(rumble_controller))
+            SDL_GameControllerRumble(previous, 0, 0, 0);
+    }
+    rumble_controller = selected;
+    auto* controller = selected >= 0 ? SDL_GameControllerFromInstanceID(selected) : nullptr;
+    const bool sent = controller && SDL_GameControllerRumble(controller, low, high, duration_ms) == 0;
+    SDL_UnlockJoysticks();
+    return sent;
+}
+
 void SDLState::InitJoystick(int joystick_index) {
     SDL_Joystick* sdl_joystick = nullptr;
     SDL_GameController* sdl_gamecontroller = nullptr;
@@ -870,6 +892,7 @@ SDLState::~SDLState() {
     UnregisterFactory<AnalogDevice>("sdl");
     UnregisterFactory<MotionDevice>("sdl");
     UnregisterFactory<TouchDevice>("sdl");
+    SetRumble(0, 0, 0);
     CloseJoysticks();
     SDL_DelEventWatch(&SDLEventWatcher, this);
 

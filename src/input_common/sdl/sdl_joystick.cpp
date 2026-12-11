@@ -157,6 +157,7 @@ SDL_GameController* SDLJoystick::GetSDLGameController() const {
 }
 
 void SDLJoystick::SetSDLJoystick(SDL_Joystick* joystick, SDL_GameController* controller) {
+    if (sdl_controller) SDL_GameControllerRumble(sdl_controller.get(), 0, 0, 0);
     sdl_joystick.reset(joystick);
     sdl_controller.reset(controller);
     {

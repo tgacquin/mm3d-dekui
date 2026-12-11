@@ -200,6 +200,10 @@ std::string GenerateAnalogParamFromKeys(int key_up, int key_down, int key_left, 
     return circle_pad_param.Serialize();
 }
 
+bool SetControllerRumble(std::uint16_t low, std::uint16_t high, std::uint32_t duration_ms) {
+    return sdl && sdl->SetRumble(low, high, duration_ms);
+}
+
 std::vector<Common::ParamPackage> GetConnectedControllers() {
     return sdl ? sdl->ConnectedControllers() : std::vector<Common::ParamPackage>{};
 }

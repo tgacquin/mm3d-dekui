@@ -32,6 +32,7 @@ public:
 
     virtual Pollers GetPollers(Polling::DeviceType type) = 0;
     virtual std::vector<Common::ParamPackage> ConnectedControllers() { return {}; }
+    virtual bool SetRumble(std::uint16_t, std::uint16_t, std::uint32_t) { return false; }
 };
 
 class NullState : public State {

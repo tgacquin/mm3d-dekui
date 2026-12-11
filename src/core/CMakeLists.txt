@@ -544,6 +544,11 @@ if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
         arm/dynarmic/arm_tick_counts.h
     )
     target_link_libraries(citra_core PRIVATE dynarmic)
+    if (ENABLE_MM3D_PRESENTATION)
+        # Only the MM3D event observer uses Dynarmic's IR emitter headers.
+        set_property(SOURCE arm/dynarmic/arm_dynarmic.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+            "$<TARGET_PROPERTY:merry::mcl,INTERFACE_INCLUDE_DIRECTORIES>")
+    endif()
 endif()
 
 if (CITRA_USE_PRECOMPILED_HEADERS)

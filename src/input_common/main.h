@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +43,10 @@ std::string ButtonToText(const Common::ParamPackage& param);
 
 /// Recognized, connected SDL gamepads in connection order; excludes raw joysticks.
 std::vector<Common::ParamPackage> GetConnectedControllers();
+
+// Most recently used SDL gamepad; stops the previous device when switching.
+// A short hardware timeout prevents stuck motors if the frontend stops updating.
+bool SetControllerRumble(std::uint16_t low, std::uint16_t high, std::uint32_t duration_ms);
 
 Common::ParamPackage GetControllerButtonBinds(const Common::ParamPackage& params, int button);
 Common::ParamPackage GetControllerAnalogBinds(const Common::ParamPackage& params, int analog);

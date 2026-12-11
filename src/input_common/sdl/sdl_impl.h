@@ -31,6 +31,7 @@ public:
     /// Handle SDL_Events for joysticks from SDL_PollEvent
     void HandleGameControllerEvent(const SDL_Event& event);
     std::vector<Common::ParamPackage> ConnectedControllers() override;
+    bool SetRumble(std::uint16_t low, std::uint16_t high, std::uint32_t duration_ms) override;
 
     // returns a pointer to a vector of joysticks that match the needs of this device.
     // will be a pointer because it will be updated when new joysticks are added
@@ -66,6 +67,7 @@ private:
         std::make_shared<std::vector<std::shared_ptr<SDLJoystick>>>();
     std::mutex joystick_map_mutex;
     std::map<SDL_JoystickID, Common::ParamPackage> connected_controllers;
+    SDL_JoystickID rumble_controller = -1;
     SDL_JoystickID active_controller = -1; // Last deliberate gamepad button press.
 
     std::shared_ptr<SDLTouchFactory> touch_factory;
