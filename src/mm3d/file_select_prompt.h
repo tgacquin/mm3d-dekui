@@ -45,7 +45,14 @@ struct Hook {
         OcarinaPrompt::PairPrompt pair{
             {true,x.load(),y.load(),scale.load(),icon_scale.load(),spacing.load()},
             content,{"Select","Back"},{112,128}}; // Native atlas: A at112, B at128.
+        NameKeyboard::PromptBounds bounds;
+        const bool keyboard=file && NameKeyboard::Snapshot().fade>0;
+        if(keyboard)pair.bounds=&bounds;
         const auto root=prompt.Root(m,layout,sp,wide,nullptr,&pair);
+        if(keyboard) {
+            std::scoped_lock lock(NameKeyboard::mutex);
+            NameKeyboard::keyboard.view.prompts=bounds;
+        }
         return root==layout+8?content:root;
     }
     template<class M> U32 End(M& m){return source.prompt.End(m);}

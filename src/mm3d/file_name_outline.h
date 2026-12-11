@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+
+#include "mm3d/hd_font.h"
+#include "mm3d/native_inventory.h"
+
+namespace MM3D::FileNameOutline {
+using namespace NativeInventory;
+
+// Material 13 and a mirrored cell identify a glyph from the padded RGBA
+// outline atlas. Keep the advance fixed and expand the quad around its center.
+template<class M>
+bool PrepareGlyph(M& m, std::array<U32,15>& glyph) {
+    constexpr float cell=16.f/HDFont::Width;
+    constexpr float expansion=float(HDFont::OutlineScale)/HDFont::Scale;
+    const float u=std::bit_cast<float>(glyph[10]);
+    if (!Pointer(glyph[0]) || glyph[1]!=0x6756 || glyph[2]!=0x6761 ||
+        glyph[3]!=HDFont::Width || !(u>=0 && u<=1-cell) ||
+        glyph[12]!=std::bit_cast<U32>(cell) || !m.HasNameOutline(glyph[0])) return false;
+
+    for (unsigned axis=0;axis<2;++axis) {
+        const float pos=std::bit_cast<float>(glyph[5+axis]);
+        const float size=std::bit_cast<float>(glyph[8+axis]);
+        if (!std::isfinite(pos) || !(size>0 && size<=128)) return false;
+        glyph[5+axis]=std::bit_cast<U32>(pos-size*(expansion-1.f)*.5f);
+        glyph[8+axis]=std::bit_cast<U32>(size*expansion);
+    }
+    glyph[1]=0x1906;
+    glyph[10]=std::bit_cast<U32>(u+cell);
+    glyph[12]=std::bit_cast<U32>(-cell);
+    return true;
+}
+
+// EdgeText draws four offset black panes before the bound foreground text slot.
+template<class M>
+void Apply(M& m, U32 label, const char* face_name, NativeInventory::Hook& helper,
+           std::vector<NativeInventory::Hook::Write>& restore) {
+    if (!label || !(m.Read(label+0xd4).value_or(0)&1)) return;
+    std::vector<NativeInventory::Hook::Write> edits;
+    std::vector<U32> nodes;
+    if (!helper.Transform(m,label,edits,nodes,{1,0,0,1,0,0})) return;
+    edits.clear();
+    constexpr std::array edges{"edge_lt","edge_rt","edge_rb","edge_lb"};
+    std::array<U32,4> panes{};
+    U32 face=0;
+    for (U32 node : nodes) {
+        const U32 geo=m.Read(node+0x28).value_or(0);
+        if (!Pointer(geo,0x30c) || (m.Read(geo+4).value_or(0)&0xffff)!=3) continue;
+        if (Named(m,node,face_name)) face=node;
+        for (unsigned i=0;i<edges.size();++i)
+            if (Named(m,node,edges[i])) panes[i]=node;
+    }
+    if (!face || std::ranges::find(panes,0u)!=panes.end()) return;
+    const U32 face_geo=*m.Read(face+0x28);
+    const U32 count=m.Read(face_geo+0x300).value_or(0);
+    const U32 glyphs=m.Read(face_geo+0x2fc).value_or(0);
+    const auto visible=m.Read(face_geo+0x308);
+    if (!count || count>64 || !visible || !*visible || !Pointer(glyphs,count*60)) return;
+    const auto put=[&](U32 at,U32 value) {
+        const auto old=m.Read(at);
+        if (old && *old!=value) edits.push_back({at,*old,value});
+        return old.has_value();
+    };
+    for (U32 i=0;i<count;++i) {
+        const U32 address=glyphs+i*60;
+        std::array<U32,15> glyph{};
+        for (unsigned j=0;j<glyph.size();++j) {
+            auto value=m.Read(address+4*j);
+            if (!value) return;
+            glyph[j]=*value;
+        }
+        if (!PrepareGlyph(m,glyph)) return;
+        for (unsigned j:{1u,5u,6u,8u,9u,10u,12u})
+            if (!put(address+4*j,glyph[j])) return;
+    }
+    for (U32 node:panes) {
+        auto flags=m.Read(node+0xd4);
+        if (!flags || !put(node+0xd4,*flags&~1u)) return;
+    }
+    auto flags=m.Read(face_geo+0x118);
+    if (!flags || !put(face_geo+0x118,*flags&~0xff00u) ||
+        !put(face_geo+0x34,0) || !put(face_geo+0x38,0)) return;
+    for (const auto& w:edits) m.Write(w.address,w.after);
+    restore.insert(restore.end(),edits.begin(),edits.end());
+}
+}
