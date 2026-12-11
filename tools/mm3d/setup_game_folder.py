@@ -12,25 +12,32 @@ import tempfile
 from probe_rom import probe
 from build_release_assets import build, RESOURCES
 from release_setup import write
-from upgrade_game_resources import READY, RESOURCE_VERSION, atomic_write, checked
+from upgrade_game_resources import NOTEBOOK, QT_CONFIG, READY, RESOURCE_VERSION, checked, publish
 import layout_migration
 
 
 def validate(rom):
     expected = json.loads((RESOURCES / 'supported-rom.json').read_text())
-    actual = probe(rom)
-    for key in ('program_id', 'remaster_version', 'main_partition_bytes', 'main_partition_sha256'):
-        if actual[key] != expected[key]:
-            raise ValueError('Unsupported ROM revision/content; expected the verified decrypted USA Rev 1 dump')
-    return actual
+    required = ('Use a complete, decrypted USA or European v1.1 cartridge dump (.cci or .3ds) '
+                'from a game card with v1.1 preinstalled.')
+    try:
+        actual = probe(rom)
+    except ValueError as error:
+        raise ValueError(f'DekUI could not verify “{rom.name}”. {error} {required}') from error
+    keys = ('program_id', 'remaster_version', 'main_partition_bytes', 'main_partition_sha256')
+    for revision in (expected, *expected['additional_revisions']):
+        if all(actual.get(key) == revision[key] for key in keys):
+            return actual
+    raise ValueError(f'DekUI could not verify “{rom.name}”. {required}')
 
 
-def extract(rom, output):
+def extract(rom, output, region='us'):
     # NCSD -> main NCCH -> standard IVFC level 3. Only required layout and message files are emitted.
     manifest = json.loads((RESOURCES / 'setup-fingerprints.json').read_text())
     wanted = {e['input'][6:] for e in manifest['files'] if e['input_root'] == 'original'}
     wanted.add('layout/Joker.Main.Play.gar')
-    wanted.update('message/us/'+name+'.gmsg' for name in ('use', 'usf', 'uss'))
+    names = ('eue', 'euf', 'eus', 'eug', 'eui') if region == 'eu' else ('use', 'usf', 'uss')
+    wanted.update(f'message/{region}/{name}.gmsg' for name in names)
     with rom.open('rb') as stream:
         size = rom.stat().st_size
         def read(at, count):
@@ -119,70 +126,130 @@ def merge_qt_defaults(current, defaults):
     return bytes(out)
 
 
-def merge_launcher_settings(relative, target, source):
-    current = target.read_bytes()
+def reset_player_volume(current, frontend):
+    # QSettings also stores controller bindings and binary data in this file.
+    # Remove only the F1 volume setting, keeping every other line byte-for-byte.
+    lines = []
+    audio = False
+    for line in current.splitlines(keepends=True):
+        header = line.removeprefix(b'\xef\xbb\xbf').strip()
+        if header.startswith(b'[') and header.endswith(b']'):
+            audio = header == b'[Audio]'
+        if audio and b'=' in line and line.split(b'=', 1)[0].strip() in (b'volume', b'volume\\default'):
+            continue
+        lines.append(line)
+    result = b''.join(lines)
+    if 'Audio/volume' in frontend:
+        value = json.dumps(frontend['Audio/volume']).encode()
+        result = merge_qt_defaults(result, b'[Audio]\nvolume=' + value + b'\nvolume\\default=false\n')
+    return result
+
+
+def restored_settings(relative, current, source):
     try:
-        if relative == layout_migration.CONFIG:
-            settings = json.loads(current)
-            if not isinstance(settings, dict):
-                raise ValueError('Expected a JSON object')
-            defaults = json.loads(source.read_bytes())
-            if defaults.keys() <= settings.keys():
-                return
-            merged = (json.dumps({**defaults, **settings}, indent=2, ensure_ascii=False) + '\n').encode()
-        else:
-            merged = merge_qt_defaults(current, source.read_bytes())
+        if relative == NOTEBOOK:
+            return source
+        if relative == QT_CONFIG:
+            current = reset_player_volume(current, layout_migration.player_defaults()['frontend'])
+            return merge_qt_defaults(current, source)
+        settings = json.loads(current)
+        if not isinstance(settings, dict):
+            raise ValueError('Expected a JSON object')
+        # The launcher can write a partial profile before setup. A restored
+        # full game profile also contains HUD/editor keys that must be reset.
+        if 'version' in settings:
+            return layout_migration.migrate(current, json.loads(source))
+        defaults = json.loads(source)
+        launcher_keys = layout_migration.PRESERVE | {'widescreen', 'disable_tatl_reminders'}
+        defaults.update({key: settings[key] for key in launcher_keys if key in settings})
+        return current if defaults == settings else (json.dumps(defaults, indent=2) + '\n').encode()
     except (ValueError, configparser.Error) as error:
         raise ValueError(f'Could not read settings in {relative}: {error}') from error
-    if merged != current:
-        atomic_write(target, merged)
 
 
 def publish_restored(stage, user):
-    # The caller holds the setup lock. Publish missing files atomically, with the
-    # readiness marker last. An interrupted merge can safely resume on retry.
-    paths = sorted(stage.rglob('*'), key=lambda p: (p == stage / READY, p))
-    for source in paths:
+    # Publish missing files first. Back up and replace restored settings in
+    # the same recoverable transaction as a normal upgrade, with readiness last.
+    changes = {}
+    for source in sorted(stage.rglob('*')):
         relative = source.relative_to(stage).as_posix()
+        if relative == READY:
+            continue
         target = checked(user, relative)
         if source.is_dir():
             target.mkdir(exist_ok=True)
         elif not target.exists():
             source.rename(target)
-        elif target.is_file() and relative in ('config/qt-config.ini', layout_migration.CONFIG):
-            merge_launcher_settings(relative, target, source)
+        elif target.is_file() and relative in (QT_CONFIG, layout_migration.CONFIG, NOTEBOOK):
+            current = target.read_bytes()
+            new = restored_settings(relative, current, source.read_bytes())
+            if new != current:
+                changes[relative] = new
         elif not target.is_file() or target.read_bytes() != source.read_bytes():
             raise ValueError('Existing file conflicts with first-time setup: ' + relative)
+    changes[READY] = (stage / READY).read_bytes()
+    publish(user, changes)
+
+
+def notebook_defaults():
+    settings = json.loads((RESOURCES/'defaults/notebook.json').read_text())
+    settings['source_archive'] = 'setup/original/romfs/layout/Joker.Main.Play.SubMenu.gar'
+    settings['fade_source'] = 'setup/original/romfs/layout/Joker.gar'
+    return (json.dumps(settings, indent=2)+'\n').encode()
+
+
+def apply_player_defaults(stage):
+    """Apply F3 choices to the unpublished first-run profile."""
+    defaults = layout_migration.player_defaults()
+    if defaults['presentation']:
+        path = stage / layout_migration.CONFIG
+        presentation = json.loads(path.read_text())
+        presentation.update(defaults['presentation'])
+        path.write_text(json.dumps(presentation, indent=2) + '\n')
+    if defaults['frontend']:
+        path = stage / 'config/qt-config.ini'
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(path)
+        for setting, value in defaults['frontend'].items():
+            section, key = setting.split('/')
+            if not config.has_section(section):
+                config.add_section(section)
+            config[section][key] = json.dumps(value)
+            config[section][key + '\\default'] = 'false'
+        with path.open('w') as stream:
+            config.write(stream, space_around_delimiters=False)
 
 
 def setup(root, restoration, selected_rom=None, copy_game=True, restored=False):
     rom = selected_rom or root/'game/mm3d.cci'
     layout_policy = layout_migration.policy(RESOURCES)
-    validate(rom)
+    revision = validate(rom)
+    title = revision['program_id']
+    region = 'eu' if title == '0004000000125600' else 'us'
     output = root/'user'
     if output.exists() and not restored: raise ValueError('user directory already exists; refusing to replace settings or saves')
     destination = root/'game/mm3d.cci'
     if copy_game and destination.exists() and destination.resolve() != rom.resolve():
-        validate(destination)  # Never replace an existing game file.
+        if validate(destination)['main_partition_sha256'] != revision['main_partition_sha256']:
+            raise ValueError('The existing game copy is from another region. Use a separate folder.')
     stage = Path(tempfile.mkdtemp(prefix='.mm3d-setup-',dir=root))
     installed_rom = False
     try:
         original = stage/'setup/original'
-        extract(rom,original)
-        mod_root=stage/'load/mods/0004000000125500'
+        extract(rom, original, region)
+        mod_root=stage/'load/mods'/title
         build(original,restoration,mod_root)
         write(stage, layout_migration.BASELINE, layout_migration.baseline(layout_policy))
-        (stage/'load/textures/0004000000125500').mkdir(parents=True)
+        (stage/'load/textures'/title).mkdir(parents=True)
         shutil.copytree(RESOURCES/'defaults',stage/'config/mm3d-local')
         write(stage, 'config/qt-config.ini', b'[Layout]\nlayout_option=1\nlayout_option\\default=false\n[Renderer]\nuse_hw_shader=false\nuse_hw_shader\\default=false\nasync_shader_compilation=false\nasync_shader_compilation\\default=false\nuse_vsync=true\nuse_vsync\\default=true\nresolution_factor=4\nresolution_factor\\default=false\ngraphics_api=2\ngraphics_api\\default=false\n')
-        p=stage/'config/mm3d-local/notebook.json'; obj=json.loads(p.read_text())
-        obj['source_archive']='setup/original/romfs/layout/Joker.Main.Play.SubMenu.gar'
-        obj['fade_source']='setup/original/romfs/layout/Joker.gar'
-        p.write_text(json.dumps(obj,indent=2)+'\n')
-        (stage/'setup/ready.json').write_text(json.dumps({'version':1,'resource_version':RESOURCE_VERSION,'layout_version':layout_migration.VERSION,'rom_sha256':json.loads((RESOURCES/'supported-rom.json').read_text())['main_partition_sha256']})+'\n')
+        apply_player_defaults(stage)
+        (stage/'config/mm3d-local/notebook.json').write_bytes(notebook_defaults())
+        (stage/'setup/ready.json').write_text(json.dumps({'version':1,'resource_version':RESOURCE_VERSION,'layout_version':layout_migration.VERSION,'rom_sha256':revision['main_partition_sha256']})+'\n')
         if copy_game and not destination.exists():
             shutil.copyfile(rom, stage/'game-copy.cci')
-            validate(stage/'game-copy.cci')
+            if validate(stage/'game-copy.cci')['main_partition_sha256'] != revision['main_partition_sha256']:
+                raise ValueError('Game changed during setup')
             destination.parent.mkdir(parents=True, exist_ok=True)
             # Exclusive creation prevents an overlapping setup from replacing a ROM.
             with destination.open('xb') as target:

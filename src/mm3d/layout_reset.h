@@ -21,11 +21,15 @@ inline QString ResetMenuLayouts(const QString& config, const QString& user) {
     const auto baseline=read(user+"setup/layout-baseline.json");
     const auto defaults=baseline["defaults"].toObject();
     const auto layout_version=baseline["version"].toInt();
-    if(current["version"].toInt()!=1 || layout_version<1 || layout_version>4 || defaults.isEmpty())
+    if(current["version"].toInt()!=1 || layout_version<1 || layout_version>8 || defaults.isEmpty())
         return "Menu layout reset failed: settings or release defaults are unavailable.";
+    if (defaults.contains("song_list_spacing") && !defaults.contains("song_list_row_spacing"))
+        current.remove("song_list_row_spacing");
+    for(const auto& key:current.keys())
+        if(key.startsWith("without_scarecrow_song_"))current.remove(key);
     for(auto it=defaults.begin();it!=defaults.end();++it) {
         const auto key=it.key();
-        if(key.startsWith("song_") || key.startsWith("ocarina_prompt") || key=="ocarina_icon_scale" ||
+        if(key.startsWith("without_scarecrow_song_") || key.startsWith("song_") || key.startsWith("ocarina_prompt") || key=="ocarina_icon_scale" ||
            key.startsWith("file_select_") || key.startsWith("item_present_") ||
            key.startsWith("mask_present_") || key.startsWith("gear_6_")) current[key]=it.value();
     }

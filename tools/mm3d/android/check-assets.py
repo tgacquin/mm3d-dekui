@@ -8,6 +8,6 @@ assert asset.is_file(), asset
 source_data = json.loads(source.read_text())
 asset_data = json.loads(asset.read_text())
 assert asset_data == source_data, "Android asset differs from packaged defaults"
-required = ("single_screen_text", "fix_bloom", "red_potion_hearts", "classic_saving")
+required = ("single_screen_text", "red_potion_hearts", "classic_saving")
 assert all(key in asset_data for key in required)
 print(f"Android Dekui asset check passed ({asset.stat().st_size} bytes)")

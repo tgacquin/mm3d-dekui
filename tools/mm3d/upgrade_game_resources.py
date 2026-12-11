@@ -1,4 +1,4 @@
-"""Versioned, resumable upgrade of owned resources; never replaces saves or HUD settings."""
+"""Versioned, resumable upgrade of owned resources; preserves saves and backs up replaced settings."""
 import contextlib
 import hashlib
 import json
@@ -8,17 +8,39 @@ import shutil
 import tempfile
 import uuid
 import layout_migration
+import clock_tower
 
 # Recovery-only path: old interrupted journals may contain this retired asset.
 LEGACY_SKY = 'setup/file_select_sky.rgba'
-RESOURCE_VERSION = 2
+RESOURCE_VERSION = 4
 TITLE = '0004000000125500'
 MESSAGE_NAMES = ('use.gmsg', 'usf.gmsg', 'uss.gmsg')
 # Outputs verified against the compiled English/French/Spanish dialogue storage.
-MESSAGE_HASHES = {'use.gmsg': '70bd72f961a6ff168604249b4c76f893f1cad6fbd9da0290e85f49cd319a1314', 'usf.gmsg': 'b848188634a5bf6c9f2cd837102420dbe0a3275d7fd17bbe0057e8dcbd173a77', 'uss.gmsg': '3310a03cf6d67a4ce7c054d7fff2b31fd309fcf966e91610f83ffdd92281a688'}
+MESSAGE_HASHES = {'use.gmsg': '9ccf0e98960d76b7fb0c72be313a05a9403ddd948444959e49e21d55e5e23fe4', 'usf.gmsg': '651ce22f1687bf70065546aad86e9312307228ed5bf926afc0434633067260de', 'uss.gmsg': '71a6e0a15f43441f6f0076d7f61e98595892af6f48fc23a580b0c34a675b30e2'}
 MESSAGE_PATHS = tuple('load/mods/'+TITLE+'/romfs/message/us/'+n for n in MESSAGE_NAMES)
-# Retain this journal path only to recover transactions staged by earlier builds.
+EU_TITLE = '0004000000125600'
+EU_MESSAGE_HASHES = {
+    'eue.gmsg': '75d51a208dbf80b06f6a0748d1d9be9a01c5cdc31bf893195a5cf23e54395080',
+    'euf.gmsg': '3d011821fd47fffd1dbbffdad2220b49ceb4c028e119d60c5cb223844011cd24',
+    'eus.gmsg': '92f0da481848e619b8b563087d7e871cc021b7a3fe054a7ecefa776ea949b52c',
+    'eug.gmsg': 'd367b851964ada11922ba6d68a9eec7fd4dc4c4ca8ea3a5a9445fa2fdb2270f6',
+    'eui.gmsg': 'ca26e4521de676cfc145e4dd1e4f7d9935382893148527a6b94ab1d95d150782',
+}
+EU_MESSAGE_PATHS = tuple('load/mods/'+EU_TITLE+'/romfs/message/eu/'+n for n in EU_MESSAGE_HASHES)
+# Previously generated dialogue archives, before the remake ending sign-off.
+PRE_CREDIT_HASHES = {
+    'eue.gmsg': 'bd613025de1a45d073d2d71207dd042159b336381534d6269e9e7669e00f9d71',
+    'euf.gmsg': 'a7de0529ae6332b5d1970b12df6c07397abd7304991746d2a9013e58e867adca',
+    'eug.gmsg': 'e1e6004d1ac735e188f67293ac05d5cf255839d903678a1c2b256a1a0715308b',
+    'eui.gmsg': '4279fd25cbfe98e213054fa0751f0b2060aaaf29f77c8190cb99cd81c3bb82b0',
+    'eus.gmsg': 'c647fd64ef57ca654444e76d374f4a8402d8102e66de452243d21f401766cffe',
+    'use.gmsg': '70bd72f961a6ff168604249b4c76f893f1cad6fbd9da0290e85f49cd319a1314',
+    'usf.gmsg': 'b848188634a5bf6c9f2cd837102420dbe0a3275d7fd17bbe0057e8dcbd173a77',
+    'uss.gmsg': '3310a03cf6d67a4ce7c054d7fff2b31fd309fcf966e91610f83ffdd92281a688',
+}
+# Notebook appearance uses a separate profile.
 NOTEBOOK = 'config/mm3d-local/notebook.json'
+QT_CONFIG = 'config/qt-config.ini'
 READY = 'setup/ready.json'
 PENDING = 'setup/resource-upgrade-pending'
 RETIRED = frozenset('config/mm3d-local/'+p for p in (
@@ -27,7 +49,9 @@ RETIRED = frozenset('config/mm3d-local/'+p for p in (
     'notebook/notebook_events_context.json','notebook/notebook_open_signal.json',
     'title-screen/copyright.json','title-screen/press_start.json','title-screen/title_logo.json',
     'title-screen/title_logo_1.json','title-screen/version.json'))
-ALLOWED = frozenset((*MESSAGE_PATHS, NOTEBOOK, READY, layout_migration.CONFIG, layout_migration.BASELINE, LEGACY_SKY, *RETIRED))
+SCENES = tuple('romfs/scenes/' + name for name in (clock_tower.SCENE, clock_tower.ROOM))
+SCENE_PATHS = tuple(f'load/mods/{title}/{scene}' for title in (TITLE, EU_TITLE) for scene in SCENES)
+ALLOWED = frozenset((*SCENE_PATHS, *MESSAGE_PATHS, *EU_MESSAGE_PATHS, NOTEBOOK, QT_CONFIG, READY, layout_migration.CONFIG, layout_migration.BASELINE, LEGACY_SKY, *RETIRED))
 
 
 def digest(data):
@@ -106,7 +130,7 @@ def resume(user):
     if not pending.exists():
         return
     journal = json.loads(checked(user, PENDING+'/journal.json').read_bytes())
-    if journal.get('version') != RESOURCE_VERSION or journal.get('root') != str(user.resolve()):
+    if journal.get('version') not in (2, 3, RESOURCE_VERSION) or journal.get('root') != str(user.resolve()):
         raise ValueError('An interrupted upgrade belongs to a different location/version. Restore the folder to its previous location and retry; backups were retained.')
     entries = journal.get('files', [])
     names = [row['path'] for row in entries]
@@ -181,58 +205,84 @@ def upgrade(root, rom, restoration):
     from build_release_assets import build
     user = root/'user'
     with locked(user):
-        expected_rom = json.loads((RESOURCES/'supported-rom.json').read_text())['main_partition_sha256']
+        revision = validate(rom)
+        expected_rom = revision['main_partition_sha256']
+        european = revision['program_id'] == EU_TITLE
+        region = 'eu' if european else 'us'
+        hashes = EU_MESSAGE_HASHES if european else MESSAGE_HASHES
+        paths = EU_MESSAGE_PATHS if european else MESSAGE_PATHS
         ready = json.loads(checked(user, READY).read_bytes())
         if ready.get('version') != 1 or ready.get('rom_sha256') != expected_rom:
             raise ValueError('Unrecognized game setup. Existing user data was not replaced.')
         version = ready.get('resource_version', 1)
-        if type(version) is not int or version not in (1, RESOURCE_VERSION):
+        if type(version) is not int or not 1 <= version <= RESOURCE_VERSION:
             raise ValueError('Unsupported resource version; refusing to downgrade or replace user data.')
         layout_policy = layout_migration.policy(RESOURCES)
         for key, maximum in (('layout_version', layout_migration.VERSION),):
             v = ready.get(key, 0)
             if type(v) is not int or not 0 <= v <= maximum:
                 raise ValueError('Unsupported '+key+'; refusing to downgrade user data')
-        validate(rom)
         resume(user)
         ready = json.loads(checked(user, READY).read_bytes())
         changes = {}
         previous_layout_version = ready.get('layout_version', 0)
         if previous_layout_version < layout_migration.VERSION:
             config = checked(user, layout_migration.CONFIG)
-            if config.exists():
-                old = config.read_bytes()
-                new, retained = layout_migration.migrate(old, layout_policy, previous_layout_version)
-                if new != old:
-                    changes[layout_migration.CONFIG] = new
-            else:
-                changes[layout_migration.CONFIG], retained = layout_migration.migrate(
-                    b'{"version":1}', layout_policy, previous_layout_version)
-            changes[layout_migration.BASELINE] = layout_migration.baseline(layout_policy, retained)
+            player_defaults = layout_migration.player_defaults()
+            defaults = {**layout_policy['current'], **player_defaults['presentation']}
+            old = config.read_bytes() if config.exists() else b'{"version":1}'
+            new = layout_migration.migrate(old, defaults)
+            if new != old or not config.exists():
+                changes[layout_migration.CONFIG] = new
+            changes[layout_migration.BASELINE] = layout_migration.baseline(layout_policy)
+            from setup_game_folder import notebook_defaults, reset_player_volume
+            qt = checked(user, QT_CONFIG)
+            old_qt = qt.read_bytes() if qt.exists() else b''
+            new_qt = reset_player_volume(old_qt, player_defaults['frontend'])
+            if new_qt != old_qt:
+                changes[QT_CONFIG] = new_qt
+            notebook = checked(user, NOTEBOOK)
+            new_notebook = notebook_defaults()
+            if not notebook.exists() or notebook.read_bytes() != new_notebook:
+                changes[NOTEBOOK] = new_notebook
             if previous_layout_version < 3:
                 for relative, sha in layout_policy['retired_profiles'].items():
                     target = checked(user, relative)
                     if target.is_file() and digest(target.read_bytes().replace(b'\r\n', b'\n')) == sha:
                         changes[relative] = None  # Exact disabled stock profiles only; backed up first.
             ready['layout_version'] = layout_migration.VERSION
-        missing = any(not checked(user, p).is_file() for p in MESSAGE_PATHS)
+        scene_prefix = 'load/mods/' + revision['program_id'] + '/'
+        missing = any(not checked(user, p).is_file() for p in
+                      (*paths, *(scene_prefix + scene for scene in SCENES)))
         if ready.get('resource_version', 1) < RESOURCE_VERSION or missing:
             with tempfile.TemporaryDirectory(prefix='.resource-build-', dir=user/'setup') as tmp:
                 stage = Path(tmp)
-                extract(rom, stage/'original')
+                extract(rom, stage/'original', region)
                 build(stage/'original', restoration, stage/'mods')
-                for name, relative in zip(MESSAGE_NAMES, MESSAGE_PATHS):
-                    new = (stage/'mods/romfs/message/us'/name).read_bytes()
-                    if digest(new) != MESSAGE_HASHES[name]:
-                        raise ValueError('Generated dialogue checksum mismatch: '+name)
-                    original = (stage/'original/romfs/message/us'/name).read_bytes()
+                # build() has already verified the generated scenes against the manifest.
+                for scene in SCENES:
+                    new = (stage/'mods'/scene).read_bytes()
+                    relative = scene_prefix + scene
                     target = checked(user, relative)
-                    if target.exists() and target.read_bytes() not in (original, new):
+                    current = target.read_bytes() if target.exists() else None
+                    if current == new:
+                        continue
+                    if current is not None and current != (stage/'original'/scene).read_bytes():
+                        raise ValueError('Custom Clock Tower scene conflicts with this update: '+str(target))
+                    changes[relative] = new
+                for name, relative in zip(hashes, paths):
+                    new = (stage/'mods/romfs/message'/region/name).read_bytes()
+                    if digest(new) != hashes[name]:
+                        raise ValueError('Generated dialogue checksum mismatch: '+name)
+                    original = (stage/'original/romfs/message'/region/name).read_bytes()
+                    target = checked(user, relative)
+                    current = target.read_bytes() if target.exists() else None
+                    if current is not None and current not in (original, new) and digest(current) != PRE_CREDIT_HASHES[name]:
                         raise ValueError('Custom dialogue resource conflicts with this update: '+str(target)+'. Back it up and move that file out of the mods folder, then retry. Saves and settings were not replaced.')
                     changes[relative] = new
         else:
-            for name, relative in zip(MESSAGE_NAMES, MESSAGE_PATHS):
-                if digest(checked(user, relative).read_bytes()) != MESSAGE_HASHES[name]:
+            for name, relative in zip(hashes, paths):
+                if digest(checked(user, relative).read_bytes()) != hashes[name]:
                     raise ValueError('Installed dialogue is modified or damaged: '+relative+'. Back up and move that file out of the mods folder, then retry. It was not overwritten.')
         if changes:
             ready['resource_version'] = RESOURCE_VERSION

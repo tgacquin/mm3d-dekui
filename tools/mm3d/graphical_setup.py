@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 from build_release_assets import RESOURCES
 from setup_game_folder import setup, validate
@@ -38,11 +39,12 @@ def prepare(root, rom, patch=None, exheader=None, hud=None, in_place=False, upgr
         for name,path in selected.items():
             target=restoration/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(path,target)
         if (root/'user').exists():
-            from upgrade_game_resources import READY, locked, upgrade
+            from upgrade_game_resources import READY, locked, resume, upgrade
             user = root / 'user'
             if os.environ.get('RECOMPLAUNCHER') == '1' and not (user / READY).exists():
                 # A restore can create the SD archive and pictographs before first setup.
                 with locked(user):
+                    resume(user)
                     if not (user / READY).exists():
                         return setup(root, restoration, rom, copy_game=False, restored=True)
             return upgrade(root,rom,restoration)
@@ -50,6 +52,8 @@ def prepare(root, rom, patch=None, exheader=None, hud=None, in_place=False, upgr
 
 
 if __name__=='__main__':
+    # The desktop frontend reads setup errors as UTF-8, including game filenames.
+    sys.stderr.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description=__doc__)
     for name in ('root','rom'):parser.add_argument('--'+name,type=Path,required=True)
     for name in ('patch','exheader','hud'):parser.add_argument('--'+name,type=Path)
