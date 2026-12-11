@@ -58,7 +58,6 @@ jobs:
             mingw-w64-ucrt-x86_64-qt6-base
             mingw-w64-ucrt-x86_64-qt6-multimedia
             mingw-w64-ucrt-x86_64-qt6-tools
-            mingw-w64-ucrt-x86_64-SDL2
             mingw-w64-ucrt-x86_64-ccache
       - uses: actions/cache@v5
         with:
