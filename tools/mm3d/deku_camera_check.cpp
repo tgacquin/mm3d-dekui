@@ -76,6 +76,50 @@ static void FreeCameraChecks() {
         }
         assert(!camera.recover_arrival_aim);
     }
+    // Playground launch: the released target bit survives mode 5 -> 31.
+    // Exercise the mode observer, entry and distance hooks in guest order.
+    {
+        Memory flight=base;
+        const auto bits=[](float v){return std::bit_cast<U32>(v);};
+        const U32 view=game+0x1f8;
+        const float pose[]{-56.85842f,224.90372f,1006.0407f,-97.38462f,189.92569f,923.0769f};
+        flight.words[C::CameraPointer]=view;
+        for(unsigned i=0;i<6;++i)flight.words[view+0x28+4*i]=bits(pose[i]);
+        flight.words[0x667894+17*12+8]=modes;
+        flight.words[cam+0x154]=17u<<16;flight.words[cam+0x158]=5;flight.words[cam+0x170]=0x10008;
+        flight.words[actor+0x11db0]=0x40000;flight.words[actor+0x11db8]=0x2200;
+        flight.words[cam+0xf0]=bits(103.62797f);flight.words[cam+0x14]=0;flight.words[stack+4]=0x12340000;
+        F::DekuFreeCamera pending;pending.Observe(flight,cam,5,31);
+        for(unsigned scenario=0;scenario<9;++scenario) {
+            auto m=flight;auto camera=pending;
+            m.words[cam+0x158]=31;m.words[cam+0x170]=8;
+            switch(scenario) {
+            case 1:m.words[actor+0xdfc]=actor+0x400;break; // real target before entry
+            case 2:m.words[actor+0x11db0]|=0x20000;break; // parallel targeting
+            case 3:m.words[actor+0x94]=1;break;
+            case 4:m.words[game+0x148]++;break;
+            case 5:m.words[cam+0x154]=50u<<16;break;
+            case 6:m.words[cam+0x170]=0x10008;break; // entry already passed
+            case 7: // dialogue exits through mode 11
+                camera={};m.words[cam+0x158]=11;camera.Observe(m,cam,11,31);
+                m.words[cam+0x158]=31;break;
+            case 8:m.words[actor+0x1fc]=4u<<24;break;
+            }
+            auto expected=m.words;camera.Step(m,cam);
+            if(scenario){assert(m.words==expected);continue;}
+            expected[cam+0x170]=0;
+            assert(m.words==expected && camera.armed);
+            F::Hook hook;std::array<U32,64> fp{};
+            fp[0]=bits(190.84607f);fp[2]=bits(.8f);
+            hook.Distance(m,cam,fp);camera.Distance(m,cam,fp,stack);
+            const float previous=std::bit_cast<float>(fp[1]),rate=std::bit_cast<float>(fp[2]);
+            const float next=previous+(std::bit_cast<float>(fp[0])-previous)*rate;
+            assert(std::abs(next-107.4742f)<.001f);
+            assert((m.words[stack+4]>>16)==0x1234 && std::abs(int(m.words[stack+4]&65535)-3778)<4);
+            m.words[cam+0x170]=8;
+            camera.Step(m,cam);assert(m.words[cam+0x170]==8); // only the observed handoff
+        }
+    }
     // Replay the last flower view, the first horizontal nudge, and vertical
     // steering back through the standing limit. Also release petals while high.
     for(bool release:{false,true}) {

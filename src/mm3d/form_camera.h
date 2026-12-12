@@ -51,6 +51,15 @@ template<class M> bool FollowStoreMatches(M& m,U32 pc) {
            m.Read(pc-16)==(first?0xe0d010f4u:0xe1d010f8u)&&
            m.Read(pc-4)==0xee200a80&&m.Read(pc+4)==(first?0xedd40a01u:0xe1d010fcu);
 }
+template<class M> std::optional<U32> NormalParams(M& m,U32 state) {
+    if(state==0||state>=0x5b)return {};
+    const auto modes=m.Read(0x667894+state*12+8);
+    if(!modes||!*modes)return {};
+    const auto info=m.Read(*modes),params=m.Read(*modes+4);
+    // NORMAL1/NORMAL3: ten tagged parameters, radius limits at 1/2 and FOV at 7.
+    if(!info||(*info!=0xa0002&&*info!=0xa0018)||!params||!*params)return {};
+    return params;
+}
 struct Hook {
     U32 camera=0,player=0,form=0;
     float radius=0;
@@ -119,7 +128,17 @@ struct Hook {
         const U32 cam=regs[0];regs[4]=cam; // displaced MOV
         const auto target=Target(m,cam,true,true);auto mode=m.Read(cam+0x158),phase=m.Read(cam+0x170);
         if(!target||!mode||(*mode&65535)!=31||!phase){*this={};return;}
-        if(release_target&&(*phase&8))m.Write(cam+0x170,*phase&~8u);
+        if(*phase&8) {
+            // FREECAMERA tests bit 3 and +BC before it computes its aim.
+            // On entry an action camera can leave both populated after the
+            // player has released targeting. Radius smoothing runs too late.
+            const bool stale_gameplay_target=(*phase>>16)==0 &&
+                m.Read(cam+0xa0)==cam-0x408 && m.Read(cam+0xbc).value_or(0)!=0 &&
+                m.Read((*target)[0]+0xdfc)==0u &&
+                !(m.Read((*target)[0]+0x11db0).value_or(~0u)&0x828000) &&
+                NormalParams(m,m.Read(cam+0x154).value_or(0)>>16).has_value();
+            if(release_target||stale_gameplay_target)m.Write(cam+0x170,*phase&~8u);
+        }
         release_target=false;
         // Deku shares stale lock-on flags. DekuFreeCamera sets its ground
         // and flower-flight distance targets before native smoothing.
@@ -177,15 +196,6 @@ struct Hook {
         if(auto bits=m.Read(cam+0xf0))floats[1]=*bits;
     }
 };
-template<class M> std::optional<U32> NormalParams(M& m,U32 state) {
-    if(state==0||state>=0x5b)return {};
-    const auto modes=m.Read(0x667894+state*12+8);
-    if(!modes||!*modes)return {};
-    const auto info=m.Read(*modes),params=m.Read(*modes+4);
-    // NORMAL1/NORMAL3: ten tagged parameters, radius limits at 1/2 and FOV at 7.
-    if(!info||(*info!=0xa0002&&*info!=0xa0018)||!params||!*params)return {};
-    return params;
-}
 template<class M> std::optional<float> NormalFov(M& m,U32 state) {
     const auto params=NormalParams(m,state);if(!params)return {};
     const auto fov=m.Read(*params+7*4);
@@ -876,7 +886,7 @@ struct ScriptedViewReturn {
             if(camera==main&&mode==31)return;
             // NORMAL may publish several frames before the stick takes over.
             // Expire the handoff once NORMAL has restored the view on its own.
-            if(camera==main&&(fixed||form_changed||talk)&&pending&&mode==0&&
+            if(camera==main&&pending&&mode==0&&
                Hook::Player(m,*game,main,true)==std::array<U32,2>{player,form}&&
                (m.Read(*game+0x148).value_or(~0u)&65535)==scene&&
                m.Read(player+0xdfc)==0u&&(talk||(!(m.Read(player+0x11db0).value_or(~0u)&0x8000)&&
@@ -884,6 +894,20 @@ struct ScriptedViewReturn {
                 const auto fov=NormalFov(m,setting);
                 const auto high=NormalRadius(m,GameplaySetting,player,form);
                 const auto lens=m.Read(cam+0x110),radius=m.Read(cam+0xf0);
+                // A temporary camera can return through several NORMAL updates
+                // before stick input. Keep its lens handoff while NORMAL is
+                // settling toward the gameplay FOV, without taking over its orbit.
+                if (!fixed && !form_changed && !talk && fov && lens) {
+                    const float current = std::bit_cast<float>(*lens);
+                    const float error = current - *fov;
+                    const float previous_error = std::bit_cast<float>(last_bits) - *fov;
+                    if (std::isfinite(current) && current > 0.f && current < 170.f &&
+                        std::abs(error) > .1f && (!last_bits ||
+                        (error * previous_error > 0.f && std::abs(error) <= std::abs(previous_error)))) {
+                        last_bits = *lens;
+                        return;
+                    }
+                }
                 if(talk&&((talk_orbit&&aim.pulled_back)||
                    (fov&&lens&&std::abs(std::bit_cast<float>(*lens)-*fov)>.1f)))return;
                 if(talk_orbit && NormalParams(m,setting)) {
@@ -915,7 +939,7 @@ struct ScriptedViewReturn {
         form_changed=index!=0 && pending && camera==main && player==(*identity)[0] &&
                      scene==(*room&65535) && (form_changed || form!=(*identity)[1]);
         camera=main;player=(*identity)[0];form=(*identity)[1];scene=*room&65535;
-        pending=true;active=false;fixed=fixed_view;talk=dialogue;
+        pending=true;active=false;fixed=fixed_view;talk=dialogue;last_bits=0;
         talk_orbit=dialogue?aim.gameplay_orbit:std::nullopt;
     }
 
@@ -1004,18 +1028,21 @@ struct DekuFreeCamera {
     std::optional<int> carried_pitch;
     int pitch_ceiling=0;
     bool easing_flight_distance=false;
+    bool release_flight_target=false;
     bool recover_arrival_aim=false;
     static constexpr int NormalPitchMax=6371; // 35 degrees in native angle units
-    template<class M> static std::optional<State> Read(M& m,U32 cam,U32 expected_mode=31) {
+    template<class M> static std::optional<State> Read(M& m,U32 cam,U32 expected_mode=31,bool flight_entry=false) {
         Hook validator;const auto identity=validator.Target(m,cam,true);
         const auto game=m.Read(cam+0xa0),mode=m.Read(cam+0x158),phase=m.Read(cam+0x170),style=m.Read(cam+0x154);
         if(!identity||(*identity)[1]!=3||!game||cam!=*game+0x408||!mode||
-           (*mode&65535)!=expected_mode||!phase||(*phase&8)||!style)return {};
+           (*mode&65535)!=expected_mode||!phase||!style)return {};
         const U32 actor=(*identity)[0];
         const auto flags=m.Read(actor+0x11db8),flags1=m.Read(actor+0x11db0),ground=m.Read(actor+0x94),room=m.Read(*game+0x148);
         if(!flags||(*flags&0x100)||!flags1||(*flags1&0x808000)||!ground||!room||
            m.Read(actor+0xdfc)!=std::optional<U32>(0))return {};
-        return State{actor,*style>>16,*room&65535,*flags,bool(*ground&1)};
+        State state{actor,*style>>16,*room&65535,*flags,bool(*ground&1)};
+        if((*phase&8) && !(flight_entry && Flying(state) && !(*flags1&0x222000)))return {};
+        return state;
     }
     template<class M> static std::optional<float> Parameter(M& m,U32 state,U32 mode,U32 index) {
         if(!state||state>=0x5b)return {};
@@ -1041,7 +1068,7 @@ struct DekuFreeCamera {
             return;
         }
         if(previous!=5||requested!=31)return;
-        const auto s=Read(m,cam,5);
+        const auto s=Read(m,cam,5,true);
         if(!s||!Flying(*s))return;
         *this={};camera=cam;player=s->player;setting=s->setting;scene=s->scene;
         easing_flight_distance=true;
@@ -1060,6 +1087,7 @@ struct DekuFreeCamera {
         const int pitch=std::lround(std::atan2(ray[1],horizontal)*(32768.f/3.14159265f));
         carried_pitch=std::clamp(pitch,-5461,14563); // standing minimum and native 80-degree entry limit
         pitch_ceiling=std::max(*carried_pitch,NormalPitchMax);
+        release_flight_target=(m.Read(cam+0x170).value_or(0)&8)!=0;
     }
     template<class M> void CarryPitch(M& m,U32 stack,bool flying) {
         if(!carried_pitch)return;
@@ -1077,9 +1105,21 @@ struct DekuFreeCamera {
         else carried_pitch=next;
     }
     template<class M> void Step(M& m,U32 cam) {
-        const auto s=Read(m,cam);
+        const bool flight_entry=release_flight_target;
+        release_flight_target=false;
+        const auto s=Read(m,cam,31,flight_entry);
         if(!s){*this={};return;}
         const bool same_owner=camera==cam&&player==s->player&&scene==s->scene;
+        if(flight_entry) {
+            if(!same_owner || setting!=s->setting || !Flying(*s)){*this={};return;}
+            const auto phase=m.Read(cam+0x170);
+            // On the first FREECAMERA tick a released flower target can still
+            // select the target-aim branch, bypassing the flight orbit entirely.
+            if(phase && (*phase&8)) {
+                if((*phase>>16)!=0){*this={};return;}
+                m.Write(cam+0x170,*phase&~8u);
+            }
+        }
         if(!same_owner||setting!=s->setting) {
             if(same_owner && NormalParams(m,s->setting)) {
                 // A landing can select a new follow row on the very tick the

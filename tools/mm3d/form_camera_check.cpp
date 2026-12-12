@@ -1191,6 +1191,32 @@ int main(int argc,char** argv){
         if(previous==0)expected[cam+0x170]&=~8u;
         hook.Entry(m,regs);assert(m.words==expected);
     }
+    // Playground flight and the hookshot climb both left +BC and bit 3
+    // populated when stick control began without a player-owned target.
+    for(U32 previous:{5u,22u})for(U32 form:{0u,1u,2u,3u,4u}) {
+        Memory frame=m;
+        constexpr U32 modes=0xd00000,params=0xd10000,old_target=0x97d8190;
+        frame.words[0x667894+12+8]=modes;frame.words[modes]=0xa0002;frame.words[modes+4]=params;
+        frame.words[cam+0x154]=1u<<16;frame.words[cam+0x158]=previous;
+        frame.words[cam+0xbc]=old_target;frame.words[player+0xdfc]=0;
+        frame.words[player+0x1fc]=form<<24;
+        frame.words[player+0x11db0]=previous==22?0x2008:0x40000;
+        for(unsigned scenario=0;scenario<7;++scenario) {
+            auto state=frame;Hook orbit;auto registers=regs;registers[0]=cam;
+            orbit.ChangeMode(state,cam,31);state.words[cam+0x158]=31;
+            state.words[cam+0x170]=0x48;
+            if(scenario==1)state.words[player+0xdfc]=old_target; // reacquired before entry
+            if(scenario==2)state.words[player+0x11db0]|=0x20000; // parallel targeting
+            if(scenario==3)state.words[player+0x11db0]|=0x8000; // active lock
+            if(scenario==4)state.words[cam+0x170]|=0x10000; // ongoing orbit
+            if(scenario==5)state.words[modes]=0x40020; // scripted follow setting
+            if(scenario==6)state.words[player+0x11db0]|=0x800000; // mounted
+            auto expected=state.words;
+            if(!scenario)expected[cam+0x170]=0x40;
+            orbit.Entry(state,registers);
+            assert(state.words==expected);
+        }
+    }
     // Recorded second enemy lock: mode31 remains requested even though bit3
     // rises again. Friendly targets use KEEPON and enemies use BATTLE.
     const U32 enemy=0xd00000;m.words[cam+0xbc]=enemy;
@@ -1562,6 +1588,40 @@ int main(int argc,char** argv){
             if(shot.goal==45.f)assert(std::abs(std::bit_cast<float>(MM3D::CameraLive::ProjectionValue(
                 replay.words[cam+0x110],65.f))-65.f)<.001f);
         }
+    }
+    // Inverted Time returns through ten NORMAL publications before the
+    // player's first stick input. The orbit settles, but FREECAMERA holds FOV.
+    for (unsigned scenario=0; scenario<3; ++scenario) {
+        auto shot=m;ScriptedViewReturn view;EntryRecoveryOrbit orbit;PullbackReturnAim aim;
+        shot.words[player+0x1fc]=4u<<24;
+        shot.words[cam+0x154]=1u<<16;shot.words[cam+0x158]=0;shot.words[cam+0x170]=1u<<16;
+        shot.words[params+28]=0x7002d;
+        shot.words[game+0xa78]=1u<<16;shot.words[subcam+0x154]=22u<<16;
+        view.ObserveView(shot,subcam);
+        shot.words[game+0xa78]=0;
+        for (float fov : {74.03319f,73.3992f,72.65122f,71.75949f,70.73519f,69.6206f,
+                          68.46882f,67.33098f,66.23044f,65.17613f}) {
+            shot.words[cam+0x110]=std::bit_cast<U32>(fov);
+            const auto before=shot.words;
+            view.ObserveView(shot,cam);
+            assert(view.pending && shot.words==before);
+        }
+        if (scenario) {
+            // NORMAL finishes unaided, or another lens takes over.
+            shot.words[cam+0x110]=std::bit_cast<U32>(scenario==1?45.f:72.f);
+            view.ObserveView(shot,cam);assert(!view.pending);
+        }
+        shot.words[cam+0x158]=31;
+        auto expected=shot.words;
+        for (unsigned tick=0;tick<150;++tick) {
+            assert(!view.Step(shot,cam,orbit,aim));
+            if (!scenario) {
+                float lens=std::bit_cast<float>(expected[cam+0x110]);
+                expected[cam+0x110]=std::bit_cast<U32>(lens-45.f<.1f?45.f:lens+(45.f-lens)*.05f);
+            }
+            assert(shot.words==expected && !orbit.active);
+        }
+        assert(!view.active);
     }
     // Replay the captured Deku -> Goron handoff. The subcamera sees both
     // identities and the first stick update inherits the outgoing radius.
