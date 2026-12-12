@@ -10,7 +10,7 @@ Project Restoration and the required HUD layouts are included. Optional custom t
 
 ## RecompLauncher
 
-Select your cartridge dump in Easy Setup and keep it at that location. DekUI stores launcher-managed saves, settings, and logs under `recompdata/user/` inside its installation.
+For Linux and Steam Deck, use the standalone AppImage instructions below. On Windows and macOS, select your cartridge dump in Easy Setup and keep it at that location. DekUI stores launcher-managed saves, settings, and logs under `recompdata/user/` inside its installation.
 
 ### Bring your 1.1.0 saves into RecompLauncher
 
@@ -27,11 +27,15 @@ Select your cartridge dump in Easy Setup and keep it at that location. DekUI sto
 
 Windows 10/11 x64 and a Vulkan-capable graphics driver are required. Python is bundled privately for setup; you do not need to install it or modify PATH. The application is unsigned.
 
-## Linux
+## Linux / Steam Deck
 
-Download the Linux AppImage, place your supported game dump beside it in a writable folder, make the AppImage executable, and open it. If you prefer the tarball, extract the whole folder, put your game beside `AppRun`, and open `AppRun`. The tarball runs without FUSE.
+1. Put the Linux AppImage and one supported game dump together in a writable folder. If you downloaded a GitHub Actions ZIP, extract the AppImage first.
+2. In the file properties, enable **Is executable**, then open the AppImage. First launch creates `user/` beside it for saves and settings.
+3. To update, close DekUI, back up `user/`, and put the new AppImage in the same folder. Make it executable and launch it. This also works if the previous release launched through `AppRun`.
 
-Both downloads require Python 3.9 or newer for setup and a Vulkan-capable graphics driver.
+If switching from RecompLauncher, close it and copy the entire `recompdata/user/` folder beside the AppImage as `user/` before first launch. Use the same region’s game dump to continue your save.
+
+Setup requires Python 3.9 or newer. Gameplay requires a Vulkan-capable graphics driver. If FUSE is unavailable, run the AppImage with `APPIMAGE_EXTRACT_AND_RUN=1` in its environment.
 
 ## macOS (Apple Silicon)
 
@@ -94,12 +98,12 @@ For an optional texture pack, use **Graphics → Open texture folder**, install 
 ## Updates and saves
 
 1. Close Dekui and back up your entire `user` folder.
-2. Extract the complete new release into a separate writable folder.
-3. Copy your existing `user` folder and game file beside the new application.
+2. On Linux, follow the AppImage update instructions above. On Windows and macOS, extract the complete new release into a separate writable folder.
+3. If you chose a new folder, copy your existing `user` folder and game file beside the new application.
 4. Launch the new version.
 
 Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs.
 
-Keep the app with its bundled `tools`, `resources`, and any runtime folders.
+On Windows and macOS, keep the app with its bundled `tools`, `resources`, and runtime folders.
 
 If the upgrade fails or is interrupted, the game will not open; relaunch to retry. Resource backups are retained under `user/setup/resource-upgrade-backup-*` after success, or `user/setup/resource-upgrade-pending/backup` while an upgrade is pending. Do not delete your `user` folder or these backups to troubleshoot.

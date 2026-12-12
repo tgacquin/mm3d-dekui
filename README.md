@@ -67,18 +67,18 @@ You need a decrypted USA or European **Rev 1** Majora’s Mask 3D cartridge dump
 
 **RecompLauncher**
 
-Install DekUI from the launcher, select your dump in **Easy Setup**, then launch the game. Keep the dump at the selected location. The launcher stores saves and settings in `recompdata/user/` inside the DekUI installation. [DekUI on RecompLauncher](https://recomplauncher.com/game/mm3d-dekui)
+For Linux and Steam Deck, follow the standalone AppImage instructions below. On Windows and macOS, install DekUI from the launcher, select your dump in **Easy Setup**, then launch the game. Keep the dump at the selected location. The launcher stores saves and settings in `recompdata/user/` inside the DekUI installation. [DekUI on RecompLauncher](https://recomplauncher.com/game/mm3d-dekui)
 
 **Standalone**
 
-1. Download the package for your platform. Extract the entire ZIP or tarball into a writable folder and keep the bundled files together. For the Linux AppImage, place it in a writable folder and make it executable. [Download DekUI](https://github.com/tgacquin/mm3d-dekui/releases/latest)
+1. Download the package for your platform. On Windows and macOS, extract the entire ZIP into a writable folder. On Linux and Steam Deck, place the AppImage in a writable folder and make it executable. [Download DekUI](https://github.com/tgacquin/mm3d-dekui/releases/latest)
 2. Place exactly one supported game dump beside the file you launch.
 
    | Platform | File to launch |
    | --- | --- |
    | Windows 10/11 x64 | `Dekui.exe` |
    | macOS 13.4 or newer, Apple Silicon | `Dekui.app` |
-   | Linux x86-64 / Steam Deck | The AppImage, or `AppRun` from the extracted tarball |
+   | Linux x86-64 / Steam Deck | The AppImage |
 
 3. Open the application. First launch checks the dump and prepares the game files automatically. On Linux, setup requires Python 3.9 or newer.
 
@@ -86,7 +86,8 @@ Press **F1** in game to open settings, including controls, graphics, and Restora
 
 ## Updating
 
-- **Standalone.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
+- **Linux / Steam Deck standalone.** Close DekUI, back up `user/`, and place the new AppImage beside your existing game and `user/` folder. Make it executable and launch it. For a previous extracted Linux release, use the folder that contains `AppRun` and `user/`. If switching from RecompLauncher, copy its `recompdata/user/` folder beside the AppImage as `user/` and use the same region’s game dump.
+- **Windows / macOS standalone.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
 - **RecompLauncher.** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
 **Use the USA Rev 1 dump to continue a 1.1.0 save.** The European version uses a separate save archive.

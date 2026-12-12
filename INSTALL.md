@@ -16,20 +16,13 @@ Project Restoration and the required HUD layouts are included. Optional custom t
 
 Windows 10/11 x64 and a Vulkan-capable graphics driver are required. Python is bundled privately for setup; you do not need to install it or modify PATH. The application is unsigned.
 
-## Linux
+## Linux / Steam Deck
 
-1. Extract `Dekui-1.0.0-beta.2-Linux-x86_64.tar.gz` and open the `dekui` folder. If downloading a build artifact from Actions, extract its outer ZIP first.
-2. Put the extracted folder somewhere writable under your home directory. Keep `Dekui.AppImage`, `tools`, and `resources` together.
-3. Put your game beside `Dekui.AppImage` and make the AppImage executable if needed.
-4. Launch `Dekui.AppImage`.
+1. Put the Linux AppImage and one supported game dump together in a writable folder. If you downloaded a GitHub Actions ZIP, extract the AppImage first.
+2. In the file properties, enable **Is executable**, then open the AppImage. First launch creates `user/` beside it for saves and settings.
+3. To update, close DekUI, back up `user/`, and put the new AppImage in the same folder. Make it executable and launch it. This also works if the previous release launched through `AppRun`.
 
-Python 3.9 or newer and a Vulkan-capable graphics driver are required.
-
-If FUSE is unavailable, launch from a terminal with:
-
-```sh
-APPIMAGE_EXTRACT_AND_RUN=1 ./Dekui.AppImage
-```
+Setup requires Python 3.9 or newer. Gameplay requires a Vulkan-capable graphics driver. If FUSE is unavailable, run the AppImage with `APPIMAGE_EXTRACT_AND_RUN=1` in its environment.
 
 ## macOS (Apple Silicon)
 

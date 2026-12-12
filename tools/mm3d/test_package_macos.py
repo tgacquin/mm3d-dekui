@@ -12,7 +12,10 @@ import package_macos
 class MacPackageTests(unittest.TestCase):
     def test_actual_setup_payload_without_local_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);app=root/'input.app'
+            root=Path(tmp);app=root/'build/bundle/input.app'
+            license_path=root/'build/externals/MoltenVK/LICENSE'
+            license_path.parent.mkdir(parents=True)
+            license_path.write_text('MoltenVK license fixture')
             for name in ('MacOS/azahar','PlugIns/platforms/libqcocoa.dylib'):
                 p=app/'Contents'/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'fixture')
             (app/'Contents/Info.plist').write_bytes(plistlib.dumps({}))
@@ -25,4 +28,5 @@ class MacPackageTests(unittest.TestCase):
             subprocess.run([sys.executable,'-E','-s',str(captured/'tools/mm3d/package_setup_check.py')],check=True,capture_output=True)
             self.assertEqual((captured/'recomplauncher.json').read_bytes(), (package_macos.ROOT/'recomplauncher.json').read_bytes())
             self.assertFalse((captured/'user').exists())
+            self.assertEqual((captured/'licenses/MoltenVK/LICENSE').read_bytes(),license_path.read_bytes())
             self.assertFalse(list(captured.rglob('*.rgba')))

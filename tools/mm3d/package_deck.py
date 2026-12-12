@@ -5,9 +5,6 @@ import argparse
 from layout_migration import policy as verify_layout_policy
 from pathlib import Path
 import shutil
-import subprocess
-import tarfile
-import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ('graphical_setup.py','setup_game_folder.py','probe_rom.py','build_release_assets.py',
@@ -17,7 +14,7 @@ SCRIPTS = ('graphical_setup.py','setup_game_folder.py','probe_rom.py','build_rel
 
 
 def stage_payload(root):
-    """Stage the same verified setup files beside AppRun and in the portable archive."""
+    """Stage the same verified setup files inside the Linux AppImage."""
     verify_layout_policy(ROOT / 'resources/mm3d')
     shutil.copy2(ROOT / 'recomplauncher.json', root / 'recomplauncher.json')
     shutil.copy2(ROOT/'resources/mm3d/release-docs/README.md',root/'README.md')
@@ -43,31 +40,10 @@ def stage_payload(root):
             target=notices/p.relative_to(ROOT/'externals');target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,target)
 
 
-def package(appimage, output):
-    if output.exists(): raise ValueError('Refusing to overwrite package')
-    with tempfile.TemporaryDirectory() as tmp:
-        # Only run this on the AppImage just built by Dekui's release job.
-        subprocess.run([str(appimage.resolve()), '--appimage-extract'], cwd=tmp,
-                       stdout=subprocess.DEVNULL, check=True)
-        root = Path(tmp) / 'squashfs-root'
-        if (root/'recomplauncher.json').read_bytes() != (ROOT/'recomplauncher.json').read_bytes():
-            raise ValueError('AppImage contains the wrong RecompLauncher manifest')
-        output.parent.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(output, 'w:gz') as archive:
-            archive.add(root, arcname='dekui')
-
-
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('appimage', type=Path, nargs='?')
-    parser.add_argument('output', type=Path, nargs='?')
-    parser.add_argument('--appdir', type=Path)
+    parser.add_argument('--appdir', type=Path, required=True)
     args = parser.parse_args()
-    if args.appdir and not args.appimage and not args.output:
-        if not (args.appdir / 'AppRun').exists():
-            parser.error('Expected a deployed AppDir containing AppRun')
-        stage_payload(args.appdir)
-    elif args.appimage and args.output and not args.appdir:
-        package(args.appimage, args.output)
-    else:
-        parser.error('Supply APPIMAGE OUTPUT or --appdir DIRECTORY')
+    if not (args.appdir / 'AppRun').is_file():
+        parser.error('Expected a deployed AppDir containing AppRun')
+    stage_payload(args.appdir)

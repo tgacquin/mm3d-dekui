@@ -75,7 +75,7 @@ def package(bundle, output, python_archive):
             if p.is_file() and p.name.lower().startswith(('license', 'copying', 'copyright')) and p.stat().st_size < 2_000_000:
                 dest = root / 'licenses' / p.relative_to(ROOT / 'externals')
                 dest.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(p, dest)
-        molten = ROOT / 'build-macos/externals/MoltenVK'
+        molten = bundle.resolve().parents[1] / 'externals/MoltenVK'
         for p in molten.glob('*LICENSE*'):
             if p.is_file():
                 dest = root / 'licenses/MoltenVK' / p.name
