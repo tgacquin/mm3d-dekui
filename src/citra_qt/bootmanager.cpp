@@ -26,6 +26,7 @@
 #ifdef ENABLE_MM3D_PRESENTATION
 #include <QTimer>
 #include "citra_qt/util/relative_aim_mouse.h"
+#include "mm3d/control_swap.h"
 #include "mm3d/first_person_aim.h"
 #include "mm3d/texture_picker.h"
 #include "mm3d/diagnostics.h"
@@ -495,9 +496,11 @@ GRenderWindow::GRenderWindow(QWidget* parent_, EmuThread* emu_thread_, Core::Sys
     if (!is_secondary_) {
         auto* mouse_timer = new QTimer(this);
         connect(mouse_timer, &QTimer::timeout, this, [this, mouse_timer] {
+            UpdateGameCursor();
             UpdateAimMouse();
             // Only poll relative events at high frequency while the pointer is captured.
-            const int interval = aim_mouse ? 8 : MM3D::FirstPersonAim::mouse_enabled.load() ? 16 : 250;
+            const bool interactive = MM3D::FirstPersonAim::mouse_enabled.load() || MM3D::overlay_visible.load();
+            const int interval = aim_mouse ? 8 : interactive ? 16 : 250;
             if (mouse_timer->interval() != interval) mouse_timer->setInterval(interval);
         });
         mouse_timer->start(250);
@@ -518,6 +521,16 @@ GRenderWindow::~GRenderWindow() {
 }
 
 #ifdef ENABLE_MM3D_PRESENTATION
+void GRenderWindow::UpdateGameCursor() {
+    if (!child_widget || !emu_thread || !MM3D::ControlSwap::game_active.load()) return;
+
+    // Mouse activity can reveal the parent window's cursor. Give the game surface its own.
+    const auto shape = !is_secondary && MM3D::overlay_visible.load() ? Qt::ArrowCursor : Qt::BlankCursor;
+    if (!child_widget->testAttribute(Qt::WA_SetCursor) || child_widget->cursor().shape() != shape) {
+        child_widget->setCursor(shape);
+    }
+}
+
 void GRenderWindow::UpdateAimMouse() {
     namespace Aim = MM3D::FirstPersonAim;
     const auto aim_us = Aim::last_aim_us.load();
@@ -535,7 +548,6 @@ void GRenderWindow::UpdateAimMouse() {
         aim_mouse = RelativeAimMouse::Capture(*child_widget, window_info.display_connection, window_info.render_surface);
         if (aim_mouse) {
             Aim::mouse.Capture(true);
-            child_widget->setCursor(Qt::BlankCursor);
         } else LOG_WARNING(Input, "Could not capture relative mouse input for first-person aiming");
     }
     if (aim_mouse) aim_mouse->Poll();
@@ -546,7 +558,6 @@ void GRenderWindow::ReleaseAimMouse() {
     if (!aim_mouse) return;
     MM3D::FirstPersonAim::mouse.Capture(false);
     aim_mouse.reset();
-    if (child_widget) child_widget->unsetCursor();
 }
 #endif
 
@@ -628,6 +639,8 @@ void GRenderWindow::keyPressEvent(QKeyEvent* event) {
         ) && MM3D::presentation_available.load()) {
         if (!event->isAutoRepeat()) {
             MM3D::ToggleOverlayView(event->key()==Qt::Key_F2, event->key()==Qt::Key_F3);
+            UpdateGameCursor();
+            UpdateAimMouse();
             TouchReleased();
             InputCommon::GetMotionEmu()->EndTilt();
         }
@@ -1038,11 +1051,15 @@ void GRenderWindow::InitializeSoftware() {
 
 void GRenderWindow::OnEmulationStarting(EmuThread* emu_thread) {
     this->emu_thread = emu_thread;
+#ifdef ENABLE_MM3D_PRESENTATION
+    UpdateGameCursor();
+#endif
 }
 
 void GRenderWindow::OnEmulationStopping() {
 #ifdef ENABLE_MM3D_PRESENTATION
     ReleaseAimMouse();
+    if (child_widget) child_widget->unsetCursor();
     if (!is_secondary) MM3D::FirstPersonAim::last_aim_us.store(-1);
 #endif
     emu_thread = nullptr;

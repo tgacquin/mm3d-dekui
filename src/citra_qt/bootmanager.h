@@ -188,6 +188,7 @@ private:
 #ifdef ENABLE_MM3D_PRESENTATION
     std::unique_ptr<RelativeAimMouse> aim_mouse;
     bool attempted_aim_mouse{};
+    void UpdateGameCursor();
     void UpdateAimMouse();
     void ReleaseAimMouse();
 #endif
