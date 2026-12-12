@@ -231,20 +231,21 @@ def upgrade(root, rom, restoration):
             player_defaults = layout_migration.player_defaults()
             defaults = {**layout_policy['current'], **player_defaults['presentation']}
             old = config.read_bytes() if config.exists() else b'{"version":1}'
-            new = layout_migration.migrate(old, defaults)
+            new = layout_migration.migrate(old, defaults, previous_layout_version)
             if new != old or not config.exists():
                 changes[layout_migration.CONFIG] = new
             changes[layout_migration.BASELINE] = layout_migration.baseline(layout_policy)
-            from setup_game_folder import notebook_defaults, reset_player_volume
-            qt = checked(user, QT_CONFIG)
-            old_qt = qt.read_bytes() if qt.exists() else b''
-            new_qt = reset_player_volume(old_qt, player_defaults['frontend'])
-            if new_qt != old_qt:
-                changes[QT_CONFIG] = new_qt
-            notebook = checked(user, NOTEBOOK)
-            new_notebook = notebook_defaults()
-            if not notebook.exists() or notebook.read_bytes() != new_notebook:
-                changes[NOTEBOOK] = new_notebook
+            if previous_layout_version < 8:
+                from setup_game_folder import notebook_defaults, reset_player_volume
+                qt = checked(user, QT_CONFIG)
+                old_qt = qt.read_bytes() if qt.exists() else b''
+                new_qt = reset_player_volume(old_qt, player_defaults['frontend'])
+                if new_qt != old_qt:
+                    changes[QT_CONFIG] = new_qt
+                notebook = checked(user, NOTEBOOK)
+                new_notebook = notebook_defaults()
+                if not notebook.exists() or notebook.read_bytes() != new_notebook:
+                    changes[NOTEBOOK] = new_notebook
             if previous_layout_version < 3:
                 for relative, sha in layout_policy['retired_profiles'].items():
                     target = checked(user, relative)

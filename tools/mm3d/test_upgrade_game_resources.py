@@ -131,7 +131,7 @@ class ResourceUpgradeTests(unittest.TestCase):
     def test_all_previous_layout_versions_install_the_same_player_defaults_once(self):
         config = upgrade.layout_migration.CONFIG
         choices = dict(game_camera_fov=68, classic_saving=True, damage_multiplier=4, stick_click_controls=False)
-        for revision in range(upgrade.layout_migration.VERSION):
+        for revision in range(8):
             with self.subTest(revision=revision), self.builders():
                 ready = json.loads((self.user/upgrade.READY).read_bytes())
                 ready['layout_version'] = revision
@@ -150,6 +150,31 @@ class ResourceUpgradeTests(unittest.TestCase):
                 self.run_upgrade()
                 self.assertEqual(self.snapshot(), before)
                 self.assert_kept()
+
+    def test_v8_updates_authored_layout_and_keeps_player_choices(self):
+        migration = upgrade.layout_migration
+        ready = json.loads((self.user/upgrade.READY).read_bytes())
+        self.put(upgrade.READY, json.dumps(dict(ready, layout_version=8)).encode())
+        keep = {'controller_rumble': False, 'player_hud_hide_minimap': True,
+                'minimap_parchment': False, 'hud_player_layout': {'hearts_y': 32}}
+        old = dict(keep, version=1, file_select_0_scale=.75, hud_authored_layout={'overall_scale': 1},
+                   hud_sun_pivot_x=2, hud_sun_pivot_y=-2,
+                   editor_layout_origin={'file_select_0_scale': .65, 'hud_sun_pivot_x': 0,
+                                         'hud_sun_pivot_y': 0, 'hud_player_layout': {'hearts_y': 5}})
+        self.put(migration.CONFIG, json.dumps(old).encode())
+        self.keep[upgrade.QT_CONFIG] += b'[Audio]\nvolume=0.42\n'
+        qt = self.put(upgrade.QT_CONFIG, self.keep[upgrade.QT_CONFIG])
+        notebook = self.put(upgrade.NOTEBOOK, b'{"custom":true}')
+        with self.builders():
+            self.run_upgrade()
+            actual = json.loads((self.user/migration.CONFIG).read_bytes())
+            self.assertEqual(actual, dict(self.defaults, **keep, editor_layout_origin={'hud_player_layout': {'hearts_y': 5}}))
+            self.assertEqual(qt.read_bytes(), self.keep[upgrade.QT_CONFIG])
+            self.assertEqual(notebook.read_bytes(), b'{"custom":true}')
+            before = self.snapshot()
+            self.run_upgrade()
+            self.assertEqual(self.snapshot(), before)
+        self.assert_kept()
 
     def test_missing_profile_receives_new_player_defaults(self):
         config = upgrade.layout_migration.CONFIG

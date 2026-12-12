@@ -22,7 +22,7 @@ inline QString PortableRoot() {
     // AppImage mounts its executable read-only; use the folder holding the image.
     const auto appimage = qEnvironmentVariable("APPIMAGE");
 #ifdef Q_OS_LINUX
-    // The tarball is the unpacked AppImage. AppRun may enter usr/bin before
+    // When running an extracted AppImage, AppRun may enter usr/bin before
     // executing us, so find its top level independently of the working directory.
     if (appimage.isEmpty()) {
         QDir dir(QCoreApplication::applicationDirPath());
@@ -147,7 +147,7 @@ inline QString ValidateSetup(const QString& user, const QByteArray& digest, bool
     if(setup[QStringLiteral("version")].toInt()!=1 || setup[QStringLiteral("rom_sha256")].toString()!=QString::fromLatin1(digest))
         return QStringLiteral("Game setup is incompatible. Keep your saves and prepare a new application folder.");
     if(setup[QStringLiteral("resource_version")].toInt()!=4 ||
-       setup[QStringLiteral("layout_version")].toInt()!=8 ||
+       setup[QStringLiteral("layout_version")].toInt()!=9 ||
        (digest==EuropeHash && !QFileInfo::exists(user+QStringLiteral("load/mods/0004000000125600/romfs/message/eu/eui.gmsg"))) ||
        QFileInfo::exists(user+QStringLiteral("setup/resource-upgrade-pending"))) {
         if (needs_upgrade) *needs_upgrade = true;

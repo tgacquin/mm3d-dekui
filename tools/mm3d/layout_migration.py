@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = 8
+VERSION = 9
 CONFIG = 'config/mm3d-local/presentation.json'
 BASELINE = 'setup/layout-baseline.json'
 RESOURCE = 'layout-migration.json'
@@ -41,7 +41,7 @@ def player_defaults():
     return settings
 
 
-def migrate(raw, defaults):
+def migrate(raw, defaults, previous_version=0):
     if len(raw) > 1024 * 1024:
         raise ValueError('Presentation settings exceed the supported size; original retained')
     def invalid_constant(value):
@@ -49,7 +49,17 @@ def migrate(raw, defaults):
     old = json.loads(raw, parse_constant=invalid_constant)
     if not isinstance(old, dict) or type(old.get('version')) is not int or old['version'] != 1:
         raise ValueError('Unsupported presentation settings; original retained')
-    updated = {**defaults, **{key: old[key] for key in PRESERVE if key in old}}
+    if previous_version == 8:
+        # 2.0 already separated player adjustments from the authored HUD.
+        authored = {key for key in defaults if key.startswith('file_select_particle')} | {
+            'file_select_0_scale', 'hud_authored_layout', 'hud_sun_pivot_x', 'hud_sun_pivot_y',
+            'rupee_bounce_height_px', 'rupee_bounce_duration_ms'}
+        updated = {**defaults, **old, **{key: defaults[key] for key in authored}}
+        origin = old.get('editor_layout_origin')
+        if isinstance(origin, dict):
+            updated['editor_layout_origin'] = {k: v for k, v in origin.items() if k not in authored}
+    else:
+        updated = {**defaults, **{key: old[key] for key in PRESERVE if key in old}}
     return raw if old == updated else (json.dumps(updated, indent=2) + '\n').encode()
 
 
