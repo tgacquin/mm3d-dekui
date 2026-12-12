@@ -43,6 +43,8 @@ enum class TextureFilter : u32;
 
 namespace VideoCore {
 
+struct Material;
+
 enum class ScaleMatch {
     Exact,   ///< Only accept same res scale
     Upscale, ///< Only allow higher scale than params
@@ -119,6 +121,7 @@ public:
     Surface* GetHDFontSurface(Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
                               u32 unit, Pica::ShaderSetup& shader, std::optional<TextureFilter> filter);
     Surface* GetDawnCardSurface(Surface& source);
+    int IdentifyHudMapOrPhoto(Surface& source);
     Surface* GetHDCounterSurface(Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
                                  Pica::ShaderSetup& shader, u32 unit, bool linear);
 #endif
@@ -259,6 +262,8 @@ private:
         std::unique_ptr<Surface> surface;
         int border_radius = 0;
         unsigned ink_revision = 0;
+        std::unique_ptr<Surface> packed_hud;
+        const Material* hud_material = nullptr;
     };
     std::array<CounterPage, MM3D::CounterFont::PictogramVariants> swapped_prompt_pages;
     std::array<CounterPage,2> menu_clock_pages;

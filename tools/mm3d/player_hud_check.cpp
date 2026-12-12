@@ -221,6 +221,61 @@ void ItemShadowChecks() {
     assert(hook.Root(m,layout,content,sp)==content&&hook.scratch.End(m)==0);
     R::Apply({});MM3D::HudAppearance::renderer_active=false;
 }
+void RupeeBounceChecks() {
+    Memory m;
+    P::Hook hook;
+    const U32 hud=m.Layout("Hud2"),all=m.Widget("all"),group=m.Widget("non_essential_g");
+    const U32 row=m.Widget("rupee_g"),digits=m.Widget("num_rupy");
+    const U32 keys=m.Widget("key_g"),key=m.Widget("num_key",40,150);
+    m.Children(hud+8,{all});m.Children(all,{group});m.Children(group,{row,keys});
+    m.Children(row,{digits});m.Children(keys,{key});
+    const std::array columns{m.Widget("rank_a",40,180),m.Widget("rank_ten",30,180),
+                             m.Widget("rank_hundred",20,180)};
+    m.Children(digits,{columns.begin(),columns.end()});
+    H::Options options;options.bounce_rupees=true;options.player.parts[H::Rupees].scale=1.5f;
+    ApplyNativeLayout(options);
+    P::ApplyRupeeNumber({});
+    // Attach the actual NumAll layout shape. Check the rendered glyph as well
+    // as its column through the normal Hud2 begin/end path.
+    std::array<U32,3> glyphs;
+    for(unsigned i=0;i<columns.size();++i) {
+        const U32 number=m.Layout("NumAll"),face=m.Widget("number00");
+        glyphs[i]=m.Widget("num00_pane",40.f-10.f*i,180);
+        m.Write(columns[i]+0x20,number);m.Children(number+8,{face});m.Children(face,{glyphs[i]});
+    }
+    const auto check=[&](int amount,std::int64_t now,std::array<bool,3> raised) {
+        m.words[MM3D::DeathPenalties::Wallet]=0xbeef0000u|unsigned(amount);
+        const auto original=m.words;
+        hook.Begin(m,hud,now);
+        for(unsigned i=0;i<columns.size();++i) {
+            const float y=std::bit_cast<float>(*m.Read(glyphs[i]+0xfc));
+            assert(y<=180 && y>=180-options.rupee_motion.height_px*1.5f);
+            assert((y<179.999f)==raised[i]);
+            assert(m.Read(columns[i]+0xfc)==m.Read(glyphs[i]+0xfc));
+        }
+        assert(m.Read(key+0xfc)==std::bit_cast<U32>(150.f));
+        const float units_y=std::bit_cast<float>(*m.Read(glyphs[0]+0xfc));
+        hook.End(m);assert(m.words==original);
+        return 180.f-units_y;
+    };
+    const auto hop=1000LL*options.rupee_motion.duration_ms;
+    check(98,0,{});check(99,10000,{});
+    check(99,10000+hop/2,{true,false,false});
+    check(100,80000,{true,false,false});
+    check(100,10000+hop,{false,true,true});
+    check(101,10000+hop+1000,{true,true,true});
+    for(int i=2;i<=8;++i)check(100+i,10000+hop+1000*i,{true,true,true});
+    check(108,10000+2*hop,{});check(108,10000+2*hop+hop/2,{true,false,false});
+    check(108,10000+3*hop,{});
+    check(107,450000,{});check(127,470000,{});check(127,490000,{false,true,false});
+    options.bounce_rupees=false;ApplyNativeLayout(options);check(128,495000,{});
+    options.bounce_rupees=true;ApplyNativeLayout(options);check(132,510000,{});
+    options.rupee_motion={300,6.f};ApplyNativeLayout(options);
+    check(132,520000,{});check(133,530000,{});
+    assert(std::abs(check(133,680000,{true,false,false})-9.f)<.001f);
+    check(133,830000,{});
+    ApplyNativeLayout({});
+}
 void RupeeLeadingZeroChecks() {
     Memory m;
     const U32 hud=m.Alloc(0x1f0),tens=m.Widget("rank_ten"),hundreds=m.Widget("rank_hundred");
@@ -1413,4 +1468,4 @@ void CarrotChecks() {
     }
     P::ApplyCarrots({});ApplyNativeLayout({});hook.Begin(m,hud);assert(m.words==original);hook.End(m);
 }
-int main(){CarrotFadeChecks();RupeeLeadingZeroChecks();MinigameDigitSpacingChecks();MinigameDialogueFadeChecks();MinigameResultFadeChecks();HoneyDarlingLiftFadeChecks();BoatCruiseFadeChecks();WaterValveFadeChecks();ItemShadowChecks();MenuIsolationChecks();BannerChecks();OpacityChecks();MagicHeightChecks();TimerAnchorChecks();TatlAnchorChecks();CarrotChecks();IndividualButtonChecks();HideMinimapChecks();HeartSpacingChecks();MagicCostPlacementChecks();PlayerHudChecks();PlayerMagicShadowChecks();PlayerMinimapChecks();SmallGameplayMapChecks();std::cout<<"Player HUD checks passed\n";}
+int main(){RupeeBounceChecks();CarrotFadeChecks();RupeeLeadingZeroChecks();MinigameDigitSpacingChecks();MinigameDialogueFadeChecks();MinigameResultFadeChecks();HoneyDarlingLiftFadeChecks();BoatCruiseFadeChecks();WaterValveFadeChecks();ItemShadowChecks();MenuIsolationChecks();BannerChecks();OpacityChecks();MagicHeightChecks();TimerAnchorChecks();TatlAnchorChecks();CarrotChecks();IndividualButtonChecks();HideMinimapChecks();HeartSpacingChecks();MagicCostPlacementChecks();PlayerHudChecks();PlayerMagicShadowChecks();PlayerMinimapChecks();SmallGameplayMapChecks();std::cout<<"Player HUD checks passed\n";}

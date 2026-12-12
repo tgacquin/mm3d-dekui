@@ -26,6 +26,7 @@ constexpr U32 NextPage=0x615218,NextPageSVC=0xfffaf1;
 // The glyph writer stores S17 (1.0) in the corner-snap component for both
 // faces and shadows. Color and spacing use separate descriptor components.
 constexpr U32 GlyphSnap=0x144edc,GlyphSnapWord=0xedc78a34,GlyphSnapSVC=0xfffaf2;
+constexpr U32 PromptSpriteSnap=0x1451f8,PromptSpriteWord=0xed870a34,PromptSpriteSVC=0xfffaf3;
 template<class Memory> bool GameplayGlyph(Memory& m,U32 pane) {
     const auto window=m.Read(0x6b3724);
     if(!window || *window<0x100000 || *window>0x3ffffb00 || (*window&3) ||
@@ -34,6 +35,7 @@ template<class Memory> bool GameplayGlyph(Memory& m,U32 pane) {
     return geometry && *geometry && m.Read(pane+0x28)==geometry;
 }
 inline U32 Instruction(U32 pc,U32 word) {
+    if(pc==PromptSpriteSnap && word==PromptSpriteWord)return 0xef000000|PromptSpriteSVC;
     if(pc==GlyphSnap && word==GlyphSnapWord)return 0xef000000|GlyphSnapSVC;
     if(pc==NextPage && word==0xe1a00004) return 0xef000000|NextPageSVC;
     if(pc==Advance && word==0xe3a01000) return 0xef000000|AdvanceSVC;
@@ -44,6 +46,10 @@ inline U32 Instruction(U32 pc,U32 word) {
 template<class Memory> bool CodeMatches(Memory& m,U32 pc=Before) {
     // The native end-of-page callback already incremented the index and checked
     // it against the page count. This branch prepares another page of the same message.
+    if(pc==PromptSpriteSnap)return m.Read(0x144f3c)==0xe1a06002 &&
+        m.Read(0x1451f0)==0x1d9f0a11 && m.Read(0x1451f4)==0x0d9f0a11 &&
+        m.Read(PromptSpriteSnap)==PromptSpriteWord && m.Read(PromptSpriteSnap+4)==0xeb0053c8 &&
+        m.Read(0x14523c)==0x3f800000 && m.Read(0x145240)==0;
     if(pc==GlyphSnap)return m.Read(0x144cc4)==0xe1a06002 && m.Read(0x144dc4)==0xeddf8a56 &&
         m.Read(0x144f24)==0x3f800000 && m.Read(GlyphSnap)==GlyphSnapWord &&
         m.Read(GlyphSnap+4)==0xe28110c4 && m.Read(GlyphSnap+12)==0xeb00548d;

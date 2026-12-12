@@ -11,6 +11,7 @@
 
 namespace VideoCore {
 struct TextureBlit;
+struct Extent;
 struct TextureCopy;
 struct BufferTextureCopy;
 } // namespace VideoCore
@@ -30,6 +31,8 @@ public:
     explicit BlitHelper(const Instance& instance, Scheduler& scheduler,
                         RenderManager& renderpass_cache, DescriptorUpdateQueue& update_queue);
     ~BlitHelper();
+    void BlitSampledColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit, bool linear);
+
     bool Filter(Surface& surface, const VideoCore::TextureBlit& blit);
 
     bool BlitDepthStencil(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
@@ -54,6 +57,10 @@ private:
 
     void FilterPass(Surface& surface, vk::Pipeline pipeline, vk::PipelineLayout layout,
                     const VideoCore::TextureBlit& blit);
+
+    void DrawSampledRect(Surface& dest, vk::ImageView source_view, vk::Sampler sampler,
+                         VideoCore::Extent source_extent, float scale, vk::Pipeline pipeline,
+                         vk::PipelineLayout layout, const VideoCore::TextureBlit& blit);
 
     void FilterPassThreeTextures(Surface& surface, vk::Pipeline pipeline, vk::PipelineLayout layout,
                                  const VideoCore::TextureBlit& blit);
@@ -85,6 +92,7 @@ private:
     vk::ShaderModule d24s8_to_rgba8_comp;
     vk::ShaderModule depth_to_buffer_comp;
     vk::ShaderModule blit_depth_stencil_frag;
+    vk::ShaderModule sampled_color_frag{};
     vk::ShaderModule bicubic_frag;
     vk::ShaderModule scale_force_frag;
     vk::ShaderModule xbrz_frag;

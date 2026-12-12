@@ -664,6 +664,19 @@ typename T::Surface* RasterizerCache<T>::GetOcarinaVignette(
 }
 
 template <class T>
+int RasterizerCache<T>::IdentifyHudMapOrPhoto(Surface& source) {
+    if (source.font_check_tick != source.ModificationTick()) {
+        if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return -1;
+        const auto ref = memory.GetPhysicalRef(source.addr);
+        const u32 size = source.BytesInPixels(source.width * source.height);
+        if (!ref || ref.GetSize() < size) return -1;
+        source.font_page = MM3D::CounterFont::IdentifyHudMapOrPhoto(ref.template GetReadBytes<u8>(size));
+        source.font_check_tick = source.ModificationTick();
+    }
+    return source.font_page;
+}
+
+template <class T>
 typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
     Surface& source, const Pica::TexturingRegs::FullTextureConfig& texture,
     Pica::ShaderSetup& shader, u32 unit, bool linear) {
@@ -690,15 +703,7 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
     } else if (texture.format == Format::ETC1A4 && source.width == 512 && source.height == 256) {
         // The map samples its label atlas through both model and layout draws.
         // Identify the tiled pixels once per modification before testing HUD UVs.
-        if (source.font_check_tick != source.ModificationTick()) {
-            if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return nullptr;
-            const auto ref = memory.GetPhysicalRef(source.addr);
-            const u32 size = source.BytesInPixels(source.width * source.height);
-            if (!ref || ref.GetSize() < size) return nullptr;
-            source.font_page = Counter::IdentifyHudMapOrPhoto(ref.template GetReadBytes<u8>(size));
-            source.font_check_tick = source.ModificationTick();
-        }
-        if (source.font_page < 0) return nullptr;
+        if (IdentifyHudMapOrPhoto(source) < 0) return nullptr;
         if (source.font_page >= Counter::NoPictureFirst) sheet = Counter::Sheet::NoPicture;
         else sheet = source.font_page >= Counter::WorldMapFirst ? Counter::Sheet::WorldMap : Counter::Sheet::HudClock;
     } else {
@@ -850,6 +855,7 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
             if (!page.surface || page.surface->width != params.width)
                 page.surface = std::make_unique<Surface>(runtime, params);
             page.surface->Upload({staging.offset, size, params.GetRect(), 0}, staging);
+            page.hud_material = nullptr;
             page.ink_revision = revision;
             page.border_radius = border;
         }
@@ -877,6 +883,35 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
             page.surface->Upload({staging.offset, size, rect, 0}, staging);
         }
         page.border_radius = border;
+    }
+    if (hud && source.IsCustom()) {
+        if (page.hud_material != source.material) {
+            const auto pack = source.RealExtent();
+            SurfaceParams params{};
+            params.width = params.stride = std::max(pack.width, page.surface->width);
+            params.height = std::max(pack.height, page.surface->height);
+            params.pixel_format = PixelFormat::RGBA8;
+            params.UpdateParams();
+            if (!page.packed_hud || page.packed_hud->width != params.width ||
+                page.packed_hud->height != params.height)
+                page.packed_hud = std::make_unique<Surface>(runtime, params);
+            runtime.BlitSampledColor(source, *page.packed_hud,
+                {.src_rect = {0, pack.height, pack.width, 0}, .dst_rect = params.GetRect()}, linear);
+            const auto rect = [](Counter::Region region, const Surface& surface) {
+                const float sx = surface.width / 512.f, sy = surface.height / 256.f;
+                using Font::PixelBoundary;
+                return Common::Rectangle<u32>{
+                    PixelBoundary(region.x, sx), surface.height - PixelBoundary(region.y, sy),
+                    PixelBoundary(region.x + region.width, sx),
+                    surface.height - PixelBoundary(region.y + region.height, sy)};
+            };
+            Counter::ForEachHudTextRegion(source.font_page, types, hd_clock, [&](Counter::Region region) {
+                runtime.BlitSampledColor(*page.surface, *page.packed_hud,
+                    {.src_rect = rect(region, *page.surface), .dst_rect = rect(region, *page.packed_hud)}, linear);
+            });
+            page.hud_material = source.material;
+        }
+        return page.packed_hud.get();
     }
     return page.surface.get();
 }
@@ -1775,6 +1810,8 @@ template <class T>
 void RasterizerCache<T>::ClearAll(bool flush) {
 #ifdef ENABLE_MM3D_PRESENTATION
     for (auto& page:MM3D::HDFont::outline_sources) page.store(nullptr,std::memory_order_relaxed);
+    for (auto& pages : counter_pages)
+        for (auto& page : pages) page.hud_material = nullptr;
 #endif
     const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);
     // Force flush all surfaces from the cache

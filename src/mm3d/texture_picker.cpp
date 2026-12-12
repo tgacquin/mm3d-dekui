@@ -331,16 +331,12 @@ void Restore() {
     profile_active.store(false);
     if (inspection_paused.load()) step_requested.store(true);
 }
-void Capture(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler, vk::Image source,
+static std::shared_ptr<Thumbnail> CopyThumbnail(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler, vk::Image source,
              vk::Format format, unsigned width, unsigned height, std::uint64_t key,
              vk::ImageLayout source_layout, bool detail) {
-    if (!width || !height || (detail ? !WantsDetail(key) : !Wants(key))) return;
-    if(detail && (width>4096 || height>4096)) return;
-    unsigned capture_generation;
-    { std::scoped_lock lock{mutex}; capture_generation = generation; }
     const auto physical = instance.GetPhysicalDevice();
     if (!(physical.getFormatProperties(format).optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitSrc) ||
-        !(physical.getFormatProperties(vk::Format::eR8G8B8A8Unorm).optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitDst)) return;
+        !(physical.getFormatProperties(vk::Format::eR8G8B8A8Unorm).optimalTilingFeatures & vk::FormatFeatureFlagBits::eBlitDst)) return {};
     auto item = std::make_shared<Thumbnail>();
     item->device = instance.GetDevice(); item->key = key; item->width = width; item->height = height;
     const float scale = detail ? 1.f : std::min(1.f, 192.f / std::max(width, height));
@@ -355,7 +351,7 @@ void Capture(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler, vk:
     for (unsigned i = 0; i < properties.memoryTypeCount; ++i)
         if ((requirements.memoryTypeBits & (1u << i)) &&
             (properties.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)) { type = i; break; }
-    if (type == properties.memoryTypeCount) return;
+    if (type == properties.memoryTypeCount) return {};
     item->memory = item->device.allocateMemory({.allocationSize = requirements.size, .memoryTypeIndex = type});
     item->device.bindImageMemory(item->image, item->memory, 0);
     item->view = item->device.createImageView({.image = item->image, .viewType = vk::ImageViewType::e2D,
@@ -430,6 +426,25 @@ void Capture(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler, vk:
             item->device.unmapMemory(*read_memory);
         }
     }
+    return item;
+}
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+void PublishSunCrop(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
+                    vk::Image crop, unsigned width, unsigned height, unsigned request) {
+    auto image = CopyThumbnail(instance, scheduler, crop, vk::Format::eR8G8B8A8Unorm,
+                               width, height, request, vk::ImageLayout::eGeneral, false);
+    if (sun_request.compare_exchange_strong(request, 0u)) std::atomic_store(&sun_crop, std::move(image));
+}
+#endif
+void Capture(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler, vk::Image source,
+             vk::Format format, unsigned width, unsigned height, std::uint64_t key,
+             vk::ImageLayout source_layout, bool detail) {
+    if (!width || !height || (detail ? !WantsDetail(key) : !Wants(key))) return;
+    if(detail && (width>4096 || height>4096)) return;
+    unsigned capture_generation;
+    { std::scoped_lock lock{mutex}; capture_generation = generation; }
+    auto item = CopyThumbnail(instance, scheduler, source, format, width, height, key, source_layout, detail);
+    if (!item) return;
     std::scoped_lock lock{mutex};
     if(detail) {
         if(capture_generation==generation && detail_key==key) detail_image=std::move(item);

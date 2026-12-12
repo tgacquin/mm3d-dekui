@@ -18,7 +18,7 @@ struct Options {
     float entrance_ease=2.f,detail_ease=3.f;
     float focus_growth=.05f,focus_seconds=.1f;
     bool brown_panels=true;
-    FileParticles::Settings particles;
+    FileParticles::Settings particles,secondary_particles=FileParticles::SecondaryDefaults;
     FileSelectShading::Settings shading;
     std::array<float,2> panel_darkness{.6f,.6f};
     HeaderBackground header;
@@ -45,7 +45,7 @@ inline void Apply(const Options& o) {
         std::scoped_lock lock(keyboard_style_mutex);
         keyboard_pose=o.keyboard;keyboard_shadow_color=o.keyboard_shadow_color;
     }
-    FileParticles::Apply(o.particles);
+    FileParticles::Apply({o.particles,o.secondary_particles});
     FileSelectShading::Apply(o.shading);
     enabled=o.enabled;stone_spacing=o.stone_spacing;entrance_ease=o.entrance_ease;detail_ease=o.detail_ease;
     focus_growth=o.focus_growth;focus_seconds=o.focus_seconds;
@@ -456,7 +456,15 @@ struct Hook {
                 const U32 base=NativeInventory::VisiblePath(m,layout+8,{"all","plate_detail_g","plate_base_g"});
                 FileSelectShading::AddShadow(m,base,pose,"plate_base_pane",shading.shadow_opacity,shadows);
             }
-            return screen<4&&helper.Transform(m,layout+8,writes,seen,pose);
+            if(screen>=4 || !helper.Transform(m,layout+8,writes,seen,pose))return false;
+            // UpPlateDetail sets pixel snapping on "all". Every HeartLife instance
+            // inherits it, so opposite edges round independently at fractional scales.
+            const U32 all=VisiblePath(m,layout+8,{"all"});
+            if(all) {
+                const auto flags=m.Read(all+0xdc);
+                if(flags && (*flags&0xff00u))return helper.Stage(m,writes,all+0xdc,*flags&~0xff00u);
+            }
+            return true;
         }
         if(layout==popup&&popup) {
             if(screen==5) {
@@ -735,7 +743,7 @@ struct Hook {
         const auto particles=FileParticles::Get();
         if(effects&&shading.vignette&&(shading.strength>0||shading.bottom_right>0))
             backdrop.push_back({0,0,0,240,1,FileSelectShading::VignetteTag});
-        if(effects&&particles.enabled&&particles.density>0)
+        if(effects && (particles[0].Visible() || particles[1].Visible()))
             backdrop.push_back({0,0,0,240,1,FileParticles::UVTag});
         backdrop.insert(backdrop.end(),shadows.begin(),shadows.end());
         const auto keyboard=NameKeyboard::Snapshot();

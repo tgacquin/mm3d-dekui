@@ -91,6 +91,8 @@ struct Hook {
     bool suppress_draw = false;
     U32 owner = 0;
     U32 notice_game = 0;
+    std::optional<std::array<U32,2>> player_xy;
+    std::optional<std::array<U32,5>> radar_identity;
     float notice_opacity = 1.f;
     void UpdateNoticeFade(U32 game,float step) {
         if(game!=notice_game)notice_opacity=1.f;
@@ -100,6 +102,7 @@ struct Hook {
     std::vector<Entry> before;
     std::vector<std::pair<U32,U32>> zoom_restore;
     template<class Memory> void RestoreZoom(Memory& m){
+        player_xy.reset();
         for(auto [at,bits]:zoom_restore)m.Write(at,bits);zoom_restore.clear();
     }
     template<class Memory> void SmallGameplayMap(Memory& m,U32 game){
@@ -149,6 +152,7 @@ struct Hook {
             {state+0x30,std::bit_cast<U32>(float(static_cast<std::int16_t>(*center>>16)))}}};
         for(auto [at,bits]:changes){auto old=m.Read(at);if(!old){zoom_restore.clear();return;}zoom_restore.push_back({at,*old});}
         for(auto [at,bits]:changes)m.Write(at,bits);
+        player_xy=std::array{std::bit_cast<U32>(mx),std::bit_cast<U32>(my)};
     }
     template<class Memory> static bool Queue(Memory& m, unsigned q, std::vector<Entry>& out) {
         out.clear();
@@ -176,6 +180,7 @@ struct Hook {
                                      float scale, float opacity, float right_edge) {
         RestoreZoom(m);
         placement.reset();
+        radar_identity.reset();
         const bool run = std::exchange(armed,false) && owner == screen && enabled;
         if (!run) return;
         status.store(3);
@@ -335,6 +340,11 @@ struct Hook {
                 // viewport corner. Room geometry only anchors the artwork above it.
                 placement=Placement{*layout,base_x+240.f*(viewport_scale-scale),
                                     base_y+200.f*(viewport_scale-scale),scale,opacity};
+        }
+        if (opacity>0 && std::any_of(selected.begin(),selected.end(),[&](const Entry& e){return e.object==*radar;})) {
+            const auto scene=m.Read(notice_game+0x148),resource=m.Read(0x6890f4),room=m.Read(0x689148);
+            if (notice_game && scene && resource && room)
+                radar_identity=std::array{notice_game,*scene&0xffffu,*resource,*room&0xffffu,*radar};
         }
         moved_quads.store(total); status.store(2);
     }

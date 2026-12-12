@@ -31,9 +31,12 @@
 
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/magic_border.h"
+#include "mm3d/counter_font.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/cpu_interpolation.h"
+#include "common/hash.h"
 #include "mm3d/gpu_interpolation_inputs.h"
+#include "mm3d/hud_sampling.h"
 #include "video_core/renderer_vulkan/vk_interpolation_inputs.h"
 #include "mm3d/glare_interpolation.h"
 #include "mm3d/ripple_interpolation.h"
@@ -50,6 +53,9 @@
 #include "mm3d/notebook.h"
 #include "mm3d/draw_probe.h"
 #include "mm3d/texture_picker.h"
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+#include "video_core/renderer_vulkan/vk_sun_preview.h"
+#endif
 #include "mm3d/trace.h"
 #include "mm3d/camera_live.h"
 #include <chrono>
@@ -141,6 +147,9 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
 #endif
         ;
     if (pipeline_cache.HybridEnabled()) {
+#ifdef ENABLE_MM3D_PRESENTATION
+        static_assert(sizeof(FSUniformData)+sizeof(MM3D::Atlas::Uniforms)<=Pica::Shader::Hybrid::UniformOffset);
+#endif
         ASSERT(fs_size <= Pica::Shader::Hybrid::UniformOffset);
         fs_size = Pica::Shader::Hybrid::UniformOffset + sizeof(Pica::Shader::Hybrid::Uniforms);
     }
@@ -771,6 +780,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     std::optional<MM3D::DungeonMapInterpolation::Identity> dungeon_map_identity;
     std::optional<MM3D::DungeonMapInterpolation::Window> dungeon_window;
     std::optional<MM3D::EffectCapture::Draw> dungeon_map_capture;
+    bool gameplay_radar=false;
     const bool dungeon_map_candidate=[&] {
         if(pica.vs_setup.GetProgramCodeHash()!=0x89b1ab98da3d9241ULL||
            pica.vs_setup.uniforms.f[3].w.ToFloat32()!=1)return false;
@@ -778,6 +788,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             MM3D::LinkPoseCapture::interpolation_generation.load())) {
             dungeon_map_identity=stamp->identity;
             dungeon_window=stamp->window;
+        }
+        if (auto radar=MM3D::GpuInterpolation::GameplayRadar(regs,MM3D::guest_frames.load(),
+                MM3D::LinkPoseCapture::interpolation_generation.load())) {
+            gameplay_radar=true;
+            dungeon_map_identity=radar;
+            dungeon_window.reset();
         }
         MM3D::CameraMidpoint::Matrix projection{},model=MM3D::CameraMidpoint::Identity();
         for(unsigned r=0;r<4;++r)for(unsigned c=0;c<4;++c)projection[r][c]=pica.vs_setup.uniforms.f[r][c].ToFloat32();
@@ -1262,8 +1278,14 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             const float tag=uv.y.ToFloat32();
             if(tag==MM3D::FileParticles::UVTag) {
                 const auto particles=MM3D::FileParticles::Get();
-                file_particle_animation.Update(particles,MM3D::guest_frame_time_us.load());
-                file_particle_animation.Prepare(guest_regions,particles,std::abs(rows[11+q*4].w.ToFloat32()));
+                const auto time=MM3D::guest_frame_time_us.load();
+                const float width=std::abs(rows[11+q*4].w.ToFloat32());
+                auto& second=guest_regions.secondary_particles;
+                file_particle_animation[0].Update(particles[0],time);
+                file_particle_animation[1].Update(particles[1],time);
+                file_particle_animation[0].Prepare(guest_regions.regions,guest_regions.hud,particles[0],width);
+                file_particle_animation[1].Prepare(second.regions,second,particles[1],width,MM3D::FileParticles::MaxParticles);
+                guest_regions.BuildParticleGrid();
                 hud_flags|=16;
             } else if(tag==MM3D::FileSelectShading::ShadowTag) {
                 hud_flags|=32;
@@ -1357,6 +1379,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             blend.color_write_mask==15 && !depth.depth_test_enable && !depth.depth_write_enable &&
             !depth.stencil_test_enable && texture.texture0_enable && !texture.texture1_enable && !texture.texture2_enable;
     }();
+    const auto read_effect_memory=[&](u32 address,void* out,unsigned size) {
+        const auto memory_ref=memory.GetPhysicalRef(address);
+        if(memory_ref.GetSize()<size)return false;
+        std::memcpy(out,memory_ref.GetPtr(),size);return true;
+    };
     MM3D::GpuInterpolation::Snapshot gpu_effect_inputs;
     if(accelerate && MM3D::CameraMidpoint::ReplayEnabled() &&
        pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
@@ -1376,11 +1403,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         // SetupVertexArray already flushed native vertex ranges. Snapshot only
         // small effect candidates; retain the exact CPU decoder/cache ordering.
         gpu_effect_inputs.Capture(regs,is_indexed,pica.input_default_attributes,
-            [&](u32 address,void* out,unsigned size) {
-                const auto memory_ref=memory.GetPhysicalRef(address);
-                if(memory_ref.GetSize()<size)return false;
-                std::memcpy(out,memory_ref.GetPtr(),size);return true;
-            });
+            read_effect_memory);
     }
     // The original PICA palette is still available when vertices ran on the CPU.
     // Capture both methods so actor poses can be correlated with their actual draws.
@@ -1465,12 +1488,23 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
               regs.vs.GetRegisterForAttribute(2)==4) ||
              (regs.vs.max_input_attribute_index==3 && regs.vs.GetRegisterForAttribute(1)==1 &&
               regs.vs.GetRegisterForAttribute(2)==3 && regs.vs.GetRegisterForAttribute(3)==4));
-        const unsigned cpu_capture_limit=particle_strip?768u:144u;
-        if(cpu_interpolation && pica.CanReplayCpuVertices() &&
+        // Preserve the geometry of the pirate's 27-drop draws even when their
+        // input layout or topology is precisely what the runtime decoder rejects.
+        const bool blood_batch=accelerate && is_indexed && d.vertices==162 && d.texture_mask==1 &&
+            texture0.width==32 && texture0.height==32 && MM3D::BurstParticleInterpolation::BombMaterial(d.tev);
+        const unsigned cpu_capture_limit=(particle_strip||blood_batch)?768u:144u;
+        MM3D::GpuInterpolation::Snapshot diagnostic_inputs;
+        if(blood_batch && !gpu_effect_inputs.Ready())
+            diagnostic_inputs.Capture(regs,is_indexed,pica.input_default_attributes,read_effect_memory);
+        const auto& snapshot=gpu_effect_inputs.Ready()?gpu_effect_inputs:diagnostic_inputs;
+        const bool gpu_batch=blood_batch && snapshot.Ready();
+        if((gpu_batch || (cpu_interpolation && pica.CanReplayCpuVertices())) &&
            d.shader==0x89b1ab98da3d9241ULL && d.vertices<=cpu_capture_limit &&
            (dungeon_map_candidate || glare_candidate || small_stencil || (b.blend_enable && b.src_color_blend_factor==Pica::FramebufferRegs::BlendFactor::SourceAlpha &&
            (pipeline_info.state.depth_stencil.depth_test_enable || d.vertices==4)))) {
-            const auto& replay=pica.GetCpuVertexReplay();
+            const MM3D::GpuInterpolation::View replay{
+                gpu_batch ? snapshot.Inputs() : pica.GetCpuVertexReplay().Inputs(),
+                gpu_batch ? snapshot.Order() : pica.GetCpuVertexReplay().Order()};
             if(replay.Inputs().size()<=cpu_capture_limit && replay.Order().size()<=cpu_capture_limit) {
                 d.cpu_topology=unsigned(regs.pipeline.triangle_topology.Value());
                 d.cpu_attribute_count=unsigned(regs.vs.max_input_attribute_index)+1;
@@ -2530,13 +2564,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         if (const auto quads = MM3D::BurstParticleInterpolation::Decode(inputs, replay.Order(), attributes,
                             MM3D::BurstParticleInterpolation::BombMaterial(burst_tev),
                             regs.texturing.texture0.width == 256 && regs.texturing.texture0.height == 32)) {
+                            const auto kind = quads->front().kind;
+                            // One hit can submit several blood clouds with the same texture.
+                            // Each cloud keeps its own index buffer across guest frames.
+                            const u32 blood_buffer = is_indexed && MM3D::BurstParticleInterpolation::IsBlood(kind)
+                                ? regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() + regs.pipeline.index_array.offset
+                                : 0u;
                             const auto half = burst_particle_history.Apply(frame, {
                                 regs.texturing.texture0.GetPhysicalAddress(),
                                 burst_flame ? regs.texturing.texture1.GetPhysicalAddress() : 0u,
                                 burst_flame ? regs.texturing.texture2.GetPhysicalAddress() : 0u,
-                                epoch, static_cast<u32>(quads->front().kind)}, *quads);
+                                epoch, static_cast<u32>(kind), blood_buffer}, *quads);
                             if (half && !fallback && !native_preview.load()) {
-                                phase_particle_motion = quads->front().kind == MM3D::BurstParticleInterpolation::Kind::GalleryScore;
+                                phase_particle_motion = MM3D::BurstParticleInterpolation::IsBlood(kind) ||
+                                    kind == MM3D::BurstParticleInterpolation::Kind::GalleryScore;
                                 particle_inputs = replay.Inputs();
                                 for (const auto& q : *half)
                                     for (unsigned v = 0; v < 4; ++v)
@@ -3057,6 +3098,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         if(!match.atlas_selection || match.presentation) continue;
         MM3D::Atlas::Build(match,atlas_uniforms);
         atlas_uniforms.info[3]=hud_flags;atlas_uniforms.hud=guest_regions.hud;
+        if (hud_flags&16) {
+            atlas_uniforms.secondary_particles=guest_regions.secondary_particles;
+            atlas_uniforms.particle_columns=guest_regions.particle_columns;
+            atlas_uniforms.particle_rows=guest_regions.particle_rows;
+        }
         fs_data_dirty=true; UploadUniforms(accelerate);
         pipeline_cache.UseFragmentShader(regs,user_config,true);
         // Uniform uploads can submit command buffers and end the current pass.
@@ -3673,6 +3719,13 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         }
     }
     CpuDraw dungeon_map_cpu_draw{};
+    const auto radar_atlas=[&] {
+        constexpr u32 bytes=128*64*2;
+        const auto ref=memory.GetPhysicalRef(regs.texturing.texture0.GetPhysicalAddress());
+        return ref && ref.GetSize()>=bytes &&
+            MM3D::HudSampling::MatchesMinimap(128,64,unsigned(regs.texturing.texture0_format.Value()),
+                Common::ComputeHash64(ref.GetPtr(),bytes));
+    };
     if(dungeon_map_draw && cpu_interpolation && succeeded && !shadow_rendering && using_color_fb && !use_pause &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight())) {
         const auto& depth=pipeline_info.state.depth_stencil;
@@ -3682,7 +3735,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
            blend.blend_enable&&blend.src_color_blend_factor==BF::SourceAlpha&&
            blend.dst_color_blend_factor==BF::OneMinusSourceAlpha&&blend.color_write_mask==15&&
            blend.color_blend_eq==Pica::FramebufferRegs::BlendEquation::Add&&
-           tex.texture0_enable&&!tex.texture1_enable&&!tex.texture2_enable) {
+           tex.texture0_enable&&!tex.texture1_enable&&!tex.texture2_enable && (!gameplay_radar || radar_atlas())) {
             if(dungeon_map_capture)dungeon_map_capture->dungeon_map_gates|=16;
             MM3D::DungeonMapInterpolation::Vertices sample(vertex_batch.size());
             for(unsigned i=0;i<sample.size();++i) {
@@ -3692,7 +3745,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             const auto half=dungeon_map_history.Apply(MM3D::guest_frames.load(),
                 {*dungeon_map_identity,regs.texturing.texture0.GetPhysicalAddress(),
                  regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(),
-                 MM3D::LinkPoseCapture::interpolation_generation.load()},sample);
+                 MM3D::LinkPoseCapture::interpolation_generation.load()},sample,gameplay_radar);
             if(dungeon_map_capture) {
                 dungeon_map_capture->dungeon_map_result=unsigned(dungeon_map_history.result);
                 dungeon_map_capture->dungeon_map_mismatch=dungeon_map_history.mismatch;
@@ -3830,6 +3883,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             atlas_uniforms={};
             if(match.atlas_selection) MM3D::Atlas::Build(match,atlas_uniforms);
             atlas_uniforms.info[3]=hud_flags;atlas_uniforms.hud=guest_regions.hud;
+            if (hud_flags&16) {
+                if (!match.atlas_selection) atlas_uniforms.regions=guest_regions.regions;
+                atlas_uniforms.secondary_particles=guest_regions.secondary_particles;
+                atlas_uniforms.particle_columns=guest_regions.particle_columns;
+                atlas_uniforms.particle_rows=guest_regions.particle_rows;
+            }
             inventory_override = midpoint_ui ? inventory_half : std::nullopt;
             if(photo_frame && inventory_override) {
                 const auto& pose=*inventory_override;
@@ -4101,6 +4160,20 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         const auto texture_key = MM3D::Textures::Key(texture.config.GetPhysicalAddress(),
             texture.config.width, texture.config.height, unsigned(texture.format));
 #ifndef ENABLE_MM3D_GAME_FOLDER
+#if !defined(__ANDROID__)
+        // Identify the guest HUD independently of HD text settings. Sample its active
+        // color image so compressed custom packs follow the same path as native art.
+        if (const unsigned request = MM3D::Textures::sun_request.load(std::memory_order_relaxed);
+            request && texture_index == 0 && !is_feedback_loop && texture.config.width == 512 &&
+            texture.config.height == 256 && texture.format == Pica::TexturingRegs::TextureFormat::ETC1A4 &&
+            surface.addr == texture.config.GetPhysicalAddress() && surface.width == 512 && surface.height == 256 &&
+            surface.pixel_format == VideoCore::PixelFormat::ETC1A4) {
+            namespace Counter = MM3D::CounterFont;
+            const int page = res_cache.IdentifyHudMapOrPhoto(surface);
+            if (page >= Counter::HudClockFirst && page < Counter::WorldMapFirst)
+                Vulkan::CaptureSunPreview(instance, scheduler, runtime, surface, request);
+        }
+#endif
         // Unlike content identities, this session-only probe follows animated buffers.
         // Include feedback reads; skip their consumer draw without modifying the image.
         if (MM3D::Textures::hide_by_address.load() && MM3D::Textures::Matches(texture_key))
@@ -4823,7 +4896,14 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
         if(inventory_override && (atlas.info[3]&8) && inventory_override->rows[94])
             atlas.hud.fill_uv[0][2]=MM3D::InterpolationRate::Sample(
                 pica.vs_setup.uniforms.f[94][3].ToFloat32(),atlas.hud.fill_uv[0][2],replay_phase);
-        std::memcpy(uniforms + used_bytes + sizeof(fs_data), &atlas, sizeof(atlas));
+        // Only the file-select particle shader reads the trailing second layer.
+        std::size_t atlas_bytes=offsetof(MM3D::Atlas::Uniforms,particle_columns);
+        if (atlas.info[3]&16) {
+            const auto count=std::clamp(int(atlas.secondary_particles.meter[0]),0,int(MM3D::FileParticles::MaxParticles));
+            atlas_bytes=offsetof(MM3D::Atlas::Uniforms,secondary_particles)+sizeof(atlas.secondary_particles)-sizeof(atlas.secondary_particles.regions)
+                       +count*sizeof(atlas.secondary_particles.regions[0]);
+        }
+        std::memcpy(uniforms + used_bytes + sizeof(fs_data), &atlas, atlas_bytes);
 #endif
         if (pipeline_cache.HybridEnabled())
             std::memcpy(uniforms + used_bytes + Pica::Shader::Hybrid::UniformOffset,

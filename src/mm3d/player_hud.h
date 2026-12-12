@@ -2,11 +2,13 @@
 #pragma once
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/hud_appearance.h"
+#include "mm3d/death_penalties.h"
 #include "mm3d/stick_controls.h"
 #include "mm3d/native_inventory.h"
 #include "mm3d/native_minimap.h"
 #include "mm3d/native_startup.h"
 #include "mm3d/photo_capture.h"
+#include <span>
 namespace MM3D::PlayerHud {
 using namespace NativeInventory;
 using namespace HudAdjustments;
@@ -60,6 +62,41 @@ template<class M> void UpdateRupeeColumns(M& m,U32 hud,U32 wallet,bool pad) {
     set_visible(0x30,pad || balance>=10);
     set_visible(0x34,(pad && wallet!=0) || balance>=100);
 }
+
+struct RupeeBounce {
+    std::int64_t duration_us=0;
+    U32 owner=0;
+    int balance=-1;
+    std::int64_t last_update=0;
+    std::array<std::int64_t,3> ends{};
+
+    void Update(U32 hud,int amount,std::int64_t now) {
+        const std::int64_t duration=1000LL*rupee_bounce_ms.load();
+        if(duration!=duration_us || owner!=hud || balance<0 || amount<balance || now<last_update || now-last_update>500000) {
+            duration_us=duration;
+            ends={};
+        } else if(amount>balance) {
+            int place=1;
+            for(auto& end:ends) {
+                if(amount/place%10!=balance/place%10) {
+                    // Finish the current arc and queue at most one more, even on large payouts.
+                    if(end<=now)end=now+duration;
+                    else if(end-now<=duration)end+=duration;
+                }
+                place*=10;
+            }
+        }
+        owner=hud;
+        balance=amount;
+        last_update=now;
+    }
+
+    float Lift(unsigned column,std::int64_t now) const {
+        if(!duration_us || now<last_update || now>=ends[column])return 0.f;
+        const float phase=float((ends[column]-now)%duration_us)/duration_us;
+        return rupee_bounce_height.load()*4.f*phase*(1.f-phase);
+    }
+};
 // UpdateCarrot has already read the riding bit when it compares the row's
 // visibility. The dismount handler keeps that bit set until Link lands.
 constexpr U32 CarrotVisibilityPC=0x7d27d4, CarrotVisibilityWord=0xe5913084, CarrotVisibilitySVC=0xfff955;
@@ -344,6 +381,7 @@ struct Hook {
     std::array<Bounds,2> button_bounds;
     std::array<Bounds,6> button_faces;
     Bounds resting_heart, rupee_icon;
+    RupeeBounce rupee_bounce;
     Bounds clock_bounds; // Hud2 draws the carrots separately from Hud's clock.
     // Tatl (Hud.chat_alart) belongs to the D-pad in Hud2. Keep the native
     // upper-left bounds so both layouts use the same anchor and vertical push.
@@ -433,15 +471,16 @@ struct Hook {
             }
         }
     }
-    template<class M> void PlaceCounterNumbers(M& m,U32 layout) {
+    template<class M> void PlaceCounterNumbers(M& m,U32 layout,std::int64_t now) {
         const ButtonPose p{rupee_number.x.load(),rupee_number.y.load(),rupee_number.scale.load()};
         const float spacing=counter_digit_spacing.load();
         const bool custom_placement=p.x!=0||p.y!=0||p.scale!=1||spacing!=0;
         const U32 group=VisiblePath(m,layout+8,{"all","non_essential_g"});
-        if(!group)return;
+        if(!group){rupee_bounce={};return;}
         const float row_scale=Scale(Rupees)*rupee_keys.scale.load();
         // Anchor each number at its own units column after the shared HUD transform.
-        const auto place=[&](std::initializer_list<U32> columns,bool align_baseline) {
+        const bool bounce=bounce_rupees.load();
+        const auto place=[&](std::span<const U32> columns,bool align_baseline) {
             const U32 units=*columns.begin();
             if(!units)return;
             const auto x=m.Read(units+0xec),y=m.Read(units+0xfc);
@@ -451,9 +490,11 @@ struct Hook {
             std::vector<Write> writes;
             std::vector<U32> seen;
             float column_x=tx;
+            unsigned index=0;
             for(U32 column:columns) {
                 if(column) {
                     float column_y=ty;
+                    if(bounce && !align_baseline)column_y-=rupee_bounce.Lift(index,now)*row_scale*p.scale;
                     if(align_baseline && column!=units) {
                         const auto native_y=m.Read(column+0xfc);
                         if(!native_y)return;
@@ -462,23 +503,32 @@ struct Hook {
                     if((custom_placement||column_y!=0)&&
                        !helper.Transform(m,column,writes,seen,{p.scale,0,0,p.scale,column_x,column_y}))return;
                 }
+                ++index;
                 column_x-=spacing*row_scale*p.scale;
             }
             for(const auto& w:writes)m.Write(w.address,w.after);
             frames.back().insert(frames.back().end(),writes.begin(),writes.end());
         };
-        if(custom_placement) {
+        if(custom_placement || bounce) {
             const U32 rupees=VisiblePath(m,group,{"rupee_g","num_rupy"});
-            place({VisiblePath(m,rupees,{"rank_a"}),VisiblePath(m,rupees,{"rank_ten"}),
-                   VisiblePath(m,rupees,{"rank_hundred"})},false);
-        }
+            const std::array columns{VisiblePath(m,rupees,{"rank_a"}),VisiblePath(m,rupees,{"rank_ten"}),
+                                     VisiblePath(m,rupees,{"rank_hundred"})};
+            // Sample the same signed halfword the game's number update uses.
+            // The visible Hud2 draw owns both the previous balance and the hop.
+            if(bounce && columns[0]) {
+                const auto wallet=m.Read(DeathPenalties::Wallet);
+                const int amount=wallet?static_cast<std::int16_t>(*wallet&0xffff):-1;
+                rupee_bounce.Update(layout,std::min(amount,999),now);
+            } else rupee_bounce={};
+            place(columns,false);
+        } else rupee_bounce={};
         // Hud2 shares these columns between keys and Skulltulas. In the HD layout
         // the tens slot is two local pixels lower. Use the resolved units baseline
         // so other layouts and the HUD scales get the appropriate correction.
         const U32 key_row=VisiblePath(m,group,{"key_g"});
         const U32 key_units=VisiblePath(m,key_row,{"num_key"});
         const U32 key_tens=VisiblePath(m,key_row,{"num_key_rank_ten"});
-        if(custom_placement||key_tens)place({key_units,key_tens},true);
+        if(custom_placement||key_tens)place(std::array{key_units,key_tens},true);
     }
     template<class M> void PlaceMinigameCounter(M& m,U32 group,U32 message) {
         if(!group)return;
@@ -609,7 +659,7 @@ struct Hook {
             }
         }
     }
-    template<class M> void Begin(M& m,U32 layout) {
+    template<class M> void Begin(M& m,U32 layout,std::int64_t now=0) {
         const bool nested=std::any_of(frames.begin(),frames.end(),[](const auto& f){return !f.empty();});
         frames.emplace_back();if(nested)return;
         if(layout==m.Read(0x6b3724).value_or(0) && layout) {
@@ -908,7 +958,7 @@ struct Hook {
         MoveButtons(m,nodes,hud);
         if(hud)PlaceMinigameCounter(m,find("minigame_g"),message);
         if(hud2){
-            PlaceCounterNumbers(m,layout);SpaceHearts(m,nodes);ExpandOutlineQuads(m,nodes);
+            PlaceCounterNumbers(m,layout,now);SpaceHearts(m,nodes);ExpandOutlineQuads(m,nodes);
             const U32 hearts=find("heart_status");
             if(hearts && DrinkingFromBottle(m)) {
                 VisibleChildren(m,hearts,[&](U32 slot) {

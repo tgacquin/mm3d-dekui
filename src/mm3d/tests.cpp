@@ -33,18 +33,51 @@ static void FileParticleColorChecks() {
     F::Animation animation;
     MM3D::Atlas::Uniforms uniforms;
     const auto& colors=uniforms.hud.colors;
-    animation.Prepare(uniforms,settings,400.f);
+    auto secondary=settings;
+    auto& layer=uniforms.secondary_particles;
+    animation.Prepare(layer.regions,layer,secondary,400.f,F::MaxParticles);
+    animation.Prepare(uniforms.regions,uniforms.hud,settings,400.f);
+    Require(layer.regions!=uniforms.regions,"second layer uses independent trajectories");
+    // Both 32-bit halves must survive, including index 63. The light halo
+    // crosses tile edges even when the particle center is outside the view.
+    MM3D::Atlas::Uniforms edge;
+    edge.hud.meter={64,400,0,1};
+    edge.hud.softness[0]=1;
+    edge.regions[32]={-2,30,1,1};
+    edge.regions[63]={100,120,1,1};
+    edge.secondary_particles.meter={64,400,1,0};
+    edge.secondary_particles.regions[63]={100,120,1,1};
+    edge.BuildParticleGrid();
+    Require((edge.particle_columns[0][1]&edge.particle_rows[0][1])==1u,
+            "visible halo from an offscreen particle");
+    for(unsigned row:{3u,4u})for(unsigned col:{2u,3u})for(unsigned word:{1u,3u})
+        Require((edge.particle_columns[col][word]&edge.particle_rows[row][word])==0x80000000u,
+                "highest index in both layers spans every adjacent tile");
+    edge.secondary_particles.meter[0]=0;
+    edge.BuildParticleGrid();
+    Require(edge.particle_columns[3][3]==0,"disabled layer clears prior cell masks");
+    secondary=F::SecondaryDefaults;
+    animation.Prepare(layer.regions,layer,secondary,400.f,F::MaxParticles);
+    Require(layer.meter[0]==0 && uniforms.hud.meter[0]==24,"second layer can be disabled independently");
+    settings.enabled=false;
+    secondary.enabled=true;
+    animation.Prepare(layer.regions,layer,secondary,400.f,F::MaxParticles);
+    animation.Prepare(uniforms.regions,uniforms.hud,settings,400.f);
+    Require(layer.meter[0]==18 && layer.colors[0][2]==secondary.color[2] && uniforms.hud.meter[0]==0,
+            "secondary particles also draw alone");
+    settings.enabled=true;
+    animation.Prepare(uniforms.regions,uniforms.hud,settings,400.f);
     for(unsigned i=0;i<F::Palette.size();++i)
         Require(std::equal(F::Palette[i].begin(),F::Palette[i].end(),colors[i].begin()),"stock particle colors");
     settings.custom_color=true;
     settings.color={1.f,0.f,.63f};
-    animation.Prepare(uniforms,settings,400.f);
+    animation.Prepare(uniforms.regions,uniforms.hud,settings,400.f);
     Require(colors[0]==std::array<float,4>{1.f,0.f,.63f,1.f},"particle picker sets base color");
     Require(colors[0]!=colors[1] && colors[0]!=colors[2] && colors[1]!=colors[2],"distinct particle tints");
     for(unsigned i=0;i<3;++i)
         Require(colors[i][0]>colors[i][2] && colors[i][2]>colors[i][1],"pink particle variants stay pink");
     settings.variations=false;
-    animation.Prepare(uniforms,settings,400.f);
+    animation.Prepare(uniforms.regions,uniforms.hud,settings,400.f);
     Require(uniforms.hud.softness[1]==0 && colors[0][2]==.63f,"uniform particles use the chosen color");
 }
 static void TextboxIndicatorChecks() {
@@ -407,11 +440,22 @@ int main(int argc, char** argv) {
             QFile file(path);Require(file.open(QIODevice::WriteOnly),"legacy background fixture");
             file.write("{\"version\":1}");file.close();
             Require(settings.Load(path)&&!settings.player_hud.mirror_item_buttons,"old profiles keep full button backgrounds");
+            Require(!settings.player_hud.animate_clock,"profiles without a clock animation preference default to off");
+            Require(!settings.player_hud.bounce_rupees,"existing profiles default to stationary rupee digits");
+            settings.player_hud.sun_pivot={-.45f,.25f};
+            settings.player_hud.rupee_motion={280,1.5f};
             for(bool enabled:{true,false}) {
+                settings.player_hud.bounce_rupees=enabled;
+                settings.player_hud.animate_clock=enabled;
                 settings.player_hud.mirror_item_buttons=enabled;
                 Require(settings.Save(path),"background preference saves");
                 MM3D::Settings loaded;Require(loaded.Load(path)&&loaded.player_hud.mirror_item_buttons==enabled,
                     "background preference survives restart");
+                Require(loaded.player_hud.rupee_motion.duration_ms==280 && loaded.player_hud.rupee_motion.height_px==1.5f,
+                        "editor bounce timing and height survive restart");
+                Require(loaded.player_hud.bounce_rupees==enabled,"rupee bounce preference survives restart");
+                Require(loaded.player_hud.sun_pivot.x==-.45f && loaded.player_hud.sun_pivot.y==.25f,"HUD sun pivot survives restart");
+                Require(loaded.player_hud.animate_clock==enabled,"clock animation preference survives restart");
             }
             for(int padding:{-100,-13,0,27,100}) {
                 settings.player_hud.player.left=padding;settings.player_hud.player.right=-padding;
@@ -422,7 +466,14 @@ int main(int argc, char** argv) {
                     "all signed HUD padding survives restart");
             }
             settings.player_hud.mirror_item_buttons=false;
+            settings.player_hud.bounce_rupees=true;
+            settings.player_hud.animate_clock=true;
             MM3D::HudAdjustments::Reset(settings.player_hud,true);
+            Require(settings.player_hud.sun_pivot.x==-.45f && settings.player_hud.sun_pivot.y==.25f,"player reset preserves the authored sun pivot");
+            Require(!settings.player_hud.bounce_rupees,"HUD reset disables rupee bounce");
+            Require(settings.player_hud.rupee_motion.duration_ms==280 && settings.player_hud.rupee_motion.height_px==1.5f,
+                    "player reset preserves editor bounce motion");
+            Require(!settings.player_hud.animate_clock,"HUD reset disables clock animation");
             Require(settings.player_hud.mirror_item_buttons&&settings.player_hud.player.left==0&&settings.player_hud.player.right==0&&
                     settings.player_hud.player.top==0&&settings.player_hud.player.bottom==0,
                     "explicit HUD reset adopts current background default and clears padding");
@@ -1152,6 +1203,9 @@ int main(int argc, char** argv) {
         settings.file_select.detail_ease=1.5f;
         settings.file_select.particles.custom_color=true;
         settings.file_select.particles.color={.125f,.25f,.5f};
+        settings.file_select.secondary_particles={.enabled=true,.density=45,.glow=1.4f,.light_strength=.29f,
+            .light_radius=.64f,.size=.35f,.speed=1.12f,.spin=2.3f,.variations=false,
+            .custom_color=true,.color={.25f,.125f,.39f},.opacity=.42f};
         settings.file_select.focus_growth=.25f;settings.file_select.focus_seconds=0;
         settings.player_hud.player.rupee_key_spacing=-7;
         settings.player_hud.player.digit_spacing=-2.5f;
@@ -1204,6 +1258,8 @@ int main(int argc, char** argv) {
                 "file selection motion and individual panel darkness persist");
         Require(loaded.file_select.particles.custom_color && loaded.file_select.particles.color==settings.file_select.particles.color,
                 "custom file-select particle color persists");
+        Require(loaded.file_select.secondary_particles==settings.file_select.secondary_particles,
+                "second particle layer settings round trip independently");
         Require(loaded.file_select.keyboard_shadow_color==settings.file_select.keyboard_shadow_color,
                 "name keyboard shadow color persists");
         Require(loaded.file_select.keyboard_caret_color==settings.file_select.keyboard_caret_color &&
@@ -1302,6 +1358,8 @@ int main(int argc, char** argv) {
         Require(!loaded.stick_click_controls,"legacy settings retain original controls");
         Require(!loaded.file_select.particles.custom_color && loaded.file_select.particles.color==MM3D::FileParticles::Palette[0],
                 "missing particle settings restore the stock palette");
+        Require(loaded.file_select.secondary_particles==MM3D::FileParticles::SecondaryDefaults,
+                "legacy settings start with the optional purple layer disabled");
         Require(loaded.file_select.keyboard_shadow_color==std::array<float,3>{},"legacy keyboard shadow is black");
         Require(loaded.song_list.panel_color_opacity==0.f,"legacy song panel color defaults off");
         Require(loaded.prop_draw_distance==1.f,"legacy bush distance defaults native");

@@ -25,6 +25,8 @@ public:
     explicit BlitHelper(const Driver& driver);
     ~BlitHelper();
 
+    void BlitSampledColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit, bool linear);
+
     bool Filter(Surface& surface, const VideoCore::TextureBlit& blit);
 
     bool ConvertDS24S8ToRGBA8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
@@ -51,6 +53,7 @@ private:
     OGLSampler linear_sampler;
     OGLSampler nearest_sampler;
 
+    OGLProgram sampled_color_program;
     OGLProgram bicubic_program;
     OGLProgram scale_force_program;
     OGLProgram xbrz_program;

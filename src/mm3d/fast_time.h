@@ -12,6 +12,7 @@ inline std::atomic_bool enabled{false}, stop_in_dungeons{false};
 constexpr U32 FirstSVC = 0xfffb40;
 constexpr U32 StaticPointer = 0x66889c;
 constexpr U32 Common = 0x7751d8;
+constexpr U32 ExtraTimeSpeed = Common + 0x10; // SaveData::extra_time_speed is -1 during Inverted Time.
 constexpr U32 SceneSpeedOffset = 0x86b2;
 constexpr U32 UpdatePC = 0x172a24;
 constexpr U32 ScenePC = 0x40c660;
@@ -89,7 +90,7 @@ template<class M, class R> void Update(M& m, R& r, U32 svc, bool fast, bool stop
             if (stop_in_temples && (*speed == 2 || *speed == 3)) {
                 const auto scene = Half(m, r[4] + 0x148);
                 if (scene && TempleScene(*scene)) {
-                    const auto extra = m.Read(Common + 0x10);
+                    const auto extra = m.Read(ExtraTimeSpeed);
                     if (extra == 0u || extra == 0xffffffffu) {
                         r[15] = AfterClockTick;
                         return;
@@ -116,7 +117,7 @@ template<class M, class R> void Update(M& m, R& r, U32 svc, bool fast, bool stop
         if (!fast || !time || r[4] != Common) return;
         const auto pointer = m.Read(StaticPointer);
         const auto speed = pointer ? Half(m, *pointer + 0x32) : std::nullopt;
-        const auto extra = m.Read(Common + 0x10);
+        const auto extra = m.Read(ExtraTimeSpeed);
         if (speed != 3u || extra != 0xffffffffu) return;
         // Reached only when Restoration's ShouldSlowTime() is true. Base 3 plus
         // extra -1 is 2; subtract 1 every tick to get 1/3 of the fast base rate.

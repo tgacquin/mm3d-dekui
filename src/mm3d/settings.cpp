@@ -76,6 +76,7 @@ bool PlacementKey(const QString& key) {
         key.endsWith("_scale") || key.endsWith("_width") || key.endsWith("_height") ||
         key.endsWith("_margin") || key.endsWith("_spacing") || key.endsWith("_gap") ||
         key=="file_select_particle_size" || key=="file_select_particle_light_radius" ||
+        key=="file_select_particle_2_size" || key=="file_select_particle_2_light_radius" ||
         key.endsWith("_flip_peak") || key=="file_select_focus_growth";
 }
 } // namespace
@@ -131,7 +132,8 @@ void Settings::ReadValues(const QJsonObject& object) {
                 return float(std::clamp(number,double(lo),double(hi)));
             const bool positive=(name.endsWith("_scale") || name.contains("_scale_") ||
                 name.endsWith("_height") || name.endsWith("_width") ||
-                name=="file_select_particle_size" || name=="file_select_particle_light_radius") && lo>0;
+                name=="file_select_particle_size" || name=="file_select_particle_light_radius" ||
+                name=="file_select_particle_2_size" || name=="file_select_particle_2_light_radius") && lo>0;
             return float(std::clamp(number,positive?double(HudAdjustments::MinScale):-double(LayoutLimit),double(LayoutLimit)));
         }
         return static_cast<float>(std::clamp(number,double(lo),double(hi)));
@@ -336,18 +338,24 @@ void Settings::ReadValues(const QJsonObject& object) {
     file_select.shading.height=value("file_select_vignette_height",.85f,.05f,1.f);
     file_select.shading.softness=value("file_select_vignette_softness",.85f,.05f,1.f);
     file_select.brown_panels=object.value("file_select_brown_panels").toBool(true);
-    file_select.particles.enabled=object.value("file_select_particle_enabled").toBool(true);
-    file_select.particles.custom_color=object.value("file_select_particle_custom_color").toBool(false);
-    for(unsigned i=0;i<3;++i)
-        file_select.particles.color[i]=value(QByteArray("file_select_particle_color_")+"rgb"[i],FileParticles::Palette[0][i],0.f,1.f);
-    file_select.particles.density=std::clamp(object.value("file_select_particle_density").toInt(24),0,64);
-    file_select.particles.glow=value("file_select_particle_glow",0.7f,0.0f,2.0f);
-    file_select.particles.light_strength=value("file_select_particle_light_strength",0.35f,0.0f,1.0f);
-    file_select.particles.light_radius=value("file_select_particle_light_radius",1.0f,0.25f,3.0f);
-    file_select.particles.size=value("file_select_particle_size",1.0f,0.25f,3.0f);
-    file_select.particles.speed=value("file_select_particle_speed",1.0f,0.0f,3.0f);
-    file_select.particles.spin=value("file_select_particle_spin",1.0f,0.0f,3.0f);
-    file_select.particles.variations=object.value("file_select_particle_variations").toBool(true);
+    const auto read_particles=[&](const QByteArray& prefix,const FileParticles::Settings& defaults) {
+        auto p=defaults;
+        p.enabled=object.value(prefix+"enabled").toBool(p.enabled);
+        p.custom_color=object.value(prefix+"custom_color").toBool(p.custom_color);
+        for(unsigned i=0;i<3;++i)p.color[i]=value(prefix+"color_"+"rgb"[i],p.color[i],0,1);
+        p.density=std::clamp(object.value(prefix+"density").toInt(p.density),0,int(FileParticles::MaxParticles));
+        p.glow=value(prefix+"glow",p.glow,0,2);
+        p.opacity=value(prefix+"opacity",p.opacity,0,1);
+        p.light_strength=value(prefix+"light_strength",p.light_strength,0,1);
+        p.light_radius=value(prefix+"light_radius",p.light_radius,.25f,3);
+        p.size=value(prefix+"size",p.size,.25f,3);
+        p.speed=value(prefix+"speed",p.speed,0,3);
+        p.spin=value(prefix+"spin",p.spin,0,3);
+        p.variations=object.value(prefix+"variations").toBool(p.variations);
+        return p;
+    };
+    file_select.particles=read_particles("file_select_particle_",{});
+    file_select.secondary_particles=read_particles("file_select_particle_2_",FileParticles::SecondaryDefaults);
     file_select.panel_darkness={value("file_select_left_panel_darkness",.6f,0.f,1.f),
                                 value("file_select_right_panel_darkness",.6f,0.f,1.f)};
     file_select.enabled=object.value("file_select_native").toBool(true);
@@ -547,6 +555,14 @@ void Settings::ReadValues(const QJsonObject& object) {
         player_hud.player=ReadHudLayout(object.value("hud_player_layout").toObject());
     }
     player_hud.mirror_item_buttons=object.value("player_hud_mirror_item_buttons").toBool(false);
+    constexpr float pivot_limit=HudAdjustments::SunPivot::Radius;
+    player_hud.sun_pivot.x=value("hud_sun_pivot_x",0.f,-pivot_limit,pivot_limit);
+    player_hud.sun_pivot.y=value("hud_sun_pivot_y",0.f,-pivot_limit,pivot_limit);
+    using Motion=HudAdjustments::RupeeBounceMotion;
+    player_hud.rupee_motion.duration_ms=std::clamp(object.value("rupee_bounce_duration_ms").toInt(Motion{}.duration_ms),Motion::MinMs,Motion::MaxMs);
+    player_hud.rupee_motion.height_px=value("rupee_bounce_height_px",Motion{}.height_px,0.f,Motion::MaxHeight);
+    player_hud.bounce_rupees=object.value("player_hud_bounce_rupees").toBool(false);
+    player_hud.animate_clock=object.value("player_hud_animate_clock").toBool(false);
     player_hud.filtering=HudSampling::FromSetting(object.value("player_hud_filtering").toInt(int(HudSampling::DefaultMode)));
     player_hud.opacity=value("player_hud_opacity",1.f,0.f,1.f);
     player_hud.banner_darkness=value("player_hud_banner_darkness",0.f,0.f,1.f);
@@ -878,6 +894,12 @@ QJsonObject Settings::Values() const {
     object.insert("magic_border_x",magic_border.x);object.insert("magic_border_y",magic_border.y);
     object.insert("magic_shadow_x",magic_border.shadow_x);object.insert("magic_shadow_y",magic_border.shadow_y);
     object.insert("magic_border_opacity",magic_border.opacity);
+    object.insert("rupee_bounce_duration_ms",player_hud.rupee_motion.duration_ms);
+    object.insert("rupee_bounce_height_px",player_hud.rupee_motion.height_px);
+    object.insert("player_hud_bounce_rupees",player_hud.bounce_rupees);
+    object.insert("player_hud_animate_clock",player_hud.animate_clock);
+    object.insert("hud_sun_pivot_x",player_hud.sun_pivot.x);
+    object.insert("hud_sun_pivot_y",player_hud.sun_pivot.y);
     object.insert("player_hud_filtering",int(player_hud.filtering));
     object.insert("player_hud_opacity",player_hud.opacity);
     object.insert("player_hud_banner_darkness",player_hud.banner_darkness);
@@ -1069,18 +1091,22 @@ QJsonObject Settings::Values() const {
     object.insert("file_select_vignette_height",file_select.shading.height);
     object.insert("file_select_vignette_softness",file_select.shading.softness);
     object.insert("file_select_brown_panels",file_select.brown_panels);
-    object.insert("file_select_particle_enabled",file_select.particles.enabled);
-    object.insert("file_select_particle_custom_color",file_select.particles.custom_color);
-    for(unsigned i=0;i<3;++i)
-        object.insert(QStringLiteral("file_select_particle_color_")+QLatin1Char("rgb"[i]),file_select.particles.color[i]);
-    object.insert("file_select_particle_density",file_select.particles.density);
-    object.insert("file_select_particle_glow",file_select.particles.glow);
-    object.insert("file_select_particle_light_strength",file_select.particles.light_strength);
-    object.insert("file_select_particle_light_radius",file_select.particles.light_radius);
-    object.insert("file_select_particle_size",file_select.particles.size);
-    object.insert("file_select_particle_speed",file_select.particles.speed);
-    object.insert("file_select_particle_spin",file_select.particles.spin);
-    object.insert("file_select_particle_variations",file_select.particles.variations);
+    const auto write_particles=[&](const QString& prefix,const FileParticles::Settings& p) {
+        object.insert(prefix+"enabled",p.enabled);
+        object.insert(prefix+"custom_color",p.custom_color);
+        for(unsigned i=0;i<3;++i)object.insert(prefix+"color_"+QLatin1Char("rgb"[i]),p.color[i]);
+        object.insert(prefix+"density",p.density);
+        object.insert(prefix+"glow",p.glow);
+        object.insert(prefix+"opacity",p.opacity);
+        object.insert(prefix+"light_strength",p.light_strength);
+        object.insert(prefix+"light_radius",p.light_radius);
+        object.insert(prefix+"size",p.size);
+        object.insert(prefix+"speed",p.speed);
+        object.insert(prefix+"spin",p.spin);
+        object.insert(prefix+"variations",p.variations);
+    };
+    write_particles("file_select_particle_",file_select.particles);
+    write_particles("file_select_particle_2_",file_select.secondary_particles);
     object.insert("file_select_left_panel_darkness",file_select.panel_darkness[0]);
     object.insert("file_select_right_panel_darkness",file_select.panel_darkness[1]);
     object.insert("file_select_native",file_select.enabled);

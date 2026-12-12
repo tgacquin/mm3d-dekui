@@ -150,6 +150,31 @@ constexpr bool FinalHoursCell(float x, float y, float w, float h) {
     return (near(x,left) && near(w,width)) || (near(x,left+.5f) && near(w,width-1));
 }
 
+// Only these cells contain replacement ink. The ordinary clock separator is
+// baked into its colored plate, so a texture pack supplies that whole pane.
+template<class F>
+void ForEachHudTextRegion(int variant, unsigned types, bool clock, F copy) {
+    if (clock) {
+        copy(Region{88, 80, 143, 11});
+        copy(FinalHoursStrip);
+    }
+    if (variant != NativeHud) {
+        if (types & HDFont::ActionLabels) {
+            for (unsigned row = 0; row < ActionRows; ++row) {
+                auto region = ActionRegion(0, row);
+                region.width *= ActionColumns(row);
+                copy(region);
+            }
+        }
+        if (types & HDFont::WorldMap) copy(NoMapLabel);
+    }
+    if (types & HDFont::ActionNumbers) {
+        auto region = ActionDigitRegion(0);
+        region.width *= ActionDigitCount;
+        copy(region);
+    }
+}
+
 // Hud.mfl uses one cell per hour, including paired digits for 10 through 12.
 // The minute panes sample the last eight texels of a single-digit hour cell.
 constexpr bool HudClockCell(float x, float y, float w, float h) {

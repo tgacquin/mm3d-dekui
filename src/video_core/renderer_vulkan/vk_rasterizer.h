@@ -178,7 +178,7 @@ private:
     MM3D::InterpolationRate::Clock rate_clock;
     MM3D::InterpolationRate::Plan frame_rate_plan;
     float replay_phase=.5f;
-    MM3D::FileParticles::Animation file_particle_animation;
+    std::array<MM3D::FileParticles::Animation,2> file_particle_animation;
     MM3D::CameraMidpoint::History midpoint_history;
     MM3D::WorldMapInterpolation::History world_map_history;
     std::unique_ptr<MM3D::SceneEffects> depth_of_field;

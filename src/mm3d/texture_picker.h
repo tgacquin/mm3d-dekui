@@ -22,6 +22,12 @@ struct Thumbnail {
     std::vector<std::uint8_t> alpha; // Detail-only, upright rows; never saved to disk.
     ~Thumbnail();
 };
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+inline std::atomic<unsigned> sun_request{};
+inline std::shared_ptr<Thumbnail> sun_crop; // Published and consumed with atomic shared_ptr operations.
+void PublishSunCrop(const Vulkan::Instance&, Vulkan::Scheduler&, vk::Image crop,
+                    unsigned width, unsigned height, unsigned request);
+#endif
 bool TrimVisible(std::span<const std::uint8_t> alpha, unsigned width, unsigned height,
                  std::array<float,4>& rectangle);
 inline std::atomic<std::int64_t> capture_until{0}, hide_until{0};

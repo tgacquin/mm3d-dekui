@@ -78,6 +78,25 @@ int main() {
         for(auto x:{right[5],right[5],sentinel,right[5],right[5],sentinel})v.push_back(x);
         return v;
     };
+    // One marker moves and turns while another enters, with the strip reordered.
+    auto turning=a;
+    for (auto& vertex:turning) {
+        const float x=(vertex.position[0]-.25f)*120, y=(vertex.position[1]-.35f)*200;
+        vertex.position[0]=.27f+(x*std::cos(.2f)-y*std::sin(.2f))/120;
+        vertex.position[1]=.36f+(x*std::sin(.2f)+y*std::cos(.2f))/200;
+    }
+    const auto entered=strip(b,turning);
+    D::History gameplay;
+    assert(!gameplay.Apply(3,marker,a,true));
+    const auto smooth=gameplay.Apply(4,marker,entered,true);
+    assert(smooth);
+    for (unsigned i=0;i<entered.size();++i) {
+        if (i<12 || i>=18) assert((*smooth)[i]==entered[i]);
+        else for (unsigned axis=0;axis<2;++axis)
+            assert((*smooth)[i].position[axis]==(a[i-12].position[axis]+turning[i-12].position[axis])*.5f);
+    }
+    assert(!gameplay.Apply(6,marker,a,true));
+    assert(!D::GameplayMarkers(a,strip(turning,turning))); // ambiguous duplicate
     auto rounded_left=a,rounded_right=b;
     for(auto& v:rounded_left)v.position[0]-=6.f/120;
     for(auto& v:rounded_right)v.position[0]-=7.f/120;

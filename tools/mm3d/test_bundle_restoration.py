@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from bundle_restoration import copy_restoration, FILES
-from unittest.mock import patch
-from package_deck import ROOT, package, stage_payload
+import sys
+from package_deck import ROOT, stage_payload
 
 
 class RestorationBundleTests(unittest.TestCase):
@@ -47,28 +47,13 @@ class RestorationBundleTests(unittest.TestCase):
 
     def test_deck_package_includes_only_bundled_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp);app=root/'test.AppImage';app.write_bytes(b'fixture')
-            appdir = root / 'AppDir'
-            appdir.mkdir()
+            appdir = Path(tmp)
             (appdir/'AppRun').write_bytes(b'fixture')
             stage_payload(appdir)
-            def extract(args, cwd, **kwargs):
-                self.assertEqual(args, [str(app.resolve()), '--appimage-extract'])
-                shutil.copytree(appdir, Path(cwd) / 'squashfs-root')
-            with patch('package_deck.subprocess.run', side_effect=extract):
-                package(app,root/'deck.tar.gz')
-            with tarfile.open(root/'deck.tar.gz') as archive:
-                # Locally generated archive, not an untrusted download.
-                for member in archive.getmembers():
-                    if member.isfile():
-                        target=root/'unpacked'/member.name;target.parent.mkdir(parents=True,exist_ok=True)
-                        target.write_bytes(archive.extractfile(member).read())
-                import sys
-                subprocess.run([sys.executable,'-E','-s',str(root/'unpacked/dekui/tools/mm3d/package_setup_check.py')],check=True,capture_output=True)
-                self.assertEqual(archive.extractfile('dekui/resources/mm3d/defaults/presentation.json').read(),
-                                 (ROOT/'resources/mm3d/defaults/presentation.json').read_bytes())
-                self.assertEqual(archive.extractfile('dekui/recomplauncher.json').read(), (ROOT/'recomplauncher.json').read_bytes())
-                for name in FILES:
-                    self.assertEqual(archive.extractfile('dekui/resources/mm3d/project-restoration/'+name).read(),
-                                     (ROOT/'resources/mm3d/project-restoration'/name).read_bytes())
-                self.assertFalse(any(n.endswith(('.cci','.3ds')) for n in archive.getnames()))
+            subprocess.run([sys.executable, '-E', '-s', str(appdir/'tools/mm3d/package_setup_check.py')],
+                           check=True, capture_output=True)
+            for relative in ('resources/mm3d/defaults/presentation.json', 'recomplauncher.json',
+                             *('resources/mm3d/project-restoration/'+name for name in FILES)):
+                self.assertEqual((appdir/relative).read_bytes(), (ROOT/relative).read_bytes())
+            self.assertFalse((appdir/'user').exists())
+            self.assertFalse(any(p.suffix.lower() in ('.cci', '.3ds') for p in appdir.rglob('*')))

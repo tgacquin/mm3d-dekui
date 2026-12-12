@@ -718,7 +718,8 @@ public:
                MM3D::NativeInventory::CodeMatches(code,vaddr))
                 return MM3D::NativeInventory::Instruction(vaddr,*instruction);
         }
-        if(instruction && (vaddr!=MM3D::DialogueScale::GlyphSnap || parent.fractional_dialogue_text) &&
+        if(instruction && (vaddr!=MM3D::DialogueScale::GlyphSnap || parent.intercept_glyph_snap) &&
+           (vaddr!=MM3D::DialogueScale::PromptSpriteSnap || parent.intercept_prompt_sprites) &&
            MM3D::DialogueScale::Instruction(vaddr,*instruction)!=*instruction) {
             const auto process=parent.system.Kernel().GetCurrentProcess();
             struct CodeMemory {
@@ -1648,7 +1649,7 @@ public:
                 if(regs[1]==0) MM3D::BannerInterpolation::Publish(MM3D::guest_frames.load(),
                     MM3D::LinkPoseCapture::interpolation_generation.load(),banner_hook.owner);
                 regs[4]=regs[0]; break;
-            case 2:
+            case 2: {
                 if (parchment_hook.Owns(regs[4])) {
                     const auto root=parchment_hook.Root(guest,regs[4],regs[13]);
                     if (root) regs[2]=regs[13]=root;
@@ -1678,9 +1679,10 @@ public:
                 if(shutter.layout && regs[4]==shutter.layout)
                     shutter.Draw(guest,inventory_hook,regs[4],parent.system.CoreTiming().GetGlobalTimeUs().count(),MM3D::guest_frames.load());
                 MM3D::SubmenuHeader::Draw(guest,inventory_hook,regs[4]);
-                header_clock.Draw(guest,inventory_hook,regs[4],parent.system.CoreTiming().GetGlobalTimeUs().count());
+                const auto layout_time=parent.system.CoreTiming().GetGlobalTimeUs().count();
+                header_clock.Draw(guest,inventory_hook,regs[4],layout_time);
                 pause_open_trace.Draw(guest,inventory_hook,player_hud_hook,regs[4]);
-                pause_icon_focus.Draw(guest,inventory_hook,regs[4],parent.system.CoreTiming().GetGlobalTimeUs().count());
+                pause_icon_focus.Draw(guest,inventory_hook,regs[4],layout_time);
                 notebook_hook.Begin(guest,regs[4],MM3D::Widescreen::Active()); file_select_hook.Begin(guest,regs[4],MM3D::Widescreen::Active(),pause_popup.visible ? pause_popup.layout : 0);
                 if(MM3D::ClassicSaving::enabled && classic_save_hook.cycle) {
                     static std::vector<u32> traced_layouts;
@@ -1699,7 +1701,7 @@ public:
                     }
                 }
                 options_hook.Begin(guest,regs[4]);
-                player_hud_hook.Begin(guest,regs[4]);
+                player_hud_hook.Begin(guest,regs[4],layout_time);
                 regs[2]=notebook_hook.PromptRoot(guest,regs[4],regs[13]);
                 {const auto root=ocarina_hook.Root(guest,regs[4],regs[13],MM3D::Widescreen::Active());
                  if(root!=regs[4]+8)regs[2]=root;}
@@ -1805,6 +1807,7 @@ public:
                         panels,std::move(page));
                 }
                 break;
+            }
             case 3:
                 if (const auto sp=parchment_hook.End(guest)) {
                     regs[13]=sp;
@@ -1847,10 +1850,20 @@ public:
             }
             return;
         }
-        if(swi==MM3D::DialogueScale::GlyphSnapSVC) {
+        if(swi==MM3D::DialogueScale::GlyphSnapSVC || swi==MM3D::DialogueScale::PromptSpriteSVC) {
             struct Guest { Memory::MemorySystem& memory; auto Read(u32 at){return memory.Read32OrNullopt(at);} } guest{memory};
             const auto& regs=parent.jit->Regs();
-            const u32 snap=MM3D::DialogueScale::GameplayGlyph(guest,regs[6]) ? 0u : parent.jit->ExtRegs()[17];
+            const bool sprite = swi==MM3D::DialogueScale::PromptSpriteSVC;
+            const bool prompt = notebook_hook.prompt_hook.OwnsPromptPane(regs[6]) ||
+                                menu_help_hook.scratch.OwnsPromptPane(regs[6]) ||
+                                select_help_hook.scratch.OwnsPromptPane(regs[6]) ||
+                                pictograph_hook.prompts.prompt.scratch.OwnsPromptPane(regs[6]);
+            const bool event_text = !sprite && !prompt && MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed) ==
+                                        MM3D::NativeMenuRate::Scene::Notebook &&
+                                    notebook_hook.EventCardGlyph(guest, regs[6]);
+            const bool dialogue_text = !sprite && !prompt && MM3D::DialogueScale::fractional_text.load(std::memory_order_relaxed) &&
+                                       MM3D::DialogueScale::GameplayGlyph(guest, regs[6]);
+            const u32 snap = prompt || event_text || dialogue_text ? 0u : parent.jit->ExtRegs()[sprite ? 0 : 17];
             memory.Write32(regs[7]+0xd0,snap);
             return;
         }
@@ -1917,8 +1930,16 @@ public:
                 break;
             case 1:
                 regs[4]=0;
-                if(dungeon_map_hook.precise_markers)
-                    dungeon_map_hook.RestorePlayerMarker(frame,memory.Read32(regs[13]+188),fp,true);
+                if (dungeon_map_hook.precise_markers || minimap_hook.player_xy) {
+                    const auto caller=memory.Read32(regs[13]+188);
+                    if (minimap_hook.player_xy && caller==dungeon_map_hook.marker_return &&
+                        (caller==0x59c7dc || caller==0x59cd48)) {
+                        dungeon_map_hook.RestoreXY(dungeon_map_hook.marker_xy,fp,2);
+                        dungeon_map_hook.marker_return=0;
+                    } else {
+                        dungeon_map_hook.RestorePlayerMarker(frame,caller,fp,true,minimap_hook.player_xy);
+                    }
+                }
                 break;
             case 2: {
                 struct Guest {Memory::MemorySystem& mem;
@@ -1928,7 +1949,16 @@ public:
                 dungeon_map_hook.InsetRadarCell(guest,regs[4]);
                 regs[13]+=48;
                 break;
-            }}
+            }
+            case 3:
+            case 4:
+                fp[2]=memory.Read32(regs[1]); fp[3]=memory.Read32(regs[1]+4);
+                if (minimap_hook.player_xy) {
+                    dungeon_map_hook.marker_return=swi==MM3D::DungeonMap::DetailSVC+3?0x59c7dc:0x59cd48;
+                    dungeon_map_hook.marker_xy={fp[2],fp[3]};
+                }
+                break;
+            }
             return;
         }
         if(swi>=MM3D::DungeonMap::MarkerSVC&&swi<=MM3D::DungeonMap::MarkerSVC+MM3D::DungeonMap::MarkerSites.size()) {
@@ -1937,11 +1967,11 @@ public:
             auto& fp=parent.jit->ExtRegs();
             if(site<MM3D::DungeonMap::MarkerSites.size()) {
                 fp[1]=memory.Read32(regs[1]); fp[2]=memory.Read32(regs[1]+4);
-                dungeon_map_hook.RememberMarker(site,fp);
+                dungeon_map_hook.RememberMarker(site,fp,minimap_hook.player_xy.has_value());
             } else {
                 regs[1]=regs[13]+16;
-                dungeon_map_hook.RestoreMarker(regs[14],fp);
-                dungeon_map_hook.RestorePlayerMarker(MM3D::guest_frames.load(),regs[14],fp,false);
+                dungeon_map_hook.RestoreMarker(regs[14],fp,minimap_hook.player_xy.has_value());
+                dungeon_map_hook.RestorePlayerMarker(MM3D::guest_frames.load(),regs[14],fp,false,minimap_hook.player_xy);
             }
             return;
         }
@@ -2007,6 +2037,8 @@ public:
                 minimap_hook.End(map_memory,screen,MM3D::Minimap::enabled.load(),
                     MM3D::Minimap::scale.load(),MM3D::Minimap::opacity.load()*cover,
                     MM3D::Widescreen::Active() ? 400.f+(240.f*16.f/9.f-400.f)/2.f : 400.f);
+                MM3D::DungeonMapInterpolation::gameplay_stamps.Publish(MM3D::guest_frames.load(),
+                    MM3D::LinkPoseCapture::interpolation_generation.load(),minimap_hook.radar_identity);
                 // Emulate the displaced LDR r0,[r4,#0x38], including paths which skip map drawing.
                 parent.jit->Regs()[0]=memory.Read32(screen+0x38);
             }
@@ -2427,7 +2459,7 @@ void ARM_Dynarmic::Run() {
             MM3D::CameraLive::Service(camera_memory,current_page_table.get(),std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         }
     }
-    UpdateDialogueTextMode();
+    UpdateGlyphSnapMode();
     UpdateCameraTraceMode();
     if(camera_tracing && MM3D::CameraWriter::ShouldTrace()) {
         // Bound host time independently of guest progress/rendering. Each Step
@@ -2465,7 +2497,7 @@ void ARM_Dynarmic::Step() {
     }
 
 #ifdef ENABLE_MM3D_PRESENTATION
-    UpdateDialogueTextMode();
+    UpdateGlyphSnapMode();
     UpdateCameraTraceMode();
     if(camera_tracing && MM3D::CameraWriter::ShouldTrace()) MM3D::CameraWriter::StepWithSnapshot(*jit, cb->camera_instruction);
     else
@@ -2474,14 +2506,20 @@ void ARM_Dynarmic::Step() {
 }
 
 #ifdef ENABLE_MM3D_PRESENTATION
-void ARM_Dynarmic::UpdateDialogueTextMode() {
-    const bool wanted=MM3D::DialogueScale::fractional_text.load(std::memory_order_relaxed);
-    if(wanted==fractional_dialogue_text)return;
-    fractional_dialogue_text=wanted;
-    // Retranslate just the snap store on the emulation thread. Off uses the
-    // original instruction, including in cached page tables and trace mode.
-    for(auto* cache:{&jits,&camera_other_jits})
-        for(const auto& entry:*cache)entry.second->InvalidateCacheRange(MM3D::DialogueScale::GlyphSnap,4);
+void ARM_Dynarmic::UpdateGlyphSnapMode() {
+    using namespace MM3D::NativeMenuRate;
+    const auto page=scene.load(std::memory_order_relaxed);
+    const bool prompts=Inventory(page) || page==Scene::Gear || page==Scene::Notebook ||
+                       page==Scene::ShowPictograph || cb->item_present_hook.panel!=0;
+    const auto update=[&](bool& active,bool wanted,u32 address) {
+        if (active==wanted) return;
+        active=wanted;
+        for (auto* cache : {&jits,&camera_other_jits})
+            for (const auto& entry : *cache) entry.second->InvalidateCacheRange(address,4);
+    };
+    update(intercept_glyph_snap,prompts || MM3D::DialogueScale::fractional_text.load(),
+           MM3D::DialogueScale::GlyphSnap);
+    update(intercept_prompt_sprites,prompts,MM3D::DialogueScale::PromptSpriteSnap);
 }
 
 void ARM_Dynarmic::UpdateCameraTraceMode() {

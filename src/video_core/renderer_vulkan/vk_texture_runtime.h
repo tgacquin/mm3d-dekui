@@ -164,6 +164,10 @@ public:
     /// Blits a rectangle of src_tex to another rectange of dst_rect
     bool BlitTextures(Surface& surface, Surface& dest, const VideoCore::TextureBlit& blit);
 
+    void BlitSampledColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit, bool linear) {
+        blit_helper.BlitSampledColor(source, dest, blit, linear);
+    }
+
     /// Generates mipmaps for all the available levels of the texture
     void GenerateMipmaps(Surface& surface);
 

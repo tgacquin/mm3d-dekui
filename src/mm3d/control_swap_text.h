@@ -91,13 +91,13 @@ inline std::string PhysicalText(std::string_view source, unsigned mode, size_t c
 
 // Gear message 0x170d. Only replace the inline camera button, preserving the
 // player's localized text, line breaks and separate A (shutter) pictogram.
-struct CameraButton { unsigned archive,size,offset; std::uint64_t hash; };
-inline constexpr CameraButton CameraButtons[]{
+struct MessageButton { unsigned archive,size,offset; std::uint64_t hash; };
+inline constexpr MessageButton CameraButtons[]{
     {2,134,46,0x2e1db90a1fe92934ULL}, {16,134,46,0x2e1db90a1fe92934ULL},
     {4,144,45,0xe220122c16c0fbf8ULL}, {64,144,45,0xd78b8f9d0682d6d7ULL},
     {8,146,49,0xc266ebe0daab837aULL}, {128,146,49,0xc266ebe0daab837aULL},
     {32,138,34,0x9ee7de1c2e6d44a9ULL}, {256,124,42,0x06fa27846fa8d24eULL}};
-inline std::optional<std::string> CameraText(const CameraButton& recipe,const std::string& current,
+inline std::optional<std::string> CameraText(const MessageButton& recipe,const std::string& current,
                                              bool active,bool click) {
     const auto at=recipe.offset;
     const auto span=[&](unsigned glyph) {
@@ -126,6 +126,43 @@ inline std::optional<std::string> CameraText(const CameraButton& recipe,const st
             return replace(from,active?button:std::string_view(native));
     }
     return {};
+}
+
+// Pickup 004c, command 0x25. In Pictogram.mfl operand 12 highlights the
+// right arm of the D-pad. Offsets point to the command, after its alignment byte.
+inline constexpr MessageButton OcarinaPickupButtons[]{
+    {2,358,160,0xb0562abd377b9351ULL}, {16,358,160,0xb0562abd377b9351ULL},
+    {4,416,176,0x838baac15a6b6592ULL}, {64,418,178,0x73a316247147f150ULL},
+    {8,388,168,0x8ea767acd4b6ed39ULL}, {128,388,160,0x8c0ee3be729fcbd8ULL},
+    {32,470,186,0xafdce41f53df54e9ULL}, {256,446,182,0xb392aafe875d8af2ULL}};
+inline std::optional<std::string> OcarinaPickupText(const MessageButton& recipe,
+                                                    std::string current, bool active) {
+    const size_t command = recipe.offset;
+    if (current.size() != recipe.size || command < 10 || command + 4 > current.size() ||
+        current.compare(command, 2, "\x25\0", 2) != 0) return {};
+    std::string_view native, edited;
+    if (recipe.archive == 4 || recipe.archive == 64) {
+        native = "Touchez";
+        edited = "Pressez";
+    } else if (recipe.archive == 32) {
+        // The shorter German verb moves the marker one byte earlier. Its
+        // alignment byte keeps the command and the rest of the page in place.
+        native = "Berühre \x7f";
+        edited = std::string_view("Drücke \x7f\0", 10);
+    }
+    const size_t start = command - 10;
+    constexpr char ocarina = 31, dpad_right = 12;
+    if (current[command + 2] == dpad_right) {
+        if (current.compare(start, edited.size(), edited) != 0) return {};
+        current.replace(start, edited.size(), native);
+        current[command + 2] = ocarina;
+    }
+    if (Hash(current, recipe.size) != recipe.hash) return {};
+    if (active) {
+        current.replace(start, native.size(), edited);
+        current[command + 2] = dpad_right;
+    }
+    return current;
 }
 
 // These three stock notebook messages sit outside the single-screen rewrites.

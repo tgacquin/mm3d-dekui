@@ -19,6 +19,9 @@
 #include "mm3d/pass_switch_fixture.h"
 #include "mm3d/overlay.h"
 #include "mm3d/texture_picker.h"
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+#include "video_core/renderer_vulkan/vk_sun_preview.h"
+#endif
 #include "mm3d/item_cursor_art.h"
 #include "mm3d/pause_quit.h"
 #include "mm3d/player_settings.h"
@@ -419,6 +422,10 @@ void main() {
 }
 )";
     if(photo_only) {
+        const auto input=fragment_source.find("in vec2 texcoord0;");
+        fragment_source.replace(input,sizeof("in vec2 texcoord0;")-1,R"(in vec2 fixture_uv;
+#define texcoord0 (((mm3d_atlas_info.w & 16)!=0) ? vec2(96.+fixture_uv.x*512./400.,1.-(1.-fixture_uv.y)*256./240.) : fixture_uv)
+)");
         const auto at=fragment_source.find("void main()");
         fragment_source.replace(at,std::string::npos,R"(
 // Sample a real rotated display surface with a known upright image.
@@ -522,9 +529,27 @@ void main() { color=sampleTexUnit0(); }
         device.updateDescriptorSets(vk::WriteDescriptorSet{.dstSet=set,.dstBinding=0,.descriptorCount=1,
             .descriptorType=vk::DescriptorType::eCombinedImageSampler,.pImageInfo=&texture},{});
     }
-    for(int test=0;test<(photo_only?2:6);++test) {
+    for(int test=0;test<(photo_only?5:6);++test) {
         MM3D::Atlas::Uniforms mask;
-        if(photo_only)mask.pause[0]=MM3D::PhotoCapture::TextureBinding;
+        const bool particles=photo_only && test>=2;
+        if(particles) {
+            // Exercise primary alone, secondary alone and both, including all
+            // three automatic tints in separate framebuffer pixels.
+            mask.info[3]=16;
+            mask.hud.meter={test==3?0.f:1.f,16,0,0};
+            mask.hud.softness={1,1,0,0};
+            mask.hud.colors[0]={1,0,0,1};
+            mask.regions[0]={2.5f,127.5f,1,1};
+            auto& layer=mask.secondary_particles;
+            layer.meter={test==2?0.f:3.f,16,0,0};
+            layer.softness={1,1,0,0};
+            const auto palette=MM3D::FileParticles::CustomPalette(MM3D::FileParticles::SecondaryDefaults.color);
+            for(unsigned i=0;i<3;++i) {
+                layer.colors[i]={palette[i][0],palette[i][1],palette[i][2],1};
+                layer.regions[i]={6.5f+i*4,127.5f,1,1};
+            }
+            mask.BuildParticleGrid();
+        } else if(photo_only)mask.pause[0]=MM3D::PhotoCapture::TextureBinding;
         else {
             if(test==5) {
                 mask.info[3]=MM3D::Atlas::PhotoFrameMask;
@@ -547,7 +572,7 @@ void main() { color=sampleTexUnit0(); }
             .clearValueCount=1,.pClearValues=&clear},vk::SubpassContents::eInline);
         command.bindPipeline(vk::PipelineBindPoint::eGraphics,*pipeline);
         command.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*pipeline_layout,0,set,{});
-        const float extent=test==2 ? 32.f : 16.f;
+        const float extent=!photo_only && test==2 ? 32.f : 16.f;
         command.setViewport(0,vk::Viewport{0,0,extent,extent,0,1});command.setScissor(0,vk::Rect2D{{0,0},{16,16}});
         command.draw(3,1,0,0);command.endRenderPass();
         const vk::MemoryBarrier transfer{.srcAccessMask=vk::AccessFlagBits::eColorAttachmentWrite,.dstAccessMask=vk::AccessFlagBits::eTransferRead};
@@ -562,7 +587,18 @@ void main() { color=sampleTexUnit0(); }
         for(int y=0;y<16;++y) for(int x=0;x<16;++x) {
             bool visible=x>=lo && x<hi && y>=lo && y<hi;
             if(test==1) visible=!visible; if(test==3) visible=true;
-            if(photo_only) {
+            if(particles) {
+                std::array<float,4> expected{};
+                if (y==8 && x==2 && test!=3) expected=mask.hud.colors[0];
+                if (y==8 && (x==6 || x==10 || x==14) && test!=2)
+                    expected=mask.secondary_particles.colors[(x-6)/4];
+                if (expected[3] || y!=8)
+                    for(unsigned c=0;c<4;++c)
+                        Require(std::abs(pixels[(y*16+x)*4+c]-std::lround(255*expected[c]))<=1,
+                                "file-select particle layers draw independent colors and automatic shades");
+                if (y==8 && ((x==2 && test==3) || (x>=6 && test==2)))
+                    Require(pixels[(y*16+x)*4+3]==0,"disabled particle layer contributes no pixels");
+            } else if(photo_only) {
                 const unsigned at=(y*16+x)*4;
                 const int red=y*17;
                 const int green=x*17;
@@ -580,9 +616,80 @@ void main() { color=sampleTexUnit0(); }
         }
         device.unmapMemory(*read_mem);
     }
-    if(photo_only)std::cout<<"PASS photo shader: real rotated image, upright orientation and complete framing\n";
+    if(photo_only)std::cout<<"PASS photo shader: rotated image and complete framing; independent file-select particle layers and automatic tints\n";
     else std::cout<<"PASS atlas GPU: PICA shader compilation, selected/inverse masks, orientation, 2x scale, reset\n";
 }
+// A single HUD draw can sample the clock plate, icon and digits. Check the
+// entire composed texture so a flipped region or leaked native art is visible.
+static void PackedClockFixture(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler) {
+    namespace Counter = MM3D::CounterFont;
+    Vulkan::RenderManager manager(instance, scheduler);
+    Vulkan::DescriptorUpdateQueue updates(instance);
+    Vulkan::TextureRuntime runtime(instance, scheduler, manager, updates, 3);
+    scheduler.RegisterOnSubmit([&] { manager.EndRendering(); });
+    scheduler.RegisterOnDispatch([&] { updates.Flush(); });
+    VideoCore::SurfaceParams params;
+    params.width = params.stride = 512;
+    params.height = 256;
+    params.pixel_format = VideoCore::PixelFormat::RGBA8;
+    params.UpdateParams();
+    Vulkan::Surface pack(runtime, params), ink(runtime, params), result(runtime, params);
+    Vulkan::PhotoTransfer::Pixels colors{512, 256, std::vector<u8>(512 * 256 * 4)};
+    for (unsigned i = 0; i < colors.bytes.size(); ++i)
+        colors.bytes[i] = u8(i * 31 + (i / 2048) * 11 + (i / 16) * 7);
+    u32 row = 0;
+    Require(Vulkan::PhotoTransfer::UploadRows(runtime, pack, colors, row), "upload colored HUD");
+    const auto expected = colors.bytes;
+    std::ranges::fill(colors.bytes, 213);
+    row = 0;
+    Require(Vulkan::PhotoTransfer::UploadRows(runtime, ink, colors, row), "upload test digits");
+    const auto full = params.GetRect();
+    runtime.BlitSampledColor(pack, result, {.src_rect = full, .dst_rect = full}, false);
+    Counter::ForEachHudTextRegion(Counter::NativeHud, 0, true, [&](Counter::Region r) {
+        const Common::Rectangle<u32> rect{r.x, 256-r.y, r.x+r.width, 256-r.y-r.height};
+        runtime.BlitSampledColor(ink, result, {.src_rect = rect, .dst_rect = rect}, true);
+    });
+    const auto actual = Vulkan::PhotoTransfer::Read(runtime, result, full);
+    Require(actual.size() == expected.size(), "read complete clock texture");
+    for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
+        const unsigned top_y = 255-y;
+        const bool digit = (top_y >= 80 && top_y < 91 && x >= 88 && x < 231) ||
+                           (top_y >= 72 && top_y < 88 && x < 84);
+        for (unsigned c = 0; c < 4; ++c) {
+            const unsigned index = (y * 512 + x) * 4 + c;
+            Require(actual[index] == (digit ? 213 : expected[index]), "custom clock pixel mismatch");
+        }
+    }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    MM3D::Textures::sun_request.store(17);
+    Vulkan::CaptureSunPreview(instance, scheduler, runtime, result, 17);
+    auto sun = std::atomic_exchange(&MM3D::Textures::sun_crop, std::shared_ptr<MM3D::Textures::Thumbnail>{});
+    Require(sun && sun->width == 13 && sun->height == 13 && sun->key == 17, "sun picker receives the clock cell");
+    auto thumb_params = params;
+    thumb_params.width = thumb_params.stride = thumb_params.height = 13;
+    thumb_params.UpdateParams();
+    Vulkan::Surface readback(runtime, thumb_params);
+    scheduler.Record([image=sun->image, target=readback.Image()](vk::CommandBuffer cmd) {
+        const vk::ImageSubresourceLayers subresource{vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+        const vk::ImageMemoryBarrier barrier{.srcAccessMask=vk::AccessFlagBits::eShaderRead,
+            .dstAccessMask=vk::AccessFlagBits::eTransferRead, .oldLayout=vk::ImageLayout::eShaderReadOnlyOptimal,
+            .newLayout=vk::ImageLayout::eTransferSrcOptimal, .srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED, .image=image,
+            .subresourceRange={vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eTransfer, {}, {}, {}, barrier);
+        cmd.copyImage(image, vk::ImageLayout::eTransferSrcOptimal, target, vk::ImageLayout::eGeneral,
+                      vk::ImageCopy{subresource, {}, subresource, {}, {13,13,1}});
+    });
+    const auto crop = Vulkan::PhotoTransfer::Read(runtime, readback, thumb_params.GetRect());
+    for (unsigned y=0; y<13; ++y) for (unsigned x=0; x<13; ++x) for (unsigned c=0; c<4; ++c)
+        Require(crop.at((13*y+x)*4+c) == expected.at(((203+y)*512+72+x)*4+c), "sun picker samples the correct texel");
+#endif
+    runtime.Finish();
+    scheduler.RegisterOnSubmit([] {});
+    scheduler.RegisterOnDispatch([] {});
+    std::cout << "PASS custom HUD art and HD clock digit regions\n";
+}
+
 // Exercise the production photo readback with the resolution that crashed and
 // the largest captured/imported photo. Row patterns expose gaps, flipped rows,
 // and overwritten chunks when the shared staging ring wraps.
@@ -668,6 +775,10 @@ int main(int argc, char** argv) {
         }
         if (argc > 1 && std::string_view(argv[1]) == "--gpu-interpolation") {
             MM3D::RunGpuInterpolationFixture(instance, scheduler);
+            return 0;
+        }
+        if (argc > 1 && std::string_view(argv[1]) == "--packed-clock") {
+            PackedClockFixture(instance, scheduler);
             return 0;
         }
         if (argc > 1 && std::string_view(argv[1]) == "--photo-readback") {

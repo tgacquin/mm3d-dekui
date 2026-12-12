@@ -19,7 +19,7 @@ struct Quad {
     std::array<std::uint32_t, 4> indices;
     Kind kind;
 };
-using Key = std::array<std::uint32_t, 5>; // textures, generation, kind
+using Key = std::array<std::uint32_t, 6>; // textures, generation, kind, indexed blood buffer
 inline std::array<float, 3> Center(const Quad& q) {
     std::array<float, 3> out{};
     for (const auto& v : q.vertices)

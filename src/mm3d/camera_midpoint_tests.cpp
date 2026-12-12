@@ -2102,6 +2102,18 @@ int main() {
         Check(blue_half->front().vertices[0][2]==blue_after->front().vertices[0][2],
               "blue blood UVs stay native");
         Check(!blue_history.Apply(4,blue_key,*blue_after),"missing blue blood frame resets history");
+        // Three 162-index draws per frame in the pirate capture. Submission
+        // order may change while each buffer still belongs to the same cloud.
+        B::History pirate;
+        constexpr std::array<unsigned,3> buffers{145443576,145462576,145481576};
+        for(auto buffer:buffers) {
+            blue_key[5]=buffer;
+            Check(!pirate.Apply(1,blue_key,*blue_before),"seed separate pirate clouds");
+        }
+        for(auto i=buffers.rbegin();i!=buffers.rend();++i) {
+            blue_key[5]=*i;
+            Check(pirate.Apply(2,blue_key,*blue_after).has_value(),"each pirate cloud retains its previous frame");
+        }
         blood[2][1][1]=.75f;
         Check(!B::Decode(blood,order,3),"unrelated green corner pattern rejected");
         std::vector<B::Quad> cloud;
@@ -3388,6 +3400,35 @@ int main() {
             for(unsigned i=1;i<count;++i)p.words[i]=i;
             return p;
         };
+        {
+            namespace L=MM3D::LinkInterpolation;
+            auto peahat=pose(10,451,0x2f444a72f59aa03cull);
+            peahat.words={0xffff0000,0x1001,0x11002,0x21003,0x21004,0x21005,0x21006,0x21007,0x21008,0x1009};
+            peahat.bind[1]=Flatten(Camera(0,-10));
+            for(bool skinned:{false,true}) {
+                const auto draw=[&](double shear) {
+                    auto body=Camera(0,10);body[0][1]=shear;
+                    peahat.pose.bones[1]=peahat.pose.bones[2]=Flatten(body);
+                    L::Palette palette;palette.fill(Camera(0,9999));
+                    palette[0]=skinned?Multiply(body,Expand(peahat.bind[1])):body;
+                    if(skinned)palette[1]=Expand(peahat.pose.bones[9]);
+                    return palette;
+                };
+                L::History history;
+                auto a=draw(.08);
+                Check(!history.Apply(1,0,Identity(),a,{peahat},true,96)[0],"Peahat acquisition stays native");
+                auto b=draw(.14);
+                const auto out=history.Apply(2,33,Identity(),b,{peahat},true,96);
+                Check(out[0] && std::abs((*out[0])[0][1]-.11)<1e-6,"Peahat body shear interpolates");
+                Check(bool(out[1])==skinned,"Peahat body uses the primitive's active slots");
+                auto other=peahat;other.pose.instance++;
+                Check(!history.Apply(2,33,Identity(),b,{peahat,other},true,96)[0],"overlapping Peahats keep independent poses");
+                if(skinned) {
+                    b[1]=Camera(0,700);
+                    Check(!L::PeahatBodySlots(b,peahat,96),"Peahat skin requires both joints");
+                }
+            }
+        }
         {
             namespace L=MM3D::LinkInterpolation;
             auto cow=pose(10,9998,0xbd01809703b206e7ull);

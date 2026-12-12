@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/native_inventory.h"
+#include "mm3d/hud_adjustments.h"
+#include "mm3d/fast_time.h"
 #include <mutex>
 
 namespace MM3D::SubmenuHeader {
@@ -54,39 +56,69 @@ inline void ConfigureClock(const ClockMotionOptions& o) {
     moon_seconds=std::clamp(o.moon_seconds,1.f,30.f);
 }
 
+// A negative angle hands the HUD sun back to its normal animation.
+inline std::atomic<float> editor_sun_angle{-1.f};
+inline std::atomic<float> editor_clock_rate{1.f};
 struct ClockMotion {
-    std::optional<std::int64_t> previous;
-    double phase=0;
-    bool was_moon=false;
+    struct Cycle {
+        std::optional<std::int64_t> previous;
+        double phase=0;
+        bool was_moon=false;
+    };
+    Cycle banner_cycle, hud_cycle;
     template<class M> void Draw(M& m,NativeInventory::Hook& hook,NativeInventory::U32 layout,std::int64_t now) {
         using namespace NativeInventory;
-        if(!rotate_sun && !rock_moon){previous.reset();return;}
-        if(!LayoutNamed(m,layout,"SubMenuTitle") || hook.frames.empty())return;
-        const U32 pane=VisiblePath(m,layout+8,{"all","time_g","icon_noon_night","icon_noon_night_pane"});
+        const bool animate_hud=HudAdjustments::animate_clock.load();
+        const float preview_angle=editor_sun_angle.load(std::memory_order_relaxed);
+        const bool draw_hud=animate_hud || preview_angle>=0.f;
+        if(!draw_hud)hud_cycle.previous.reset();
+        if(!rotate_sun && !rock_moon) {
+            banner_cycle.previous.reset();
+            if(!draw_hud)return;
+        }
+        if(hook.frames.empty())return;
+        const bool hud=draw_hud && LayoutNamed(m,layout,"Hud");
+        U32 pane;
+        if(hud) {
+            const U32 all=VisiblePath(m,layout+8,{"all"});
+            const U32 timer=VisiblePath(m,all,{"timer_g"});
+            pane=VisiblePath(m,timer?timer:all,{"game_timer_g","disp_time_g","switch_disp_g",
+                                                "icon_sun_moon","icon_sun_moon_pane"});
+        } else {
+            if(!LayoutNamed(m,layout,"SubMenuTitle"))return;
+            pane=VisiblePath(m,layout+8,{"all","time_g","icon_noon_night","icon_noon_night_pane"});
+        }
+        auto& [previous,phase,was_moon]=hud?hud_cycle:banner_cycle;
         if(!pane){previous.reset();return;}
         const auto read=[&](U32 at){return std::bit_cast<float>(m.Read(at).value_or(0x7fc00000));};
-        // title_noon_night_anim selects the moon by moving one 24px atlas cell.
-        const float u=read(pane+0x118);
-        const bool moon=std::abs(u-24.f/512)<.0001f;
-        if((!moon && !(std::abs(u)<.0001f)) || !(moon?rock_moon.load():rotate_sun.load())) {
+        // The HUD switches atlas rows at night. The banner switches columns.
+        const float shift=read(pane+(hud?0x124:0x118));
+        const bool moon=std::abs(shift-(hud?16.f/256:24.f/512))<.0001f;
+        if((hud && moon && !animate_hud) || (!moon && !(std::abs(shift)<.0001f)) || (!hud && !(moon?rock_moon.load():rotate_sun.load()))) {
             previous.reset();return;
         }
+        const float rate = m.Read(FastTime::ExtraTimeSpeed) == 0xffffffffu ? .5f : 1.f;
+        if (preview_angle >= 0.f) editor_clock_rate.store(rate, std::memory_order_relaxed);
         if(!previous || now<*previous || was_moon!=moon)phase=0;
         else {
             const double cycles=moon?1./moon_seconds.load():sun_rpm.load()/60.;
-            phase=std::fmod(phase+double(now-*previous)*cycles/1e6,1.);
+            phase=std::fmod(phase+double(now-*previous)*cycles*rate/1e6,1.);
         }
         previous=now;was_moon=moon;
         constexpr double tau=6.283185307179586;
-        const float angle=float(moon?std::sin(phase*tau)*moon_degrees.load()*tau/360.:phase*tau);
+        const float angle=hud && !moon && preview_angle>=0.f ? preview_angle : float(moon?std::sin(phase*tau)*moon_degrees.load()*tau/360.:phase*tau);
         if(angle==0)return;
         const U32 geo=m.Read(pane+0x28).value_or(0);
         if(!Pointer(geo,0x38) || (m.Read(geo+4).value_or(0)&65535)!=6)return;
         // In the 24x24 cells the sun's rays meet at (12,13). The visible
         // crescent is centered near (12.75,14). Both use the sun's base UVs
         // before title_noon_night_anim translates the sample to the moon.
-        const float art_u=(400.f+(moon?12.75f:12.f))/512.f;
-        const float art_v=(moon?14.f:13.f)/128.f;
+        // HUD offsets are measured from the center of the 13x13 native atlas cell.
+        const float pivot_x = hud && !moon ? HudAdjustments::sun_pivot_x.load() : 0.f;
+        const float pivot_y = hud && !moon ? HudAdjustments::sun_pivot_y.load() : 0.f;
+        using Sun=HudAdjustments::SunPivot;
+        const float art_u=hud?(Sun::Left+Sun::Radius+pivot_x)/512.f:(400.f+(moon?12.75f:12.f))/512.f;
+        const float art_v=hud?(Sun::Top+Sun::Radius+pivot_y)/256.f:(moon?14.f:13.f)/128.f;
         const float du=read(geo+0x30),dv=read(geo+0x34);
         if(!(du>0.f && dv>0.f))return;
         // Use the drawn UV span, including the half-texel inset for linear filtering.

@@ -270,6 +270,7 @@ struct Hook : Timing {
         for(unsigned i=0;i<2;++i)rows[i]={poses[i+1].x.load(),poses[i+1].y.load(),poses[i+1].scale.load()};
         OcarinaPrompt::PairPrompt pair{{true,0,0,1,1,18},content,{"Confirm","Return"},{112,128}};
         pair.row_poses=&rows;
+        pair.fractional=true;
         pair.backdrop_opacity=dimness.load()/100.f;
         auto root=p.Root(m,layout,sp,wide,nullptr,&pair);
         return root==layout+8?content:root;

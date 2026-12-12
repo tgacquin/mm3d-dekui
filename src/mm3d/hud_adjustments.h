@@ -83,10 +83,24 @@ inline Layout Compose(Layout base,const Layout& offset) {
     base.digit_spacing+=offset.digit_spacing;
     return base;
 }
+struct SunPivot {
+    static constexpr unsigned Left = 72, Top = 40, Size = 13; // Native atlas texels.
+    static constexpr float Radius = Size * .5f;
+    float x = 0.f, y = 0.f;
+};
+struct RupeeBounceMotion {
+    static constexpr int MinMs=50,MaxMs=500;
+    static constexpr float MaxHeight=12.f;
+    int duration_ms=78;
+    float height_px=1.f;
+};
 struct Options {
     Layout authored,player;
     float opacity=1,banner_darkness=0;
     bool hide_minimap=false,hide_menu_prompts=false,mirror_item_buttons=true;
+    bool animate_clock=false, bounce_rupees=false;
+    RupeeBounceMotion rupee_motion;
+    SunPivot sun_pivot;
     HudSampling::Mode filtering=HudSampling::DefaultMode;
     Layout Resolved() const {return Compose(Compose(Baseline(),authored),player);}
 };
@@ -95,9 +109,12 @@ inline constexpr float MinScale=.0001f;
 inline void Reset(Options& o,bool player) {
     const Layout retained=player?o.authored:o.player;
     const bool prompts=o.hide_menu_prompts;
+    const auto motion=o.rupee_motion;
+    const auto pivot=o.sun_pivot;
     o={};
     (player?o.authored:o.player)=retained;
     o.hide_menu_prompts=prompts;
+    if(player){o.rupee_motion=motion;o.sun_pivot=pivot;}
 }
 
 inline std::atomic<float> opacity{1.f},banner_darkness{0.f},banner_y{0.f};
@@ -107,6 +124,10 @@ inline float Unit(float v,float fallback){return std::isfinite(v)?std::clamp(v,0
 inline float Opacity(){return Unit(opacity.load(),1.f);}
 inline float BannerBrightness(){return 1.f-Unit(banner_darkness.load(),0.f);}
 inline std::atomic<bool> hide_menu_prompts{false},hide_minimap{false},mirror_item_buttons{false};
+inline std::atomic<bool> animate_clock{false}, bounce_rupees{false};
+inline std::atomic<float> sun_pivot_x{0.f}, sun_pivot_y{0.f};
+inline std::atomic<int> rupee_bounce_ms{RupeeBounceMotion{}.duration_ms};
+inline std::atomic<float> rupee_bounce_height{RupeeBounceMotion{}.height_px};
 // CPU shortcut updates visibility immediately; the render/UI thread consumes
 // the request to synchronize its checkbox and persist the ordinary HUD setting.
 inline std::atomic<int> minimap_visibility_request{-1};
@@ -139,6 +160,12 @@ inline float HorizontalPadding(Part part){
 inline void ApplyResolved(const Options& o,const Layout& l,float reference_scale=1.f) {
     hide_minimap=o.hide_minimap;
     mirror_item_buttons=o.mirror_item_buttons;
+    animate_clock=o.animate_clock;
+    sun_pivot_x=o.sun_pivot.x;
+    sun_pivot_y=o.sun_pivot.y;
+    bounce_rupees=o.bounce_rupees;
+    rupee_bounce_ms=std::clamp(o.rupee_motion.duration_ms,RupeeBounceMotion::MinMs,RupeeBounceMotion::MaxMs);
+    rupee_bounce_height=std::clamp(o.rupee_motion.height_px,0.f,RupeeBounceMotion::MaxHeight);
     HudSampling::active.store(o.filtering,std::memory_order_relaxed);
     opacity=Unit(o.opacity,1.f);
     banner_darkness=Unit(o.banner_darkness,0.f);

@@ -8,16 +8,59 @@
 #include <stdexcept>
 #include "mm3d/profiles.h"
 #include "mm3d/hud_appearance.h"
+#include "mm3d/file_particles.h"
 
 namespace MM3D::Atlas {
 constexpr unsigned Limit = 64;
+static_assert(FileParticles::MaxParticles==Limit && Limit==2*32);
 struct alignas(16) Uniforms {
     std::array<int,4> info{}; // count, inverse (keep unselected), normalized scene copy, HUD effect flags
     std::array<std::array<float,4>,Limit> regions{};
     std::array<int,4> pause{}; // Texture bindings: 1/2 dark pause, 3/4 full-bright photo; odd values flip Y.
     HudAppearance::Uniforms hud{};
+    // Each 32-bit word identifies particles in native blend order. Intersect
+    // the column and row masks in the shader to get a tile's candidates.
+    using ParticleMask=std::array<std::uint32_t,4>;
+    std::array<ParticleMask,12> particle_columns{};
+    std::array<ParticleMask,8> particle_rows{};
+    struct {
+        std::array<float,4> meter{},softness{};
+        std::array<std::array<float,4>,3> colors{};
+        std::array<std::array<float,4>,Limit> regions{};
+    } secondary_particles{};
+
+    void BuildParticleGrid() {
+        particle_columns={};
+        particle_rows={};
+        for(unsigned layer=0;layer<2;++layer) {
+            const auto& meter=layer?secondary_particles.meter:hud.meter;
+            const auto& softness=layer?secondary_particles.softness:hud.softness;
+            const auto& motes=layer?secondary_particles.regions:regions;
+            const unsigned count=unsigned(std::clamp(meter[0],0.f,float(Limit)));
+            // The shader's core fits within one radius. Glow and background
+            // light have separate finite supports and may be disabled.
+            const float support=std::max({1.f,meter[2]>0?1.7f:0.f,meter[3]>0?7.5f*softness[0]:0.f});
+            for(unsigned i=0;i<count;++i) {
+                const auto& mote=motes[i];
+                if(mote[3]<=0 || mote[2]<=0)continue;
+                const float radius=mote[2]*support+.01f;
+                const unsigned word=2*layer+i/32;
+                const auto bit=std::uint32_t{1}<<(i%32);
+                const auto mark=[&](auto& bins,float center,float span) {
+                    const float scale=float(bins.size())/span;
+                    const auto index=[&](float position) {
+                        return unsigned(std::clamp(position*scale,0.f,float(bins.size()-1)));
+                    };
+                    const auto last=index(center+radius);
+                    for(unsigned b=index(center-radius);b<=last;++b)bins[b][word]|=bit;
+                };
+                mark(particle_columns,mote[0],std::max(hud.meter[1],1.f));
+                mark(particle_rows,mote[1],240.f);
+            }
+        }
+    }
 };
-static_assert(sizeof(Uniforms)==32+16*Limit+sizeof(HudAppearance::Uniforms));
+static_assert(sizeof(Uniforms)==32+16*Limit+sizeof(HudAppearance::Uniforms)+16*(12+8+5+Limit));
 inline bool Add(Uniforms& u,std::array<float,4> r) {
     for(float v:r) if(!std::isfinite(v) || v<0 || v>1) return false;
     if(r[0]>=r[2] || r[1]>=r[3]) return false;
@@ -66,7 +109,7 @@ inline std::string Shader(std::string source) {
     }
     if (mm3d_atlas_info.x > 0 && (mm3d_atlas_info.y != 0 ? atlas_selected : !atlas_selected)) discard;
 )");
-    source.insert(block+17,"\n    ivec4 mm3d_atlas_info;\n    vec4 mm3d_atlas_regions[64];\n    ivec4 mm3d_pause_info;\n    vec4 hud_meter, hud_softness, hud_shape[3], hud_color[3], hud_pigment, hud_fill_uv[2], hud_meter_extent[3], hud_icon_shadow[2];\n");
+    source.insert(block+17,"\n    ivec4 mm3d_atlas_info;\n    vec4 mm3d_atlas_regions[64];\n    ivec4 mm3d_pause_info;\n    vec4 hud_meter, hud_softness, hud_shape[3], hud_color[3], hud_pigment, hud_fill_uv[2], hud_meter_extent[3], hud_icon_shadow[2];\n    uvec4 particle_columns[12], particle_rows[8];\n    vec4 particle_meter, particle_softness, particle_colors[3], particle_regions[64];\n");
     const auto blend=source.find("combiner_output = byteround(combiner_output);");
     if(blend!=std::string::npos)source.insert(blend,R"(
     if ((mm3d_atlas_info.w & 16384) != 0) {
@@ -122,24 +165,39 @@ inline std::string Shader(std::string source) {
     }
     if ((mm3d_atlas_info.w & 16) != 0 && texcoord0.x>=96. && texcoord0.x<=97.) {
         vec2 p=vec2((texcoord0.x-96.)*hud_meter.y,(1.-texcoord0.y)*240.);
+        int column=clamp(int((texcoord0.x-96.)*12.),0,11);
+        int row=clamp(int((1.-texcoord0.y)*8.),0,7);
+        uvec4 candidates=particle_columns[column]&particle_rows[row];
+        if(all(equal(candidates,uvec4(0))))discard;
         vec3 rgb=vec3(0.);
         float alpha=0.;
-        for(int i=0;i<int(hud_meter.x);++i) {
-            vec4 mote=mm3d_atlas_regions[i];
-            vec2 d=(p-mote.xy)/mote.z;
-            float r2=dot(d,d);
-            if(r2>56.25*hud_softness.x*hud_softness.x && r2>2.89)continue;
-            int variant=hud_softness.y>0.?i%3:0;
-            vec3 tint=hud_color[variant].rgb;
-            float light=pow(max(0.,1.-r2/(56.25*hud_softness.x*hud_softness.x)),3.)*hud_meter.w;
-            float halo=pow(max(0.,1.-r2/2.89),3.)*.25*hud_meter.z;
-            float angle=float(i)*2.4+hud_softness.z*(.8+fract(float(i)*.618)*1.4)*(i%2==0?1.:-1.);
-            vec2 q=abs(mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*d);
-            if(variant==2)q.y/=.65;
-            float core=variant==1?pow(max(0.,1.-4.*r2),3.):
-                pow(max(0.,1.-2.*(q.x+q.y)),2.)+max(0.,1.-2.*max(q.x,q.y))*max(0.,1.-10.*min(q.x,q.y));
-            float a=clamp(mote.w*(light+halo+core),0.,1.);
-            rgb=mix(rgb,tint,a);alpha+=a*(1.-alpha);
+        // Composite the second layer behind the original motes.
+        for(int layer=int(particle_meter.x>0.);layer>=0;--layer) {
+            bool secondary=layer==1;
+            vec4 meter=secondary?particle_meter:hud_meter;
+            vec4 softness=secondary?particle_softness:hud_softness;
+            for(int word=0;word<2;++word) {
+                uint remaining=candidates[2*layer+word];
+                while(remaining!=0u) {
+                    int i=word*32+findLSB(remaining);
+                    remaining&=remaining-1u;
+                    vec4 mote=secondary?particle_regions[i]:mm3d_atlas_regions[i];
+                    vec2 d=(p-mote.xy)/mote.z;
+                    float r2=dot(d,d);
+                    if(r2>56.25*softness.x*softness.x && r2>2.89)continue;
+                    int variant=softness.y>0.?i%3:0;
+                    vec3 tint=secondary?particle_colors[variant].rgb:hud_color[variant].rgb;
+                    float light=pow(max(0.,1.-r2/(56.25*softness.x*softness.x)),3.)*meter.w;
+                    float halo=pow(max(0.,1.-r2/2.89),3.)*.25*meter.z;
+                    float angle=float(i)*2.4+softness.z*(.8+fract(float(i)*.618)*1.4)*(i%2==0?1.:-1.);
+                    vec2 q=abs(mat2(cos(angle),sin(angle),-sin(angle),cos(angle))*d);
+                    if(variant==2)q.y/=.65;
+                    float core=variant==1?pow(max(0.,1.-4.*r2),3.):
+                        pow(max(0.,1.-2.*(q.x+q.y)),2.)+max(0.,1.-2.*max(q.x,q.y))*max(0.,1.-10.*min(q.x,q.y));
+                    float a=clamp(mote.w*(light+halo+core),0.,1.);
+                    rgb=mix(rgb,tint,a);alpha+=a*(1.-alpha);
+                }
+            }
         }
         if(alpha<.001)discard;
         return vec4(rgb/alpha,alpha);

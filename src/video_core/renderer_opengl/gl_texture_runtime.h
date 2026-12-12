@@ -82,6 +82,10 @@ public:
     /// Blits a rectangle of source to another rectange of dest
     bool BlitTextures(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
 
+    void BlitSampledColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit, bool linear) {
+        blit_helper.BlitSampledColor(source, dest, blit, linear);
+    }
+
     /// Generates mipmaps for all the available levels of the texture
     void GenerateMipmaps(Surface& surface);
 

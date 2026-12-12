@@ -236,6 +236,7 @@ struct Hook {
                 f(at+0xf4,value(0xf4)*fit);
             }
         }
+        frame.prompt_panes.assign(words.begin()+0x140/4,words.begin()+0x140/4+children);
         put(0x140+4*children++,content);
         if (present) {
             // The last child draws behind the native panel and both prompt rows.

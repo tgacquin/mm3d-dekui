@@ -52,14 +52,16 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
     }
     const bool notebook=id==0x0050 || id==0x0737 || id==0x1796;
     const bool camera=id==0x170d;
-    if((!replacement && !notebook && !camera)||!Pointer(self,20))return false;
+    const bool pickup=id==0x004c;
+    const bool inline_button=camera || pickup;
+    if((!replacement && !notebook && !inline_button)||!Pointer(self,20))return false;
     auto base=m.Read(self+4),entries=m.Read(self+8),size=m.Read(self+12),stride=m.Read(self+16);
     if(!base||!entries||!size||stride!=20||!Pointer(*base,16)||
        *size<16||*size>0x1000000||!Pointer(*base,*size)||*entries!=*base+16||
        m.Read(*base)!=0x47534d47u||m.Read(*base+4)!=1||!m.Read(*base+12))return false;
     const auto archive = *m.Read(*base+12);
     const auto language = Region::TextLanguage(archive);
-    if (!camera && (archive==32 || archive==64 || archive==128 || archive==256)) {
+    if (!inline_button && (archive==32 || archive==64 || archive==128 || archive==256)) {
         if (id==0xc01) return EuropeanDialogue::Select(m,self,id,3,return_notice?2:active?1:0);
         const unsigned layout=active?(StickControls::enabled.load()?2:1):0;
         return EuropeanDialogue::Select(m,self,id,12,4*layout+ControlSwap::TextMode());
@@ -67,7 +69,7 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
     if (archive == 0x10)
         for (const auto& row : EuropeanEnglishOverrides)
             if (row.id == id) replacement = &row;
-    if(language!=2 && !notebook && !camera) {
+    if(language!=2 && !notebook && !inline_button) {
         if(id==0xc01) {
             const ClassicLocalizedText::Dialogue* dialogue=nullptr;
             for(const auto& d:ClassicLocalizedText::Dialogues)if(d.language==language)dialogue=&d;
@@ -82,9 +84,10 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
             if(!replacement)return false;
         }
     }
-    const ControlSwap::CameraButton* binding=nullptr;
-    if(camera) {
-        for(const auto& b:ControlSwap::CameraButtons)if(b.archive==archive)binding=&b;
+    const ControlSwap::MessageButton* binding=nullptr;
+    if(inline_button) {
+        const auto& recipes = pickup ? ControlSwap::OcarinaPickupButtons : ControlSwap::CameraButtons;
+        for(const auto& b:recipes)if(b.archive==archive)binding=&b;
         if(!binding)return false;
     }
     const ControlSwap::NotebookButton* recipe=nullptr;
@@ -112,7 +115,7 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
         if(candidate<id){lo=mid+1;continue;}
         if(candidate>id){hi=mid;continue;}
         auto offset=m.Read(entry+12),length=m.Read(entry+16);
-        if(!offset||!length||*length!=(camera?binding->size:recipe?recipe->size:replacement->size)||(!camera && !recipe && replacement->text.size()>*length)||
+        if(!offset||!length||*length!=(inline_button?binding->size:recipe?recipe->size:replacement->size)||(!inline_button && !recipe && replacement->text.size()>*length)||
            (*offset&1)||*offset<16+*count*20||*offset>*size||*length>*size-*offset)return false;
         const U32 start=*base+*offset,end=start+*length;
         std::string current(*length,0);
@@ -125,8 +128,9 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
         }
         const auto hash=ControlSwap::Hash(current,*length);
         std::string desired;
-        if(camera) {
-            auto next=ControlSwap::CameraText(*binding,current,active,StickControls::enabled.load());
+        if(inline_button) {
+            auto next = pickup ? ControlSwap::OcarinaPickupText(*binding,current,active) :
+                                 ControlSwap::CameraText(*binding,current,active,StickControls::enabled.load());
             if(!next)return false;
             desired=std::move(*next);
         } else if(recipe) {
@@ -150,7 +154,7 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
             const auto desired=return_notice?return_hash:(active?owl.edited_hash:owl.hash);
             if(hash==desired)return true;
             writes.push_back({entry+8,after_flags});
-        } else if(!camera && !recipe && hash!=replacement->hash && hash!=replacement->edited_hash &&
+        } else if(!inline_button && !recipe && hash!=replacement->hash && hash!=replacement->edited_hash &&
                   (!stick || hash!=stick->edited_hash)) {
             bool recognized=false;
             for(auto source:{replacement->original,replacement->text,stick?stick->text:replacement->text})

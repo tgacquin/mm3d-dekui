@@ -531,6 +531,41 @@ static void EditAtlasGrid(Profiles::Profile::AtlasGrid& grid, ImTextureID textur
     }
     ImGui::EndChild();
 }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+static bool PickSunPivot(ImTextureID texture, HudAdjustments::SunPivot& pivot, float angle) {
+    constexpr float radius = HudAdjustments::SunPivot::Radius;
+    const float side = std::min(300.f * ImGui::GetIO().FontGlobalScale, ImGui::GetContentRegionAvail().x);
+    if (side < 1.f) return false;
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##sun-pivot-canvas", {side, side});
+    const ImVec2 center{pos.x + side / 2, pos.y + side / 2};
+    // Even an extreme corner pivot keeps the farthest corner inside the canvas.
+    const float scale = side / 38.f;
+    const float c = std::cos(angle), s = std::sin(angle);
+    const auto corner = [&](float x, float y) {
+        x -= pivot.x;
+        y -= pivot.y;
+        return ImVec2{center.x + scale * (c*x - s*y), center.y + scale * (s*x + c*y)};
+    };
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(pos, {pos.x + side, pos.y + side}, IM_COL32(40, 40, 40, 255));
+    draw->AddImageQuad(texture, corner(-radius,-radius), corner(radius,-radius),
+                       corner(radius,radius), corner(-radius,radius), {0,1}, {1,1}, {1,0}, {0,0});
+    // Leave a small gap so the solar disc stays visible directly under the crosshair.
+    for (int sign : {-1, 1}) {
+        const auto color = IM_COL32(85, 230, 245, 255);
+        draw->AddLine({center.x + sign*3, center.y}, {center.x + sign*12, center.y}, color);
+        draw->AddLine({center.x, center.y + sign*3}, {center.x, center.y + sign*12}, color);
+    }
+    if (!ImGui::IsItemClicked()) return false;
+    const ImVec2 mouse = ImGui::GetMousePos();
+    const float dx = (mouse.x-center.x) / scale, dy = (mouse.y-center.y) / scale;
+    const float x = pivot.x + c*dx + s*dy, y = pivot.y - s*dx + c*dy;
+    if (std::abs(x) > radius || std::abs(y) > radius) return false;
+    pivot = {std::round(x*100.f)/100.f, std::round(y*100.f)/100.f};
+    return true;
+}
+#endif
 struct Overlay::Impl {
     const Vulkan::Instance& instance;
     vk::RenderPass renderpass;
@@ -587,6 +622,54 @@ struct Overlay::Impl {
     std::vector<std::shared_ptr<Textures::Thumbnail>> thumbnails;
     std::shared_ptr<Textures::Thumbnail> atlas_detail;
     VkDescriptorSet atlas_detail_set{};
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    unsigned sun_request_id = 0;
+    bool sun_picker_open = false, spin_sun = false;
+    float sun_angle = 0.f;
+    std::shared_ptr<Textures::Thumbnail> sun_art;
+    VkDescriptorSet sun_set{};
+    bool EditSun(HudAdjustments::SunPivot& pivot, float rpm) {
+        if (ImGui::Button("Refresh artwork") || !sun_picker_open) {
+            Textures::sun_request.store(++sun_request_id);
+            if (inspection_paused.load()) step_requested.store(true);
+        }
+        sun_picker_open = true;
+        const auto art = std::atomic_load(&Textures::sun_crop);
+        if (art && art->key == sun_request_id && sun_art != art) {
+            if (sun_set) {
+                std::unique_lock<std::mutex> lock;
+                if (submit_mutex) lock = std::unique_lock<std::mutex>(*submit_mutex);
+                instance.GetDevice().waitIdle();
+                ImGui_ImplVulkan_RemoveTexture(sun_set);
+            }
+            sun_art = art;
+            sun_set = ImGui_ImplVulkan_AddTexture(nearest_sampler, art->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        constexpr float tau = 6.283185307f;
+        constexpr std::array labels{"0°","90°","180°","270°"};
+        for (unsigned i=0; i<labels.size(); ++i) {
+            if (i) ImGui::SameLine();
+            if (ImGui::RadioButton(labels[i], !spin_sun && sun_angle == i*tau/4)) {
+                sun_angle = i*tau/4;
+                spin_sun = false;
+                if (inspection_paused.load()) step_requested.store(true);
+            }
+        }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Spin", spin_sun)) spin_sun = true;
+        if (spin_sun) {
+            const float rate = SubmenuHeader::editor_clock_rate.load(std::memory_order_relaxed);
+            sun_angle = std::fmod(sun_angle + ImGui::GetIO().DeltaTime*rpm*tau*rate/60.f, tau);
+        }
+        SubmenuHeader::editor_sun_angle.store(sun_angle);
+        if (!sun_set || sun_art->key != sun_request_id) {
+            ImGui::TextWrapped("Waiting for the gameplay HUD texture. Open the picker while the clock is visible.");
+            return false;
+        }
+        ImGui::TextWrapped("Click the center of the sun's disc. Switch between 0° and 180° to check for movement against the crosshair.");
+        return PickSunPivot((ImTextureID)sun_set, pivot, sun_angle);
+    }
+#endif
     QString camera_capture_path;
     QString link_pose_path;
     QString effect_capture_path;
@@ -596,6 +679,11 @@ struct Overlay::Impl {
     bool startup_trace = qEnvironmentVariableIsSet("MM3D_TRACE_INTRO");
     explicit Impl(const Vulkan::Instance& instance_) : instance(instance_) {}
     ~Impl() {
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        Textures::sun_request.store(0);
+        SubmenuHeader::editor_sun_angle.store(-1.f);
+        std::atomic_store(&Textures::sun_crop, std::shared_ptr<Textures::Thumbnail>{});
+#endif
         Notebook::detail_preview.store(false);
         Notebook::transparent_copy.store(false);
         NotebookInspector::enabled.store(false);
@@ -605,6 +693,9 @@ struct Overlay::Impl {
                 if(nearest_font_set)ImGui_ImplVulkan_RemoveTexture(nearest_font_set);
                 for (auto set : thumbnail_sets) ImGui_ImplVulkan_RemoveTexture(set);
                 if(atlas_detail_set) ImGui_ImplVulkan_RemoveTexture(atlas_detail_set);
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+                if(sun_set) ImGui_ImplVulkan_RemoveTexture(sun_set);
+#endif
                 ImGui_ImplVulkan_Shutdown();
             }
             ImGui::DestroyContext(context);
@@ -846,6 +937,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     bool editing_songs=false;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    bool editing_sun = false;
+#endif
     auto* keyboard_font = hd_keyboard ? state.keyboard_fonts[HDFont::ScaleIndex(state.settings.hd_text_scale)]
                                       : native && native == state.uploaded_keyboard ? &state.native_keyboard : state.keyboard_fonts.front();
     const auto keyboard_language=PlayerSettings::boot_text_language.load();
@@ -1086,8 +1180,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 hover_help("World map lettering, including No Map, and the pictograph's No Picture label.");
                 updated |= group("Counters", HDFont::Group::Counts, &settings.ammo_numbers.fishing_pass_enabled);
                 hover_help("Rupees, keys, Skulltulas, bank and prompt digits, and the Fishing Hole Pass count.");
-                updated |= group("Action buttons", HDFont::Group::Actions, &settings.ammo_numbers.enabled);
-                hover_help("Action labels, button numbers, and item ammo counts.");
+                updated |= group("Action button prompts", HDFont::Group::Actions);
+                hover_help("Action labels such as Attack and Shoot, and numbers on the action buttons.");
+                updated |= ImGui::Checkbox("Item and ammo counts", &settings.ammo_numbers.enabled);
+                hover_help("Item quantities on the HUD and in the inventory.");
                 updated |= ImGui::Checkbox("Gameplay clock", &settings.hd_hud_clock);
                 hover_help("The HUD clock and the yellow final-hours countdown.");
                 updated |= ImGui::Checkbox("Dawn cards", &settings.dawn_cards.enabled);
@@ -1488,10 +1584,38 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                 changed|=ImGui::Checkbox("Mirror item button backgrounds",&hud.mirror_item_buttons);
                                 hover_help("Mirrors the lower half of the X/Y/I/II backgrounds to hide the original B lettering. A and B stay unchanged.\n\nNOTE: May not look good with texture packs since button textures may not be vertically symmetrical.");
                             }
+                            if(i==HudAdjustments::Clock && player_menu) {
+                                changed|=ImGui::Checkbox("Animate sun and moon",&hud.animate_clock);
+                                hover_help("Rotates the sun clockwise and gently rocks the moon.");
+                            }
+                            if(i==HudAdjustments::Clock && !player_menu) {
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+                                if (ImGui::TreeNode("Pick sun pivot on texture")) {
+                                    editing_sun = true;
+                                    changed |= state.EditSun(hud.sun_pivot, menu.header_clock.sun_rpm);
+                                    ImGui::TreePop();
+                                }
+#endif
+                                constexpr float limit=HudAdjustments::SunPivot::Radius;
+                                changed|=ImGui::SliderFloat("Sun pivot X",&hud.sun_pivot.x,-limit,limit,"%.2f px",ImGuiSliderFlags_AlwaysClamp);
+                                hover_help("Moves the rotation center horizontally within the HUD sun. Positive moves right.");
+                                changed|=ImGui::SliderFloat("Sun pivot Y",&hud.sun_pivot.y,-limit,limit,"%.2f px",ImGuiSliderFlags_AlwaysClamp);
+                                hover_help("Moves the rotation center vertically within the HUD sun. Positive moves down.");
+                                if(ImGui::Button("Reset sun pivot")){hud.sun_pivot={};changed=true;}
+                            }
                             if(i==HudAdjustments::Minimap) changed |= parchment_controls();
                             scale_control("Scale",pose.scale,initial_pose.scale);
                             if(i==HudAdjustments::Rupees) {
+                                changed|=ImGui::Checkbox("Bounce rupee digits",&hud.bounce_rupees);
+                                hover_help("Each digit hops when it rolls forward. Rapid gains keep the ones digit bouncing.");
                                 if(!player_menu) {
+                                    using Motion=HudAdjustments::RupeeBounceMotion;
+                                    auto& motion=hud.rupee_motion;
+                                    changed|=ImGui::SliderInt("Bounce duration",&motion.duration_ms,Motion::MinMs,Motion::MaxMs,"%d ms",ImGuiSliderFlags_AlwaysClamp);
+                                    hover_help("Time for one complete hop, from takeoff to landing.");
+                                    changed|=ImGui::SliderFloat("Bounce height",&motion.height_px,0.f,Motion::MaxHeight,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
+                                    hover_help("Peak lift in HUD pixels. Scales with the rupee digits.");
+                                    if(ImGui::Button("Reset bounce motion")){motion={};changed=true;}
                                     changed|=ImGui::Checkbox("Show leading zeros",&menu.rupee_leading_zeros);
                                     hover_help("With 7 rupees, the kid wallet shows 07 and upgraded wallets show 007.");
                                 }
@@ -1545,11 +1669,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                     border_changed|=RelativeValue("Shadow Y offset",border.shadow_y,origin.magic_border.shadow_y);
                                     border_changed|=ImGui::SliderFloat("Magic shadow opacity",&border.shadow_opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
                                     if(border_changed){MagicBorder::Apply(border);menu_status=save_settings()?"Magic border saved":"Magic border save FAILED";}
+                                    changed|=RelativeValue("One heart row Y offset",layout.magic_one_row_y,initial.magic_one_row_y);
+                                    hover_help("Moves the meter vertically with up to 10 heart containers. The offset scales with the hearts.");
+                                    changed|=RelativeValue("Two heart rows Y offset",layout.magic_two_row_y,initial.magic_two_row_y);
+                                    hover_help("Moves the meter vertically with 11 or more heart containers, including empty ones.");
                                 }
-                                changed|=RelativeValue("One heart row Y offset",layout.magic_one_row_y,initial.magic_one_row_y);
-                                hover_help("Moves the meter vertically with up to 10 heart containers. The offset scales with the hearts.");
-                                changed|=RelativeValue("Two heart rows Y offset",layout.magic_two_row_y,initial.magic_two_row_y);
-                                hover_help("Moves the meter vertically with 11 or more heart containers, including empty ones.");
                                 scale_control("Width",layout.magic_width,initial.magic_width);
                                 scale_control("Height",layout.magic_height,initial.magic_height);
                             }
@@ -1559,10 +1683,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             ImGui::SameLine();
                             if(ImGui::Button("Reset element")){
                                 pose=initial_pose;
+                                if(i==HudAdjustments::Clock) {
+                                    if(player_menu)hud.animate_clock=MM3D_PLAYER_ANIMATE_CLOCK;
+                                    else hud.sun_pivot={};
+                                }
                                 if(i==HudAdjustments::Buttons){layout.button_x=initial.button_x;layout.button_y=initial.button_y;}
                                 if(i==HudAdjustments::Rupees){
                                     layout.rupee_key_spacing=initial.rupee_key_spacing;layout.counter=initial.counter;layout.digit_spacing=initial.digit_spacing;
-                                    if(!player_menu)menu.rupee_leading_zeros=false;
+                                    hud.bounce_rupees=player_menu && MM3D_PLAYER_BOUNCE_RUPEES;
+                                    if(!player_menu){hud.rupee_motion={};menu.rupee_leading_zeros=false;}
                                 }
                                 if(i==HudAdjustments::Hearts){
                                     layout.heart_spacing=initial.heart_spacing;
@@ -1659,7 +1788,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::SameLine();
             if(ImGui::Button("Reset all HUD settings")){
                 HudAdjustments::Reset(hud,player_menu);layout=initial;
-                if (player_menu) hud.filtering=HudSampling::FromSetting(MM3D_PLAYER_HUD_FILTER);
+                if (player_menu) {
+                    hud.filtering=HudSampling::FromSetting(MM3D_PLAYER_HUD_FILTER);
+                    hud.animate_clock=MM3D_PLAYER_ANIMATE_CLOCK;
+                    hud.bounce_rupees=MM3D_PLAYER_BOUNCE_RUPEES;
+                }
                 if (!player_menu) {
                     menu.rupee_leading_zeros=false;
                     menu.item_shadow={};menu.item_shadow.x=origin.item_shadow.x;menu.item_shadow.y=origin.item_shadow.y;
@@ -2756,19 +2889,27 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::TreePop();
             }
             if(ImGui::TreeNode("Kokiri particles")) {
-                auto& p=o.particles;
-                changed|=ImGui::Checkbox("Enabled",&p.enabled);
-                changed|=ImGui::Checkbox("Custom particle color",&p.custom_color);
-                if(p.custom_color)changed|=ImGui::ColorEdit3("Particle color",p.color.data());
-                changed|=ImGui::SliderInt("Density",&p.density,0,64);
-                changed|=ImGui::SliderFloat("Glow strength",&p.glow,0,2,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Background light strength",&p.light_strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=RelativeValue("Background light radius",p.light_radius,origin.file_select.particles.light_radius,LayoutUnit::Scale,0.25,3);
-                changed|=RelativeValue("Size",p.size,origin.file_select.particles.size,LayoutUnit::Scale,0.25,3);
-                changed|=ImGui::SliderFloat("Drift speed",&p.speed,0,3,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Spin speed",&p.spin,0,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::Checkbox("Varied particles",&p.variations);
-                if(ImGui::Button("Reset particles")){p={};p.size=origin.file_select.particles.size;p.light_radius=origin.file_select.particles.light_radius;changed=true;}
+                const auto controls=[&](FileParticles::Settings& p,const FileParticles::Settings& base,
+                                        const FileParticles::Settings& defaults) {
+                    changed|=ImGui::Checkbox("Enabled",&p.enabled);
+                    changed|=ImGui::Checkbox("Custom particle color",&p.custom_color);
+                    if(p.custom_color)changed|=ImGui::ColorEdit3("Particle color",p.color.data());
+                    changed|=ImGui::SliderInt("Density",&p.density,0,64);
+                    changed|=ImGui::SliderFloat("Opacity",&p.opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=ImGui::SliderFloat("Glow strength",&p.glow,0,2,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=ImGui::SliderFloat("Background light strength",&p.light_strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=RelativeValue("Background light radius",p.light_radius,base.light_radius,LayoutUnit::Scale,0.25,3);
+                    changed|=RelativeValue("Size",p.size,base.size,LayoutUnit::Scale,0.25,3);
+                    changed|=ImGui::SliderFloat("Drift speed",&p.speed,0,3,"%.2f",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=ImGui::SliderFloat("Spin speed",&p.spin,0,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+                    changed|=ImGui::Checkbox("Varied particles",&p.variations);
+                    if(ImGui::Button("Reset particles")){p=defaults;p.size=base.size;p.light_radius=base.light_radius;changed=true;}
+                };
+                controls(o.particles,origin.file_select.particles,{});
+                if(ImGui::TreeNode("Second layer")) {
+                    controls(o.secondary_particles,origin.file_select.secondary_particles,FileParticles::SecondaryDefaults);
+                    ImGui::TreePop();
+                }
                 ImGui::TreePop();
             }
             changed|=RelativeValue("Highlighted size increase",o.focus_growth,origin.file_select.focus_growth,
@@ -4086,6 +4227,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         std::scoped_lock lock(SongList::layout_mutex);
         SongList::preview.reset();
     }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    if (!editing_sun && state.sun_picker_open) {
+        state.sun_picker_open = false;
+        Textures::sun_request.store(0);
+        SubmenuHeader::editor_sun_angle.store(-1.f);
+        if (inspection_paused.load()) step_requested.store(true);
+    }
+#endif
     ImGui::Render();
     text_input_active.store(overlay_visible.load() && io.WantTextInput);
     const vk::RenderPassBeginInfo begin{.renderPass = state.renderpass, .framebuffer = framebuffer,

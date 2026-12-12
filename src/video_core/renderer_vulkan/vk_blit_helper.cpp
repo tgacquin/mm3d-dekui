@@ -15,6 +15,7 @@
 
 #include "video_core/host_shaders/format_reinterpreter/vulkan_d24s8_to_rgba8_comp.h"
 #include "video_core/host_shaders/full_screen_triangle_vert.h"
+#include "video_core/host_shaders/sampled_color_frag.h"
 #include "video_core/host_shaders/vulkan_blit_depth_stencil_frag.h"
 #include "video_core/host_shaders/vulkan_depth_to_buffer_comp.h"
 
@@ -315,6 +316,7 @@ BlitHelper::~BlitHelper() {
         device.destroyShaderModule(blit_depth_stencil_frag);
     }
     // Destroy texture filtering shader modules
+    device.destroyShaderModule(sampled_color_frag);
     device.destroyShaderModule(bicubic_frag);
     device.destroyShaderModule(scale_force_frag);
     device.destroyShaderModule(xbrz_frag);
@@ -750,27 +752,48 @@ vk::Pipeline BlitHelper::MakeFilterPipeline(vk::ShaderModule fragment_shader,
 
 void BlitHelper::FilterPass(Surface& surface, vk::Pipeline pipeline, vk::PipelineLayout layout,
                             const VideoCore::TextureBlit& blit) {
+    DrawSampledRect(surface, surface.ImageView(ViewType::Sample, Type::Base), linear_sampler,
+                    surface.RealExtent(false), static_cast<float>(surface.GetResScale()), pipeline,
+                    layout, blit);
+}
+
+void BlitHelper::BlitSampledColor(Surface& source, Surface& dest,
+                                  const VideoCore::TextureBlit& blit, bool linear) {
+    if (!sampled_color_frag)
+        sampled_color_frag = Compile(HostShaders::SAMPLED_COLOR_FRAG, vk::ShaderStageFlagBits::eFragment, device);
+    const auto pipeline = MakeFilterPipeline(sampled_color_frag, single_texture_pipeline_layout, dest.pixel_format);
+    // A cached atlas can be redrawn after it has already been sampled. Order
+    // the attachment load/store against previous draws and later texture reads.
+    renderpass_cache.EndRendering();
+    scheduler.Record([](vk::CommandBuffer cmd) {
+        const vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+            .dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite};
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                            vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, barrier, {}, {});
+    });
+    DrawSampledRect(dest, source.ImageView(), linear ? linear_sampler : nearest_sampler,
+                    source.RealExtent(), 1.f, pipeline, single_texture_pipeline_layout, blit);
+    renderpass_cache.EndRendering();
+    scheduler.Record([](vk::CommandBuffer cmd) {
+        const vk::MemoryBarrier barrier{.srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+            .dstAccessMask = vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eTransferRead};
+        cmd.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput,
+                            vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eTransfer,
+                            {}, barrier, {}, {});
+    });
+}
+
+void BlitHelper::DrawSampledRect(Surface& dest, vk::ImageView source_view, vk::Sampler sampler,
+                                 VideoCore::Extent src_extent, float src_scale, vk::Pipeline pipeline,
+                                 vk::PipelineLayout layout, const VideoCore::TextureBlit& blit) {
     const auto texture_descriptor_set = single_texture_provider.Commit();
-    update_queue.AddImageSampler(texture_descriptor_set, 0, 0,
-                                 surface.ImageView(ViewType::Sample, Type::Base), linear_sampler,
-                                 vk::ImageLayout::eGeneral);
-
-    const auto renderpass = renderpass_cache.GetRenderpass(surface.pixel_format,
-                                                           VideoCore::PixelFormat::Invalid, false);
-
+    update_queue.AddImageSampler(texture_descriptor_set, 0, 0, source_view, sampler);
     const RenderPass render_pass = {
-        .framebuffer = surface.Framebuffer(),
-        .render_pass = renderpass,
-        .render_area =
-            {
-                .offset = {0, 0},
-                .extent = {surface.GetScaledWidth(), surface.GetScaledHeight()},
-            },
+        .framebuffer = dest.Framebuffer(),
+        .render_pass = renderpass_cache.GetRenderpass(dest.pixel_format, VideoCore::PixelFormat::Invalid, false),
+        .render_area = {{0, 0}, {dest.GetScaledWidth(), dest.GetScaledHeight()}},
     };
     renderpass_cache.BeginRendering(render_pass);
-    const float src_scale = static_cast<float>(surface.GetResScale());
-    // Calculate normalized texture coordinates like OpenGL does
-    const auto src_extent = surface.RealExtent(false); // Get unscaled texture extent
     const float tex_scale_x =
         static_cast<float>(blit.src_rect.GetWidth()) / static_cast<float>(src_extent.width);
     const float tex_scale_y =

@@ -13,6 +13,7 @@
 #include "video_core/host_shaders/format_reinterpreter/d24s8_to_rgba8_frag.h"
 #include "video_core/host_shaders/format_reinterpreter/rgba4_to_rgb5a1_frag.h"
 #include "video_core/host_shaders/full_screen_triangle_vert.h"
+#include "video_core/host_shaders/sampled_color_frag.h"
 #include "video_core/host_shaders/texture_filtering/bicubic_frag.h"
 #include "video_core/host_shaders/texture_filtering/mmpx_frag.h"
 #include "video_core/host_shaders/texture_filtering/refine_frag.h"
@@ -158,6 +159,21 @@ bool BlitHelper::ConvertRGBA4ToRGB5A1(Surface& source, Surface& dest,
     Draw(rgba4_to_rgb5a1, dest.Handle(), draw_fbo.handle, 0, dst_rect);
 
     return true;
+}
+
+void BlitHelper::BlitSampledColor(Surface& source, Surface& dest,
+                                  const VideoCore::TextureBlit& blit, bool linear) {
+    const OpenGLState previous = OpenGLState::GetCurState();
+    SCOPE_EXIT({ previous.Apply(); });
+    if (!sampled_color_program.handle)
+        sampled_color_program = CreateProgram(HostShaders::SAMPLED_COLOR_FRAG, "SAMPLED_COLOR_FRAG");
+    state.texture_units[0].texture_2d = source.Handle();
+    state.texture_units[0].target = GL_TEXTURE_2D;
+    state.texture_units[0].sampler = linear ? linear_sampler.handle : nearest_sampler.handle;
+    SetParams(sampled_color_program, source.RealExtent(), blit.src_rect);
+    Draw(sampled_color_program, dest.Handle(), draw_fbo.handle, 0, blit.dst_rect);
+    state.texture_units[0].texture_2d = 0;
+    state.texture_units[0].sampler = linear_sampler.handle;
 }
 
 bool BlitHelper::Filter(Surface& surface, const VideoCore::TextureBlit& blit) {

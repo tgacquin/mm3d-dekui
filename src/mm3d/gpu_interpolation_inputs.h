@@ -40,6 +40,14 @@ inline bool ScreenCopyDraw(const Pica::RegsInternal& regs,
 }
 // These screen passes need shaded outputs even in GPU mode. World effects use
 // input uploads instead. This does not change the user's renderer preference.
+inline std::optional<DungeonMapInterpolation::Identity> GameplayRadar(const Pica::RegsInternal& regs,
+        std::uint64_t frame,std::uint32_t generation) {
+    if (regs.texturing.texture0.width!=128 || regs.texturing.texture0.height!=64 ||
+        regs.texturing.texture0_format!=Pica::TexturingRegs::TextureFormat::RGBA4 ||
+        NativeMenuRate::scene.load(std::memory_order_relaxed)!=NativeMenuRate::Scene::Other) return {};
+    const auto stamp=DungeonMapInterpolation::gameplay_stamps.CurrentStamp(frame,generation);
+    return stamp?stamp->identity:std::nullopt;
+}
 inline bool NeedsShadedVertices(const Pica::RegsInternal& regs, Pica::ShaderSetup& setup,
         std::uint64_t frame=0,std::uint32_t generation=0) {
     const bool map=regs.pipeline.num_vertices>0 && regs.pipeline.num_vertices<=4096 &&
@@ -61,7 +69,7 @@ inline bool NeedsShadedVertices(const Pica::RegsInternal& regs, Pica::ShaderSetu
     // interpolation in GPU mode. World geometry keeps the GPU vertex path.
     if(map && DungeonMapInterpolation::ScreenDraw(setup.GetProgramCodeHash(),
             setup.GetSwizzleDataHash(),regs.pipeline.num_vertices,projection,model,tev) &&
-       DungeonMapInterpolation::Current(frame,generation))return true;
+       (DungeonMapInterpolation::Current(frame,generation) || GameplayRadar(regs,frame,generation)))return true;
     return GlareInterpolation::ScreenDraw(projection,model,tev,regs.pipeline.num_vertices);
 }
 // A bounded snapshot of shader inputs, without running a CPU vertex shader.

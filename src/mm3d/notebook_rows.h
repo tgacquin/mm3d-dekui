@@ -497,7 +497,8 @@ struct Hook {
         }
         return {};
     }
-    template<class M> bool Expand(M& m,U32 current,NativeInventory::Hook& helper,std::vector<Write>& writes) {
+    template<class M> bool Expand(M& m,U32 current,NativeInventory::Hook& helper,std::vector<Write>& writes,
+                                  float scroll_offset=0.f) {
         Record(m,"draw",current);
         const bool cursor=layout&&LayoutNamed(m,current,"CursorQuestPlate");
         if(current!=layout&&!cursor) {
@@ -672,7 +673,7 @@ struct Hook {
             // screen mapping. A shorter Events track was stretched afterwards,
             // enlarging its caps and empty end insets relative to Schedule.
             if(Scrollbar(m,helper,scrollbar_writes,std::bit_cast<float>(*root_y)+356.f*std::bit_cast<float>(*root_basis),
-                         std::clamp(float(first)/float(range),0.f,1.f),
+                         (float(first)-scroll_offset)/float(range),
                          float(visible)/float(std::max(1,total))))
                 writes.insert(writes.end(),scrollbar_writes.begin(),scrollbar_writes.end());
         }

@@ -19,6 +19,7 @@ struct SinglePrompt { ButtonPose pose; U32 content_root; U32 arrow_texture=0; st
 struct PairPrompt { Options options; U32 content_root; std::array<std::string_view,2> labels; std::array<U32,2> buttons; NameKeyboard::PromptBounds* bounds=nullptr;
     const std::array<ButtonPose,2>* row_poses=nullptr;
     float backdrop_opacity=0.f;
+    bool fractional=false;
 };
 struct Hook {
     NotebookPrompt::Hook scratch;
@@ -341,6 +342,8 @@ struct Hook {
             }
             *pair->bounds=bounds;
         }
+        if (pair && pair->fractional)
+            frame.prompt_panes.assign(words.begin()+0x140/4,words.begin()+0x160/4);
         for(U32 i=0;i<Size/4;++i)frame.writes.push_back({base+i*4,*m.Read(base+i*4),words[i]});
         for(auto w:frame.writes)m.Write(w.address,w.after);frame.sp=sp;status=3;
         if(instrument)displayed_alpha=alpha;

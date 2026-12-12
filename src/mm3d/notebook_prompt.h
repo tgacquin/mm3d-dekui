@@ -74,7 +74,17 @@ template<class M> std::optional<bool> ScheduleDetailsAvailable(M& m,U32 owner,U3
     return Pointer(*event)&&m.Read(*event).has_value();
 }
 struct Hook {
-    struct Frame { U32 sp=0; std::vector<NativeInventory::Hook::Write> writes; };
+    struct Frame {
+        U32 sp=0;
+        std::vector<NativeInventory::Hook::Write> writes;
+        std::vector<U32> prompt_panes;
+    };
+    bool OwnsPromptPane(U32 pane) const {
+        for (auto it=frames.rbegin(); it!=frames.rend(); ++it)
+            if (std::find(it->prompt_panes.begin(),it->prompt_panes.end(),pane)!=it->prompt_panes.end())
+                return true;
+        return false;
+    }
     template<class M> static U32 BlackPane(M& m,Frame& frame,U32 root,U32 plate,U32 sp,float alpha,
                                             float left,float top,float width,float height,bool above_content) {
         constexpr U32 Size=0x800,Node=0x180,Geo=0x2c0;
@@ -385,6 +395,7 @@ struct Hook {
             for(U32 at:{Icon,Text})for(U32 i=0;i<4;++i)number(at+0x128+i*4,alpha*.4f*(i==3?1.f:brightness));
         put(Children+4*child_count++,layout+8);put(0x18,child_count);
         auto& frame=frames.back();frame.sp=sp;
+        frame.prompt_panes.assign(words.begin()+Children/4,words.begin()+Children/4+child_count-1);
         frame.writes.reserve(words.size());
         for(U32 i=0;i<words.size();++i)frame.writes.push_back({scratch+i*4,*m.Read(scratch+i*4),words[i]});
         for(auto w:frame.writes)m.Write(w.address,w.after);

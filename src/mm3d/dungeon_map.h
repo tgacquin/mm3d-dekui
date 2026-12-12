@@ -110,13 +110,16 @@ constexpr U32 MarkerOutput=0x59d028, MarkerOutputWord=0xe28d1010;
 // The player marker reads cached signed halfwords. Keep the original float
 // projection for its two layers, including the rotated directional arrow.
 constexpr U32 DetailSVC=MarkerSVC+16;
-constexpr std::array<std::pair<U32,U32>,3> DetailSites{{
-    {0x1aee8c,0xed9d0a00}, {0x59cdb0,0xe3a04000}, {0x59cb08,0xe28dd030}
+constexpr std::array<std::pair<U32,U32>,5> DetailSites{{
+    {0x1aee8c,0xed9d0a00}, {0x59cdb0,0xe3a04000}, {0x59cb08,0xe28dd030},
+    {0x59c774,0xec911a02},{0x59cce0,0xec911a02}
 }};
-constexpr std::array<std::pair<U32,U32>,7> DetailGuards{{
+constexpr std::array<std::pair<U32,U32>,14> DetailGuards{{
     {0x1aee88,0xeb004533},{0x1aee98,0xe1c405b0},{0x1aeea8,0xe1c405b2},
     {0x59cd50,0xe92d43f0},{0x59cd60,0xe24dd09c},{0x59cdac,0xeef82ae2},
-    {0x59cb04,0xebf1fb51}
+    {0x59cb04,0xebf1fb51},{0x59c7d8,0xeb00015c},{0x59cd44,0xeb000001},
+    {0x59c8d0,0xeb00011e},{0x59c900,0xeb000112},{0x59c9c8,0xeb000181},
+    {0x59ca00,0xeb000173},{0x59c6c4,0xeb000242}
 }};
 inline U32 Instruction(U32 pc,U32 word) {
     for(unsigned i=0;i<DetailSites.size();++i)
@@ -191,30 +194,35 @@ struct Hook {
     bool precise_markers=false;
     U32 marker_return=0;
     std::array<U32,2> marker_xy{};
-    template<class F> void RememberMarker(unsigned site,const F& fp) {
-        marker_return=precise_markers?MarkerSites[site].second:0;
+    template<class F> void RememberMarker(unsigned site,const F& fp,bool gameplay=false) {
+        marker_return=(precise_markers || gameplay)?MarkerSites[site].second:0;
         marker_xy={fp[1],fp[2]};
     }
-    template<class F> void RestoreMarker(U32 caller,F& fp) {
-        if(!precise_markers||std::exchange(marker_return,0u)!=caller)return;
-        // The native flat quad uses s6/s5 for X/Y at this point.
-        if(std::trunc(std::bit_cast<float>(marker_xy[0]))==std::bit_cast<float>(fp[6])&&
-           std::trunc(std::bit_cast<float>(marker_xy[1]))==std::bit_cast<float>(fp[5])) {
-            fp[6]=marker_xy[0];fp[5]=marker_xy[1];
+    template<class F> static void RestoreXY(const std::array<U32,2>& xy,F& fp,unsigned x) {
+        if (std::trunc(std::bit_cast<float>(xy[0]))==std::bit_cast<float>(fp[x]) &&
+            std::trunc(std::bit_cast<float>(xy[1]))==std::bit_cast<float>(fp[5])) {
+            fp[x]=xy[0];fp[5]=xy[1];
         }
     }
-
+    template<class F> void RestoreMarker(U32 caller,F& fp,bool gameplay=false) {
+        const auto expected=std::exchange(marker_return,0u);
+        if ((!precise_markers && !gameplay) || !expected) return;
+        if (expected==caller || (gameplay && expected==0x59c698 && caller==0x59c6c8))
+            RestoreXY(marker_xy,fp,6);
+    }
     std::array<U32,2> player_xy{};
     std::optional<std::uint64_t> player_projection_frame;
 
-    template<class F> void RestorePlayerMarker(std::uint64_t frame,U32 caller,F& fp,bool rotated) const {
+    template<class F> void RestorePlayerMarker(std::uint64_t frame,U32 caller,F& fp,bool rotated,
+            const std::optional<std::array<U32,2>>& gameplay={}) const {
+        if (gameplay) {
+            if (rotated ? (caller==0x59c8d4 || caller==0x59c904) : (caller==0x59c9cc || caller==0x59ca04))
+                RestoreXY(*gameplay,fp,rotated?2:6);
+            return;
+        }
         if(!precise_markers||!player_projection_frame||frame-*player_projection_frame>1)return;
         if(rotated ? (caller!=0x59c870&&caller!=0x59c8a0) : (caller!=0x59c954&&caller!=0x59c98c))return;
-        const unsigned x=rotated?2:6;
-        if(std::trunc(std::bit_cast<float>(player_xy[0]))==std::bit_cast<float>(fp[x])&&
-           std::trunc(std::bit_cast<float>(player_xy[1]))==std::bit_cast<float>(fp[5])) {
-            fp[x]=player_xy[0];fp[5]=player_xy[1];
-        }
+        RestoreXY(player_xy,fp,rotated?2:6);
     }
 
     // Draw-local atlas matrix from the radar builder. Sample between the

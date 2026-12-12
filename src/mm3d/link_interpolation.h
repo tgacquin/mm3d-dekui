@@ -320,6 +320,20 @@ inline std::span<const unsigned> StalchildMeshBones(
     }
     return {};
 }
+inline bool PeahatSkeleton(const LinkPoseCapture::LivePose& pose) {
+    return pose.signature==0x2f444a72f59aa03cull && pose.pose.bones.size()==10 &&
+           pose.bind.size()==10 && pose.words.size()==10;
+}
+// peehat.cmb shares its 96-index body meshes between the adult and larvae.
+// Resting joints coincide, so use the joint indices from each primitive set.
+inline unsigned PeahatBodySlots(const Palette& palette,const LinkPoseCapture::LivePose& pose,unsigned vertices) {
+    if(vertices!=96 || !PeahatSkeleton(pose) || !Inverse(palette[0]))return 0;
+    const auto body=Expand(pose.pose.bones[1]);
+    if(PaletteNear(palette[0],body))return 1;
+    if(Inverse(palette[1]) && PaletteNear(palette[0],Multiply(body,Expand(pose.bind[1]))) &&
+       PaletteNear(palette[1],Multiply(Expand(pose.pose.bones[9]),Expand(pose.bind[9]))))return 2;
+    return 0;
+}
 // Goht's active skin palettes, verified against the local model and three
 // captures. Reconstructed binds differ by up to .05735 units / 1.009e-5.
 // Match the complete mesh palette and preserve its native bind correction.
@@ -1049,6 +1063,9 @@ public:
                 if(!local && i==4 && pose->signature==0x2215c979d3103929ull &&
                    current.size()==22 && pose->words[4]==0x31004)
                     local=AffineDeformationHalf(a,b);
+                // Larval flight and the adult wobble shear these three joints.
+                if(!local && (i==0 || i==1 || i==9) && PeahatSkeleton(*pose))
+                    local=AffineDeformationHalf(a,b);
                 if(!local)local=GhostBalloonHalf(a,b,*pose,i);
                 if(!local)local=TwinmoldHeadHalf(a,b,*pose,i);
                 half[i]=local?Multiply(parent_half,*local):current[i];
@@ -1064,6 +1081,14 @@ public:
             const auto bones=StalchildMeshBones(palette,*pose,vertices);
             for(unsigned slot=0;slot<bones.size();++slot)
                 if(Inverse(palette[slot]))result[slot]=Multiply(view,half[bones[slot]]);
+            return result;
+        }
+        if(const auto slots=PeahatBodySlots(palette,*pose,vertices)) {
+            result[0]=Multiply(view,half[1]);
+            if(slots==2) {
+                result[0]=Multiply(*result[0],Expand(pose->bind[1]));
+                result[1]=Multiply(Multiply(view,half[9]),Expand(pose->bind[9]));
+            }
             return result;
         }
         if(fairy_glow) {
@@ -1263,6 +1288,15 @@ public:
                 Overrides result{};result[0]=gekko_jellies.Apply(frame,now,camera,*owner,poses,allow);
                 return result;
             }
+        }
+        if(vertices==96) {
+            const LinkPoseCapture::LivePose* owner=nullptr;
+            for(const auto& pose:poses) {
+                if(!PeahatBodySlots(palette,pose,vertices))continue;
+                if(owner)return {};
+                owner=&pose;
+            }
+            if(owner)return ApplyKnown(frame,now,camera,palette,*owner,allow,false,false,vertices);
         }
         if(vertices==1872) {
             const LinkPoseCapture::LivePose* owner=nullptr;

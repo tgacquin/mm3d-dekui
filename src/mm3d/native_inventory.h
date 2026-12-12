@@ -1161,6 +1161,23 @@ struct Hook {
                                                int(std::round(du*width)),int(std::round(dv*height))});
         }
     }
+    template<class M> static void StageItemIconVerticalInset(M& m, U32 pane, std::vector<Write>& writes) {
+        const U32 geo=m.Read(pane+0x28).value_or(0);
+        if(!Pointer(geo,0x38) || (m.Read(geo+4).value_or(0)&0xffff)!=6 ||
+           m.Read(geo+0x2c)!=0 || m.Read(geo+0x34)!=std::bit_cast<U32>(42.f/512) ||
+           m.Read(pane+0x11c)!=0)return;
+        const auto scale=m.Read(pane+0x120),offset=m.Read(pane+0x124);
+        if(!scale || !offset)return;
+        // item_icon_ani selects the row and its height on a packed 512px atlas.
+        // Inset the animated endpoints by half a source texel on each edge.
+        const float start=std::bit_cast<float>(*offset)*512;
+        const float span=std::bit_cast<float>(*scale)*42;
+        const float row=std::round(start),height=std::round(span);
+        if(!(std::abs(start-row)<.001f && std::abs(span-height)<.001f &&
+             row>=0 && height>=2 && row+height<=512))return;
+        writes.push_back({pane+0x120,*scale,std::bit_cast<U32>((height-1)/42)});
+        writes.push_back({pane+0x124,*offset,std::bit_cast<U32>((row+.5f)/512)});
+    }
     template<class M> void InsetMessageItem(M& m,U32 layout) {
         const U32 anchor=m.Read(layout+0x314).value_or(0);
         if(!Named(m,anchor,"itemIcon") || !(m.Read(anchor+0xd4).value_or(0)&1))return;
@@ -1171,23 +1188,11 @@ struct Hook {
                 std::pair{"item_icon","item_icon_pane"},std::pair{"effect_icon","effect_icon_pane"}}) {
             const U32 pane=VisiblePath(m,all,{group,name});
             if(!pane)continue;
-            const U32 geo=m.Read(pane+0x28).value_or(0);
-            if(!Pointer(geo,0x38) || (m.Read(geo+4).value_or(0)&0xffff)!=6 ||
-               m.Read(geo+0x2c)!=0 || m.Read(geo+0x34)!=std::bit_cast<U32>(42.f/512) ||
-               m.Read(pane+0x11c)!=0)continue;
-            const auto scale=m.Read(pane+0x120),offset=m.Read(pane+0x124);
-            if(!scale || !offset)continue;
-            // item_icon_ani selects the row and its height on a packed 512px atlas.
-            // Inset the animated endpoints by half a source texel on each edge.
-            const float start=std::bit_cast<float>(*offset)*512;
-            const float span=std::bit_cast<float>(*scale)*42;
-            const float row=std::round(start),height=std::round(span);
-            if(!(std::abs(start-row)<.001f && std::abs(span-height)<.001f &&
-                 row>=0 && height>=2 && row+height<=512))continue;
-            for(const auto write:{Write{pane+0x120,*scale,std::bit_cast<U32>((height-1)/42)},
-                                  Write{pane+0x124,*offset,std::bit_cast<U32>((row+.5f)/512)}}) {
-                frames.back().push_back(write);
-                m.Write(write.address,write.after);
+            const auto start = frames.back().size();
+            StageItemIconVerticalInset(m, pane, frames.back());
+            for (auto i = start; i < frames.back().size(); ++i) {
+                const auto& write = frames.back()[i];
+                m.Write(write.address, write.after);
             }
         }
     }
@@ -1229,7 +1234,11 @@ struct Hook {
                 InsetCell(m,last,"sb2_pane09_line",512,256,{124,96,0,1});
             }
         } else if(LayoutNamed(m,layout,"SubMenuTitle")) {
-            const U32 clock=VisiblePath(m,layout+8,{"all","time_g"});
+            const U32 all=VisiblePath(m,layout+8,{"all"});
+            // Row 32 of menu_common_parts00 contains other artwork directly below
+            // the banner. Filtering its last row otherwise picks up that artwork.
+            InsetCell(m,all,"menu_title_base",512,128,{0,0,400,32});
+            const U32 clock=VisiblePath(m,all,{"time_g"});
             InsetCell(m,VisiblePath(m,clock,{"title_day"}),"title_day_pane",128,32,{0,0,42,24});
             InsetCell(m,VisiblePath(m,clock,{"icon_noon_night"}),"icon_noon_night_pane",
                       512,128,{400,0,24,24});
@@ -1325,11 +1334,14 @@ struct Hook {
                 }
             }
         }
+        if(sampling!=HudSampling::Mode::Nearest && LayoutNamed(m,layout,"SubMenuTitle")) {
+            InsetFilteredPanes(m,layout);
+            return;
+        }
         if(sampling!=HudSampling::Mode::Linear)return;
         if(scene==NativeMenuRate::Scene::FileSelect && LayoutNamed(m,layout,"UpPlateDetail"))
             InsetFileSprites(m,layout,true);
-        else if(NativeMenuRate::PauseLayout(scene) || scene==NativeMenuRate::Scene::Notebook ||
-                LayoutNamed(m,layout,"SubMenuTitle"))
+        else if(NativeMenuRate::PauseLayout(scene) || scene==NativeMenuRate::Scene::Notebook)
             InsetFilteredPanes(m,layout);
     }
     template<class Memory> void BeginLayout(Memory& m,U32 layout,bool widescreen) {

@@ -14,21 +14,29 @@ using Ownership=std::array<U32,8>; // owner,panel,submitted,controller,resource,
 using Window=std::array<float,4>; // left, right, top, bottom in top-screen pixels
 inline std::atomic<float> edge_fade{12};
 struct Stamp {U64 frame;U32 generation;std::optional<Identity> identity;Ownership ownership{};std::optional<Window> window;};
-inline std::mutex mutex;
-inline std::vector<Stamp> stamps;
+class StampHistory {
+    std::mutex mutex;
+    std::vector<Stamp> stamps;
+public:
+    void Publish(U64 frame,U32 generation,std::optional<Identity> identity,Ownership ownership={},std::optional<Window> window={}) {
+        std::scoped_lock lock(mutex);
+        if(!stamps.empty()&&(frame<stamps.back().frame||generation!=stamps.back().generation))stamps.clear();
+        if(!stamps.empty()&&stamps.back().frame==frame)stamps.pop_back();
+        if(stamps.size()==8)stamps.erase(stamps.begin());
+        stamps.push_back({frame,generation,identity,ownership,window});
+    }
+    std::optional<Stamp> CurrentStamp(U64 frame,U32 generation) {
+        std::scoped_lock lock(mutex);
+        for(auto it=stamps.rbegin();it!=stamps.rend();++it)
+            if(it->generation==generation&&(it->frame==frame||it->frame+1==frame))return *it;
+        return {};
+    }
+};
+inline StampHistory pause_stamps,gameplay_stamps;
 inline void Publish(U64 frame,U32 generation,std::optional<Identity> identity,Ownership ownership={},std::optional<Window> window={}) {
-    std::scoped_lock lock(mutex);
-    if(!stamps.empty()&&(frame<stamps.back().frame||generation!=stamps.back().generation))stamps.clear();
-    if(!stamps.empty()&&stamps.back().frame==frame)stamps.pop_back();
-    if(stamps.size()==8)stamps.erase(stamps.begin());
-    stamps.push_back({frame,generation,identity,ownership,window});
+    pause_stamps.Publish(frame,generation,identity,ownership,window);
 }
-inline std::optional<Stamp> CurrentStamp(U64 frame,U32 generation) {
-    std::scoped_lock lock(mutex);
-    for(auto it=stamps.rbegin();it!=stamps.rend();++it)
-        if(it->generation==generation&&(it->frame==frame||it->frame+1==frame))return *it;
-    return {};
-}
+inline auto CurrentStamp(U64 frame,U32 generation) { return pause_stamps.CurrentStamp(frame,generation); }
 inline std::optional<Identity> Current(U64 frame,U32 generation) {
     const auto stamp=CurrentStamp(frame,generation);
     return stamp?stamp->identity:std::nullopt;
@@ -123,6 +131,74 @@ inline std::optional<Vertices> ReorderedPan(const Vertices& prior,const Vertices
         half[match.at+j].position[c]=(prior[*match.old+j].position[c]+current[match.at+j].position[c])*.5f;
     return half;
 }
+// Each marker has two visible triangles. Strip-joining triangles can only be
+// replayed at their native positions, otherwise the join can acquire area.
+inline std::optional<Vertices> GameplayMarkers(const Vertices& prior,const Vertices& current) {
+    const auto quads=[](const Vertices& vertices) {
+        std::vector<unsigned> starts;
+        for (unsigned i=0;i<vertices.size();) {
+            if (Degenerate(vertices,i)) { i+=3;continue; }
+            if (i+6>vertices.size() || Degenerate(vertices,i+3) ||
+                vertices[i+2].position!=vertices[i+3].position ||
+                vertices[i+1].position!=vertices[i+4].position) return std::vector<unsigned>{};
+            starts.push_back(i);
+            i+=6;
+        }
+        return starts;
+    };
+    const auto from=quads(prior),to=quads(current);
+    if (from.empty() || to.empty()) return {};
+    struct Nearest {
+        unsigned index=0;
+        float distance=256.f;
+        bool unique=false;
+        void Consider(unsigned candidate,float d) {
+            if (d<distance-.0001f) { index=candidate;distance=d;unique=true; }
+            else if (std::abs(d-distance)<=.0001f) unique=false;
+        }
+    };
+    std::vector<Nearest> forward(from.size()),backward(to.size());
+    for (unsigned i=0;i<from.size();++i) for (unsigned j=0;j<to.size();++j) {
+        const auto a=from[i],b=to[j];
+        if (prior[a].position[2]!=current[b].position[2] || prior[a].uv!=current[b].uv ||
+            prior[a+5].uv!=current[b+5].uv) continue;
+        float distance=0;
+        for (unsigned axis=0;axis<2;++axis) {
+            const float delta=(prior[a].position[axis]+prior[a+5].position[axis]-
+                               current[b].position[axis]-current[b+5].position[axis])*(axis?100.f:60.f);
+            distance+=delta*delta;
+        }
+        if (distance>=256.f) continue;
+        // Preserve sprite size and reject discontinuous flips. Ordinary turns
+        // can rotate the directional arrow while its center travels.
+        bool same_shape=true;
+        for (unsigned corner : {1u,2u}) {
+            const auto edge=[&](const Vertices& v,unsigned start,unsigned axis) {
+                return (v[start+corner].position[axis]-v[start].position[axis])*(axis?200.f:120.f);
+            };
+            const float x=edge(prior,a,0),y=edge(prior,a,1),u=edge(current,b,0),v=edge(current,b,1);
+            const float length=x*x+y*y;
+            same_shape &= std::abs(length-u*u-v*v)<=.001f+.015f*length && x*u+y*v>.7f*length &&
+                          prior[a+corner].uv==current[b+corner].uv;
+        }
+        if (!same_shape) continue;
+        forward[i].Consider(j,distance);
+        backward[j].Consider(i,distance);
+    }
+    auto half=current;
+    bool moved=false;
+    for (unsigned j=0;j<to.size();++j) {
+        const auto& match=backward[j];
+        if (!match.unique || !forward[match.index].unique || forward[match.index].index!=j) continue;
+        for (unsigned k=0;k<6;++k) for (unsigned axis=0;axis<2;++axis) {
+            const float a=prior[from[match.index]+k].position[axis],b=current[to[j]+k].position[axis];
+            moved |= a!=b;
+            half[to[j]+k].position[axis]=(a+b)*.5f;
+        }
+    }
+    if (!moved) return {};
+    return half;
+}
 class History {
     struct Entry {Vertices vertices;bool ambiguous=false;};
     std::map<Key,Entry> previous,current;
@@ -131,7 +207,7 @@ public:
     Result result=Result::NotAttempted;
     unsigned mismatch=0;
     void Reset(){previous.clear();current.clear();frame.reset();}
-    std::optional<Vertices> Apply(U64 next,const Key& key,const Vertices& vertices) {
+    std::optional<Vertices> Apply(U64 next,const Key& key,const Vertices& vertices,bool gameplay=false) {
         result=Result::NotAttempted;mismatch=0;
         const auto reject=[&](Result why)->std::optional<Vertices>{result=why;return {};};
         if(!frame||next!=*frame) {
@@ -150,6 +226,11 @@ public:
         const auto old=previous.find(key);
         if(old==previous.end())return reject(Result::NoPreviousKey);
         if(old->second.ambiguous||stored->second.ambiguous)return reject(Result::Ambiguous);
+        if (gameplay) {
+            auto half=GameplayMarkers(old->second.vertices,vertices);
+            if (half) result=Result::Accepted;
+            return half;
+        }
         if(old->second.vertices.size()!=vertices.size())return reject(Result::VertexCount);
         const auto& prior=old->second.vertices;
         for(unsigned i=0;i<vertices.size();++i) {

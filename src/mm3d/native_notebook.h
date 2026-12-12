@@ -180,10 +180,27 @@ struct Hook {
     U32 schedule_panel=0;
     std::vector<U32> schedule_list,schedule_bar;
     std::vector<U32> list,bar,routed;
+    std::vector<U32> detail_text_panes;
     std::array<GearMenu::Pose,Count> frame{};
     std::vector<std::vector<NativeInventory::Hook::Write>> frames;
+    template<class Memory> bool EventCardGlyph(Memory& m, U32 pane) const {
+        // Footer prompts copy the card's text pane. Match the original pane address
+        // so those copies can keep their own rendering behavior.
+        if (active && std::find(detail_text_panes.begin(), detail_text_panes.end(), pane) !=
+                          detail_text_panes.end()) return true;
+
+        // Capture stores the nine QuestPlate layouts after UpQuestlist. Scrolling
+        // copies a pane's geometry and transform but preserves its owning layout.
+        if (schedule || list.size() < 1 + event_cards.size() || !Pointer(pane, 8)) return false;
+        const U32 owner = m.Read(pane + 4).value_or(0);
+        const auto first = list.begin() + 1;
+        const auto last = first + event_cards.size();
+        return owner && std::find(first, last, owner) != last;
+    }
+
     template<class Memory> void Capture(Memory& m,U32 owner) {
         notebook_owner=owner;
+        detail_text_panes.clear();
         panel=0;list.clear();bar.clear();active=false;routed.clear();schedule=false;
         schedule_panel=0;schedule_list.clear();schedule_bar.clear();
         if(Pointer(owner,0x6b4)) {
@@ -265,9 +282,18 @@ struct Hook {
         detail_opacity=1.f-opacity;
     }
     template<class M> bool DetailTransform(M& m,U32 node,std::vector<NativeInventory::Hook::Write>& writes,
-                                         std::vector<U32>& seen,const NativeInventory::Hook::Affine& mapping) {
+                                         std::vector<U32>& seen,const NativeInventory::Hook::Affine& mapping,
+                                         bool detail_card=false) {
         const auto start=seen.size();
         if(!helper.Transform(m,node,writes,seen,mapping))return false;
+        if (detail_card) {
+            detail_text_panes.clear();
+            for (auto i = start; i < seen.size(); ++i) {
+                const U32 geometry = m.Read(seen[i] + 0x28).value_or(0);
+                if (Pointer(geometry, 8) && (m.Read(geometry + 4).value_or(0) & 0xffff) == 3)
+                    detail_text_panes.push_back(seen[i]);
+            }
+        }
         if(detail_opacity==1.f)return true;
         for(auto i=start;i<seen.size();++i) {
             // Four computed corner opacities consumed by native pane emission.
@@ -280,12 +306,44 @@ struct Hook {
         }
         return true;
     }
+    template<class M> void PlaceAlarmSetButton(M& m, U32 popup, float width, float height,
+                                               std::vector<NativeInventory::Hook::Write>& writes) {
+        // The alarm handler selects the clip at +0x70c for message 0x5201,
+        // the clip at +0x710 for removal, and clears the player on dismissal.
+        if (!Pointer(notebook_owner, 0x71c)) return;
+        const U32 player = m.Read(notebook_owner + 0x718).value_or(0);
+        const U32 set_clip = m.Read(notebook_owner + 0x70c).value_or(0);
+        if (!Pointer(player, 0x10) || !Pointer(set_clip) || m.Read(player + 0xc) != set_clip) return;
+
+        using NativeInventory::VisiblePath;
+        const U32 box = VisiblePath(m, popup, {"popup_window00"});
+        const U32 edge = VisiblePath(m, box, {"popup_win00_pane02"});
+        const U32 button = VisiblePath(m, popup, {"icon_a_btn", "icon_a_pane"});
+        const auto corner = NativeInventory::ReadPanelFace(m, edge);
+        const auto glyph = NativeInventory::ReadPanelFace(m, button);
+        if (!corner.box.Visible() || !glyph.box.Visible()) return;
+
+        // The box resizes about its origin independently of the glyph.
+        const float cx = std::bit_cast<float>(*m.Read(box + 0xec));
+        const float cy = std::bit_cast<float>(*m.Read(box + 0xfc));
+        const float padding = 8.f * glyph.scale;
+        const float dx = cx + (corner.box.right - cx) * width - padding - glyph.box.right;
+        const float dy = cy + (corner.box.bottom - cy) * height - padding - glyph.box.bottom;
+        const auto pose = Mapping(10);
+        const float x = pose.tx + pose.xx * (std::bit_cast<float>(*m.Read(button + 0xec)) + dx);
+        const float y = pose.ty + pose.yy * (std::bit_cast<float>(*m.Read(button + 0xfc)) + dy);
+        if (std::isfinite(x) && std::isfinite(y)) {
+            helper.Stage(m, writes, button + 0xec, std::bit_cast<U32>(x));
+            helper.Stage(m, writes, button + 0xfc, std::bit_cast<U32>(y));
+        }
+    }
     template<class M> bool Popup(M& m,U32 node,std::vector<NativeInventory::Hook::Write>& writes,std::vector<U32>& seen) {
         const auto mapping=Mapping(10);
         const auto start=writes.size();
         if(!helper.Transform(m,node,writes,seen,mapping))return false;
         const float width=std::max(popup_width.load(),.0001f),height=std::max(popup_height.load(),.0001f);
         if(!std::isfinite(width)||!std::isfinite(height))return false;
+        PlaceAlarmSetButton(m, node, width, height, writes);
         if(width==1.f&&height==1.f)return true;
         // Resize the backing box about its center, leaving text and A glyph
         // at the ordinary popup scale. Compose with the staged screen pose.
@@ -388,7 +446,7 @@ struct Hook {
                     else if(role==8) {
                         if(!AlarmDimmer(m,*child,writes))return false;
                     } else if(!DetailTransform(m,*child,writes,seen,
-                            card?CardMapping():Mapping(1)))return false;
+                            card?CardMapping():Mapping(1), role==10))return false;
                 }
             }
             if(dim && found==32767) {
@@ -412,7 +470,17 @@ struct Hook {
             if(moved!=(screen==3)) {
                 auto flags=m.Read(*child+0xd4);
                 if(!flags||!helper.Stage(m,writes,*child+0xd4,*flags&~1u))return false;
-            } else if(screen==3&&!DetailTransform(m,*child,writes,seen,Mapping(1)))return false;
+            } else if(screen==3) {
+                const auto start=seen.size();
+                if(!DetailTransform(m,*child,writes,seen,Mapping(1), role==3))return false;
+                if(role==2 && HudSampling::active!=HudSampling::Mode::Nearest) {
+                    // Both reward slots live under event_item_g. Follow the resolved panes
+                    // so the inset uses the atlas row selected for this particular reward.
+                    for(auto j=start;j<seen.size();++j)
+                        if(Named(m,seen[j],"item_icon_pane") || Named(m,seen[j],"effect_icon_pane"))
+                            helper.StageItemIconVerticalInset(m,seen[j],writes);
+                }
+            }
         }
         return found==255;
     }
@@ -595,6 +663,7 @@ struct Hook {
     template<class Memory> void Pass(Memory& m,U32 manager,U32 screen,std::int64_t now=0) {
         pass=screen;if(screen!=5)return;
         ++event_pass;event_header=0;
+        detail_text_panes.clear();
         active=false;event_map=0;routed.clear();schedule_status=0;NotebookPrompt::status=0;if(!enabled.load()){alarm={};return;}
         for(unsigned i=0;i<Count;++i) {
             auto& p=frame[i];p={poses[i].x.load(),poses[i].y.load(),poses[i].scale.load()};
@@ -745,6 +814,14 @@ struct Hook {
                 auto x=f(*geometry+0x14),y=f(*geometry+0x18),w=f(*geometry+0x20),h=f(*geometry+0x24);
                 auto sx=f(pane+0xe0),sy=f(pane+0xf4),tx=f(pane+0xec),ty=f(pane+0xfc);
                 if(!x||!y||!w||!h||!sx||!sy||!tx||!ty||*w<=0||*h<=0||*sx<=0||*sy<=0)return false;
+                // The upper cap starts at atlas row 64. Keep linear filtering
+                // inside that row at the outside edge and preserve the strip join.
+                if(!lower && HudSampling::active!=HudSampling::Mode::Nearest &&
+                   f(*geometry+0x28)==432.f/512 && f(*geometry+0x2c)==64.f/128 &&
+                   f(*geometry+0x30)==16.f/512 && f(*geometry+0x34)==8.f/128) {
+                    helper.Stage(m,writes,*geometry+0x2c,std::bit_cast<U32>(64.5f/128));
+                    helper.Stage(m,writes,*geometry+0x34,std::bit_cast<U32>(7.5f/128));
+                }
                 left=std::min(left,*tx+*sx**x);right=std::max(right,*tx+*sx*(*x+*w));
                 top=std::min(top,*ty+*sy**y);bottom=std::max(bottom,*ty+*sy*(*y+*h));
                 native_left=std::min(native_left,*x);native_right=std::max(native_right,*x+*w);
@@ -955,7 +1032,12 @@ struct Hook {
         const bool moved=(pass==3||pass==5)&&std::find(routed.begin(),routed.end(),layout)!=routed.end();
         if(!upper&&!moved)return;
         std::vector<NativeInventory::Hook::Write> extra;
-        if(!schedule&&pass<4&&!row_window.Expand(m,layout,helper,extra))extra.clear();
+        if(!schedule && pass<4) {
+            const auto& scroll=row_window.scroll;
+            const float offset=scroll.pass==event_pass && scroll.window.layout==layout &&
+                NotebookRows::smooth_scroll ? scroll.offset : 0.f;
+            if(!row_window.Expand(m,layout,helper,extra,offset))extra.clear();
+        }
         if(schedule&&pass==3&&layout==panel) {
             std::vector<NativeInventory::Hook::Write> detail;
             if(ScheduleDetail::Prepare(m,panel,schedule_rows.owner,helper,detail))
