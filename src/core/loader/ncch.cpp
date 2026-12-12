@@ -29,6 +29,9 @@
 #include "core/loader/smdh.h"
 #include "core/memory.h"
 #include "core/system_titles.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/restoration_startup.h"
+#endif
 #include "network/network.h"
 
 namespace Loader {
@@ -168,6 +171,9 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
         if (patch_result != ResultStatus::Success && patch_result != ResultStatus::ErrorNotUsed)
             return patch_result;
 
+#ifdef ENABLE_MM3D_PRESENTATION
+        MM3D::SilenceRestorationStartupChime(program_id, code);
+#endif
         codeset->entrypoint = codeset->CodeSegment().addr;
         codeset->memory = std::move(code);
 
