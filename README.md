@@ -41,7 +41,7 @@ A custom fork of Azahar is used as the backing engine.
 <table>
   <tr>
     <td><img width="350" alt="Screenshot 2026-12-14 at 11 32 33 PM" src="https://github.com/user-attachments/assets/82a048fd-5c66-4cf2-a3e9-2844b5ef8f58" /></td>
-
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 48 42 PM" src="https://github.com/user-attachments/assets/ab4fefff-45f6-480f-8139-405449ac31dc" /></td>
   </tr>
   <tr>
     <td><img width="350" alt="Screenshot 2026-12-14 at 11 49 28 PM" src="https://github.com/user-attachments/assets/d982d5a0-6d99-42a0-a6a0-22ddf0b9130f" /></td>
