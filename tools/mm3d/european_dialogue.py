@@ -113,7 +113,7 @@ def prepare(data, name):
         for record in records:
             result.extend(struct.pack('<4I', *record))
 
-    spec = json.loads((text.SPEC.parent/f'single-screen-{locale}.json').read_text())
+    spec = json.loads((text.SPEC.parent/f'single-screen-{locale}.json').read_text(encoding='utf-8'))
     spec['language'] = language
     for edit in spec['edits']:
         if locale == 'french' and edit['id'] == '2056':
@@ -138,7 +138,7 @@ def prepare(data, name):
         add(mid, [(meta, flags - int(mid == 0xc01 and i == 1), raw)
                   for i, raw in enumerate([native[mid]] + texts)])
 
-    price_spec = json.loads((text.SPEC.parent/'double-prices.json').read_text())
+    price_spec = json.loads((text.SPEC.parent/'double-prices.json').read_text(encoding='utf-8'))
     bets = {'french': ('Combien veux-tu ', 'parier', 'Coût : {factor} fois la ', 'mise'),
             'spanish': ('¿Cuánto ', 'apostarás', 'El coste es {factor} veces tu ', 'apuesta'),
             'german': ('Wie viel möchtest du ', 'wetten', 'Kosten: {factor} × dein ', 'Einsatz'),
