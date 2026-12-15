@@ -40,23 +40,23 @@ A custom fork of Azahar is used as the backing engine.
 
 <table>
   <tr>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 47 23 PM" src="https://github.com/user-attachments/assets/b8789b85-ba46-4597-8620-2cb74fd189dd" /></td>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 22 54 PM" src="https://github.com/user-attachments/assets/d5ad8081-d427-42d9-a425-e6a5142bbe0f" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 32 33 PM" src="https://github.com/user-attachments/assets/82a048fd-5c66-4cf2-a3e9-2844b5ef8f58" /></td>
+    <td><img width="350" alt="image" src="https://github.com/user-attachments/assets/cc16cd0d-6bd1-49e8-b402-9a20f8985721" /></td>
   </tr>
   <tr>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 24 03 PM" src="https://github.com/user-attachments/assets/db42b110-943d-4cd7-994e-61dc4f5cd797" /></td>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 24 33 PM" src="https://github.com/user-attachments/assets/a4b8a4ff-8c8c-4422-939f-098599a2931b" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 49 28 PM" src="https://github.com/user-attachments/assets/d982d5a0-6d99-42a0-a6a0-22ddf0b9130f" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 55 14 PM" src="https://github.com/user-attachments/assets/68aa1fc4-5b82-4742-abef-25738a46e11c" /></td>
   </tr>
   <tr>
-    <td><img width="350" alt="Screenshot 2026-10-03 at 2 44 17 PM" src="https://github.com/user-attachments/assets/91f4d8e8-f15e-4e51-a6d0-2977a7d18b1e" /></td>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 24 57 PM" src="https://github.com/user-attachments/assets/a86a93a6-683f-4d57-81f0-09e11770c374" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 36 38 PM" src="https://github.com/user-attachments/assets/c9bb357f-c78d-4511-a88a-c78bca3a45f2" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 35 21 PM" src="https://github.com/user-attachments/assets/50f92568-5c2f-46b1-b062-deec3ae0fa5f" /></td>
   </tr>
   <tr>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 26 27 PM" src="https://github.com/user-attachments/assets/a98b6072-cf63-4340-8103-a65139892c8f" /></td>
-    <td><img width="350" alt="Screenshot 2026-10-02 at 12 27 38 PM" src="https://github.com/user-attachments/assets/168108f2-0b24-4d58-8428-b6c44977741e" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 35 02 PM" src="https://github.com/user-attachments/assets/106d3bca-5995-456a-bb83-3fa4940bcf41" /></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 52 27 PM" src="https://github.com/user-attachments/assets/8f6dc5dc-d413-4809-88ff-a426d8b208ba" /></td>
   </tr>
   <tr>
-    <td><img width="350" alt="Screenshot 2026-10-03 at 2 47 16 PM" src="https://github.com/user-attachments/assets/b2301c2d-3763-48db-a270-5b316f288752"/></td>
+    <td><img width="350" alt="Screenshot 2026-12-14 at 11 37 34 PM" src="https://github.com/user-attachments/assets/6369e57a-272a-4ae9-a351-420d30ab6c51" /></td>
     <td></td>
   </tr>
 </table>
