@@ -13,6 +13,9 @@
 #include "common/swap.h"
 #include "core/file_sys/layered_fs.h"
 #include "core/file_sys/patch.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/hint_stone.h"
+#endif
 
 SERIALIZE_EXPORT_IMPL(FileSys::LayeredFS)
 
@@ -166,6 +169,12 @@ void LayeredFS::LoadRelocations() {
             }
 
             const auto path = (directory + virtual_name).substr(patch_path.size() - 1);
+#ifdef ENABLE_MM3D_PRESENTATION
+            if (MM3D::HintStone::UseOriginal(path)) {
+                LOG_INFO(Service_FS, "LayeredFS using original file for {}", path);
+                return true;
+            }
+#endif
             if (!file_path_map.count(path)) { // Newly created file
                 auto file = std::make_unique<File>();
                 file->name = virtual_name;

@@ -94,6 +94,7 @@
 #include "mm3d/simple_cheats.h"
 #include "mm3d/photo_capture.h"
 #include "mm3d/bomber_approach.h"
+#include "mm3d/hint_stone.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include <imgui.h>
 #include "mm3d/name_keyboard_draw.h"
@@ -231,6 +232,7 @@ void ApplyPresentationSettings(const Settings& settings) {
     OwlSword::enabled.store(settings.sword_activate_owls);
     OwlIntro::disabled.store(settings.sword_activate_owls);
     BomberApproach::disabled.store(settings.disable_bomber_approach);
+    HintStone::Initialize(settings.restore_sheikah_stone);
     BottleHealing::red_hearts.store(settings.red_potion_hearts);
     BottleHealing::blue_hearts.store(settings.blue_potion_hearts);
     BottleHealing::fairy_hearts.store(settings.bottled_fairy_hearts);
@@ -2127,11 +2129,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 save_settings();
             }
             hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. You cannot save at feather statues. Disable to use Restoration saving.");
+            if(ImGui::Checkbox("Sheikah Stone (experimental, restart required)",&menu.restore_sheikah_stone))
+                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
+            hover_help("Brings back the hint stone in the Clock Tower and its introduction. Its hint menu has not been adapted to a single screen yet, so save before using it. Restart DekUI to apply, then enter the Clock Tower normally instead of loading a save state.");
             if(ImGui::Button("Reset Restoration")) {
                 menu.classic_saving=false;
                 menu.classic_double_time=false;
                 menu.sword_activate_owls=false;
                 menu.disable_bomber_approach=false;
+                menu.restore_sheikah_stone=false;
                 if (!authoring) {
                     ClassicSaving::enabled=false;
                     ClassicDoubleTime::enabled=false;

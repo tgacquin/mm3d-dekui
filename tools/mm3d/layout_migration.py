@@ -18,6 +18,7 @@ PRESERVE = frozenset("""
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
     lose_rupees_on_death advance_six_hours_on_death world_ends_on_death fast_time
     double_prices price_multiplier disable_bomber_approach sword_activate_owls classic_double_time classic_saving
+    restore_sheikah_stone
 """.split())
 
 

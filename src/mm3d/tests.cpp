@@ -1146,6 +1146,8 @@ int main(int argc, char** argv) {
         Require(!settings.mute_music, "music audible by default");
         Require(!settings.disable_tatl_reminders, "Tatl reminders enabled by default");
         settings.disable_tatl_reminders=true;
+        Require(!settings.restore_sheikah_stone, "Sheikah Stone stays removed by default");
+        settings.restore_sheikah_stone=true;
         Require(!settings.sword_activate_owls,"sword activation off by default");
         settings.sword_activate_owls=true;
         Require(!settings.disable_bomber_approach,"Bomber approaches enabled by default");
@@ -1312,6 +1314,7 @@ int main(int argc, char** argv) {
         Require(loaded.mute_music, "music mute preference persists");
         Require(loaded.disable_low_health_beep, "low heart mute preference persists");
         Require(loaded.disable_tatl_reminders, "Tatl reminder preference persists");
+        Require(loaded.restore_sheikah_stone, "Sheikah Stone preference persists");
         Require(loaded.sword_activate_owls,"sword activation preference persists");
         Require(loaded.disable_bomber_approach,"Bomber approach preference persists");
         Require(loaded.widescreen,"widescreen persists");
@@ -1395,6 +1398,7 @@ int main(int argc, char** argv) {
         Require(!loaded.mute_music, "legacy settings keep music audible");
         Require(!loaded.disable_low_health_beep, "legacy settings keep low heart alarm audible");
         Require(!loaded.disable_tatl_reminders, "legacy settings retain Tatl reminders");
+        Require(!loaded.restore_sheikah_stone, "legacy settings keep the Sheikah Stone removed");
         Require(!loaded.sword_activate_owls,"legacy settings retain native owl activation");
         Require(loaded.show_startup_settings_hint,"legacy settings enable startup hint");
         Require(!loaded.disable_bomber_approach,"legacy settings retain Bomber approaches");

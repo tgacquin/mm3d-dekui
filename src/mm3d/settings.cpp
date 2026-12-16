@@ -382,6 +382,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     file_select.title.scale=value("file_select_title_scale",1.f,.01f,3.f);
     fast_target_recenter=object.value("fast_target_recenter").toBool(false);
     disable_tatl_reminders=object.value("disable_tatl_reminders").toBool(false);
+    restore_sheikah_stone=object.value("restore_sheikah_stone").toBool(false);
     disable_bomber_approach=object.value("disable_bomber_approach").toBool(false);
     sword_activate_owls=object.value("sword_activate_owls").toBool(false);
     classic_saving=object.value("classic_saving").toBool(false);
@@ -1135,6 +1136,7 @@ QJsonObject Settings::Values() const {
     object.insert("disable_bomber_approach",disable_bomber_approach);
     object.insert("fast_target_recenter",fast_target_recenter);
     object.insert("disable_tatl_reminders",disable_tatl_reminders);
+    object.insert("restore_sheikah_stone",restore_sheikah_stone);
     object.insert("startup_logo_x",startup.logo.x);
     object.insert("startup_logo_y",startup.logo.y);
     object.insert("startup_logo_scale",startup.logo.scale);

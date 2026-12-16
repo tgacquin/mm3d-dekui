@@ -92,6 +92,7 @@ struct Settings {
     bool mute_music = false;
     bool disable_low_health_beep = false;
     bool disable_tatl_reminders = false;
+    bool restore_sheikah_stone = false;
     bool single_screen_text = true;
     bool controller_rumble = true;
     int rumble_strength = 100;
