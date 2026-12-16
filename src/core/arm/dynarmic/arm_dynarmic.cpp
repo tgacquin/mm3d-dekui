@@ -93,6 +93,7 @@
 #include "mm3d/menu_close.h"
 #include "mm3d/menu_shortcuts.h"
 #include "mm3d/options_menu.h"
+#include "mm3d/hint_menu.h"
 #include "mm3d/game_controls.h"
 #include "mm3d/native_startup.h"
 #include "mm3d/item_preview.h"
@@ -169,6 +170,8 @@ public:
     MM3D::MenuTabs::Hook menu_tabs_hook;
     MM3D::NativeInventory::Hook inventory_hook;
     MM3D::OptionsMenu::Hook options_hook;
+    MM3D::HintMenu::Hook hint_menu_hook;
+    MM3D::HintMenu::Status hint_menu_logged=MM3D::HintMenu::Status::Inactive;
     MM3D::MenuPageSwitch::Hook menu_page_switch;
     MM3D::MenuMemory::Hook menu_memory;
     MM3D::PauseOpenTrace::Hook pause_open_trace;
@@ -1607,6 +1610,12 @@ public:
             case 1: MM3D::ScreenShrink::Update(guest); if(MM3D::MenuBackdrop::CodeMatches(guest))menu_backdrop.Pass(guest,regs[0],regs[1]);
                 if(regs[1]==0)TraceMenuBackdrop(guest,2);
                 pictograph_hook.Pass(guest,regs[0],regs[1],parent.system.CoreTiming().GetGlobalTimeUs().count());
+                hint_menu_hook.Pass(guest,regs[0],regs[1]);
+                if(hint_menu_hook.status!=hint_menu_logged) {
+                    hint_menu_logged=hint_menu_hook.status;
+                    LOG_INFO(Core_ARM11,"MM3D hint menu: status={} categories={:08x} hints={:08x} layouts={}",
+                        static_cast<unsigned>(hint_menu_logged),hint_menu_hook.categories,hint_menu_hook.hints,hint_menu_hook.routed.size());
+                }
                 options_hook.Pass(guest,regs[0],regs[1]); song_reset_hook.Pass(guest,regs[0],regs[1]); double_time_hook.Pass(guest,regs[0],regs[1]); dungeon_map_hook.Pass(guest,regs[0],regs[1]); song_hook.Pass(guest,regs[0],regs[1]); ocarina_hook.Pass(guest,regs[0],regs[1]); item_present_hook.Pass(guest,regs[0],regs[1]);
                 if(regs[1]==4) MM3D::ItemSlideInterpolation::Publish({MM3D::guest_frames.load(),
                     MM3D::LinkPoseCapture::interpolation_generation.load(),item_present_hook.panel?item_present_hook.owner:0,
@@ -1701,6 +1710,7 @@ public:
                     }
                 }
                 options_hook.Begin(guest,regs[4]);
+                hint_menu_hook.Begin(guest,regs[4]);
                 player_hud_hook.Begin(guest,regs[4],layout_time);
                 regs[2]=notebook_hook.PromptRoot(guest,regs[4],regs[13]);
                 {const auto root=ocarina_hook.Root(guest,regs[4],regs[13],MM3D::Widescreen::Active());
@@ -1845,6 +1855,7 @@ public:
                 if(const auto sp=ocarina_hook.End(guest))regs[13]=sp;
                 if(const auto sp=notebook_hook.prompt_hook.End(guest))regs[13]=sp;
                 player_hud_hook.End(guest);
+                hint_menu_hook.End(guest);
                 options_hook.End(guest);
                 song_hook.End(guest); item_present_hook.End(guest); file_select_hook.End(guest); notebook_hook.End(guest); inventory_hook.End(guest); press_hook.End(guest); loading_icon_hook.End(guest); dungeon_map_hook.End(guest); double_time_hook.End(guest); banner_hook.End(guest); song_reset_hook.End(guest); hud_buttons_hook.End(guest); minigame_hook.End(guest); guest.Write(regs[6],regs[0]); break;
             }
@@ -1905,9 +1916,11 @@ public:
                 const auto& reset_setting=MM3D::SongReset::poses[MM3D::SongReset::Description];
                 const MM3D::GearMenu::Pose reset_pose{reset_setting.x.load(),reset_setting.y.load(),reset_setting.scale.load()};
                 const bool options_description=options_hook.IsDescription(pose,layout);
+                const auto hint_text=hint_menu_hook.TextPose(pose,layout);
                 dialogue_hook.Begin(pose,layout,description,description&&item_preview_hook.gear,
-                    options_description?&options_hook.frame.description:reset_description?&reset_pose:map_description?&map_pose:present_description?&description_pose:nullptr,
-                    parent.system.CoreTiming().GetGlobalTimeUs().count());
+                    hint_text?&*hint_text:options_description?&options_hook.frame.description:reset_description?&reset_pose:map_description?&map_pose:present_description?&description_pose:nullptr,
+                    parent.system.CoreTiming().GetGlobalTimeUs().count(),
+                    hint_text?MM3D::HintMenu::PlateWidth:0.f);
                 item_present_hook.BeginPromptPose(pose,layout);
                 parent.jit->Regs()[0]=layout+8; // displaced ADD r0,r4,#8
             } else {

@@ -262,6 +262,7 @@ void ApplyPresentationSettings(const Settings& settings) {
     HudAppearance::Apply(settings.hearts);
     SongList::Apply(settings.song_list);
     OptionsMenu::Apply(settings.options_menu);
+    HintMenu::Apply(settings.hint_menu);
     DoubleTime::Apply(settings.double_time);
     SongReset::Apply(settings.song_reset);
     HudButtons::Apply(settings.hud_buttons);
@@ -2131,7 +2132,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. You cannot save at feather statues. Disable to use Restoration saving.");
             if(ImGui::Checkbox("Sheikah Stone (experimental, restart required)",&menu.restore_sheikah_stone))
                 menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
-            hover_help("Brings back the hint stone in the Clock Tower and its introduction. Its hint menu has not been adapted to a single screen yet, so save before using it. Restart DekUI to apply, then enter the Clock Tower normally instead of loading a save state.");
+            hover_help("Brings back the hint stone in the Clock Tower and its introduction. Restart Dekui to apply. Save states made before changing this option may break the game. Use an in-game save instead.");
             if(ImGui::Button("Reset Restoration")) {
                 menu.classic_saving=false;
                 menu.classic_double_time=false;
@@ -2491,6 +2492,17 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(ImGui::BeginTabItem("Restoration")){restoration_controls();ImGui::EndTabItem();}
         if(ImGui::BeginTabItem("QOL")){qol_controls();ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("Cheats")){cheats_controls();ImGui::EndTabItem();}
+        if(ImGui::BeginTabItem("Sheikah Stone")){
+            auto& o=state.settings.hint_menu;bool changed=false;const HintMenu::Options defaults;
+            for(unsigned i=0;i<HintMenu::Count;++i){ImGui::PushID(int(i)+2600);
+                if(ImGui::TreeNode(HintMenu::Labels[i])){auto& p=o.poses[i];
+                    changed|=RelativeValue("X",p.x,defaults.poses[i].x);changed|=RelativeValue("Y",p.y,defaults.poses[i].y);
+                    changed|=RelativeValue("Scale",p.scale,defaults.poses[i].scale,LayoutUnit::Scale,.1f,2.f);
+                    if(ImGui::Button("Reset")){p=defaults.poses[i];changed=true;}ImGui::TreePop();}
+                ImGui::PopID();}
+            if(changed){HintMenu::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Sheikah Stone settings saved":"Sheikah Stone settings save FAILED";}
+            ImGui::EndTabItem();
+        }
         if(ImGui::BeginTabItem("Editor")) {
         ImGui::TextUnformatted("MM3D presentation editor");
         if(ImGui::CollapsingHeader("Settings backups")) {

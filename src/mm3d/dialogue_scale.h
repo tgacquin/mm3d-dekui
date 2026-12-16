@@ -92,7 +92,7 @@ struct Hook {
         }
         return 0;
     }
-    template<class Memory> void Begin(Memory& m,U32 layout,bool item_description=false,bool gear_description=false,const GearMenu::Pose* description_pose=nullptr,std::int64_t now=0) {
+    template<class Memory> void Begin(Memory& m,U32 layout,bool item_description=false,bool gear_description=false,const GearMenu::Pose* description_pose=nullptr,std::int64_t now=0,float plate_width=0.f) {
         const bool inventory_description=item_description || gear_description;
         item_description=inventory_description || description_pose!=nullptr;
         frames.push_back({layout}); auto& frame=frames.back();
@@ -126,7 +126,7 @@ struct Hook {
         frame.position_x=*position_x;
         // The shared `all` group has front, text, and plate children. Stretch only
         // the plate branch so glyphs and wrapping retain their native geometry.
-        const float configured_width=background_width.load();
+        const float configured_width=plate_width>0.f?plate_width:background_width.load();
         const float width=(std::isfinite(configured_width)?std::max(configured_width,.0001f):1.f);
         auto children=m.Read(*group+0x14);
         if(children && *children>=0x100000 && *children<=0x3ffffff0) {

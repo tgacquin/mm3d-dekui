@@ -713,6 +713,11 @@ void Settings::ReadValues(const QJsonObject& object) {
     game_camera_fov = value("game_camera_fov", 65.f, 45.f, 70.f);
     cutscene_camera_fov = value("cutscene_camera_fov", 49.f, 45.f, 70.f);
     restoration_hud_scale = value("restoration_hud_scale", 1.f, .5f, 1.5f);
+    for(unsigned i=0;i<HintMenu::Count;++i) {
+        const auto key=QString("hint_menu_%1_").arg(i);const auto p=HintMenu::Options{}.poses[i];
+        hint_menu.poses[i]={value((key+"x").toUtf8(),p.x,-400.f,400.f),value((key+"y").toUtf8(),p.y,-240.f,240.f),
+            value((key+"scale").toUtf8(),p.scale,.1f,2.f)};
+    }
     const OptionsMenu::Options options_defaults;
     options_menu.x=value("options_menu_x",options_defaults.x,-400.f,400.f);
     options_menu.y=value("options_menu_y",options_defaults.y,-240.f,240.f);
@@ -918,6 +923,10 @@ QJsonObject Settings::Values() const {
     object.insert("notebook_popup_height",notebook_live.popup_height);
     object.insert("notebook_schedule_prompt",notebook_live.schedule_prompt);
     object.insert("notebook_schedule_prompt_y",notebook_live.schedule_prompt_y);
+    for(unsigned i=0;i<HintMenu::Count;++i) {
+        const auto key=QString("hint_menu_%1_").arg(i);const auto& p=hint_menu.poses[i];
+        object.insert(key+"x",p.x);object.insert(key+"y",p.y);object.insert(key+"scale",p.scale);
+    }
     object.insert("options_menu_x",options_menu.x);
     object.insert("options_menu_y",options_menu.y);
     object.insert("options_menu_scale",options_menu.scale);

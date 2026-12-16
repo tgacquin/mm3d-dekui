@@ -231,6 +231,23 @@ endif()
 add_test(NAME mm3d_native_inventory COMMAND mm3d_native_inventory_tests)
 add_test(NAME mm3d_localized_prompts COMMAND mm3d_native_inventory_tests --localized-prompts)
 
+add_executable(mm3d_hint_menu_tests ../../tools/mm3d/hint_menu_check.cpp)
+target_include_directories(mm3d_hint_menu_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(MSVC)
+    target_compile_options(mm3d_hint_menu_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(mm3d_hint_menu_tests PRIVATE -UNDEBUG)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        # Legacy native fixture/header formatting uses multiple statements per line.
+        target_compile_options(mm3d_hint_menu_tests PRIVATE -Wno-misleading-indentation)
+    endif()
+endif()
+if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_definitions(mm3d_hint_menu_tests PRIVATE
+        _LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_DEBUG)
+endif()
+add_test(NAME mm3d_hint_menu COMMAND mm3d_hint_menu_tests)
+
 add_executable(mm3d_dungeon_map_interpolation_tests ../../tools/mm3d/dungeon_map_interpolation_check.cpp)
 target_include_directories(mm3d_dungeon_map_interpolation_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 if(MSVC)

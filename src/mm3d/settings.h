@@ -14,6 +14,7 @@
 #include "mm3d/minigame_hud.h"
 #include "mm3d/song_list.h"
 #include "mm3d/options_menu.h"
+#include "mm3d/hint_menu.h"
 #include "mm3d/game_controls.h"
 #include "mm3d/camera_response.h"
 #include "mm3d/first_person_aim.h"
@@ -48,6 +49,7 @@ struct Settings {
     FileSelectPrompt::Options file_select_prompt;
     SongList::Options song_list;
     OptionsMenu::Options options_menu;
+    HintMenu::Options hint_menu;
     DoubleTime::Options double_time;
     SongReset::Options song_reset;
     HudButtons::Options hud_buttons;
