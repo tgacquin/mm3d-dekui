@@ -722,8 +722,11 @@ struct Hook {
             frame[1].y-=.23f*32.f*frame[1].scale;
             frame[1].scale*=1.23f;
         }
-        frame[2]=frame[1]; // Event Notes character strip follows the description.
         if(!panel)return;
+        // Clear the notification textbox in the same screen pixels as the editor's Y offset.
+        if(NotebookPrompt::PresentationPhase(m,notebook_owner).value_or(0)!=0)
+            frame[1].y-=15.f;
+        frame[2]=frame[1]; // Event Notes character strip follows the description.
         unsigned panels=0;std::vector<U32> selected;
         for(unsigned i=0;i<16;++i) {
             std::vector<U32> keep;

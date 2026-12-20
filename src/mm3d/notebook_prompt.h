@@ -32,6 +32,12 @@ template<class M> bool AvailabilityCodeMatches(M& m) {
     for(auto [at,word]:AvailabilityCode)if(m.Read(at)!=std::optional<U32>(word))return false;
     return true;
 }
+// Both pages use byte +0x15 for automatic entry updates. Zero is interactive.
+template<class M> std::optional<U32> PresentationPhase(M& m,U32 owner) {
+    const auto state=Pointer(owner,0x18)?m.Read(owner+0x14):std::nullopt;
+    if(!state)return {};
+    return (*state>>8)&255;
+}
 template<class M> std::optional<bool> DetailsAvailable(M& m,U32 owner,bool* transitioning=nullptr) {
     if(transitioning)*transitioning=false;
     if(!Pointer(owner,0x258)||!AvailabilityCodeMatches(m))return {};
@@ -152,10 +158,7 @@ struct Hook {
     }
     template<class M> U32 Build(M& m,U32 layout,U32 owner,U32 sp,float alpha,float brightness=1.f) {
         frames.emplace_back();status=1;
-        // Both pages run their automatic new-entry presentation through the
-        // owner's byte at +0x15. Phase zero is the interactive input path.
-        const auto state=Pointer(owner,0x18)?m.Read(owner+0x14):std::nullopt;
-        if(!state || ((*state>>8)&255)!=0)return layout+8;
+        if(PresentationPhase(m,owner)!=0)return layout+8;
         const bool schedule=LayoutNamed(m,layout,"MenuSchedule");
         const auto detail_label=PromptText::Codes(PromptText::Get(m,schedule?ScheduleDetailsLabel:Label));
         const auto map_label=PromptText::Codes(PromptText::Get(m,schedule?AlarmLabel:MapLabel));

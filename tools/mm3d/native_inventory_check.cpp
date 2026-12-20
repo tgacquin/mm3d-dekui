@@ -7557,7 +7557,9 @@ int main(int argc,char** argv) {
         auto hook=nh;
         auto m=nm;
         no.expanded_rows=true;MM3D::NativeNotebook::Apply(no);
-        for(bool schedule:{true,false}) {
+        // Exercise the automatic entry phases and the return to interactive browsing.
+        for(bool schedule:{true,false})for(U32 phase:{0,1,2,3,4,5,6,7,8,9,10,0}) {
+            m.words[np+0x14]=0xffu|(phase<<8);
             m.Queue(n5,schedule?std::vector<U32>{sp,touch}:bottom_entries);m.Queue(n3,{});
             hook.Capture(m,np);hook.Pass(m,nmanager,5);
             assert(hook.active&&hook.schedule==schedule);
@@ -7568,9 +7570,16 @@ int main(int argc,char** argv) {
             const auto value=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
             assert(std::abs(value(desc+0xe0)-.615f)<.0001f);
             assert(std::abs(value(desc+0xec)-35.85f)<.0001f);
-            assert(std::abs(value(desc+0xfc)-53.22f)<.0001f);
-            if(schedule)assert(value(sb[9]+0xec)==60 && value(sb[9]+0xe0)==.5f);
+            const float y=53.22f-(phase?15.f:0.f);
+            assert(std::abs(value(desc+0xfc)-y)<.0001f);
+            assert(std::abs(value((schedule?sb[4]:nb[2])+0xfc)-y)<.0001f);
+            if(schedule)assert(value(sb[9]+0xec)==60 && value(sb[9]+0xfc)==50 && value(sb[9]+0xe0)==.5f);
             hook.End(m);assert(m.words==before);
+            if(!schedule) {
+                hook.Begin(m,bottom_entries[1]);
+                assert(std::abs(value(bottom_entries[1]+8+0xfc)-y)<.0001f);
+                hook.End(m);assert(m.words==before);
+            }
         }
         no.expanded_rows=false;MM3D::NativeNotebook::Apply(no);
     }
