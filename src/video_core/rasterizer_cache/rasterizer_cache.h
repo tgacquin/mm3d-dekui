@@ -954,6 +954,11 @@ typename T::Surface* RasterizerCache<T>::GetDawnCardSurface(Surface& source) {
     namespace Fan = MM3D::FanText;
     namespace Font = MM3D::HDFont;
     const bool boss=source.width==512 || source.pixel_format==PixelFormat::ETC1A4;
+    const float setting = Font::text_scale.load(std::memory_order_relaxed);
+    const bool hd = Font::enabled.load(std::memory_order_relaxed);
+    const float scale = boss ? Fan::BossScale(hd, Font::types.load(std::memory_order_relaxed) & Font::BossTitles, setting) :
+        Fan::HasArtwork() ? Fan::Scale(hd,setting) : Dawn::Scale*setting/Font::Scale;
+    if (!scale) return nullptr;
     if (source.font_check_tick != source.ModificationTick()) {
         if (dirty_regions.find(source.GetInterval()) != dirty_regions.end()) return nullptr;
         const auto ref = memory.GetPhysicalRef(source.addr);
@@ -974,9 +979,6 @@ typename T::Surface* RasterizerCache<T>::GetDawnCardSurface(Surface& source) {
     const auto revision = Dawn::revision.load();
     if (!boss && !Dawn::Current().enabled && !Fan::Current()) return nullptr;
     auto& page = dawn_pages[source.font_page];
-    const float setting = Font::text_scale.load(std::memory_order_relaxed);
-    const float scale = Fan::HasArtwork() ? Fan::Scale(Font::enabled.load(),setting) :
-        Dawn::Scale*setting/Font::Scale;
     if (page.revision==revision && page.surface && page.surface->width==source.width*scale)
         return page.surface.get();
     const auto options = Dawn::Current();
@@ -987,7 +989,7 @@ typename T::Surface* RasterizerCache<T>::GetDawnCardSurface(Surface& source) {
     params.UpdateParams();
     const u32 size=params.width*params.height*4;
     const auto staging=runtime.FindStaging(size,true);
-    if (Fan::HasArtwork()) {
+    if (boss || Fan::HasArtwork()) {
         auto pixels=staging.mapped.first(size);
         if (!(boss ? Fan::PaintBoss(source.font_page-100,pixels,scale)
                    : Fan::PaintDawn(source.font_page%7,pixels,scale))) return nullptr;
@@ -1024,7 +1026,7 @@ typename T::Surface* RasterizerCache<T>::GetHDFontSurface(
         return nullptr;
     }
     if (!intensity && texture.format != Format::A4) {
-        const bool boss = MM3D::FanText::HasArtwork() && texture.format==Format::ETC1A4 &&
+        const bool boss = texture.format==Format::ETC1A4 &&
             (source.width==256 || source.width==512) && source.height==64;
         // The Perfect! sheet shares the dimensions and format of a boss card.
         // Classify it before either cache assigns a different meaning to font_page.

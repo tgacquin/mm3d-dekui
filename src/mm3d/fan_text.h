@@ -21,6 +21,11 @@ inline Language ForSlot(unsigned slot) {
 }
 inline Language Current() { return ForSlot(PlayerSettings::boot_text_language.load()); }
 inline float Scale(bool enabled, float saved) { return enabled ? saved : 1.f; }
+// Zero uses the cartridge texture. Imported names still need a translated card at 1×.
+inline float BossScale(bool enabled, bool selected, float saved) {
+    if (enabled && selected) return saved;
+    return Current() ? 1.f : 0.f;
+}
 
 // The stock Japanese game never mounts a fan translation.
 inline bool Japanese() {

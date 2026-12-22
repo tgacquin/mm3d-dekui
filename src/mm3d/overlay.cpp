@@ -1250,6 +1250,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 hover_help("The HUD clock and the yellow final-hours countdown.");
                 updated |= ImGui::Checkbox("Dawn cards", &settings.dawn_cards.enabled);
                 hover_help("Day-transition titles and hours remaining.");
+#ifndef __ANDROID__
+                updated |= group("Boss titles", HDFont::BossTitles);
+                hover_help("Boss names and subtitles during introductions. Imported translations keep their lettering at 1× when off.");
+#endif
                 updated |= group("Minigame lettering", HDFont::MinigameLettering);
                 hover_help("Countdown digits and the Go! and Perfect! messages.");
                 updated |= group("File select", HDFont::Group::Files);

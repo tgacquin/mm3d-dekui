@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/translation.h"
+#include "mm3d/boss_titles.h"
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_bomber_fan.h"
 #include "common/hash.h"
@@ -267,6 +268,41 @@ void MapAnchors(std::span<const std::uint8_t> pixels, float scale) {
     check(144, 152, 130, 19, 1);  // Swamp
 }
 
+void RegionalBossTitles() {
+    namespace Fan = MM3D::FanText;
+    namespace Font = MM3D::HDFont;
+    namespace Boss = MM3D::BossTitles;
+    Check(!Fan::HasArtwork() && Fan::Boss(0) < 0, "stock cartridge and unknown texture");
+    Check(Fan::BossScale(false,true,4.f)==0 && Fan::BossScale(true,false,4.f)==0,
+          "stock cards when HD text or boss titles are off");
+    constexpr std::array japanese{0x07bf4c6696106a0fULL, 0x548d25ac2b6b0925ULL,
+        0x2a849d705c6d937bULL, 0xc8fd0bb66b9dc3e0ULL, 0x28180be54ab557f7ULL,
+        0x45e7df0b271bd5ecULL, 0x2fc69b5388ee6cccULL};
+    unsigned count=0;
+    for (const auto& card : Boss::Cards) {
+        const int index=Fan::Boss(card.hash);
+        Check(index>=0 && &Boss::Cards[index]==&card, "unique boss texture cache key");
+        if (card.hash==japanese.at(card.index)) continue;
+        ++count;
+        for (const float scale : Font::TextScales) {
+            const unsigned width=(card.index<4 ? 256 : 512)*scale, height=64*scale;
+            std::vector<std::uint8_t> pixels(width*height*4);
+            Check(Fan::BossScale(true,true,scale)==scale && Fan::PaintBoss(index,pixels,scale),
+                  "regional boss title at selected resolution");
+            bool ink=false;
+            for (unsigned y=0; y<height; ++y) {
+                for (unsigned x=0; x<width; ++x) {
+                    if (!pixels[(y*width+x)*4+3]) continue;
+                    ink=true;
+                    Check(x && y && x+1<width && y+1<height, "boss title fits inside the card");
+                }
+            }
+            Check(ink,"visible boss title");
+        }
+    }
+    Check(count==46,"all distinct USA and PAL boss cards");
+}
+
 void Artwork() {
     namespace Fan = MM3D::FanText;
     namespace Font = MM3D::HDFont;
@@ -288,9 +324,15 @@ void Artwork() {
             if (std::string_view(name) == "WorldMap")
                 MapAnchors(out, scale);
         }
+        const float fallback=Fan::Current() ? 1.f : 0.f;
+        Check(Fan::BossScale(true,false,scale)==fallback && Fan::BossScale(false,true,scale)==fallback,
+              "preserve imported names at native resolution");
         for (int i=0;i<7;++i) {
             auto boss=pixels((Fan::Japanese() || i<4) ? 256 : 512,64), dawn=pixels(256,i<4?64:32);
-            Check(Fan::PaintBoss(i,boss,scale) && Fan::PaintDawn(i,dawn,scale),"localized cards");
+            const auto& cards=MM3D::BossTitles::Cards;
+            const auto card=std::ranges::find(cards,i,&MM3D::BossTitles::Card::index);
+            Check(card!=cards.end() && Fan::PaintBoss(Fan::Boss(card->hash),boss,scale) &&
+                  Fan::PaintDawn(i,dawn,scale),"localized cards");
         }
         if (Fan::Japanese()) continue;
         std::vector<std::uint8_t> latin;
@@ -530,6 +572,7 @@ int main(int argc,char** argv) {
         return 0;
     }
     QTemporaryDir temp; Check(temp.isValid(),"temporary root");
+    RegionalBossTitles();
     BomberTranslations(temp.path());
     Detection(temp.path());
     GameLanguageSlots(temp.path());

@@ -107,14 +107,21 @@ int JapaneseDawn(std::uint64_t hash, unsigned height) {
 }
 
 int Boss(std::uint64_t hash) {
-    for (const auto& card : BossTitles::Cards)
-        if (card.hash==hash) return card.index;
+    // Keep regional variants separate in the texture cache, even for the same boss.
+    for (size_t i=0; i<BossTitles::Cards.size(); ++i)
+        if (BossTitles::Cards[i].hash==hash) return int(i);
     return -1;
 }
 
 bool PaintBoss(int index, Pixels rgba, float scale) {
+    if (size_t(index)>=BossTitles::Cards.size()) return false;
+    const auto& card = BossTitles::Cards[index];
+    if (!HasArtwork()) {
+        const auto path = QStringLiteral(":/mm3d/fan/boss/%1.png").arg(qulonglong(card.hash), 16, 16, QLatin1Char('0'));
+        return Copy(QImage(path),rgba,scale,4);
+    }
     constexpr std::array names{"odoruwa","goat","gujorg","twinmold","majora_mask","majora_avatar","majora_demon"};
-    return size_t(index)<names.size() && Copy(Load(names[index]),rgba,scale,4);
+    return Copy(Load(names[card.index]),rgba,scale,4);
 }
 
 bool PaintDawn(int index, Pixels rgba, float scale) {

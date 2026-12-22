@@ -15,7 +15,7 @@ enum Type : unsigned {
     FileLabels = 1u << 4, FileNumbers = 1u << 5, PromptNumbers = 1u << 6,
     ActionLabels = 1u << 7, ActionNumbers = 1u << 8, MenuTitles = 1u << 9,
     MenuDays = 1u << 10, MenuClock = 1u << 11, WorldMap = 1u << 12,
-    MinigameLettering = 1u << 14, NoPicture = 1u << 15,
+    BossTitles = 1u << 13, MinigameLettering = 1u << 14, NoPicture = 1u << 15,
 };
 struct Choice { Type type; const char* key; const char* label; };
 inline constexpr std::array Choices{
@@ -29,6 +29,7 @@ inline constexpr std::array Choices{
     Choice{ActionNumbers, "action_numbers", "Action button numbers"},
     Choice{MenuTitles, "menu_titles", "Menu and notebook headers"},
     Choice{MenuDays, "menu_days", "Banner day labels"}, Choice{MenuClock, "menu_clock", "Banner clock"},
+    Choice{BossTitles, "boss_titles", "Boss titles"},
     Choice{MinigameLettering, "minigame_lettering", "Minigame countdown, Go! and Perfect!"},
     Choice{NoPicture, "no_picture", "Pictograph No Picture label"},
     Choice{WorldMap, "world_map", "World map labels and prompts"},
@@ -45,7 +46,7 @@ constexpr unsigned Map = WorldMap | NoPicture;
 constexpr unsigned Counts = Counters | PromptNumbers;
 constexpr unsigned Actions = ActionLabels | ActionNumbers;
 constexpr unsigned Files = Timestamp | FileLabels | FileNumbers;
-static_assert((Standard | Banner | Map | Counts | Actions | Files | MinigameLettering) == AllTypes);
+static_assert((Standard | Banner | Map | Counts | Actions | Files | BossTitles | MinigameLettering) == AllTypes);
 }
 inline std::atomic<unsigned> types{AllTypes};
 inline std::atomic_bool custom_overrides{true};
