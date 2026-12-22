@@ -84,11 +84,3 @@ jobs:
           name: Dekui-${{ steps.release.outputs.version }}-Windows-x64-${{ github.sha }}
           path: artifacts/Dekui-${{ steps.release.outputs.version }}-Windows-x64.zip
           if-no-files-found: error
-      - name: Archive matching source
-        timeout-minutes: 15
-        run: python tools/mm3d/package_source.py artifacts/Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Dekui-${{ steps.release.outputs.version }}-Source-${{ github.sha }}
-          path: artifacts/Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
-          if-no-files-found: error
