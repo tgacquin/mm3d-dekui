@@ -541,6 +541,26 @@ int main() {
         }
     }
     {
+        using MM3D::WidescreenProbe::TatlGlow;
+        auto draw = MM3D::WidescreenProbe::TransitionOverlay;
+        std::array<std::uint64_t, 2> hashes{0x5036B4F571DC3849ULL, 0};
+        unsigned reads = 0;
+        const auto read = [&](unsigned unit) { ++reads; return hashes.at(unit); };
+        Check(!TatlGlow(draw, read) && reads == 0, "untextured fades ignore stale glow bindings");
+        draw.textures = 3;
+        Check(TatlGlow(draw, read) && reads == 1, "Tatl glow on unit zero follows world scaling");
+        std::swap(hashes[0], hashes[1]);
+        Check(TatlGlow(draw, read), "Tatl glow on unit one follows world scaling");
+        draw.textures = 1;
+        Check(!TatlGlow(draw, read), "disabled unit one cannot change a fullscreen filter");
+        hashes[0] = hashes[1] ^ 1;
+        Check(!TatlGlow(draw, read), "different sprite retains fullscreen bypass");
+        draw.textures = 3;
+        draw.vertices = 18;
+        reads = 0;
+        Check(!TatlGlow(draw, read) && reads == 0, "lens passes never probe for the glow");
+    }
+    {
         using MM3D::WidescreenProbe::LocalLayoutPane;
         constexpr auto shader=0x9b343fea686d98e0ULL,swizzle=0xac22b79e29209c01ULL;
         const std::array<float,4> right{301.05f,0,0,20.9f},ry{48.35f,0,20.9f,0};

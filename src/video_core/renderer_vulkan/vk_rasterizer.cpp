@@ -7,6 +7,7 @@
 // Refer to the license.txt file included.
 
 #include "common/alignment.h"
+#include "common/cityhash.h"
 #include "common/literals.h"
 #include "common/logging/log.h"
 #include "common/math_util.h"
@@ -986,11 +987,22 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         wide_bypass=MM3D::WidescreenProbe::Observe(draw,
             {int(scissor.left),int(scissor.top),int(scissor.right),int(scissor.bottom)});
         if(wide_bypass) {
+            const auto glow_hash = [&](unsigned unit) -> u64 {
+                const auto& tex = regs.texturing;
+                const auto& cfg = unit == 0 ? tex.texture0 : tex.texture1;
+                const auto format = unit == 0 ? tex.texture0_format.Value() : tex.texture1_format.Value();
+                if (cfg.width != 32 || cfg.height != 32 || format != Pica::TexturingRegs::TextureFormat::IA8)
+                    return 0;
+                constexpr u32 bytes = 32 * 32 * 2;
+                const auto ref = memory.GetPhysicalRef(cfg.GetPhysicalAddress());
+                if (!ref || ref.GetSize() < bytes) return 0;
+                return Common::CityHash64(reinterpret_cast<const char*>(ref.GetPtr()), bytes);
+            };
             if(MM3D::WidescreenProbe::LocalLayoutPane(draw.shader,draw.swizzle,draw.vertices,draw.textures,
                                                       layout_row(10),layout_row(11),layout_row(12)) ||
                (MM3D::NativeMenuRate::scene==MM3D::NativeMenuRate::Scene::Notebook &&
                 MM3D::WidescreenProbe::NotebookFadeBatch(draw,layout_row)) ||
-               photo_frame)
+               photo_frame || MM3D::WidescreenProbe::TatlGlow(draw,glow_hash))
                 wide_bypass=false;
         }
     }

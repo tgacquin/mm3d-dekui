@@ -21,6 +21,14 @@ struct Candidate {
     unsigned observations{};
     std::array<int,4> scissor{};
 };
+// Tatl's glow quads share a saved fullscreen filter rule. The CN/JP fork
+// identified the native IA8 sprite by its raw CityHash64, independent of region.
+template<class ReadHash> bool TatlGlow(const Draw& draw, ReadHash read_hash) {
+    if (draw.vertices != 4) return false;
+    constexpr std::uint64_t glow = 0x5036B4F571DC3849ULL;
+    return ((draw.textures & 1) && read_hash(0) == glow) ||
+           ((draw.textures & 2) && read_hash(1) == glow);
+}
 // A saved fullscreen rule identifies draw state, not the size of its geometry.
 // The layout shader also uses that state for small solid UI panes (including
 // both Schedule portrait flashes). Keep those in the same space as their icons.
