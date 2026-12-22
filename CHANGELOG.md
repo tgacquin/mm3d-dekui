@@ -1,3 +1,22 @@
+## 2.1.0
+
+### Restoration
+
+- **Classic Bombers** lets you earn the Notebook from Jim after the first cycle. Win hide-and-seek as human Link or leave the hideout after entering with the code. Existing saves keep the Notebook.
+- **Disable Bomber rumors** stops automatic approaches and lets you talk to the Bombers without receiving rumors. You can use it independently of Classic Bombers. Restart the game after changing either option.
+- **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes take effect outside the fountain. If you've only completed Snowhead, you can reload with up to 48 magic.
+
+### Languages and HUD
+
+- Added experimental desktop support for Japanese Rev 1 cartridges, including Japanese name entry and HD text.
+- Compatible USA fan translation packs can now use matching DekUI text and artwork in Brazilian Portuguese, Russian, Polish, Arabic and experimental Simplified Chinese.
+- Share HUD presets through **F1 → HUD** and adjust the thickness of the magic meter border.
+
+### Fixes
+
+- Fixed the camera staying zoomed out after Deku flower flight or pushing a block.
+- Corrected Tatl’s glow in widescreen and improved the placement of Epona’s carrots during the final hours.
+
 ## 2.0.0
 
 ### Highlights

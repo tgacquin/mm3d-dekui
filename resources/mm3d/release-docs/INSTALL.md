@@ -21,7 +21,7 @@ For Linux and Steam Deck, use the standalone AppImage instructions below. On Win
 
 ## Windows
 
-1. Extract `Dekui-2.0.0-Windows-x64.zip` into a writable location and open the `dekui` folder.
+1. Extract `Dekui-2.1.0-Windows-x64.zip` into a writable location and open the `dekui` folder.
 2. Keep `Dekui.exe`, its DLLs, and the `plugins`, `tools`, `resources`, and `runtime` folders together.
 3. Put your game beside `Dekui.exe`, then open it.
 
@@ -39,7 +39,7 @@ Setup requires Python 3.9 or newer. Gameplay requires a Vulkan-capable graphics 
 
 ## macOS (Apple Silicon)
 
-1. Extract `Dekui-2.0.0-macOS-arm64.zip`. If downloading a build artifact from Actions, extract its outer ZIP first.
+1. Extract `Dekui-2.1.0-macOS-arm64.zip`. If downloading a build artifact from Actions, extract its outer ZIP first.
 2. Move the entire `dekui` folder with Finder to a writable location, such as Documents. Keep `Dekui.app`, `tools`, and `resources` together; do not move only the app.
 3. Put your game beside `Dekui.app`, then open it.
 4. If macOS blocks the app because the developer cannot be verified, open **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**.
