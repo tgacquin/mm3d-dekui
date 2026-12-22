@@ -95,7 +95,7 @@ New installations default to Balanced. When upgrading, previous audio selections
 
 Under **General → Fan translation**, choose **Import translation folder…** and select the pack's `romfs` folder or its parent. Importing enables a validated pack; restart the game to apply it. Uncheck **Use imported translation (restart required)** and restart to return to the standard resources.
 
-Translation support is off by default and has been tested with the Portuguese pack. Packs must use USA-compatible message archives. Supported fonts and menu textures are imported; code and layout patches are not. Messages changed by enabled DekUI features use English fallbacks, including control instructions, Classic Saving, Classic Double Time, and multiplied shopping fees. Other messages keep their translated text. Translation files are supplied separately by the user.
+Supply a USA-compatible pack with its own message archives. Under **DekUI text and artwork**, choose **Auto-detect** or select Brazilian Portuguese, Russian, Polish, Arabic or experimental Simplified Chinese. Chinese requires a pack with its own font. If detection fails, DekUI keeps the imported dialogue and uses English for its own text and artwork. Restart after changing the selection.
 
 ### Custom textures
 

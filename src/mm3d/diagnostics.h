@@ -35,7 +35,7 @@ inline bool ToggleOverlay() {
 }
 // Developer builds can preview the exact player UI; shipping has no editor route.
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
-enum class DevBoot { Normal, USA, PAL };
+enum class DevBoot { Normal, USA, PAL, Japan };
 inline std::atomic<DevBoot> dev_boot{DevBoot::Normal};
 inline std::atomic<int> dev_boot_request{-1};
 enum class OverlayView { Editor, Player, Defaults };

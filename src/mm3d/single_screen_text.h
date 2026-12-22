@@ -13,6 +13,7 @@
 #include "mm3d/classic_owl_return_text.h"
 #include "mm3d/classic_localized_text.h"
 #include "mm3d/translation.h"
+#include "mm3d/classic_double_time.h"
 #include "mm3d/european_dialogue.h"
 #include "mm3d/control_swap_text.h"
 
@@ -32,6 +33,8 @@ template<class M> bool CodeMatches(M& m) {
 inline bool Pointer(U32 p,U32 n=4){return p>=0x100000&&n<=0x1000000&&p<=0x40000000-n;}
 template<class M> bool Apply(M& m,U32 self,U32 id) {
     if (Translation::Owns(m, self)) {
+        if (id == 0x1b94)
+            return Translation::Apply(m, self, id, Translation::Kind::Controls, ClassicDoubleTime::enabled ? 1 : 0);
         if (id == 0xc01)
             return Translation::Apply(m, self, id, Translation::Kind::Owl,
                 ClassicSaving::resume_text_active.load() ? 2 : ClassicSaving::enabled.load() ? 1 : 0);

@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/translation.h"
+#include "common/hash.h"
+#include "mm3d/hud_sampling.h"
+#include "mm3d/game_folder.h"
+#include "mm3d/hd_font.h"
+#include "mm3d/counter_font.h"
+#include "mm3d/prompt_text.h"
 #include "mm3d/single_screen_text.h"
 #include "mm3d/classic_double_time.h"
 #include "mm3d/prices.h"
@@ -7,6 +13,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <cstdlib>
@@ -26,8 +34,7 @@ void Write(const QString& path, const QByteArray& bytes) {
 }
 U32 Word(const QByteArray& bytes, U32 offset) { return qFromLittleEndian<U32>(bytes.constData() + offset); }
 void Put(QByteArray& bytes, U32 offset, U32 value) { qToLittleEndian(value, bytes.data() + offset); }
-QByteArray Synthetic() {
-    // Deliberately unrelated wording: no language detection or text matching.
+QByteArray Synthetic(const QByteArray& sample = "translated-") {
     std::map<U32, std::pair<U32,U32>> ids{{0x0008,{0x3fffffff,0}}, {0xc01,{0x3fffffff,0xff0001}},
                                        {0x1b8a,{0x3fffffff,0}}};
     for (const auto& r : MM3D::SingleScreenText::Replacements) ids.emplace(r.id, std::pair{0x3fffffffu,0u});
@@ -37,8 +44,8 @@ QByteArray Synthetic() {
     U32 row = 16;
     for (const auto& [id, attrs] : ids) {
         Put(bytes,row,id); Put(bytes,row+4,attrs.first); Put(bytes,row+8,attrs.second);
-        const QByteArray text = id == 0x09e3 ? QByteArray("Foto: \x7f\0%\0 \0!\x7f\0\0",16)
-            : QByteArray("translated-") + QByteArray::number(id) + QByteArray("\x7f\0\0\0",4);
+        QByteArray text = id == 0x09e3 ? QByteArray("Foto: \x7f\0%\0 \0!\x7f\0\0",16)
+            : sample + QByteArray::number(id) + QByteArray("\x7f\0\0\0",4);
         const auto size = (text.size()+1)&~1;
         Put(bytes,row+12,U32(bytes.size())); Put(bytes,row+16,U32(size));
         bytes.append(text); if (text.size()!=size) bytes.append('\0'); row+=20;
@@ -72,6 +79,7 @@ struct Memory {
 void Dispatch(Memory& m,U32 id,T::Kind kind,unsigned variant) {
     switch (kind) {
     case T::Kind::Controls:
+        if (id==0x1b94) MM3D::ClassicDoubleTime::enabled.store(variant!=0);
         MM3D::SingleScreenText::enabled.store(variant!=0);
         MM3D::StickControls::enabled.store(variant==2);
         Check(MM3D::SingleScreenText::Apply(m,Memory::Self,id),"control dispatch"); break;
@@ -137,9 +145,302 @@ void Exercise(const std::string& directory) {
     Check(T::SetEnabled(directory,true),"reenable pack");
     Check(!T::Mount(directory).empty(),"next session reenabled");
 }
+// The same place can appear in a centered banner and an edge-aligned map label.
+// Measure the final bottom-up texture, including the outline, at each HD scale.
+void MapAnchors(std::span<const std::uint8_t> pixels, float scale) {
+    const auto at = [scale](int p) { return int(MM3D::HDFont::PixelBoundary(p, scale)); };
+    const auto check = [&](int x, int y, int width, int height, int edge) {
+        const int start = at(x), end = at(x + width);
+        int left = end, right = start;
+        for (int row = at(y); row < at(y + height); ++row) {
+            for (int col = start; col < end; ++col) {
+                if (pixels[4 * ((at(256) - 1 - row) * at(512) + col) + 3] < 64)
+                    continue;
+                left = std::min(left, col);
+                right = std::max(right, col + 1);
+            }
+        }
+        Check(left < right && left > start && right < end, "map label inside cell");
+        if (edge < 0)
+            Check(left - start <= at(3), "left-aligned map label");
+        else if (edge > 0)
+            Check(end - right <= at(3), "right-aligned map label");
+        else
+            Check(std::abs((left - start) - (end - right)) <= at(2), "centered map label");
+    };
+    check(0, 57, 144, 19, -1);   // Gorman Track
+    check(0, 76, 144, 19, 0);    // Milk Road banner
+    check(144, 19, 130, 19, 0);  // Swamp banner
+    check(144, 114, 130, 19, MM3D::FanText::Japanese() ? 1 : 0); // Deku Palace
+    check(144, 133, 130, 19, -1); // Milk Road
+    check(144, 152, 130, 19, 1);  // Swamp
+}
+
+void Artwork() {
+    namespace Fan = MM3D::FanText;
+    namespace Font = MM3D::HDFont;
+    const auto saved = Font::text_scale.load();
+    struct Sheet {const char* name; int width, height;};
+    const Sheet sheets[] = {
+        {"MenuTitle",512,128},{"MenuDay",128,32},{"WorldMap",512,256},{"HudClock",512,256},
+        {"Pictogram",256,128},{"FileDetails",512,256},{"NoPicture",512,256},
+        {"PressStart",256,128},{"Countdown",128,128},{"Perfect",256,64}};
+    for (const auto scale : Font::TextScales) {
+        Check(Fan::Scale(false,scale)==1.f && Fan::Scale(true,scale)==scale,"HD resolution selection");
+        const auto pixels = [scale](int w, int h) {
+            return std::vector<std::uint8_t>(size_t(w*scale)*size_t(h*scale)*4);
+        };
+        for (auto [name,w,h] : sheets) {
+            auto out=pixels(w,h);
+            Check(Fan::Paint(name,out,scale) && std::ranges::any_of(out,[](auto b){return b!=0;}),
+                  "localized sheet pixels");
+            if (std::string_view(name) == "WorldMap")
+                MapAnchors(out, scale);
+        }
+        for (int i=0;i<7;++i) {
+            auto boss=pixels((Fan::Japanese() || i<4) ? 256 : 512,64), dawn=pixels(256,i<4?64:32);
+            Check(Fan::PaintBoss(i,boss,scale) && Fan::PaintDawn(i,dawn,scale),"localized cards");
+        }
+        if (Fan::Japanese()) continue;
+        std::vector<std::uint8_t> latin;
+        for (unsigned i=0;i<3;++i) {
+            unsigned h=i==2 && Fan::Current()!=Fan::Arabic ? 128 : 256;
+            std::vector<std::uint8_t> alpha(size_t(256*scale)*size_t(h*scale));
+            Check(Fan::Glyphs(i,h,alpha,scale)==(Fan::Current()!=Fan::Chinese),"verified font pages");
+            if (Fan::Current()!=Fan::Polish) continue;
+            if (i==0) latin=std::move(alpha);
+            if (i!=1) continue;
+            // The Polish font stores ć and ś on page 1. Below the acute accent,
+            // the alpha masks must match the c and s on page 0 at every scale.
+            const int stride=int(256*scale), cw=int(16*scale), ch=int(18*scale);
+            for (auto [plain,accented]:{std::pair{0x43,0x07},std::pair{0x53,0x3f}}) {
+                bool mark=false,body=false;
+                for (int y=0;y<ch;++y) for (int x=0;x<cw;++x) {
+                    const auto pixel=[&](const auto& sheet,int cell) {
+                        return sheet[(cell/16*ch+y)*stride+cell%16*cw+x];
+                    };
+                    if (y<int(6*scale)) mark|=pixel(alpha,accented)>0;
+                    else {
+                        const auto ink=pixel(latin,plain);
+                        // Qt's smooth scaler rounds by one alpha level at 1.5x and 3x
+                        // depending on the cell's position in the atlas.
+                        const int tolerance=(scale==1.5f || scale==3.f)?1:0;
+                        Check(std::abs(int(ink)-pixel(alpha,accented))<=tolerance,"Polish base glyph weight");
+                        body|=ink>0;
+                    }
+                }
+                Check(mark && body,"Polish accent and base visible");
+            }
+        }
+    }
+    Check(Font::text_scale.load()==saved,"HD preference unchanged");
+}
+
+// Offsets are specific to the SHA-verified Japanese Rev 1 cartridge.
+void JapaneseArtwork(const QString& rom) {
+    namespace Font = MM3D::HDFont;
+    namespace Counter = MM3D::CounterFont;
+    namespace Fan = MM3D::FanText;
+    using Sheet = Counter::Sheet;
+    MM3D::Region::active_title = MM3D::Region::Japan;
+    Check(!Fan::Current() && Fan::HasArtwork(), "Japanese artwork without a fan pack");
+    Artwork();
+    QFile file(rom);
+    Check(file.open(QIODevice::ReadOnly), "Japanese artwork fixture");
+    std::vector<std::uint8_t> data;
+    const auto read = [&](unsigned at, unsigned size) {
+        data.resize(size);
+        Check(file.seek(at) && file.read(reinterpret_cast<char*>(data.data()),size)==size,"texture read");
+    };
+    struct Page { unsigned at, width, height; };
+    constexpr Page pages[] = {
+        {0xb65cc60,1024,128},{0xb66cc60,1024,128},{0xb67cc60,1024,1024},
+        {0xb6fcc60,1024,256},{0xb71dae0,256,128}};
+    unsigned index = Font::LatinPages;
+    for (auto [at,w,h] : pages) {
+        read(at,w*h/2);
+        Check(Font::Identify(data,w)==int(index),"Japanese font recognition");
+        const auto full = Font::MakeAlpha(index,data);
+        for (float scale : Font::TextScales) {
+            const auto alpha = Font::MakeAlpha(index,data,scale);
+            Check(alpha.size()==size_t(w*scale)*size_t(h*scale) &&
+                  std::ranges::any_of(alpha,[](auto a){return a && a%17;}),
+                  "Japanese HD body and reading guides");
+            const auto ratio = scale * Font::OutlineScale / Font::Scale;
+            std::vector<std::uint8_t> outline(size_t(w*ratio)*size_t(h*ratio)*4);
+            Check(Font::MakeNameOutline(index,full,outline,scale),"Japanese name outline size");
+            bool ink=false, border=false;
+            for (size_t i=0;i<outline.size() && !(ink && border);i+=4) {
+                if (outline[i+3]<100) continue;
+                ink |= outline[i]>180;
+                border |= outline[i]<64;
+            }
+            Check(ink && border,"Japanese name face and outline");
+        }
+        data[0] ^= 1;
+        Check(Font::Identify(data,w)<0,"unknown glyph order must stay native");
+        ++index;
+    }
+    struct Texture { Sheet kind; unsigned at, w, h, bpp; };
+    constexpr Texture textures[] = {
+        {Sheet::FileDetails,0xaa629a4,512,256,4},{Sheet::MenuTitle,0xaae6bd8,512,128,1},
+        {Sheet::MenuDay,0xaaf6c20,128,32,1},{Sheet::Pictogram,0xab07cb0,256,128,2},
+        {Sheet::Countdown,0xab27dd0,128,128,1},{Sheet::HudClock,0xab2beb4,512,256,1},
+        {Sheet::Perfect,0xab6ea8c,256,64,1},{Sheet::NoPicture,0xab72cb8,512,256,1},
+        {Sheet::WorldMap,0xabb2d90,512,256,1},{Sheet::PressStart,0xac02efc,256,128,1}};
+    for (auto [kind,at,w,h,bpp] : textures) {
+        read(at,w*h*bpp);
+        Check(Counter::Identify(kind,data)>=0,"Japanese texture recognition");
+        if (kind==Sheet::Pictogram) {
+            namespace Hud=MM3D::HudSampling;
+            const auto hash=Common::ComputeHash64(data.data(),data.size());
+            Check(Hud::MatchesAtlas(w,h,Hud::RGBA4,hash),"Japanese song buttons and choice cursor filtering");
+        }
+        if (kind==Sheet::Perfect || kind==Sheet::Countdown) {
+            namespace Hud=MM3D::HudSampling;
+            const auto hash=Common::ComputeHash64(data.data(),data.size());
+            Check(Hud::MinigameLettering(w,h,Hud::ETC1A4,hash) && Fan::Boss(hash)<0,
+                  "Japanese minigame texture must bypass boss cards");
+        }
+        for (float scale : Font::TextScales) {
+            std::vector<std::uint8_t> rgba(size_t(w*scale)*size_t(h*scale)*4);
+            Check(Counter::MakeImage(kind,data,true,rgba,Font::BaseStrokeRadius,true,false,true,scale),
+                  "Japanese texture replacement");
+            const auto review = qEnvironmentVariable("DEKUI_JP_REVIEW_DIR");
+            if (scale==4 && !review.isEmpty()) {
+                // Local review of the final upload including shared HD and native layers.
+                QFile out(QDir(review).filePath(QString::number(int(kind))+".rgba"));
+                Check(out.open(QIODevice::WriteOnly) &&
+                      out.write(reinterpret_cast<const char*>(rgba.data()),rgba.size())==qint64(rgba.size()),
+                      "Japanese review texture export");
+            }
+        }
+    }
+    MM3D::Region::active_title = MM3D::Region::USA;
+    Check(!Fan::HasArtwork() && Counter::Identify(Sheet::PressStart,data)<0,"Japanese region isolation");
+}
+
+// Optional private cartridge fixture. Exercise real hooks, including restoring all native rows.
+void Japanese(const QString& rom,const QString& user) {
+    namespace Folder=MM3D::GameFolder;
+    Check(MM3D::PromptText::JapaneseSpan("はい")==std::string("\x6f\x30\x44\x30",4),"Japanese UTF-16 choices");
+    QByteArray digest;
+    Check(Folder::VerifyCartridge(rom,digest).isEmpty() && digest==Folder::JapanHash,"Japanese cartridge");
+    Check(Folder::ValidateSetup(user,digest).isEmpty(),"Japanese setup");
+    const auto data=Read(user+"load/mods/00040000000D6E00/romfs/message/jp/jpj.gmsg");
+    const auto dir=Word(data,data.size()-16), count=Word(data,data.size()-12);
+    Check(count==167 && Word(data,12)==1,"Japanese message directory");
+    Memory m(data);
+    for (unsigned i=0;i<count;++i) {
+        const auto at=dir+16*i,id=Word(data,at),row=Word(data,at+4),table=Word(data,at+8),n=Word(data,at+12);
+        const auto kind=id==0xc01 ? T::Kind::Owl : id==0x1b8a ? T::Kind::Song :
+                        n==3 ? T::Kind::Price : T::Kind::Controls;
+        for (unsigned v=n;v-->0;) {
+            if (kind==T::Kind::Controls) {
+                MM3D::ControlSwap::start_select=v&1;
+                MM3D::ControlSwap::shoulders=v&2;
+            }
+            Dispatch(m,id,kind,kind==T::Kind::Controls ? v/4 : v);
+            Check(m.bytes.mid(row+4,16)==data.mid(table+16*v,16),"Japanese variant metadata");
+            if (kind==T::Kind::Song && v) {
+                const auto raw=m.bytes.mid(Word(m.bytes,row+12),Word(m.bytes,row+16));
+                const auto original=data.mid(Word(data,table+8),Word(data,table+12));
+                const auto lineBreak=QByteArray::fromHex("7f000100");
+                const auto choices=original.indexOf(lineBreak);
+                Check(choices>0 && raw.count(lineBreak)==2 && raw.endsWith(original.mid(choices)),
+                      "Japanese Double Time needs one question row and both original choice rows");
+            }
+        }
+    }
+    Check(m.bytes==data,"Japanese original fully restored");
+    JapaneseArtwork(rom);
+}
+void Detection(const QString& base) {
+    namespace Fan = MM3D::FanText;
+    const auto input = base + "/samples", config = base + "/detect";
+    const auto directory = config.toStdString();
+    const auto check = [&](const QByteArray& sample, Fan::Language expected) {
+        Write(input + "/message/us/use.gmsg", Synthetic(sample));
+        Check(T::Import(input.toStdString(), directory).empty(), "sample pack imports");
+        const auto choice = T::PreferredLanguage(directory);
+        Check(choice.automatic && choice.resolved == expected, "detect unfamiliar archive");
+    };
+    check("você não uma são isso também ", Fan::Portuguese);
+    check("что это меня тебе если тебя ", Fan::Russian);
+    check("من في على هذا هذه إلى ", Fan::Arabic);
+    check("这个时候你见过他们吗 ", Fan::Chinese);
+    check("nie nie nie nie nie ", Fan::Off);
+    check("nie się że jest mnie dla что это меня тебе если тебя ", Fan::Off);
+    check("nie się że jest mnie dla ", Fan::Polish);
+    Check(!T::Mount(directory).empty() && Fan::Current() == Fan::Polish, "mount detected language");
+    Check(T::SetLanguage(directory, Fan::Off) && !T::PreferredLanguage(directory).automatic &&
+          Fan::Current() == Fan::Polish, "defer explicit English override");
+    Check(!T::Mount(directory).empty() && Fan::Current() == Fan::Off, "mount English override");
+    const auto path = config + "/translations/selection.json";
+    auto legacy = QJsonDocument::fromJson(Read(path)).object();
+    legacy.remove("language");
+    legacy.remove("detected");
+    Write(path, QJsonDocument(legacy).toJson());
+    Check(!T::PreferredLanguage(directory).automatic && T::PreferredLanguage(directory).resolved == Fan::Off,
+          "preserve legacy selection");
+    Check(T::SetLanguage(directory, std::nullopt) && T::PreferredLanguage(directory).automatic &&
+          T::PreferredLanguage(directory).resolved == Fan::Polish, "detect on legacy opt-in");
+    Write(input + "/message/us/usf.gmsg", Synthetic("что это меня тебе если тебя "));
+    check("nie się że jest mnie dla ", Fan::Off);
+    T::active.store(nullptr);
+}
+
+void GameLanguageSlots(const QString& base) {
+    namespace Player = MM3D::PlayerSettings;
+    namespace Fan = MM3D::FanText;
+    constexpr int english = 1, french = 2, spanish = 5;
+    const auto input = base + "/slots";
+    const auto profile = (base + "/slot-profile").toStdString();
+    const auto polish = Synthetic("nie się że jest mnie dla ");
+    const auto mount = [&](int saved, int expected) {
+        Check(!T::Mount(profile).empty(), "mount slot test pack");
+        const auto language = T::active.GameLanguage(saved);
+        Check(language == expected, "select a compatible game language");
+        Player::boot_text_language = Player::BootTextLanguage(language);
+        Check(Fan::Current() == Fan::Polish, "game and DekUI artwork use the same slot");
+    };
+    Player::game_language = spanish;
+    Write(input + "/message/us/use.gmsg", polish);
+    Check(T::Import(input.toStdString(), profile).empty(), "English slot import");
+    mount(spanish, english);
+    Check(Player::game_language == spanish, "keep saved Spanish preference");
+    Check(T::SetEnabled(profile, false) && T::active.GameLanguage(spanish) == english,
+          "disabled pack stays pinned until restart");
+    Check(T::Mount(profile).empty() && T::active.GameLanguage(spanish) == spanish,
+          "restore Spanish on next boot");
+    Write(input + "/message/us/usf.gmsg", polish);
+    Check(T::Import(input.toStdString(), profile).empty(), "two-slot import");
+    mount(french, french);
+    Check(T::active.GameLanguage(english) == french, "defer saved language changes until restart");
+    mount(spanish, english);
+    Check(QFile::remove(input + "/message/us/use.gmsg"), "remove English fixture");
+    Write(input + "/message/us/uss.gmsg", polish);
+    Check(T::Import(input.toStdString(), profile).empty(), "French and Spanish import");
+    mount(english, french);
+    mount(spanish, spanish);
+    Check(QFile::remove(input + "/message/us/usf.gmsg"), "remove French fixture");
+    Check(T::Import(input.toStdString(), profile).empty(), "Spanish-only import");
+    mount(english, spanish);
+    T::active.store(nullptr);
+    Player::game_language = english;
+    Player::boot_text_language = Player::BootTextLanguage(english);
+}
+
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
+    if (argc==4 && std::string_view(argv[1])=="--japan") {
+        Japanese(argv[2],argv[3]);
+        std::cout << "Japanese cartridge, dialogue and HD artwork passed.\n";
+        return 0;
+    }
     QTemporaryDir temp; Check(temp.isValid(),"temporary root");
+    Detection(temp.path());
+    GameLanguageSlots(temp.path());
     const auto input=temp.path()+"/input", config=temp.path()+"/config";
     const auto directory=config.toStdString();
     Check(!T::Requested(directory) && !T::Installed(directory) && T::Mount(directory).empty(),"default off");
@@ -150,6 +451,7 @@ int main(int argc,char** argv) {
     Check(T::Import(input.toStdString(),directory).empty(),"synthetic import");
     Check(!T::active.load(),"import does not change active session");
     Exercise(directory);
+    Check(T::active.GameLanguage(5) == 1, "unrecognized pack still selects its game slot");
     const auto pack=T::active.load(); Check(pack->archives.size()==1,"partial slot support");
     Check(!pack->archives.at(2).entries.contains(0x09e3),
           "boat prompt belongs to the imported translation");
@@ -159,19 +461,70 @@ int main(int argc,char** argv) {
         "menu texture preserved");
     Check(!QFileInfo::exists(QString::fromStdString(pack->romfs)+"code.bin"),"unrelated code ignored");
     Memory other(original); Check(!T::Owns(other,Memory::Self),"unimported slot follows stock handling");
+    namespace Fan = MM3D::FanText;
+    Check(Fan::Current()==Fan::Off && T::PreferredLanguage(directory).automatic &&
+          T::PreferredLanguage(directory).resolved==Fan::Off,"unclear dialogue defaults to English");
+    for (unsigned n=1; n<Fan::Count; ++n) {
+        auto before=T::active.load();
+        const auto language=static_cast<Fan::Language>(n);
+        Check(T::SetLanguage(directory,language) && !T::PreferredLanguage(directory).automatic &&
+              T::PreferredLanguage(directory).resolved==language,"save preference");
+        Check(T::active.load()==before && Fan::Current()!=language,"change deferred until restart");
+        Exercise(directory);
+        Check(Fan::Current()==language && Fan::ForSlot(4)==Fan::Off,"localized active slot only");
+        Artwork();
+        Check(MM3D::PromptText::Translate(2,"Items")!="Items" &&
+              MM3D::PromptText::Translate(4,"Items")=="Inventaire","prompt slot isolation");
+        const auto localized=T::active.load();
+        const auto& edits=localized->archives.at(2).entries;
+        Check(edits.contains(0x09e3) && edits.at(0xc01).variants[1].text !=
+              pack->archives.at(2).entries.at(0xc01).variants[1].text,"localized boat and owl");
+    }
+    Check(T::SetLanguage(directory,Fan::Off) && T::Mount(directory)==pack->romfs,"restore original layer");
+    Check(Fan::Current()==Fan::Off && Fan::slots_mask.load()==0 &&
+          MM3D::PromptText::Translate(2,"Items")=="Items","legacy session clears fan state");
+    T::active.store(pack);
     const auto selection=Read(config+"/translations/selection.json");
     Write(input+"/message/us/use.gmsg","bad archive");
     Check(!T::Import(input.toStdString(),directory).empty(),"reject malformed archive");
     Check(Read(config+"/translations/selection.json")==selection && T::active.load()==pack,"failed import preserves selection and session");
     Write(QString::fromStdString(pack->romfs)+"code.bin","unlisted");
     Check(T::Mount(directory).empty(),"reject tampered mounted pack");
+    Check(T::active.GameLanguage(5) == 5, "failed mount leaves Spanish active");
     // Optional local fixture: never copied into the repository or shipped.
-    if (argc==2) {
+    if (argc>=2) {
         const auto real=(temp.path()+"/real").toStdString();
         const auto error=T::Import(argv[1],real);
         if (!error.empty()) std::cerr << error << '\n';
-        Check(error.empty(),"provided pack imports"); Exercise(real);
+        Check(error.empty(),"provided pack imports");
+        if (argc==3) {
+            const auto language=static_cast<Fan::Language>(std::stoi(argv[2]));
+            const auto choice = T::PreferredLanguage(real);
+            Check(choice.automatic && choice.resolved == language, "detect provided pack language");
+        }
+        Exercise(real);
+        if (argc == 3) {
+            MM3D::PlayerSettings::boot_text_language =
+                MM3D::PlayerSettings::BootTextLanguage(T::active.GameLanguage(5));
+            Check(Fan::Current() == static_cast<Fan::Language>(std::stoi(argv[2])),
+                  "provided pack active with Spanish saved");
+        }
         std::cout << "Provided pack passed all message variants and restart checks.\n";
     }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(ANDROID)
+    {
+        const auto language = argc == 3 ? static_cast<Fan::Language>(std::stoi(argv[2])) : Fan::Polish;
+        const auto source = argc == 3 ? std::string(argv[1]) : input.toStdString();
+        const auto normal = (temp.path()+"/normal").toStdString();
+        Check(T::PreparePreview("invalid",source).size() && !T::PreviewActive(),"unknown preview rejected");
+        if (argc != 3) Write(input+"/message/us/use.gmsg",original);
+        Check(T::PreparePreview(Fan::Codes[language],source).empty(),"preview import");
+        Check(T::PreviewActive() && !T::Mount(normal).empty() && Fan::ForSlot(2)==language,"preview USA English slot");
+        Check(!T::Requested(normal) && !T::Installed(normal),"preview leaves profile alone");
+        T::active.store(nullptr);
+        Check(T::PreparePreview("en",{}).empty() && T::Mount(normal).empty() && !Fan::Current(),"English preview");
+        Check(T::active.GameLanguage(5) == 1, "English preview overrides Spanish without a pack");
+    }
+#endif
     std::cout << "Translation import/runtime checks passed.\n";
 }

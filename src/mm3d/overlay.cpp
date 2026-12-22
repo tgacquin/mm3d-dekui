@@ -2026,28 +2026,48 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if(ImGui::Checkbox("Show frame rate",&menu.show_performance))
                 save_settings();
             settings_size_control();
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(ANDROID)
+            if (Translation::PreviewActive()) {
+                const auto language = FanText::mounted.load();
+                ImGui::Text("Language preview: %s", language ? FanText::Names[language] : "English");
+                ImGui::TextWrapped("Launch normally to return to your saved language and translation settings.");
+                return;
+            }
+#endif
             constexpr int languages[]={1,2,5,3,4}; // Native CFG language IDs.
             const bool european = Region::active_title == Region::Europe;
+            const bool translated = Region::active_title == Region::USA && Translation::active.load();
             int selected=0;
             for(int i=0;i<(european ? 5 : 3);++i)if(PlayerSettings::game_language.load()==languages[i])selected=i;
-            if(ImGui::Combo("Game language",&selected,european ? "English\0Français\0Español\0Deutsch\0Italiano\0" : "English\0Français\0Español\0") && edit_profile()) {
+            if (Region::active_title == Region::Japan)
+                ImGui::TextUnformatted("Game language: Japanese");
+            else if(ImGui::Combo(translated ? "Saved game language" : "Game language",&selected,european ? "English\0Français\0Español\0Deutsch\0Italiano\0" : "English\0Français\0Español\0") && edit_profile()) {
                 PlayerSettings::game_language.store(languages[selected]);
                 PlayerSettings::game_language_status.store(1);
                 PlayerSettings::set_game_language.store(languages[selected]);
             }
-            hover_help("Changes the game's text language. Restart Dekui to apply. Settings menus remain in English.");
+            hover_help("Restart DekUI to apply your preference. An active translation uses a slot supplied by the pack. Settings menus remain in English.");
+            if (translated) {
+                const auto slot = PlayerSettings::boot_text_language.load();
+                const auto name = slot == 4 ? "French" : slot == 8 ? "Spanish" : "English";
+                if (slot != PlayerSettings::BootTextLanguage(languages[selected]))
+                    ImGui::TextWrapped("The translation overrides your preference with the %s slot this session. Your saved language is unchanged.", name);
+                else
+                    ImGui::TextWrapped("The translation uses your selected %s slot this session.", name);
+            }
             if(PlayerSettings::game_language_status.load()==2)
                 ImGui::TextWrapped("Game language saved. Restart Dekui to apply.");
             else if(PlayerSettings::game_language_status.load()==3)
                 ImGui::TextWrapped("Could not save the game language. Try selecting it again.");
             ImGui::SeparatorText("Fan translation");
-            if (european) {
+            if (Region::active_title != Region::USA) {
                 ImGui::TextWrapped("Imported translation packs currently require the USA cartridge.");
                 return;
             }
 #ifndef ANDROID
             if(ImGui::Button("Import translation folder...") && edit_profile()) Translation::import_requested.store(true);
 #endif
+            static Translation::LanguageChoice fan_language;
             static unsigned translation_revision=0;
             static bool translation_enabled=false, translation_installed=false;
             const auto revision=Translation::preferences_revision.load();
@@ -2055,6 +2075,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if(translation_revision!=revision) {
                 translation_enabled=Translation::Requested(directory);
                 translation_installed=Translation::Installed(directory);
+                fan_language=Translation::PreferredLanguage(directory);
                 translation_revision=revision;
             }
             ImGui::BeginDisabled(!translation_installed && !translation_enabled);
@@ -2069,8 +2090,37 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 }
             }
             ImGui::EndDisabled();
-            help_text("Imports USA-compatible translation packs in any language. Only messages changed by enabled DekUI features use English fallback: controls, classic save/time dialogue and multiplied shop prices. Other text stays translated. Importing or toggling takes effect when you restart the game.");
-            ImGui::TextUnformatted(Translation::active.load() ? "Imported translation active this session" : "Standard resources active this session");
+            help_text("On restart, DekUI uses your preferred slot if the pack includes it. Otherwise it selects an available slot automatically. Disable the pack and restart to return to your saved language.");
+#ifndef ANDROID
+            ImGui::BeginDisabled(!translation_installed || !translation_enabled);
+            static constexpr auto options = [] {
+                std::array<const char*, FanText::Count + 1> names{"Auto-detect"};
+                std::copy(FanText::Names.begin(), FanText::Names.end(), names.begin() + 1);
+                return names;
+            }();
+            int next_language = fan_language.automatic ? 0 : int(fan_language.resolved) + 1;
+            if (ImGui::Combo("DekUI text and artwork", &next_language, options.data(), int(options.size())) && edit_profile()) {
+                std::optional<FanText::Language> manual;
+                if (next_language) manual = static_cast<FanText::Language>(next_language - 1);
+                if (Translation::SetLanguage(directory, manual)) {
+                    fan_language=Translation::PreferredLanguage(directory);
+                    menu_status="Translation saved. Restart the game to apply.";
+                } else menu_status="Could not save the translation language.";
+            }
+            ImGui::EndDisabled();
+            help_text("Auto-detect checks known packs and samples dialogue locally. Choose a language manually to override it. Changes apply after restart. Uses 1x when HD text is off.");
+            if (translation_installed && fan_language.automatic) {
+                if (fan_language.resolved != FanText::Off)
+                    ImGui::Text("Detected %s", FanText::Names[fan_language.resolved]);
+                else
+                    ImGui::TextWrapped("Language unclear. DekUI uses English fallback until you choose a language manually.");
+            }
+            if (fan_language.resolved==FanText::Chinese)
+                ImGui::TextWrapped("Experimental wording. Requires a compatible USA pack with its own Chinese font.");
+            if (translation_enabled && fan_language.resolved!=FanText::mounted.load())
+                ImGui::TextWrapped("Restart the game to apply the selected language.");
+#endif
+            ImGui::TextUnformatted(translated ? "Imported translation active this session" : "Standard resources active this session");
         };
         const auto qol_controls=[&]() {
             if(ImGui::Checkbox("Faster Z-target recenter",&menu.fast_target_recenter)) {
@@ -2374,9 +2424,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(ImGui::BeginTabBar("Editor settings")) {
         if(ImGui::BeginTabItem("General")){
             general_controls();
-            ImGui::Text("Running cartridge: %s", Region::active_title == Region::Europe ? "PAL (Europe)" : "USA");
+            ImGui::Text("Running cartridge: %s", Region::active_title == Region::Japan ? "Japan" : Region::active_title == Region::Europe ? "PAL (Europe)" : "USA");
             int boot = static_cast<int>(dev_boot.load());
-            if (ImGui::Combo("Test region on next launch", &boot, "Normal startup\0USA\0PAL (Europe)\0"))
+            if (ImGui::Combo("Test region on next launch", &boot, "Normal startup\0USA\0PAL (Europe)\0Japan\0"))
                 dev_boot_request.store(boot);
             hover_help("Restart to boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
             if (dev_boot.load() == DevBoot::PAL && Region::active_title == Region::USA)
@@ -3789,7 +3839,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (ImGui::BeginTabItem("Advanced")) {
                 advanced_tab = true;
         ImGui::TextUnformatted("Azahar-derived application | developer slice");
-        ImGui::TextUnformatted("MM3D semantic mode: INACTIVE (exact USA revision unverified)");
+        ImGui::TextUnformatted("MM3D semantic mode: INACTIVE (cartridge revision unverified)");
         ImGui::Text("Host FPS (present submissions): %.2f", state.timing.host_fps);
         ImGui::Text("Guest FPS (GSP submissions): %.2f", state.timing.guest_fps);
         ImGui::Text("Host frame: %llu | Guest frame: %llu",

@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtEndian>
@@ -19,6 +20,12 @@
 #include "mm3d/classic_owl_return_text.h"
 #include "mm3d/classic_double_time_text.h"
 #include "mm3d/price_text_data.h"
+
+#ifndef ANDROID
+static void InitFanText() {
+    Q_INIT_RESOURCE(mm3d_fan);
+}
+#endif
 
 namespace MM3D::Translation {
 namespace {
@@ -104,12 +111,13 @@ std::map<U32, Message> Parse(const QByteArray& bytes) {
                 "Overlapping translation message payloads.");
     return messages;
 }
-// Build local runtime variants from existing, tested DekUI messages. No fan
-// translation text is compiled into the executable. All untouched entries keep
+// Build local runtime variants from existing, tested DekUI messages. Imported game
+// archives stay local. All untouched entries keep
 // their original bytes, attributes and IDs. Extra capacity is allocated in the
 // imported archive, not borrowed from another message or the guest stack.
-Archive Prepare(QByteArray& bytes, U32 language) {
-    const auto messages = Parse(bytes);
+Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {},
+                FanText::Language profile = FanText::Off) {
+    auto messages = Parse(bytes);
     Archive archive;
     archive.count = Word(bytes, 8);
     Put(bytes, 12, language);
@@ -121,6 +129,26 @@ Archive Prepare(QByteArray& bytes, U32 language) {
         e.kind = kind;
         e.variants.push_back({original.text, original.metadata, original.flags});
         e.variants.insert(e.variants.end(), replacements.begin(), replacements.end());
+        if (!dialogue.isEmpty()) {
+            const auto forms = dialogue.value(QString::number(id, 16).rightJustified(4, '0')).toObject();
+            for (unsigned i = 1; i < e.variants.size(); ++i) {
+                QString name;
+                switch (kind) {
+                case Kind::Controls:
+                    name = id == 0x1b94 ? "Time limit" :
+                           i == 2 && forms.contains("Stick click") ? "Stick click" : "Standard";
+                    break;
+                case Kind::Price: name = QString::number(i + 1) + QChar(0xd7); break;
+                case Kind::Song: name = QString("Time %1").arg(i); break;
+                case Kind::Owl: name = i == 1 ? "Save" : "Resume"; break;
+                }
+                const auto text = QByteArray::fromBase64(forms.value(name).toString().toLatin1(),
+                                                        QByteArray::AbortOnBase64DecodingErrors);
+                Require(!text.isEmpty() && text.size() % 2 == 0, "Invalid localized message.");
+                // Keep flags and live price metadata from the same guarded feature recipes.
+                e.variants[i].text = text.toStdString();
+            }
+        }
         size_t capacity = 0;
         for (const auto& v : e.variants) capacity = std::max(capacity, v.text.size());
         Require(capacity <= 65536, "Translation message is too large.");
@@ -133,10 +161,10 @@ Archive Prepare(QByteArray& bytes, U32 language) {
         Put(bytes, original.row + 16, e.capacity);
         Require(archive.entries.emplace(id, std::move(e)).second, "Overlapping DekUI message adaptations.");
     };
-    // The boat prompt replacements apply only to the built-in languages.
+    // Preserve the original boat text for legacy imports.
     constexpr U32 BoatCruise = 0x09e3;
     for (const auto& r : SingleScreenText::Replacements) {
-        if (r.id == BoatCruise) continue;
+        if (r.id == BoatCruise && dialogue.isEmpty()) continue;
         const auto found = messages.find(r.id);
         Require(found != messages.end(), "Translation lacks a control-instruction message.");
         auto stick = r.text;
@@ -144,6 +172,10 @@ Archive Prepare(QByteArray& bytes, U32 language) {
         const auto& o = found->second;
         add(r.id, Kind::Controls, {{std::string(r.text), o.metadata, o.flags},
                                   {std::string(stick), o.metadata, o.flags}});
+    }
+    if (!dialogue.isEmpty() && messages.contains(0x1b94)) {
+        const auto& limit = messages.at(0x1b94);
+        add(0x1b94, Kind::Controls, {{"", limit.metadata, limit.flags}});
     }
     const auto owl = messages.find(0xc01), song = messages.find(0x1b8a);
     Require(owl != messages.end() && song != messages.end() && owl->second.flags == 0xff0001 &&
@@ -205,7 +237,69 @@ bool AssetPath(const QString& path) {
     if (path.startsWith("message/") && path.endsWith(".gzf")) return true;
     return path.startsWith("menu/") && path.endsWith(".ctxb");
 }
-std::shared_ptr<Pack> LoadPack(const QString& path) {
+// Called only on validated source archives. The filename and header indicate
+// the replaced USA slot, so neither identifies the written language.
+FanText::Language DetectLanguage(const QByteArray& bytes, const QString& hash) {
+    using namespace FanText;
+    static const std::map<QString, Language> known{
+        {"9b071256aa9341050fa8a3fae408b53601c30bde49a87ddb1043ded121ca2d24", Portuguese},
+        {"1be2a2818df50d77bed511f386a706eb3b7c4cac40dceb6d4f75c4bbe12a4aac", Russian},
+        {"fe6256e5424385df465f3b469dadaf8a292e25cb75e54763aea1c2a3ddefa681", Polish},
+        {"cdf0e34df57c159601800f946a7259dab3d729a95efe832dd60fd43a89349c35", Arabic},
+    };
+    if (const auto it = known.find(hash); it != known.end()) return it->second;
+
+    // Updated packs often retain ordinary dialogue. Look for distinct words
+    // across many messages, ignoring control bytes and repeated table offsets.
+    static const std::array<QStringList, Count> markers{
+        QStringList{},
+        QStringLiteral("você não uma são isso também mais então muito aqui").split(' '),
+        QStringLiteral("что это меня тебе если тебя чтобы ещё уже здесь только").split(' '),
+        QStringLiteral("nie się że jest mnie dla czy już tylko żeby teraz").split(' '),
+        QStringLiteral("من في على هذا هذه إلى لكن أنت هل كان التي ذلك").split(' '),
+        QStringLiteral("这 们 吗 来 说 个 么 时 还 过 没 见 会").split(' '),
+    };
+    std::array<QSet<QString>, Count> seen;
+    std::array<unsigned, Count> hits{};
+    const U32 count = Word(bytes, 8), samples = std::min(count, 256u);
+    QSet<U32> offsets;
+    for (U32 i = 0; i < samples; ++i) {
+        const U32 row = 16 + 20 * (i * count / samples);
+        const U32 offset = Word(bytes, row + 12);
+        if (offsets.contains(offset)) continue;
+        offsets.insert(offset);
+        const auto length = std::min(Word(bytes, row + 16), 512u);
+        auto text = QString::fromUtf8(bytes.constData() + offset, length)
+                        .normalized(QString::NormalizationForm_KC).toLower();
+        for (auto& ch : text) if (!ch.isLetter()) ch = ' ';
+        const auto words = text.split(' ', Qt::SkipEmptyParts);
+        for (unsigned lang = 1; lang < Count; ++lang) {
+            bool hit = false;
+            for (const auto& word : markers[lang]) {
+                // Some Arabic patches store shaped text in visual order.
+                bool found = lang == Chinese ? text.contains(word) : words.contains(word);
+                if (!found && lang == Arabic) {
+                    auto reversed = word;
+                    std::reverse(reversed.begin(), reversed.end());
+                    found = words.contains(reversed);
+                }
+                if (found) {
+                    seen[lang].insert(word);
+                    hit = true;
+                }
+            }
+            if (hit) ++hits[lang];
+        }
+    }
+    const auto best = std::max_element(hits.begin(), hits.end());
+    const auto winner = static_cast<Language>(best - hits.begin());
+    if (*best < 24 || *best * 5 < samples || seen[winner].size() < 5) return Off;
+    for (unsigned lang = 1; lang < Count; ++lang)
+        if (lang != winner && hits[lang] * 10 >= *best) return Off;
+    return winner;
+}
+
+std::shared_ptr<Pack> LoadPack(const QString& path, FanText::Language* detected = nullptr) {
     const auto manifest = QJsonDocument::fromJson(Read(path + "/manifest.json")).object();
     Require(manifest.value("version").toInt() == Version, "Translation needs to be imported again for this version.");
     const auto files = manifest.value("files").toObject();
@@ -223,6 +317,12 @@ std::shared_ptr<Pack> LoadPack(const QString& path) {
         if (relative.startsWith("message/us/") && Slots.contains(relative.mid(11))) {
             const U32 language = Slots.at(relative.mid(11));
             pack->archives.emplace(language, Prepare(expected, language));
+            if (detected) {
+                const auto guess = DetectLanguage(original, it.value().toString());
+                // One artwork setting applies to all slots. Require agreement.
+                if (pack->archives.size() == 1) *detected = guess;
+                else if (*detected != guess) *detected = FanText::Off;
+            }
         }
         Require(Read(path + "/romfs/" + relative) == expected,
                 "Prepared translation changed or is damaged; reimport it.");
@@ -298,7 +398,8 @@ std::string Import(const std::string& source, const std::string& directory) {
         }
         Require(archives > 0, "No supported USA message archives were found.");
         Write(stage.path() + "/manifest.json", QJsonDocument(QJsonObject{{"version", Version}, {"files", hashes}}).toJson());
-        (void)LoadPack(stage.path());
+        FanText::Language detected = FanText::Off;
+        (void)LoadPack(stage.path(), &detected);
         const auto id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         const auto destination = Root(directory) + "/" + id;
         Require(QDir().rename(stage.path(), destination), "Could not finish translation import.");
@@ -306,17 +407,130 @@ std::string Import(const std::string& source, const std::string& directory) {
         // Publish last. Existing selections, standard mods, saves and settings
         // remain intact if validation or staging fails. Previous packs are kept.
         Write(Root(directory) + "/selection.json",
-              QJsonDocument(QJsonObject{{"pack", id}, {"enabled", true}}).toJson());
+              QJsonDocument(QJsonObject{{"pack", id}, {"enabled", true}, {"language", "auto"},
+                                        {"detected", FanText::Codes[detected]}}).toJson());
         ++preferences_revision;
         return {};
     } catch (const std::exception& e) { return e.what(); }
 }
-std::string Mount(const std::string& directory) {
+static LanguageChoice LanguageFrom(const QJsonObject& selection) {
+    if (selection.isEmpty()) return {};
+    // Legacy packs without a language key used the English fallback.
+    const bool automatic = selection.value("language").toString() == "auto";
+    const auto code = selection.value(automatic ? "detected" : "language").toString();
+    for (unsigned i = 1; i < FanText::Count; ++i)
+        if (code == FanText::Codes[i]) return {automatic, static_cast<FanText::Language>(i)};
+    return {automatic, FanText::Off};
+}
+LanguageChoice PreferredLanguage(const std::string& directory) {
+    try { return LanguageFrom(Selection(directory)); }
+    catch (...) { return {}; }
+}
+bool SetLanguage(const std::string& directory, std::optional<FanText::Language> value) {
+    if ((value && *value >= FanText::Count) || !Installed(directory)) return false;
+    try {
+        auto selection = Selection(directory);
+        if (!value && !selection.contains("detected")) {
+            FanText::Language detected = FanText::Off;
+            (void)LoadPack(Root(directory) + "/" + PackName(selection), &detected);
+            selection.insert("detected", FanText::Codes[detected]);
+        }
+        selection.insert("language", value ? FanText::Codes[*value] : "auto");
+        Write(Root(directory) + "/selection.json", QJsonDocument(selection).toJson());
+        ++preferences_revision;
+        return true;
+    } catch (...) { return false; }
+}
+
+// Regenerate the selected pack in a session-private layer. Neither a preference
+// change nor a failed conversion may overwrite a mounted archive or an import.
+static void Localize(Pack& pack, const QString& root, FanText::Language language) {
+#ifndef ANDROID
+    static const bool ready = (InitFanText(), true);
+    (void)ready;
+#endif
+    const auto path = QString(":/mm3d/fan/%1/dialogue.json").arg(FanText::Codes[language]);
+    const auto dialogue = QJsonDocument::fromJson(Read(path)).object();
+    Require(!dialogue.isEmpty(), "Missing fan translation data.");
+    auto session = std::make_shared<QTemporaryDir>(root + "/.session-XXXXXX");
+    Require(session->isValid(), "Cannot stage translated text.");
+    unsigned mask = 0;
+    const auto files = QJsonDocument::fromJson(Read(root + "/manifest.json")).object()["files"].toObject();
+    for (auto it = files.begin(); it != files.end(); ++it) {
+        const auto relative = it.key();
+        Require(AssetPath(relative), "Invalid translation asset.");
+        auto bytes = Read(root + "/source/" + relative);
+        Require(Hash(bytes) == it.value().toString(), "Translation source changed.");
+        if (relative.startsWith("message/us/") && Slots.contains(relative.mid(11))) {
+            const auto slot = Slots.at(relative.mid(11));
+            pack.archives.at(slot) = Prepare(bytes, slot, dialogue, language);
+            mask |= slot;
+        }
+        Write(session->path() + "/" + relative, bytes);
+    }
+    pack.romfs = (session->path() + "/").toStdString();
+    pack.session_files = session;
+    FanText::slots_mask.store(mask);
+    FanText::mounted.store(language);
+}
+
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(ANDROID)
+static std::unique_ptr<QTemporaryDir> preview;
+
+bool PreviewActive() {
+    return preview && Region::active_title.load() == Region::USA;
+}
+
+std::string PreparePreview(const std::string& code, const std::string& source) {
+    auto temp = std::make_unique<QTemporaryDir>();
+    if (!temp->isValid()) return "Could not create translation preview directory.";
+    if (code != "en") {
+        const auto& codes = FanText::Codes;
+        const auto it = std::find(codes.begin() + 1, codes.end(), code);
+        if (it == codes.end()) return "Unknown translation preview language.";
+        const auto directory = temp->path().toStdString();
+        if (auto error = Import(source, directory); !error.empty()) return error;
+        if (!SetLanguage(directory, static_cast<FanText::Language>(it - codes.begin())))
+            return "Could not select the preview language.";
+    }
+    preview = std::move(temp);
+    return {};
+}
+#endif
+
+int SessionPack::GameLanguage(int preferred) {
+    if (Region::active_title != Region::USA) return preferred;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(ANDROID)
+    if (PreviewActive()) preferred = 1; // English preview also works without a pack.
+#endif
+    const std::lock_guard lock(mutex);
+    if (!value || value->archives.empty()) return preferred;
+    if (!game_language) {
+        // Validated archives are keyed by GMSG slot in English, French, Spanish
+        // order. These differ from the console's CFG language identifiers.
+        const auto slot = PlayerSettings::BootTextLanguage(preferred);
+        const auto selected = value->archives.contains(slot) ? slot : value->archives.begin()->first;
+        game_language = selected == 4 ? 2 : selected == 8 ? 5 : 1;
+        LOG_INFO(Frontend, "Fan translation language: preferred CFG={}, session CFG={}, GMSG slot={}",
+                 preferred, *game_language, selected);
+    }
+    return *game_language;
+}
+
+std::string Mount(const std::string& profile) {
     active.store(nullptr);
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(ANDROID)
+    const auto directory = PreviewActive() ? preview->path().toStdString() : profile;
+#else
+    const auto& directory = profile;
+#endif
     try {
         const auto selection = Selection(directory);
         if (!selection.value("enabled").toBool(false)) return {};
-        const auto pack = LoadPack(Root(directory) + "/" + PackName(selection));
+        const auto root = Root(directory) + "/" + PackName(selection);
+        const auto pack = LoadPack(root);
+        const auto language = LanguageFrom(selection).resolved;
+        if (language != FanText::Off) Localize(*pack, root, language);
         active.store(pack);
         LOG_INFO(Frontend, "Imported translation enabled with guarded DekUI message fallbacks");
         return pack->romfs;

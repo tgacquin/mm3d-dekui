@@ -299,6 +299,7 @@ void SetTestConfig(const QString& config) {
 }
 #ifndef ENABLE_MM3D_GAME_FOLDER
 QString DevCartridgeKey(MM3D::DevBoot region) {
+    if (region == MM3D::DevBoot::Japan) return QStringLiteral("japanCartridge");
     return region == MM3D::DevBoot::PAL ? QStringLiteral("palCartridge") : QStringLiteral("usaCartridge");
 }
 QString UserBesideCartridge(const QString& path) {
@@ -315,7 +316,7 @@ QString PreparedDevUser(const QString& path) {
     if (target.isEmpty()) return {};
     // Opening the original dump should resolve the same setup as its portable alias.
     auto settings = DevBootSettings();
-    for (const auto region : {MM3D::DevBoot::USA, MM3D::DevBoot::PAL}) {
+    for (const auto region : {MM3D::DevBoot::USA, MM3D::DevBoot::PAL, MM3D::DevBoot::Japan}) {
         const auto known = settings.value(DevCartridgeKey(region)).toString();
         if (!known.isEmpty() && QFileInfo(known).canonicalFilePath() == target)
             return UserBesideCartridge(known);
@@ -326,7 +327,8 @@ QString CheckDevCartridge(const QString& path, MM3D::DevBoot expected, QString& 
                           MM3D::DevBoot* detected = nullptr) {
     QByteArray digest;
     if (auto error = MM3D::GameFolder::VerifyCartridge(path, digest); !error.isEmpty()) return error;
-    const auto region = digest == MM3D::GameFolder::EuropeHash ? MM3D::DevBoot::PAL : MM3D::DevBoot::USA;
+    const auto region = digest == MM3D::GameFolder::JapanHash ? MM3D::DevBoot::Japan :
+                        digest == MM3D::GameFolder::EuropeHash ? MM3D::DevBoot::PAL : MM3D::DevBoot::USA;
     if (expected != MM3D::DevBoot::Normal && region != expected)
         return QObject::tr("This cartridge belongs to the other region.");
     if (detected) *detected = region;
@@ -342,6 +344,10 @@ QString CheckDevCartridge(const QString& path, MM3D::DevBoot expected, QString& 
         return error;
     return MM3D::GameFolder::ValidateSetup(user, digest);
 }
+std::uint64_t DevTitle(MM3D::DevBoot region) {
+    if (region == MM3D::DevBoot::Japan) return MM3D::Region::Japan;
+    return region == MM3D::DevBoot::PAL ? MM3D::Region::Europe : MM3D::Region::USA;
+}
 QString dev_startup_rom;
 void ConfigureDevBoot(QWidget* parent, MM3D::DevBoot region, const QString& current) {
     auto settings = DevBootSettings();
@@ -350,10 +356,11 @@ void ConfigureDevBoot(QWidget* parent, MM3D::DevBoot region, const QString& curr
         QString path = settings.value(key).toString(), user;
         if (!QFileInfo(path).isFile()) {
             if (QFileInfo(current).isFile() && MM3D::Region::active_title ==
-                (region == MM3D::DevBoot::PAL ? MM3D::Region::Europe : MM3D::Region::USA)) path = current;
+                (DevTitle(region))) path = current;
         }
         if (!QFileInfo(path).isFile() || !CheckDevCartridge(path, region, user).isEmpty()) {
-            path = QFileDialog::getOpenFileName(parent, region == MM3D::DevBoot::PAL ?
+            path = QFileDialog::getOpenFileName(parent, region == MM3D::DevBoot::Japan ?
+                QObject::tr("Choose the Japanese Rev 1 cartridge") : region == MM3D::DevBoot::PAL ?
                 QObject::tr("Choose the PAL Rev 1 cartridge") : QObject::tr("Choose the USA Rev 1 cartridge"),
                 QFileInfo(current).absolutePath(), QObject::tr("3DS cartridges (*.cci *.3ds)"), nullptr,
                 QFileDialog::DontResolveSymlinks);
@@ -371,7 +378,8 @@ void ConfigureDevBoot(QWidget* parent, MM3D::DevBoot region, const QString& curr
 QString LoadDevBoot(const QStringList& args) {
     auto settings = DevBootSettings();
     const int saved = settings.value(QStringLiteral("region"), 0).toInt();
-    const bool selected = saved == int(MM3D::DevBoot::USA) || saved == int(MM3D::DevBoot::PAL);
+    const bool selected = saved == int(MM3D::DevBoot::USA) || saved == int(MM3D::DevBoot::PAL) ||
+                          saved == int(MM3D::DevBoot::Japan);
     auto region = selected ? static_cast<MM3D::DevBoot>(saved) : MM3D::DevBoot::Normal;
     MM3D::dev_boot.store(region);
     const bool default_cartridge = args.size() == 2 && args[1] == QStringLiteral("mm3d.cci") &&
@@ -390,7 +398,15 @@ QString LoadDevBoot(const QStringList& args) {
         SetTestConfig(config);
         settings.setValue(DevConfigKey(user), config);
     }
-    MM3D::Region::active_title = region == MM3D::DevBoot::PAL ? MM3D::Region::Europe : MM3D::Region::USA;
+    MM3D::Region::active_title = DevTitle(region);
+    const auto preview = qEnvironmentVariable("DEKUI_PREVIEW_LANGUAGE");
+    if (!preview.isEmpty()) {
+        if (region != MM3D::DevBoot::USA)
+            return QObject::tr("Translation previews require the USA cartridge.");
+        const auto error = MM3D::Translation::PreparePreview(
+            preview.toStdString(), qEnvironmentVariable("DEKUI_PREVIEW_PACK").toStdString());
+        if (!error.empty()) return QString::fromStdString(error);
+    }
     dev_startup_rom = path;
     return {};
 }
@@ -1463,12 +1479,16 @@ void GMainWindow::ConnectWidgetEvents() {
         if(MM3D::Translation::import_requested.exchange(false)) {
             const auto folder=QFileDialog::getExistingDirectory(this,tr("Import translation: select romfs folder"));
             if(!folder.isEmpty()) {
-                const auto error=MM3D::Translation::Import(folder.toStdString(),
-                    FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir)+"mm3d-local/");
-                if(error.empty())
-                    QMessageBox::information(this,tr("Translation imported"),
-                        tr("Restart the game to use the translation. Messages changed by enabled DekUI features use English fallback; other text stays translated. You can disable the pack under General → Fan translation."));
-                else QMessageBox::warning(this,tr("Translation import failed"),QString::fromStdString(error));
+                const auto directory=FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir)+"mm3d-local/";
+                const auto error=MM3D::Translation::Import(folder.toStdString(),directory);
+                if(error.empty()) {
+                    const auto language=MM3D::Translation::PreferredLanguage(directory).resolved;
+                    const auto message = language == MM3D::FanText::Off
+                        ? tr("Language unclear. DekUI text and artwork will use English fallback.")
+                        : tr("Detected %1 for DekUI text and artwork.").arg(QString::fromUtf8(MM3D::FanText::Names[language]));
+                    QMessageBox::information(this,tr("Translation imported"),message + QStringLiteral("\n\n") +
+                        tr("Restart the game to use the pack. DekUI selects a compatible game slot automatically and keeps your saved language. You can adjust text and artwork under General → Fan translation."));
+                } else QMessageBox::warning(this,tr("Translation import failed"),QString::fromStdString(error));
             }
             render_window->setFocus();
         }

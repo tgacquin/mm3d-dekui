@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include <atomic>
+#include "mm3d/fan_text.h"
 #include <array>
 #include "mm3d/control_swap_text.h"
 #include <cstdint>
@@ -35,23 +36,44 @@ struct Archive {
 struct Pack {
     std::map<U32, Archive> archives;
     std::string romfs;
+    std::shared_ptr<void> session_files;
 };
 // Published only when mounting the game, never while a dialogue is open.
 class SessionPack {
 public:
+    // Resolve once per mount so changes to the saved preference wait for restart.
+    int GameLanguage(int preferred);
     std::shared_ptr<const Pack> load() const {
         const std::lock_guard lock(mutex);
         return value;
     }
     void store(std::shared_ptr<const Pack> pack) {
         const std::lock_guard lock(mutex);
+        game_language.reset();
+        if (!pack) {
+            FanText::mounted.store(FanText::Off);
+            FanText::slots_mask.store(0);
+        }
         value = std::move(pack);
     }
 private:
     mutable std::mutex mutex;
+    std::optional<int> game_language;
     std::shared_ptr<const Pack> value;
 };
 inline SessionPack active;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(ANDROID)
+// Developer launch only. Initialized before the emulation thread starts.
+std::string PreparePreview(const std::string& code, const std::string& source);
+bool PreviewActive();
+#endif
+struct LanguageChoice {
+    bool automatic = true;
+    FanText::Language resolved = FanText::Off;
+};
+LanguageChoice PreferredLanguage(const std::string& directory);
+// A missing override selects auto-detection. Off explicitly selects English.
+bool SetLanguage(const std::string& directory, std::optional<FanText::Language> value);
 inline std::atomic<bool> import_requested{false};
 inline std::atomic<unsigned> preferences_revision{1};
 std::string Import(const std::string& source, const std::string& directory);

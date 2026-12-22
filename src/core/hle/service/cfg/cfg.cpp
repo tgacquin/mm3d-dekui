@@ -10,6 +10,9 @@
 #include <cryptopp/osrng.h>
 #include <cryptopp/sha.h>
 #include <fmt/ranges.h>
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/translation.h"
+#endif
 #include "common/archives.h"
 #include "common/file_util.h"
 #include "common/hacks/hack_manager.h"
@@ -640,6 +643,15 @@ void Module::Interface::TranslateCountryInfo(Kernel::HLERequestContext& ctx) {
     rb.PushRaw<ConsoleCountryInfo>(final_info);
 }
 
+// Only guest IPC replies use the pack's language. Host settings and region
+// selection must keep reading the underlying console preference.
+#ifdef ENABLE_MM3D_PRESENTATION
+static void ApplyTranslationLanguage(Result result, u32 block_id, std::vector<u8>& data) {
+    if (result.IsSuccess() && block_id == LanguageBlockID && data.size() == 1)
+        data[0] = static_cast<u8>(MM3D::Translation::active.GameLanguage(data[0]));
+}
+#endif
+
 void Module::Interface::GetConfig(Kernel::HLERequestContext& ctx) {
     IPC::RequestParser rp(ctx);
     u32 size = rp.Pop<u32>();
@@ -648,7 +660,11 @@ void Module::Interface::GetConfig(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
     std::vector<u8> data(size);
-    rb.Push(cfg->GetConfigBlock(block_id, size, AccessFlag::UserRead, data.data()));
+    const auto result = cfg->GetConfigBlock(block_id, size, AccessFlag::UserRead, data.data());
+#ifdef ENABLE_MM3D_PRESENTATION
+    ApplyTranslationLanguage(result, block_id, data);
+#endif
+    rb.Push(result);
     buffer.Write(data.data(), 0, data.size());
     rb.PushMappedBuffer(buffer);
 }
@@ -661,7 +677,11 @@ void Module::Interface::GetSystemConfig(Kernel::HLERequestContext& ctx) {
 
     IPC::RequestBuilder rb = rp.MakeBuilder(1, 2);
     std::vector<u8> data(size);
-    rb.Push(cfg->GetConfigBlock(block_id, size, AccessFlag::SystemRead, data.data()));
+    const auto result = cfg->GetConfigBlock(block_id, size, AccessFlag::SystemRead, data.data());
+#ifdef ENABLE_MM3D_PRESENTATION
+    ApplyTranslationLanguage(result, block_id, data);
+#endif
+    rb.Push(result);
     buffer.Write(data.data(), 0, data.size());
     rb.PushMappedBuffer(buffer);
 }
@@ -840,7 +860,6 @@ Result Module::GetConfigBlock(u32 block_id, u32 size, AccessFlag accesss_flag, v
         void* pointer = nullptr;
         CASCADE_RESULT(pointer, GetConfigBlockPointer(block_id, size, accesss_flag));
         std::memcpy(output, pointer, size);
-
         return ResultSuccess;
     }
 }

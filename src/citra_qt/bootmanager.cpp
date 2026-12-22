@@ -32,6 +32,7 @@
 #include "mm3d/diagnostics.h"
 #include "mm3d/input_latency.h"
 #include "mm3d/player_settings.h"
+#include "mm3d/translation.h"
 #include "core/hle/service/cfg/cfg.h"
 #endif
 #include "input_common/motion_emu.h"
@@ -120,8 +121,10 @@ void EmuThread::run() {
     bool was_active = false;
 #ifdef ENABLE_MM3D_PRESENTATION
     auto game_language_config = Service::CFG::GetModule(system);
-    MM3D::PlayerSettings::game_language.store(game_language_config->GetSystemLanguage());
-    MM3D::PlayerSettings::boot_text_language = MM3D::PlayerSettings::BootTextLanguage(game_language_config->GetSystemLanguage());
+    const auto saved_language = game_language_config->GetSystemLanguage();
+    MM3D::PlayerSettings::game_language.store(saved_language);
+    MM3D::PlayerSettings::boot_text_language =
+        MM3D::PlayerSettings::BootTextLanguage(MM3D::Translation::active.GameLanguage(saved_language));
     MM3D::PlayerSettings::game_language_status.store(0);
     const auto apply_game_language = [&] {
         using namespace MM3D::PlayerSettings;
