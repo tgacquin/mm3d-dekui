@@ -22,8 +22,8 @@ inline constexpr std::array<std::pair<U32,U32>,10> Guards{{
     {0x6717ec,0x0004020f}
 }};
 template<class M> bool CodeMatches(M& m){for(auto [a,w]:Guards)if(m.Read(a)!=w)return false;return true;}
-template<class M> bool Suppress(M& m,U32 actor) {
-    if(!disabled||actor<0x100000||actor>0x3ffff3f4||(actor&3))return false;
+template<class M> bool Suppress(M& m,U32 actor,bool no_rumors = false) {
+    if((!disabled && !no_rumors)||actor<0x100000||actor>0x3ffff3f4||(actor&3))return false;
     auto id=m.Read(actor);
     return id&&(*id&65535)==0x20f&&m.Read(actor+0xb68)==0x56dd04;
 }

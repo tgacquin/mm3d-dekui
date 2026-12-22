@@ -1,0 +1,745 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include "mm3d/bomber_approach.h"
+#include "mm3d/classic_bomber_scene.h"
+#include "mm3d/classic_bomber_fan.h"
+#include "mm3d/classic_bombers.h"
+#include "mm3d/control_swap_text.h"
+#include "mm3d/name_keyboard.h"
+
+using namespace MM3D::ClassicBombers;
+void Check(bool ok, const char* label) {
+    if (!ok)
+        throw std::runtime_error(label);
+}
+struct Memory {
+    std::map<U32, U32> words;
+    std::optional<U32> Read(U32 a) {
+        if (!words.contains(a))
+            return {};
+        return words[a];
+    }
+    U32 Read8(U32 a) {
+        return (words[a & ~3u] >> ((a & 3) * 8)) & 255;
+    }
+    U32 Read16(U32 a) {
+        return Read8(a) | (Read8(a + 1) << 8);
+    }
+    void Write8(U32 a, U32 value) {
+        auto& v = words[a & ~3u];
+        auto shift = (a & 3) * 8;
+        v = (v & ~(255u << shift)) | ((value & 255) << shift);
+    }
+    void Write16(U32 a, U32 value) {
+        auto& v = words[a & ~3u];
+        auto shift = (a & 2) * 8;
+        v = (v & ~(65535u << shift)) | ((value & 65535) << shift);
+    }
+    void Write(U32 a, U32 v) {
+        words[a] = v;
+    }
+};
+void CheckNotebookCamera() {
+    Memory m;
+    constexpr U32 play = 0x08041de0, cam = play + 0x408;
+    constexpr U32 jim = 0x091c09b0, player = 0x09000000, sp = 0x0fff0000;
+    m.Write(sp + 0x24, cam + 0x30);
+    m.Write(sp + 0x78, cam + 0x100);
+    m.Write(cam + 0xa0, play);
+    m.Write(cam + 0xa4, player);
+    m.Write(cam + 0xbc, jim);
+    m.Write(cam + 0x3c, jim);
+    m.Write(cam + 0x158, 11);
+    m.Write(play + 0xa78, 0);
+    m.Write(play + 0x20dc, player);
+    m.Write(player + 0x1fc, 4u << 24);
+    m.Write(jim + 0xb5c, Lineup::ChallengeDialogue);
+    m.Write16(jim + 0xb98, 3);
+    m.Write16(jim + 0xbce, 0);
+    m.Write16(jim + 0x11a, JimRules);
+    m.Write(cam + 0x2c, 30);
+    m.Write(cam + 0x4c, 30);
+    m.Write(cam + 0x110, std::bit_cast<U32>(45.f));
+    m.Write(cam + 0x20, std::bit_cast<U32>(35.f));
+    m.Write(cam + 0x50, std::bit_cast<U32>(-666.f));
+    m.Write(cam + 0x5c, std::bit_cast<U32>(-666.03064f));
+    m.Write(sp + 0x2c, 0x1234); // retain TALK's pitch
+    auto run = [&](int start, int first, int other, int chosen, int fallback) {
+        auto copy = m;
+        copy.Write(sp + 0x40, start);
+        copy.Write16(sp + 0x2e, first);
+        copy.Write(sp + 0xa8, other);
+        auto expected = copy.words;
+        expected[sp + 0x2c] = (U32(chosen) << 16) | 0x1234;
+        expected[sp + 0xa8] = U32(fallback);
+        std::array<U32, 16> r{};
+        std::array<U32, 64> fp{};
+        r[4] = cam;
+        r[13] = sp;
+        r[15] = NotebookCamera::TalkSetup + 4;
+        const auto svc = Instruction(NotebookCamera::TalkSetup, 0xe1dd02fe) & 0xffffff;
+        Check(svc >= FirstSVC && svc < FirstSVC + std::size(Sites), "TALK setup hook");
+        Handle(copy, r, fp, svc - FirstSVC);
+        Check(r[0] == U32(chosen) && r[15] == NotebookCamera::TalkSetup + 4, "resume native TALK setup");
+        Check(copy.words == expected, "only the two TALK yaw candidates may change");
+    };
+    status = Status::On;
+    // Native candidate pairs from the five lineup positions, in binary angles.
+    // The last slot needs a smaller turn even on the nearer side.
+    run(-8, 8932, 3540, 3540, 8932);
+    run(-8, 6184, -966, -966, 6184);
+    run(-8, -5421, 1903, 1903, -5421);
+    run(-8, -8527, -2681, -2681, -8527);
+    run(-8, -9900, -6704, -8 - NotebookCamera::ReturnArc, -9900);
+    run(0, 5000, 6000, NotebookCamera::ReturnArc, 6000);
+    run(32760, -32760, 24000, -32760, 24000); // short turn across signed wrap
+    run(-32000, 21000, 31000, 31000, 21000);
+    run(-15565, -11015, 12000, -11015, 12000); // already short enough
+    for (auto [address, value] : std::array<std::pair<U32, U32>, 9>{{
+             {jim + 0xb5c, 0x380760}, {jim + 0xb98, 4}, {jim + 0x118, 0}, {player + 0x1fc, 3u << 24},
+             {play + 0xa78, 1u << 16}, {cam + 0x158, 0}, {cam + 0xbc, 0}, {cam + 0x3c, 0},
+             {sp + 0x24, 0}}}) {
+        const auto saved = m.words.at(address);
+        m.words[address] = value;
+        run(-8, -9900, -6704, -9900, -6704);
+        m.words[address] = saved;
+    }
+    // The hideout uses the same rules message with its own action and route
+    // flag. Its arrival angle varies with Link's position in the alley.
+    m.Write16(jim + 0xbce, 1);
+    m.Write16(jim + 0xb98, 0);
+    m.Write(jim + 0xb5c, 0x380760);
+    run(16384, 23969, 13603, 13603, 23969);
+    run(16384, 10621, 20641, 20641, 10621);
+    run(16384, 7468, 17534, 17534, 7468);
+    for (U32 message : {0x72fu, 0x730u, 0x734u, 0x735u}) {
+        m.Write16(jim + 0x11a, message);
+        run(16384, 10621, 20641, 10621, 20641);
+    }
+    m.Write16(jim + 0x11a, JimRules);
+    status = Status::Off;
+    run(16384, 10621, 20641, 10621, 20641);
+}
+void Gameplay() {
+    Memory m;
+    for (const auto& s : Sites) {
+        m.words[s.pc] = s.word;
+        m.words[s.pc + 4] = s.next;
+    }
+    for (const auto& s : Lineup::Code)
+        m.words[s.pc] = s.word;
+    m.words[Lineup::RotateHead] ^= 1;
+    Check(!CodeMatches(m), "reject modified head callback");
+    m.words[Lineup::RotateHead] ^= 1;
+    constexpr U32 self = 0x1000000, base = 0x1200000;
+    m.words[self + 4] = base;
+    m.words[self + 8] = base + 16;
+    m.words[self + 16] = 20;
+    m.words[base] = 0x47534d47;
+    m.words[base + 8] = Count;
+    m.words[Quest] = 0x99;
+    m.words[Events] = 0x100000;
+    m.words[Week] = 0;
+    auto start = [&](U32 language, bool enabled = true, bool translation = false) {
+        status = Status::Waiting;
+        requested = enabled;
+        m.words[base + 12] = language;
+        Message(m, self, 0, translation);
+        return status.load();
+    };
+    Check(start(2, false) == Status::Off, "default");
+    Check(start(2, true, true) == Status::Unsupported, "translated");
+    Check(start(512) == Status::Unsupported, "unknown language");
+    Check(start(2) == Status::Unsupported, "unprepared scene");
+    resources_ready = true;
+    m.words[base + 8] = OriginalCount;
+    Check(start(2) == Status::Unsupported, "no supplemental dialogue");
+    m.words[base + 8] = Count;
+    m.words[Sites[0].pc] ^= 4;
+    Check(start(2) == Status::Unsupported, "changed instructions");
+    m.words[Sites[0].pc] ^= 4;
+    for (const auto& s : Sites)
+        m.words[s.pc] = Instruction(s.pc, s.word);
+    for (const auto& archive : Archives)
+        Check(start(archive.language) == Status::On, "supported language");
+    Message(m, self, 0x2053, false);
+    Check(m.words[Quest] == 0x99, "ordinary farewell");
+    Message(m, self, 0x71c, false);
+    Check(m.words[Quest] == (0x99 | Notebook) && m.words[Events] == 0x100000, "pending membership");
+    requested = false;
+    Message(m, self, 0x715, false);
+    Check(status == Status::On && AwaitingNotebook(m), "disable takes effect next boot");
+    std::array<U32, 16> r{};
+    std::array<U32, 64> fp{};
+    auto run = [&](U32 pc) {
+        for (U32 i = 0; i < std::size(Sites); ++i)
+            if (Sites[i].pc == pc) {
+                Handle(m, r, fp, i);
+                return;
+            }
+        throw std::runtime_error("missing site");
+    };
+    constexpr U32 play = 0x2100000, box = 0x2300000;
+    auto closePickup = [&](U32 pc, U32 id, U32 count) {
+        r[0] = play;
+        r[1] = PendingEventCount;
+        r[4] = box;
+        m.Write16(box + CurrentMessage, id);
+        m.Write16(play + EventMessage, 0xffff);
+        m.Write16(play + PendingEvents, 12);
+        m.Write16(play + PendingEventCount - 1, (count << 8) | 0xab);
+        run(pc);
+        Check(m.Read8(play + PendingEventCount - 1) == 0xab, "preserve adjacent field");
+        return r[1];
+    };
+    auto checkHideout = [&](bool relocated) {
+        auto load = [&](U32 pc, U32 literal, unsigned reg, float original) {
+            m.words[literal] = std::bit_cast<U32>(original);
+            fp.fill(0);
+            run(pc);
+            const float value = std::bit_cast<float>(fp[reg]);
+            Check(relocated || value == original, "preserve native position outside the quest");
+            return value;
+        };
+        const float triggerX = load(0x4b6978, 0x4b6b04, 0, 1340);
+        const float triggerZ = load(0x4b697c, 0x4b6b08, 1, -1795);
+        float x = load(0x33e6ac, 0x33e6fc, 0, 1360);
+        float z = load(0x33e6b0, 0x33e700, 1, -1870);
+        const float stopX = load(0x38067c, 0x380740, 16, 1350);
+        const float stopZ = load(0x3806a4, 0x380744, 0, -1800);
+        const float inverseZ = load(0x3806b8, 0x380748, 2, 1800);
+        if (!relocated)
+            return;
+
+        auto triggers = [&](float linkX, float linkZ) {
+            return std::hypot(linkX - triggerX, linkZ - triggerZ) < 80;
+        };
+        Check(!triggers(1380, -2088) && triggers(1375, -2088), "first step out of the alley");
+        Check(triggers(1370, -2108) && triggers(1370, -2068), "both sides of the exit");
+        Check(!triggers(1340, -1795), "no trigger at the old corner");
+        Check(x < 1375 && z < -2117 && z < stopZ, "Jim runs in from the right");
+        Check(stopX < 1375 && std::abs(stopZ + 2088) < 10, "Jim stops in front of Link");
+
+        // Replay the native approach and its separate four-unit arrival test.
+        for (int frame = 0; frame < 45; ++frame) {
+            x += std::clamp((stopX - x) * 0.3f, -2.0f, 2.0f);
+            z += std::clamp((stopZ - z) * 0.3f, -2.0f, 2.0f);
+            if (std::hypot(x - stopX, z + inverseZ) < 4) {
+                Check(frame >= 30, "keep the run visible before dialogue");
+                return;
+            }
+        }
+        Check(false, "Jim reaches the conversation trigger");
+    };
+    checkHideout(true);
+    for (const auto& s : Sites) {
+        if (s.action != Action::QuestRead)
+            continue;
+        r[(s.word >> 16) & 15] = SaveBase;
+        run(s.pc);
+        Check(r[(s.word >> 12) & 15] == 0x99 && m.words[Quest] == (0x99 | Notebook),
+              "masked only on read");
+    }
+    auto checkAlarmTutorial = [&](bool deferred) {
+        for (U32 flags : {0x15u, 0x55u}) {
+            const U32 saved = 0xaabb00ccu | (flags << 8);
+            m.words[AlarmFlags & ~3u] = saved;
+            const U32 expected = deferred ? flags | AlarmTutorialSeen : flags;
+            r[11] = SaveBase + 0x1000;
+            run(0x2e3474);
+            Check(r[0] == expected, "Romani alarm tutorial");
+            for (U32 pc : {0x51abc8u, 0x51b3dcu}) {
+                r[0] = SaveBase + 0x1000;
+                run(pc);
+                Check(r[1] == expected, "Anju and Gorman alarm tutorial");
+            }
+            Check(m.words[AlarmFlags & ~3u] == saved, "do not consume the alarm tutorial");
+        }
+    };
+    auto checkAccess = [&](bool member) {
+        checkAlarmTutorial(!member);
+        r[0] = SaveBase;
+        const U32 flags = m.words[Quest];
+        run(0x7d071c);
+        const U32 visible = member ? flags : flags & ~Notebook;
+        Check(r[3] == ((visible >> 16) & 255) && m.words[Quest] == flags,
+              "Start/Select respects membership without changing the save");
+        r[9] = SaveBase + 0x1000;
+        m.words[Week] |= 0x80;
+        run(0x56e41c);
+        Check(r[0] == (member ? 0x80 : 0), "member greeting only after receipt");
+        Check(m.words[Week] & 0x80, "preserve weekly flag");
+        for (U32 form : {4u, 3u, 2u, 1u}) {
+            const U32 expected = !member && form == 4 ? 0 : form;
+            r[9] = 0x2100000;
+            m.words[r[9] + 0x1fc] = form << 24;
+            for (U32 pc : {0x56de8cu, 0x56e0c4u, 0x56e394u}) {
+                run(pc);
+                Check(r[0] == expected, "approach and manual talk");
+            }
+            // Advancing an ordinary greeting rechecks eligibility using a different register.
+            r[11] = r[9];
+            r[9] = 0x2200000;
+            m.words[r[9] + 0x1fc] = 1u << 24;
+            run(0x56836c);
+            Check(r[0] == expected && m.Read8(r[11] + 0x1ff) == form,
+                  "no mid-conversation switch to a rumor");
+        }
+    };
+    m.words[Quest] |= 0xa50000;
+    checkAccess(false);
+    m.words[Quest] = 0x99 | Notebook;
+    r[4] = 0x2000000;
+    r[0] = 0x719;
+    run(0x37e3c8);
+    Check(m.Read16(r[4] + 26) == 0x71d, "greeting");
+    run(0x4d1e80);
+    Check(r[2] == 2 && m.Read16(r[4] + 164) == 4, "invite");
+    m.Write16(r[4] + 198, 1);
+    run(0x4d1e80);
+    Check(m.Read16(r[4] + 164) == 3, "declined");
+    m.words[Week] = Retry;
+    run(0x4d1e80);
+    Check(m.Read16(r[4] + 164) == 11, "retry");
+    Check(start(2, false) == Status::Off, "restart off");
+    run(0x4d1e80);
+    Check(r[2] == 0, "vanilla human balloon reaction when disabled");
+    Check(closePickup(0x1d7864, NotebookPickup, 0) == 0, "original pickup timing when disabled");
+    requested = true;
+    Message(m, self, 0x71c, false);
+    Check(status == Status::Off, "enable takes effect next boot");
+    r[0] = 0x719;
+    run(0x37e3c8);
+    Check(m.Read16(r[4] + 26) == 0x719, "vanilla Jim greeting");
+    checkHideout(false);
+    checkAccess(true);
+    r[9] = SaveBase;
+    run(0x4b6950);
+    Check(r[0] == (0x99 | Notebook), "vanilla ownership");
+    start(2);
+    for (U32 pc : {0x1d7864u, 0x1d7e5cu}) {
+        Check(closePickup(pc, 0x51, 0) == 0, "ordinary pickup");
+        Check(closePickup(pc, NotebookPickup, 1) == 1 && m.Read16(play + PendingEvents) == 12 &&
+                  m.Read16(play + EventMessage) == 0xffff, "preserve unrelated event");
+        Check(closePickup(pc, NotebookPickup, 0) == 1 &&
+                  m.Read16(play + PendingEvents) == ReceiptEvent &&
+                  m.Read16(play + EventMessage) == NotebookPickup, "queue at pickup close");
+    }
+    m.Write8(play + PendingEventCount, 0);
+    m.Write16(play + EventMessage, 0xffff);
+    r[8] = play + 0x8320;
+    r[6] = 0x715;
+    run(0x1cd00c);
+    Check(r[0] == ~U32{0} && !m.Read8(play + PendingEventCount), "signed native gate");
+    r[6] = JimRules;
+    run(0x1cd00c);
+    run(0x1cd00c);
+    Check(r[0] == NotebookPickup && m.Read8(play + PendingEventCount) == 1 &&
+              m.Read16(play + PendingEvents) == ReceiptEvent, "direct transition queues once");
+    Check(Instruction(0x2c463c, 0xe3a00000) == 0xe3a00000, "leave native pickup intact");
+    r[3] = SaveBase;
+    run(0x2204fc);
+    Check(m.words[Events] == 0x100000 && !(r[4] & Notebook), "allow receipt into queue");
+    m.words[Events] |= Received;
+    r[1] = SaveBase;
+    run(0x1d2850);
+    Check((r[1] & Notebook) && m.words[Events] == (0x100000 | Received),
+          "receipt can update the code entry and show the native popup");
+    Check(closePickup(0x1d7864, NotebookPickup, 0) == 0, "do not bind an already received Notebook");
+    r[3] = SaveBase;
+    run(0x2204fc);
+    Check((r[4] & Notebook) && (m.words[Events] & Received),
+          "the native farewell sees the completed receipt and skips the duplicate");
+    r[4] = 0x2000000;
+    m.words[Week] = JoinedThisCycle;
+    run(0x4d1e80);
+    Check(r[2] == 0, "already joined this cycle, use member greeting after the pop");
+    r[0] = 0x719;
+    run(0x37e3c8);
+    Check(m.Read16(r[4] + 26) == 0x71e && m.Read16(r[4] + 0xaa4) == 0 &&
+              m.Read16(r[4] + 0xaa6) == 3,
+          "Jim recognizes the player after joining");
+    m.words[Week] = 0;
+    r[0] = 0x719;
+    run(0x37e3c8);
+    Check(m.Read16(r[4] + 26) == 0x71d && !AwaitingNotebook(m),
+          "Jim forgets after a reset, player keeps notebook");
+    // The balloon hook uses Jim + 0xb00. The greeting hook uses Jim + 0x100.
+    r[4] += 0xa00;
+    m.Write16(r[4] + 198, 0);
+    run(0x4d1e80);
+    Check(r[2] == 2 && m.Read16(r[4] + 164) == 4, "new cycle balloon invitation with notebook");
+    m.Write16(r[4] + 198, 1);
+    run(0x4d1e80);
+    Check(r[2] == 2 && m.Read16(r[4] + 164) == 3, "repeat invitation after declining");
+    m.words[Week] = Retry;
+    run(0x4d1e80);
+    Check(r[2] == 2 && m.Read16(r[4] + 164) == 11, "retry with notebook after popping balloon");
+    r[4] -= 0xa00;
+    r[0] = 0x719;
+    run(0x37e3c8);
+    Check(m.Read16(r[4] + 26) == 0x712 && m.Read16(r[4] + 0xaa6) == 2,
+          "retry with notebook after balloon respawns");
+    m.words[Week] = 0;
+    r[0] = SaveBase;
+    run(0x490804);
+    Check((r[0] & Notebook) && !AwaitingNotebook(m), "replay skips duplicate notebook reward");
+    start(2);
+    checkHideout(false);
+    checkAccess(true);
+    r[9] = SaveBase;
+    run(0x4b6950);
+    Check(r[0] == (0x99 | Notebook), "no repeat");
+    run(0x4d1e80);
+    Check(r[2] == 0, "member");
+
+    constexpr U32 jim = 0x2000000;
+    r[0] = jim;
+    m.Write16(jim + 0x96, 0x4321);
+    m.Write16(jim + 0x11a, JimRules);
+    run(0x380764);
+    Check(r[4] == jim && m.Read16(jim + 0x32) == 0x4321 && m.Read16(jim + 0xc2) == 0x4321,
+          "face Link during rules");
+    m.Write16(jim + 0x11a, 0x735);
+    m.Write16(jim + 0x96, 0xa123);
+    run(0x380764);
+    Check(m.Read16(jim + 0x32) == 0x4321, "leave departure alone");
+
+    // Exercise the limb callback without touching the whole actor's pose.
+    m.Write16(jim + 0xc2, 0x4321);
+    m.Write16(jim + 0xb62, 0xe000);
+    auto limb = [&](U32 action, U32 step, U32 part, U32 role, bool turns) {
+        m.Write(jim + 0xb5c, action);
+        m.Write16(jim + 0xb98, step);
+        m.Write(jim + 0xbcc, role);
+        r[0] = play;
+        r[1] = part;
+        r[2] = 0x2500000;
+        r[3] = jim;
+        r[14] = 0x123456;
+        r[15] = 0x4b6be0;
+        run(0x4b6bdc);
+        Check(r[14] == 0x123456 && r[2] == 0x2500000, "preserve return and bone matrix");
+        if (turns) {
+            Check(r[15] == Lineup::RotateHead && m.Read16(r[3] + 0xb6e) == 0xe000,
+                  "use Jim's smoothed head angle");
+        } else {
+            Check(!r[0] && r[3] == jim && r[15] == 0x4b6be0, "leave native limb alone");
+        }
+        Check(m.Read16(jim + 0x32) == 0x4321 && m.Read16(jim + 0xc2) == 0x4321,
+              "keep feet facing down the row's original axis");
+    };
+    for (bool enabled : {true, false}) {
+        start(2, enabled);
+        for (U32 part = 0; part < 17; ++part) {
+            const bool head = enabled && part == 9;
+            for (U32 step = 0; step <= 5; ++step)
+                limb(Lineup::ChallengeDialogue, step, part, 0, head && step < 5);
+            for (U32 action : {Lineup::OfferNotebook, Lineup::WaitForTalk}) {
+                limb(action, 2, part, 0, head);
+                limb(action, 2, part, 1u << 16, false); // hideout
+            }
+            limb(Lineup::ChallengeDialogue, 0, part, 1, false);
+            limb(0x4aebd4, 4, part, 0, false); // number reveal
+        }
+    }
+
+    constexpr U32 bomber = 0x2200000, player = 0x2300000;
+    m.words[bomber] = 0x20f;
+    m.words[bomber + 0xb68] = 0x56dd04;
+    for (bool classic : {false, true}) {
+        for (bool quiet : {true, false}) {
+            no_rumors_requested = quiet;
+            start(256, classic);
+            Check((status == Status::On) == classic && RumorsDisabled() == quiet,
+                  "independent settings");
+            Check(LookupId(m, self, JimRules) == (classic ? NotebookRules : JimRules) &&
+                      LookupId(m, self, NotebookRules) == NotebookRules &&
+                      LookupId(m, self, 0x717) == 0x717, "only redirect the handoff rules");
+            m.words[base + 8] = OriginalCount;
+            Check(LookupId(m, self, JimRules) == JimRules, "leave unexpanded archives alone");
+            m.words[base + 8] = Count;
+            Check(MM3D::BomberApproach::Suppress(m, bomber, RumorsDisabled()) == quiet,
+                  "suppress automatic approaches with rumors");
+            for (U32 pc : {0x56de8cu, 0x56e0c4u, 0x56e394u, 0x56836cu}) {
+                r[9] = r[11] = player;
+                m.Write8(player + 0x1ff, 4);
+                run(pc);
+                Check(r[0] == (quiet ? 0 : 4) && m.Read8(player + 0x1ff) == 4,
+                      "member uses ordinary dialogue only when requested");
+            }
+        }
+    }
+    no_rumors_requested = true;
+    Check(start(4, false, true) == Status::Unsupported && !RumorsDisabled(),
+          "unsupported dialogue leaves roaming behavior unchanged");
+    no_rumors_requested = false;
+}
+
+Bytes Load(const char* file) {
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+void Assets(const Bytes& archive, const Bytes& scene) {
+    const auto text = ExpandDialogue(archive);
+    Check(!text.empty() && Read(text, 8) == Count, "regional archive");
+    const auto quiet = ExpandDialogue(archive, true);
+    Check(quiet.size() == text.size(), "same archive layout with rumors disabled");
+    const auto language = Read(archive, 12);
+    const auto message = [](const Bytes& data, U32 field) {
+        const auto off = Read(data, field);
+        return std::string(reinterpret_cast<const char*>(data.data() + off), Read(data, field + 4));
+    };
+    const auto check_rules = [&](U32 field) {
+        const auto full = message(text, field);
+        const std::string page("\x7f\0\x02\0", 4);
+        const auto first = full.find(page), last = full.rfind(page);
+        Check(first < last, "original rules have three pages");
+        auto expected = full.substr(0, first) + full.substr(last);
+        const auto digit = first + page.size() + 10;
+        if (language != 256) {
+            Check(expected.at(digit) == (language == 1 ? 0x13 : '3'), "native third heading");
+            --expected[digit];
+        }
+        expected.resize(full.size(), 0);
+        Check(message(quiet, field) == expected, "only remove rumor page and renumber final rule");
+        for (const auto& recipe : MM3D::ControlSwap::NotebookButtons) {
+            if (recipe.id != NotebookRules || recipe.language != (language == 16 ? 2 : language))
+                continue;
+            for (const auto& rules : {full, expected}) {
+                const auto swapped = MM3D::ControlSwap::NotebookText(recipe, rules, true);
+                Check(swapped && swapped->find("SELECT") != std::string::npos &&
+                      MM3D::ControlSwap::NotebookText(recipe, *swapped, false) == rules,
+                      "rules follow START/SELECT in both directions");
+            }
+        }
+    };
+    U32 handoff = 0;
+    U32 old = 16, previous = 0;
+    for (U32 i = 0; i < Count; ++i) {
+        auto row = 16 + 20 * i, id = Read(text, row, 2), off = Read(text, row + 12),
+             size = Read(text, row + 16);
+        Check((!i || id > previous) && off + size <= text.size() && (size || !off), "sorted index");
+        previous = id;
+        if (id == JimRules)
+            handoff = row + 12;
+        if (id == NotebookRules) {
+            check_rules(row + 12);
+            for (const auto* data : {&text, &quiet})
+                Check(handoff && message(*data, handoff) == message(*data, row + 12),
+                      "handoff matches reminder");
+        }
+        if (Read(archive, old, 2) == id) {
+            Check(std::equal(text.begin() + row, text.begin() + row + 12, archive.begin() + old) &&
+                      size == Read(archive, old + 16) &&
+                      std::equal(text.begin() + off, text.begin() + off + size,
+                                 archive.begin() + Read(archive, old + 12)),
+                  "original row");
+            old += 20;
+        }
+    }
+    Check(old == 16 + OriginalCount * 20, "kept original messages");
+    if (Read(archive, archive.size() - 4) == 0x314c4150) {
+        auto before = Read(archive, archive.size() - 16);
+        auto after = Read(text, text.size() - 16);
+        for (; before < archive.size() - 16; before += 16, after += 16) {
+            Check(Read(text, Read(text, after + 4), 2) == Read(archive, before),
+                  "variant points to corresponding index row");
+            auto src = Read(archive, before + 8), dst = Read(text, after + 8);
+            for (U32 i = 0; i < Read(archive, before + 12); ++i, src += 16, dst += 16) {
+                if (Read(archive, before) == NotebookRules)
+                    check_rules(dst + 8);
+                const auto offset = Read(archive, src + 8);
+                Check(std::equal(archive.begin() + offset,
+                                 archive.begin() + offset + Read(archive, src + 12),
+                                 text.begin() + Read(text, dst + 8)), "original variant text");
+            }
+        }
+        Check(after == text.size() - 16, "variant directory ends at footer");
+    }
+    auto edited = SkipSalesmanGift(scene);
+    Check(edited.size() == scene.size() && !edited.empty() && Read(edited, 0x8d9c + 48) == 9,
+          "tower header");
+    size_t at = 0x8ddc + Read(edited, 0x8d9c + 60);
+    Check(Read(edited, 0x8dd0) == 2083 - 390, "remove entire gift and explanation");
+    for (auto offset : {6, 10, 22})
+        Check(Read(edited, 0x93fc + offset, 2) == 109, "stationary shot duration");
+    bool farewell = false, reassurance = false, pose = false;
+    for (int i = 0; i < 8; ++i) {
+        auto type = Read(edited, at), count = Read(edited, at + 4);
+        at += 8;
+        Check(type != 300, "removed fanfare");
+        for (U32 j = 0; j < count; ++j) {
+            auto id = Read(edited, at, 2);
+            const auto from = Read(edited, at + 2, 2), to = Read(edited, at + 4, 2);
+            Check(from < to, "frame order");
+            if (type == 130 && id == 30)
+                pose = from == 528;
+            if (type == 10) {
+                Check(id != 0x50 && id != 0x2050 && id != 0x2052, "omitted salesman's gift");
+                if (id == 0x71c)
+                    farewell = from == 420 && to == 520;
+                if (id == 0x2002)
+                    reassurance = from == 530 && to == 628;
+            }
+            at += type == 10 ? 12 : type == 150 || type == 152 ? 8 : 48;
+        }
+    }
+    Check(farewell && reassurance && pose, "farewell pacing and pose stay synchronized");
+    Check(std::equal(edited.begin() + 0x9edc, edited.end(), scene.begin() + 0x9edc),
+          "isolated scene");
+}
+// Glyph advances in the Western and fan font tables, grouped by pixel width.
+// Round spaces up to five. Reserve a full cell for any unlisted character.
+constexpr unsigned Advance(char16_t ch) {
+    constexpr std::u16string_view widths[]{
+        u"!'.:Iil¡ﺃﺇﺍ", // 4
+        u" ,fjtìíîłﺄﺎﺑﺒﺗﺘﺜﻟﻠﻧﻨﻳﻴ", // 5
+        u"1Jrгﺭﺯ", // 6
+        u"-sśвзктьэﺀﺮﺰﻛ", // 7
+        u"?Lacgkqvxyz¿ßàáäçñćźżЗПабеийлнпрсухчяёﺓﺔﺩﺫﻋﻓﻔﻗﻘﻜﻣﻪﻬﻭﻮ", // 8
+        u"023EFRSTYbdehnopuÇÉÚâãèéêòóôöùúüęБВГЕИКНСТУЧЯдмоцшﺪﺬﻉﻊﻌﻐﻡﻤﻵﻷﻻﻼ", // 9
+        u"4ABCGHKOPQUVZÀąĆАДОРЭщыюﺝﺟﺡﺣﺧﻝﻥﻫ", // 10
+        u"DNwÄжﺠﺢﺤﺦﺨﻄﻞﻢﻦﻰﻲ", // 11
+        u"mﺳﺴﺷﺸﻂﻕﻖﻙﻱ", // 12
+        u"MWфﺻﺿﻚ", // 13
+        u"ﺏﺕﺖﺚﺼﻀﻑﻒ", // 14
+    };
+    for (unsigned i = 0; i < std::size(widths); ++i)
+        if (widths[i].find(ch) != std::u16string_view::npos)
+            return 4 + i;
+    return 16;
+}
+
+// Jim's own 0x719 uses this complete line in both English archives.
+constexpr auto EnglishWidth = [] {
+    unsigned width = 0;
+    for (auto ch : std::u16string_view(u"I'm busy practicing with my blowgun!"))
+        width += Advance(ch);
+    return width;
+}();
+
+void CheckDialogue(const Dialogue::Line& english, const Dialogue::Line& line,
+                   U32 language, bool chinese = false) {
+    if (line.source)
+        return;
+    const bool japanese = language == 1;
+    const unsigned max_width = japanese ? 18 : language == 2 ? EnglishWidth : 224;
+    Check(!line.text.empty() && !Dialogue::Encode(line, japanese).empty(), "missing localized line");
+    const auto count = [](std::string_view text, std::string_view token) {
+        unsigned total = 0;
+        for (auto pos = text.find(token); pos != text.npos; pos = text.find(token, pos + token.size()))
+            ++total;
+        return total;
+    };
+    for (auto token : {"{name}", "{code}", "{pause}", "{voice0}", "{voice1}", "{voice2}", "{voice3}"})
+        Check(count(line.text, token) == count(english.text, token), "preserve every dialogue cue");
+
+    // Japanese reserves space for readings. Other boxes allow four rows.
+    const unsigned cell = japanese ? 1 : 16;
+    const auto text = Common::UTF8ToUTF16(line.text);
+    unsigned page = 1, row = 1, width = 0;
+    bool red = false;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto ch = text[i];
+        if (ch == u'\f') {
+            Check(!red, "close emphasis before a page break");
+            ++page;
+            row = 1;
+            width = 0;
+        } else if (ch == u'\n') {
+            ++row;
+            width = 0;
+        } else if (ch == u'{') {
+            const auto end = text.find(u'}', i);
+            Check(end != text.npos, "unterminated dialogue cue");
+            const auto token = text.substr(i + 1, end - i - 1);
+            if (token == u"name")
+                width += MM3D::NameKeyboard::MaxName * cell;
+            else if (token == u"code")
+                width += 5 * cell;
+            i = end;
+        } else if (ch == u'[' || ch == u']') {
+            Check(red == (ch == u']'), "balanced emphasis");
+            red = !red;
+        } else {
+            width += japanese || chinese ? cell : Advance(ch);
+        }
+        if (row > (japanese ? 3 : 4) || width > max_width) {
+            std::cerr << "Bomber message 0x" << std::hex << line.id << std::dec << " page "
+                      << page << " row " << row << " width " << width << " in " << line.text << '\n';
+            throw std::runtime_error("Bomber dialogue exceeds the text box");
+        }
+    }
+    Check(!red, "close emphasis before message end");
+}
+
+void DialogueControls() {
+    namespace Fan = MM3D::FanText;
+    for (const auto& english : Dialogue::Lines) {
+        if (english.id == 0x71e || english.id == 0x730)
+            Check(std::count(english.text.begin(), english.text.end(), '\n') == 1,
+                  "Jim's greeting and hideout question each fit on two lines");
+        for (const auto& archive : Archives)
+            CheckDialogue(english, Localize(english, archive.language),
+                          MM3D::Region::TextLanguage(archive.language));
+        for (unsigned i = 1; i < Fan::Count; ++i) {
+            const auto line = Dialogue::LocalizeFan(english, static_cast<Fan::Language>(i));
+            Check(line.source == english.source, "reuse the translated rules, choice and farewell");
+            if (i == Fan::Arabic)
+                Check(line.text.find("،") == line.text.npos && line.text.find("؟") == line.text.npos,
+                      "use punctuation available in the Arabic pack");
+            CheckDialogue(english, line, 0, i == Fan::Chinese);
+        }
+    }
+    Check(Read(Dialogue::Encode({0, "あい"}, true), 0) == 0x30443042, "UTF-16LE Japanese");
+    const auto encoded = Dialogue::Encode({0, "[{name}]\f{pause}{voice3}{code}", true});
+    const Bytes expected{
+        0x7f, 0, 0x3a, 0, 1, 0, 0x7f, 0, 3, 0, 0x7f, 0, 0x3a, 0, 11, 0,
+        0x7f, 0, 0x31, 0, 0, 0, 0x7f, 0, 2, 0, 0x7f, 0, 0x3a, 0, 11, 0,
+        0x7f, 0, 0x29, 0, 10, 0, 0x7f, 0, 0x32, 0, 0, 0, 0xfc, 8, 0, 1,
+        0x7f, 0, 0x14, 0, 0x7f, 0, 0x2b, 0, 0, 0, 0x7f, 0, 0, 0};
+    Check(encoded == expected, "name, emphasis, page, pause, voice, code and ending");
+    for (const auto& line : Dialogue::Lines) {
+        if (line.id != 0x733 && line.id != 0x710)
+            continue;
+        const auto data = Dialogue::Encode(line);
+        const size_t cue = line.id == 0x733 ? 12 : 4;
+        Check(data.size() >= cue + 7 && Read(data, cue) == 0x010008fc &&
+                  std::string_view(reinterpret_cast<const char*>(data.data() + cue + 4), 3) == "You",
+              "Jim's voice cue preserves the opening word with or without a pause");
+    }
+    Check(Dialogue::Encode({0, "{unknown}"}).empty(), "reject invalid controls");
+    for (auto invalid : {"1. Open", "1. Open\f2. Share", "1. Open\f2. Share\f3. Try\f4. More",
+                         "1. Open\f2. Share\f4. Try"}) {
+        auto data = Dialogue::Encode({NotebookRules, invalid});
+        const auto before = data;
+        Check(!OmitRumorRule(data, false) && data == before, "reject unexpected rule layouts");
+    }
+}
+
+int main(int argc, char** argv) {
+    CheckNotebookCamera();
+    Gameplay();
+    DialogueControls();
+    Check(ExpandDialogue({}).empty() && SkipSalesmanGift(Bytes(50076)).empty(),
+          "unsupported assets");
+    U32 previous = 0;
+    for (const auto& line : Dialogue::Lines) {
+        Check(line.id > previous && (line.source || !line.text.empty()), "valid dialogue");
+        previous = line.id;
+        if (!line.source) {
+            auto data = Dialogue::Encode(line);
+            Check(data.size() >= 4 && data.size() % 2 == 0 && Read(data, data.size() - 4) == 0x7f,
+                  "message termination");
+        }
+    }
+    if (argc == 3)
+        Assets(Load(argv[1]), Load(argv[2]));
+    std::cout << "Classic Bombers checks passed\n";
+}

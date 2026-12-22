@@ -164,6 +164,11 @@ add_test(NAME mm3d_inventory_interpolation COMMAND mm3d_inventory_interpolation_
 add_executable(mm3d_classic_save_tests classic_save_store_tests.cpp)
 target_link_libraries(mm3d_classic_save_tests PRIVATE Qt6::Core)
 add_test(NAME mm3d_classic_save_storage COMMAND mm3d_classic_save_tests)
+add_executable(mm3d_classic_bomber_tests classic_bomber_tests.cpp)
+target_link_libraries(mm3d_classic_bomber_tests PRIVATE citra_common ${PLATFORM_LIBRARIES})
+target_include_directories(mm3d_classic_bomber_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME mm3d_classic_bombers COMMAND mm3d_classic_bomber_tests)
+
 add_executable(mm3d_classic_fairy_tests classic_fairy_tests.cpp)
 target_include_directories(mm3d_classic_fairy_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_classic_fairies COMMAND mm3d_classic_fairy_tests)
