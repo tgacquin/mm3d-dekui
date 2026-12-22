@@ -30,8 +30,8 @@ A custom fork of Azahar is used as the backing engine.
 - Widescreen HD Pictograph photos, with a native-photo fallback under Graphics
 - Correct bloom lighting at higher resolutions
 - Custom texture support
-- English, French, and Spanish game languages, plus German and Italian with a European cartridge
-- Optional import of USA-compatible fan translations, tested with the Portuguese pack
+- English, French, and Spanish game languages, plus German and Italian with a European cartridge and Japanese with a Japanese cartridge
+- Optional USA-compatible fan translation packs with matching DekUI text and artwork under **General → Fan translation**. Restart the game after changing the selection.
 - Reworked free camera that recovers its gameplay distance after targeting, form changes, and first-person items
 - First-person mouse and right-stick aiming, adjustable stick response, and optional shoulder-button firing
 
@@ -62,7 +62,7 @@ A custom fork of Azahar is used as the backing engine.
 
 ## Getting started
 
-You need a decrypted USA or European **Rev 1** Majora’s Mask 3D cartridge dump (`.3ds` or `.cci`) from a cartridge with v1.1 preinstalled. Project Restoration is included.
+Use a decrypted **Rev 1** Majora’s Mask 3D cartridge dump (`.3ds` or `.cci`). USA and European cartridges need v1.1 preinstalled. Japanese Rev 1 (CTR-P-AJRJ) support is experimental. Setup selects the bundled Project Restoration HD HUD patch for your cartridge.
 
 **RecompLauncher**
 
@@ -89,7 +89,7 @@ Press **F1** in game to open settings (**Fn–F1** on Macs using media keys). [I
 - **Windows / macOS standalone.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
 - **RecompLauncher.** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
-**Use the USA Rev 1 dump to continue a 1.1.0 save.** The European version uses a separate save archive.
+**Use the USA Rev 1 dump to continue a 1.1.0 save.** European and Japanese editions each use a separate save archive. Keep each region in its own game folder.
 
 On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, including positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume return to their release defaults. Save slots, classic checkpoints, HD pictographs, and texture packs are preserved when you update your existing installation.
 

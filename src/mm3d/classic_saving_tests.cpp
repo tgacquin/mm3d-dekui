@@ -85,5 +85,6 @@ int main() {
     };
     check_region(MM3D::Region::USA, "00125500");
     check_region(MM3D::Region::Europe, "00125600");
+    check_region(MM3D::Region::Japan, "000d6e00");
     std::cout<<"Classic native-file coordinator: cycle, owl, consume, repeated resume, copy/erase identity and CRC checks passed.\n";
 }

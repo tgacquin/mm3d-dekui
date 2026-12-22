@@ -1,9 +1,10 @@
-"""Prepare optional text from the player's European Rev 1 archive.
+"""Prepare optional text from the player's European or Japanese Rev 1 archive.
 
 Keep the original GMSG index and payload intact. Append alternate messages and a
 sorted directory so the guest lookup hook can select them without reallocating.
 """
 import json
+import japanese_dialogue
 import re
 import struct
 
@@ -89,8 +90,12 @@ def bindings(raw, mode):
 
 
 def prepare(data, name):
-    locale, language = LOCALES[name]
-    native = text.messages(data, language)
+    if name == 'jpj':
+        locale, language = 'japanese', 1
+        native = japanese_dialogue.messages(data)
+    else:
+        locale, language = LOCALES[name]
+        native = text.messages(data, language)
     rows = {struct.unpack_from('<H', data, at)[0]: at for at in range(16, 16 + 20*len(native), 20)}
     result = bytearray(data)
     directory = []
@@ -113,6 +118,20 @@ def prepare(data, name):
         for record in records:
             result.extend(struct.pack('<4I', *record))
 
+    if language == 1:
+        japanese_dialogue.ending_credit(result, native, rows)
+        japanese_dialogue.variants(data, native, rows, add)
+    else:
+        european_variants(data, native, rows, add, locale, language)
+    start = len(result)
+    assert len({row[0] for row in directory}) == len(directory)
+    for record in sorted(directory):
+        result.extend(struct.pack('<4I', *record))
+    result.extend(struct.pack('<4I', start, len(directory), language, 0x314c4150))  # PAL1
+    return bytes(result)
+
+
+def european_variants(data, native, rows, add, locale, language):
     spec = json.loads((text.SPEC.parent/f'single-screen-{locale}.json').read_text(encoding='utf-8'))
     spec['language'] = language
     for edit in spec['edits']:
@@ -154,9 +173,3 @@ def prepare(data, name):
         assert mid == other
         flags = struct.unpack_from('<I', data, rows[mid]+8)[0]
         add(mid, [(meta, flags, raw), (m2, flags, two), (m3, flags, three)])
-    start = len(result)
-    assert len({row[0] for row in directory}) == len(directory)
-    for record in sorted(directory):
-        result.extend(struct.pack('<4I', *record))
-    result.extend(struct.pack('<4I', start, len(directory), language, 0x314c4150))  # PAL1
-    return bytes(result)

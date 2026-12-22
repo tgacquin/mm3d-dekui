@@ -2,9 +2,9 @@
 
 ## What you need
 
-A supported decrypted USA or European Rev 1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. Keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+Use a decrypted Rev 1 cartridge dump in `.cci` or `.3ds` format. USA and European cartridges need v1.1 preinstalled. Japanese Rev 1 (CTR-P-AJRJ) support is experimental. For standalone play, keep exactly one game file beside the application.
 
-European Rev 1 support on desktop is currently being tested in English. Use a separate application folder for each region. The European installation creates its own save archive under `title/00040000/00125600/`. Fan translation imports currently require the USA version.
+Use a separate application folder for each region. Each region has its own save archive. Fan translation imports require the USA version.
 
 Project Restoration and the required HUD layouts are included. Optional custom texture packs are separate.
 

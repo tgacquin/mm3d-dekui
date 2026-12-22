@@ -11,6 +11,7 @@
 #include <QtEndian>
 
 namespace MM3D::GameFolder {
+inline constexpr auto JapanHash = "661da9d2a316edf7e8ac862067415f1936c36aa09833c396b69f482654465b57";
 inline constexpr auto EuropeHash = "a26108ef34b49df421cca20eda1b4f38f596ebef9ac6b9c70a64245be055a722";
 inline constexpr auto Hash = "9c756279e3ec00bb9009f92ca2e7b9ec8b1fcdfcd9de057658b209caa24323da";
 inline bool LauncherManaged() {
@@ -78,7 +79,7 @@ inline QString Configure(const QStringList& arguments, const QDir& invocation_di
                     : QStringLiteral("DekUI could not find the selected game file “%1”.\n\n%2")
                           .arg(QFileInfo(path).fileName(), action);
             }
-            return QStringLiteral("Pass one existing decrypted USA or European v1.1 .cci or .3ds file with --game.");
+            return QStringLiteral("Pass one existing decrypted USA, European or Japanese Rev 1 .cci or .3ds file with --game.");
         }
         selected_rom = invocation_dir.absoluteFilePath(path);
     }
@@ -109,8 +110,8 @@ inline QString MissingGameMessage(const QString& root = Root()) {
                               "Keep the game you want to play here, move the others to another folder, and reopen DekUI.")
             .arg(candidates.join(QLatin1Char('\n')));
     if (LauncherManaged())
-        return QStringLiteral("Open Easy Setup in RecompLauncher and select your decrypted USA or European v1.1 cartridge dump (.cci or .3ds).");
-    return QStringLiteral("Place exactly one decrypted USA or European v1.1 game-card dump (.cci or .3ds) beside the application, then launch Dekui again. Use a game card with v1.1 preinstalled.");
+        return QStringLiteral("Open Easy Setup in RecompLauncher and select your decrypted USA, European or Japanese Rev 1 cartridge dump (.cci or .3ds).");
+    return QStringLiteral("Place exactly one decrypted USA, European or Japanese Rev 1 game-card dump (.cci or .3ds) beside the application, then launch DekUI again.");
 }
 inline QString User() { return Root() + QStringLiteral("/user/"); }
 inline QString VerifyCartridge(const QString& path, QByteArray& digest) {
@@ -120,14 +121,14 @@ inline QString VerifyCartridge(const QString& path, QByteArray& digest) {
     if (!file.open(QIODevice::ReadOnly))
         return QStringLiteral("DekUI could not open “%1”. Check that the file is accessible and try again.").arg(name);
     const auto invalid_game = [&] {
-        return QStringLiteral("DekUI could not verify “%1”. Use a complete, decrypted USA or European "
-                              "v1.1 cartridge dump (.cci or .3ds) from a game card with v1.1 preinstalled.").arg(name);
+        return QStringLiteral("DekUI could not verify “%1”. Use a complete, decrypted USA, European or Japanese "
+                              "Rev 1 cartridge dump (.cci or .3ds) from a supported game card.").arg(name);
     };
     const auto header = file.read(512);
     if (header.size()!=512 || header.mid(0x100,4)!="NCSD") return invalid_game();
     const auto word = [&](int at) { return qFromLittleEndian<quint32>(header.constData()+at); };
     const quint64 base=quint64(word(0x120))*512, size=quint64(word(0x124))*512;
-    if(base<512 || (size!=654643200 && size!=668647424) || base+size>quint64(file.size()) || !file.seek(base))
+    if(base<512 || (size!=654643200 && size!=668647424 && size!=650420224) || base+size>quint64(file.size()) || !file.seek(base))
         return invalid_game();
     QCryptographicHash hash(QCryptographicHash::Sha256);
     for (quint64 remaining=size; remaining;) {
@@ -136,7 +137,7 @@ inline QString VerifyCartridge(const QString& path, QByteArray& digest) {
         hash.addData(bytes); remaining-=bytes.size();
     }
     digest = hash.result().toHex();
-    if (digest != Hash && digest != EuropeHash)
+    if (digest != Hash && digest != EuropeHash && digest != JapanHash)
         return invalid_game();
     return {};
 }
@@ -148,6 +149,7 @@ inline QString ValidateSetup(const QString& user, const QByteArray& digest, bool
         return QStringLiteral("Game setup is incompatible. Keep your saves and prepare a new application folder.");
     if(setup[QStringLiteral("resource_version")].toInt()!=4 ||
        setup[QStringLiteral("layout_version")].toInt()!=9 ||
+       (digest==JapanHash && !QFileInfo::exists(user+QStringLiteral("load/mods/00040000000D6E00/romfs/message/jp/jpj.gmsg"))) ||
        (digest==EuropeHash && !QFileInfo::exists(user+QStringLiteral("load/mods/0004000000125600/romfs/message/eu/eui.gmsg"))) ||
        QFileInfo::exists(user+QStringLiteral("setup/resource-upgrade-pending"))) {
         if (needs_upgrade) *needs_upgrade = true;
@@ -160,7 +162,7 @@ inline QString Validate(bool* needs_upgrade = nullptr) {
     QByteArray digest;
     if (auto error = VerifyCartridge(Rom(), digest); !error.isEmpty()) return error;
     if (auto error = ValidateSetup(User(), digest, needs_upgrade); !error.isEmpty()) return error;
-    Region::active_title = digest == EuropeHash ? Region::Europe : Region::USA;
+    Region::active_title = digest == JapanHash ? Region::Japan : digest == EuropeHash ? Region::Europe : Region::USA;
     return {};
 }
 }

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ('graphical_setup.py','setup_game_folder.py','probe_rom.py','build_release_assets.py',
            'release_setup.py','restore_action_flips.py','stop_map_slides.py','clock_tower.py',
            'classic_owl_text.py','classic_localized_text.py','single_screen_text.py',
-           'double_prices.py','european_dialogue.py','localized_prices.py','upgrade_game_resources.py','layout_migration.py','package_setup_check.py','player-defaults.json')
+           'double_prices.py','european_dialogue.py','japanese_dialogue.py','localized_prices.py','upgrade_game_resources.py','layout_migration.py','package_setup_check.py','player-defaults.json')
 
 
 def stage_payload(root):

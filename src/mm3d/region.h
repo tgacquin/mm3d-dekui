@@ -5,10 +5,11 @@
 
 namespace MM3D::Region {
 inline constexpr std::uint64_t USA = 0x0004000000125500ULL;
+inline constexpr std::uint64_t Japan = 0x00040000000D6E00ULL;
 inline constexpr std::uint64_t Europe = 0x0004000000125600ULL;
 
 constexpr bool Supported(std::uint64_t title) {
-    return title == USA || title == Europe;
+    return title == USA || title == Europe || title == Japan;
 }
 
 inline std::atomic<std::uint64_t> active_title{USA};

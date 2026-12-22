@@ -6,7 +6,7 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your decrypted Majora’s Mask 3D USA or European Rev 1 cartridge dump (.3ds or .cci).",
+      "label": "Your decrypted Majora’s Mask 3D USA, European or Japanese Rev 1 cartridge dump (.3ds or .cci).",
       "formats": [
         {
           "type": "file",

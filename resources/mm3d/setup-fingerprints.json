@@ -191,5 +191,13 @@
     }
   ],
   "description": "Fingerprint inventory only; reconstruction payload is private and not cleared for redistribution.",
-  "original_action_sha256": "b9f0f6461c9952c4b975eef99a27a76dbbe06d9faf1c0dd610e8e35247219cd0"
+  "original_action_sha256": "b9f0f6461c9952c4b975eef99a27a76dbbe06d9faf1c0dd610e8e35247219cd0",
+  "japan_code": {
+    "output": "code.bps",
+    "input_root": "restoration",
+    "input": "code-jp.bps",
+    "input_sha256": "90ade0467876207b6b54b6c897e99e1836488b84699c88980315c3625fecd5f7",
+    "output_sha256": "90ade0467876207b6b54b6c897e99e1836488b84699c88980315c3625fecd5f7",
+    "size": 71059
+  }
 }

@@ -2,7 +2,8 @@ Project Restoration by leoetlino and contributors
 https://github.com/leoetlino/project-restoration
 Licensed under GNU GPL version 2; see LICENSE.md and source file notices.
 
-Unmodified code.bps and exheader.bin from v110/citra in the official
+Unmodified code.bps and exheader.bin from v110/citra and code-jp.bps
+(the unmodified v100/citra/code.bps for Japan) from the official
 mm3d_project_restoration_plus_hd_hud_v1.5.9-5-g8bb2a7b.7z release.
 Standard aiming. The original HD HUD layouts are also bundled unchanged from
 https://zora.re/dl/mm3d_big_screen_layout_779512b.7z, linked by the official

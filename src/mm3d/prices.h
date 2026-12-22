@@ -76,7 +76,7 @@ template<class M> void Message(M& m,U32 self,U32 id,unsigned factor) {
        m.Read(*base)!=0x47534d47u||m.Read(*base+4)!=1)return;
     std::span<const MessageEdit> doubles,triples;
     const auto archive = m.Read(*base+12).value_or(0);
-    if (archive==32 || archive==64 || archive==128 || archive==256) {
+    if (archive==1 || archive==32 || archive==64 || archive==128 || archive==256) {
         if (id!=0xc01) EuropeanDialogue::Select(m,self,id,3,factor-1);
         return;
     }

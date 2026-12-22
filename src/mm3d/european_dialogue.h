@@ -17,7 +17,7 @@ bool Select(M& m, std::uint32_t self, std::uint32_t id, unsigned variants, unsig
         m.Read(self+8)!=base+16 || m.Read(self+16)!=20 || m.Read(base)!=0x47534d47 ||
         m.Read(base+4)!=1 || m.Read(base+size-4)!=0x314c4150) return false;
     const U32 language=m.Read(base+12).value_or(0);
-    if ((language!=32 && language!=64 && language!=128 && language!=256) ||
+    if ((language!=1 && language!=32 && language!=64 && language!=128 && language!=256) ||
         m.Read(base+size-8)!=language) return false;
     const U32 count=m.Read(base+8).value_or(0), entries=m.Read(base+size-12).value_or(0);
     const U32 directory=m.Read(base+size-16).value_or(0);

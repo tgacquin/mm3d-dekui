@@ -18,8 +18,8 @@ import layout_migration
 
 def validate(rom):
     expected = json.loads((RESOURCES / 'supported-rom.json').read_text())
-    required = ('Use a complete, decrypted USA or European v1.1 cartridge dump (.cci or .3ds) '
-                'from a game card with v1.1 preinstalled.')
+    required = ('Use a complete, decrypted USA, European or Japanese Rev 1 cartridge dump (.cci or .3ds) '
+                'from a supported game card.')
     try:
         actual = probe(rom)
     except ValueError as error:
@@ -36,7 +36,7 @@ def extract(rom, output, region='us'):
     manifest = json.loads((RESOURCES / 'setup-fingerprints.json').read_text())
     wanted = {e['input'][6:] for e in manifest['files'] if e['input_root'] == 'original'}
     wanted.add('layout/Joker.Main.Play.gar')
-    names = ('eue', 'euf', 'eus', 'eug', 'eui') if region == 'eu' else ('use', 'usf', 'uss')
+    names = {'eu': ('eue', 'euf', 'eus', 'eug', 'eui'), 'jp': ('jpj',), 'us': ('use', 'usf', 'uss')}[region]
     wanted.update(f'message/{region}/{name}.gmsg' for name in names)
     with rom.open('rb') as stream:
         size = rom.stat().st_size
@@ -225,7 +225,7 @@ def setup(root, restoration, selected_rom=None, copy_game=True, restored=False):
     layout_policy = layout_migration.policy(RESOURCES)
     revision = validate(rom)
     title = revision['program_id']
-    region = 'eu' if title == '0004000000125600' else 'us'
+    region = {'0004000000125600': 'eu', '00040000000D6E00': 'jp', '0004000000125500': 'us'}[title]
     output = root/'user'
     if output.exists() and not restored: raise ValueError('user directory already exists; refusing to replace settings or saves')
     destination = root/'game/mm3d.cci'

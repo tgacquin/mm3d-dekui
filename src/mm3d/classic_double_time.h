@@ -74,7 +74,7 @@ template<class M> bool Text(M& m,U32 self,int question) {
     auto original=OriginalText;
     const auto* questions=&Questions;
     const auto archive=*m.Read(*base+12);
-    if (archive==32 || archive==64 || archive==128 || archive==256)
+    if (archive==1 || archive==32 || archive==64 || archive==128 || archive==256)
         return EuropeanDialogue::Select(m,self,0x1b8a,6,question<0?0:unsigned(question+1));
     const auto language=Region::TextLanguage(archive);
     if(language!=2) {

@@ -11,6 +11,13 @@
       "main_partition_bytes": 668647424,
       "main_partition_sha256": "a26108ef34b49df421cca20eda1b4f38f596ebef9ac6b9c70a64245be055a722",
       "description": "Verified decrypted European Rev 1 main partition."
+    },
+    {
+      "program_id": "00040000000D6E00",
+      "remaster_version": 0,
+      "main_partition_bytes": 650420224,
+      "main_partition_sha256": "661da9d2a316edf7e8ac862067415f1936c36aa09833c396b69f482654465b57",
+      "description": "Verified decrypted Japanese Rev 1 main partition (CTR-P-AJRJ)."
     }
   ]
 }

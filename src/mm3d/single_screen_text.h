@@ -61,7 +61,7 @@ template<class M> bool Apply(M& m,U32 self,U32 id) {
        m.Read(*base)!=0x47534d47u||m.Read(*base+4)!=1||!m.Read(*base+12))return false;
     const auto archive = *m.Read(*base+12);
     const auto language = Region::TextLanguage(archive);
-    if (!inline_button && (archive==32 || archive==64 || archive==128 || archive==256)) {
+    if (archive==1 || (!inline_button && (archive==32 || archive==64 || archive==128 || archive==256))) {
         if (id==0xc01) return EuropeanDialogue::Select(m,self,id,3,return_notice?2:active?1:0);
         const unsigned layout=active?(StickControls::enabled.load()?2:1):0;
         return EuropeanDialogue::Select(m,self,id,12,4*layout+ControlSwap::TextMode());

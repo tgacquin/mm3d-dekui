@@ -107,6 +107,10 @@ def ending_credit(data, name):
 
 def build(original, restoration, output):
     manifest = json.loads((RESOURCES / 'setup-fingerprints.json').read_text())
+    japanese = original / 'romfs/message/jp/jpj.gmsg'
+    if japanese.is_file():
+        manifest['files'] = [manifest['japan_code'] if e['output'] == 'code.bps' else e
+                             for e in manifest['files']]
     roots = {'original': original, 'restoration': restoration}
     if output.exists():
         raise ValueError('Output exists; refusing to overwrite')
@@ -131,7 +135,9 @@ def build(original, restoration, output):
         # Expand native message storage from the user's verified game. Runtime
         # hooks select classic wording only when the corresponding option is on.
         messages = original / 'romfs/message'
-        if (messages / 'eu').is_dir():
+        if japanese.is_file():
+            write(stage, 'romfs/message/jp/jpj.gmsg', european_dialogue.prepare(japanese.read_bytes(), 'jpj'))
+        elif (messages / 'eu').is_dir():
             english, _, _ = prepare_owl((messages / 'eu/eue.gmsg').read_bytes(), language=16)
             write(stage, 'romfs/message/eu/eue.gmsg', ending_credit(english, 'eue'))
             for name in european_dialogue.LOCALES:

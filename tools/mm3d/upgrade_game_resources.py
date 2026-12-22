@@ -18,6 +18,10 @@ MESSAGE_NAMES = ('use.gmsg', 'usf.gmsg', 'uss.gmsg')
 # Outputs verified against the compiled English/French/Spanish dialogue storage.
 MESSAGE_HASHES = {'use.gmsg': '9ccf0e98960d76b7fb0c72be313a05a9403ddd948444959e49e21d55e5e23fe4', 'usf.gmsg': '651ce22f1687bf70065546aad86e9312307228ed5bf926afc0434633067260de', 'uss.gmsg': '71a6e0a15f43441f6f0076d7f61e98595892af6f48fc23a580b0c34a675b30e2'}
 MESSAGE_PATHS = tuple('load/mods/'+TITLE+'/romfs/message/us/'+n for n in MESSAGE_NAMES)
+JP_TITLE = '00040000000D6E00'
+JP_MESSAGE_HASHES = {'jpj.gmsg': 'a6c02148534fcf0ce8f49b6f548ef5dd8f197c228470a7f1ddb65421904a96f3'}
+JP_FOUR_LINE_SONG = '3ad56c7d3ec9b1b68140e678f53cd72175cfcd27d29994e32ea1cb06a9e878b7'
+JP_MESSAGE_PATHS = ('load/mods/'+JP_TITLE+'/romfs/message/jp/jpj.gmsg',)
 EU_TITLE = '0004000000125600'
 EU_MESSAGE_HASHES = {
     'eue.gmsg': '75d51a208dbf80b06f6a0748d1d9be9a01c5cdc31bf893195a5cf23e54395080',
@@ -50,8 +54,8 @@ RETIRED = frozenset('config/mm3d-local/'+p for p in (
     'title-screen/copyright.json','title-screen/press_start.json','title-screen/title_logo.json',
     'title-screen/title_logo_1.json','title-screen/version.json'))
 SCENES = tuple('romfs/scenes/' + name for name in (clock_tower.SCENE, clock_tower.ROOM))
-SCENE_PATHS = tuple(f'load/mods/{title}/{scene}' for title in (TITLE, EU_TITLE) for scene in SCENES)
-ALLOWED = frozenset((*SCENE_PATHS, *MESSAGE_PATHS, *EU_MESSAGE_PATHS, NOTEBOOK, QT_CONFIG, READY, layout_migration.CONFIG, layout_migration.BASELINE, LEGACY_SKY, *RETIRED))
+SCENE_PATHS = tuple(f'load/mods/{title}/{scene}' for title in (TITLE, EU_TITLE, JP_TITLE) for scene in SCENES)
+ALLOWED = frozenset((*SCENE_PATHS, *MESSAGE_PATHS, *EU_MESSAGE_PATHS, *JP_MESSAGE_PATHS, NOTEBOOK, QT_CONFIG, READY, layout_migration.CONFIG, layout_migration.BASELINE, LEGACY_SKY, *RETIRED))
 
 
 def digest(data):
@@ -207,10 +211,11 @@ def upgrade(root, rom, restoration):
     with locked(user):
         revision = validate(rom)
         expected_rom = revision['main_partition_sha256']
-        european = revision['program_id'] == EU_TITLE
-        region = 'eu' if european else 'us'
-        hashes = EU_MESSAGE_HASHES if european else MESSAGE_HASHES
-        paths = EU_MESSAGE_PATHS if european else MESSAGE_PATHS
+        region, hashes, paths = {
+            TITLE: ('us', MESSAGE_HASHES, MESSAGE_PATHS),
+            EU_TITLE: ('eu', EU_MESSAGE_HASHES, EU_MESSAGE_PATHS),
+            JP_TITLE: ('jp', JP_MESSAGE_HASHES, JP_MESSAGE_PATHS),
+        }[revision['program_id']]
         ready = json.loads(checked(user, READY).read_bytes())
         if ready.get('version') != 1 or ready.get('rom_sha256') != expected_rom:
             raise ValueError('Unrecognized game setup. Existing user data was not replaced.')
@@ -255,7 +260,9 @@ def upgrade(root, rom, restoration):
         scene_prefix = 'load/mods/' + revision['program_id'] + '/'
         missing = any(not checked(user, p).is_file() for p in
                       (*paths, *(scene_prefix + scene for scene in SCENES)))
-        if ready.get('resource_version', 1) < RESOURCE_VERSION or missing:
+        # Only the Japanese preview shipped the four-line Double Time question.
+        old_jp = region == 'jp' and not missing and digest(checked(user, paths[0]).read_bytes()) == JP_FOUR_LINE_SONG
+        if ready.get('resource_version', 1) < RESOURCE_VERSION or missing or old_jp:
             with tempfile.TemporaryDirectory(prefix='.resource-build-', dir=user/'setup') as tmp:
                 stage = Path(tmp)
                 extract(rom, stage/'original', region)
@@ -278,7 +285,8 @@ def upgrade(root, rom, restoration):
                     original = (stage/'original/romfs/message'/region/name).read_bytes()
                     target = checked(user, relative)
                     current = target.read_bytes() if target.exists() else None
-                    if current is not None and current not in (original, new) and digest(current) != PRE_CREDIT_HASHES[name]:
+                    previous = JP_FOUR_LINE_SONG if region == 'jp' else PRE_CREDIT_HASHES[name]
+                    if current is not None and current not in (original, new) and digest(current) != previous:
                         raise ValueError('Custom dialogue resource conflicts with this update: '+str(target)+'. Back it up and move that file out of the mods folder, then retry. Saves and settings were not replaced.')
                     changes[relative] = new
         else:

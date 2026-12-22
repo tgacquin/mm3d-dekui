@@ -2,9 +2,9 @@
 
 ## What you need
 
-A supported decrypted USA or European Rev 1 game-card dump in `.cci` or `.3ds` format, from a card with v1.1 preinstalled. The filename can be anything. For standalone play, keep exactly one game file beside the application; multiple candidates or unsupported files block startup.
+Use a decrypted Rev 1 cartridge dump in `.cci` or `.3ds` format. USA and European cartridges need v1.1 preinstalled. Japanese Rev 1 (CTR-P-AJRJ) support is experimental. For standalone play, keep exactly one game file beside the application.
 
-European Rev 1 support on desktop is currently being tested in English. Use a separate application folder for each region. The European installation creates its own save archive under `title/00040000/00125600/`. Fan translation imports currently require the USA version.
+Use a separate application folder for each region. Each region has its own save archive. Fan translation imports require the USA version.
 
 Project Restoration and the required HUD layouts are included. Optional custom texture packs are separate.
 
@@ -15,7 +15,7 @@ For Linux and Steam Deck, use the standalone AppImage instructions below. On Win
 ### Bring your 1.1.0 saves into RecompLauncher
 
 1. Close DekUI and back up the `user` folder beside your old DekUI application. In the new RecompLauncher installation, locate `recompdata/user/`. You can transfer saves before Easy Setup by creating any missing destination folders.
-2. Use a USA Rev 1 dump to continue your 1.1.0 saves. The European version uses a separate save archive. In the old `user/sdmc/Nintendo 3DS/` folder, open the two consecutive all-zero folders, then `title/00040000/00125500/`. Copy the entire `data` folder to the same relative location under `recompdata/user/`. This keeps all three slots, the archive metadata, and any classic owl checkpoints together. If the destination already contains progress you want to keep, back up its `data` folder separately before replacing it. Choose one complete save set.
+2. Use a USA Rev 1 dump to continue your 1.1.0 saves. European and Japanese versions have separate save archives. In the old `user/sdmc/Nintendo 3DS/` folder, open the two consecutive all-zero folders, then `title/00040000/00125500/`. Copy the entire `data` folder to the same relative location under `recompdata/user/`. This keeps all three slots, the archive metadata, and any classic owl checkpoints together. If the destination already contains progress you want to keep, back up its `data` folder separately before replacing it. Choose one complete save set.
 3. If your old `user/config/mm3d-local/pictographs/` folder exists, copy its photos into `recompdata/user/config/mm3d-local/pictographs/`. Keep any photos already at the destination.
 4. Finish Easy Setup if needed, then check the file-select screen for your old slots. Keep the original backup until you have confirmed your progress.
 
