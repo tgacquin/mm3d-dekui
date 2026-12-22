@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/region.h"
+#include "mm3d/native_snapshot.h"
+#include "mm3d/classic_fairies.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_save_store.h"
 #include <array>
@@ -27,15 +29,8 @@ QByteArray ReadNative(const QString& path) {
     return file.readAll();
 }
 bool Valid(const QByteArray& bytes) {
-    if (bytes.size()!=Store::SnapshotSize || bytes.first(4)!=QByteArray("MJR\x08",4)) return false;
-    const auto byte=[&](int i){return static_cast<unsigned char>(bytes[i]);};
-    const unsigned expected=unsigned(byte(0x1a88))|(unsigned(byte(0x1a89))<<8);
-    unsigned crc=0x1017;
-    for(int i=0;i<bytes.size();++i) {
-        crc^=(i==0x1a88||i==0x1a89)?0:byte(i);
-        for(unsigned bit=0;bit<8;++bit) crc=(crc>>1)^((crc&1)?0xa001:0);
-    }
-    return crc==expected;
+    static_assert(Store::SnapshotSize == NativeSnapshot::Size);
+    return NativeSnapshot::Valid({reinterpret_cast<const std::uint8_t*>(bytes.data()), size_t(bytes.size())});
 }
 QString Directory(unsigned slot) { return QFileInfo(paths[slot]).absolutePath()+"/dekui-classic"; }
 }
@@ -48,6 +43,8 @@ void ObserveMessage(std::uint32_t id) {
 void StartSession(std::uint64_t title) {
     std::scoped_lock lock(mutex);
     Region::active_title = title;
+    ClassicFairies::active = false;
+    ClassicFairies::status = ClassicFairies::Status::Waiting;
     paths = {};
     marker_checked = {};
     marker_mask = 0;

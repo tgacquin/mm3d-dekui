@@ -9,6 +9,7 @@
 
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/classic_double_time.h"
+#include "mm3d/classic_fairy_save.h"
 #include "mm3d/notebook_inspector.h"
 #include "mm3d/camera_instruction_probe.h"
 #include "mm3d/form_camera.h"
@@ -321,6 +322,7 @@ public:
     MM3D::SongList::Hook song_hook;
     MM3D::DoubleTime::Hook double_time_hook;
     MM3D::ClassicDoubleTime::Hook classic_double_time_hook;
+    MM3D::ClassicFairies::Hook classic_fairy_hook;
     MM3D::SongReset::Hook song_reset_hook;
     MM3D::HudButtons::Hook hud_buttons_hook;
     MM3D::HudItemBackground::Hook hud_item_background_hook;
@@ -614,6 +616,18 @@ public:
                 vaddr==MM3D::MenuSound::ActiveCloseVoice ? MM3D::MenuSound::CloseVoiceCodeMatches(code) :
                 vaddr==MM3D::MenuSound::PC ? MM3D::MenuSound::CodeMatches(code) : MM3D::MenuSound::CloseCodeMatches(code)))
                 return MM3D::MenuSound::Instruction(vaddr,*instruction);
+        }
+        if (instruction && MM3D::ClassicFairies::Instruction(vaddr, *instruction) != *instruction) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicFairies::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code) &&
+                MM3D::SingleScreenText::CodeMatches(code)) {
+                return MM3D::ClassicFairies::Instruction(vaddr, *instruction);
+            }
         }
         if(instruction&&MM3D::ClassicDoubleTime::Instruction(vaddr,*instruction)!=*instruction) {
             const auto process=parent.system.Kernel().GetCurrentProcess();
@@ -1030,6 +1044,9 @@ public:
                              height,hidden,MM3D::ClassicSaving::ResumeNoticeArmed());
                 }
             }
+            if (swi == MM3D::ClassicSaving::FirstSVC + 2) {
+                MM3D::ClassicFairies::PrepareSave(guest, parent.jit->Regs()[0]);
+            }
             classic_save_hook.Handle(guest,parent.jit->Regs(),swi-MM3D::ClassicSaving::FirstSVC,service);
             if(trace_return&&!MM3D::ClassicSaving::ResumeNoticeArmed())
                 LOG_INFO(Core_ARM11,"Classic owl return: {}",classic_save_hook.returning.player?"native conversation started before idle input":"unsupported message resource; notice skipped");
@@ -1385,6 +1402,16 @@ public:
             else MM3D::MenuSound::Store(guest,menu_sound_context,r[4],r[0],r[13]);
             return;
         }
+        if (swi >= MM3D::ClassicFairies::FirstSVC &&
+            swi < MM3D::ClassicFairies::FirstSVC + std::size(MM3D::ClassicFairies::Sites)) {
+            struct Guest {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+            } guest{memory};
+            classic_fairy_hook.Handle(guest, parent.jit->Regs(), swi - MM3D::ClassicFairies::FirstSVC);
+            return;
+        }
         if(swi>=MM3D::ClassicDoubleTime::FirstSVC&&swi<MM3D::ClassicDoubleTime::FirstSVC+MM3D::ClassicDoubleTime::Sites.size()) {
             struct Guest {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
@@ -1412,6 +1439,7 @@ public:
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
             auto& r=parent.jit->Regs();
+            classic_fairy_hook.Message(guest, r[0]);
             classic_double_time_hook.Message(guest,r[0],r[1]);
             MM3D::ClassicSaving::ObserveMessage(r[1]);
             MM3D::SingleScreenText::Apply(guest,r[0],r[1]);

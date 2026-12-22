@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <atomic>
+#include "mm3d/classic_fairy_text.h"
+
+namespace MM3D::ClassicFairies {
+// The UI requests a mode. The game thread applies it at a safe magic update.
+inline std::atomic_bool enabled{false};
+enum class Status { Waiting, Available, Pending, Unsupported };
+inline std::atomic<Status> status{Status::Waiting};
+inline std::atomic_bool active{false};
+// These bytes keep their 3DS meanings in memory and on disk. Only reads
+// that control gameplay and presentation see the alternate rewards.
+inline constexpr U32 Common = 0x7751d8, Magic = Common + 0x147, Spin = Common + 0x1267;
+inline constexpr U32 FirstSVC = 0xfffab0;
+enum class Action { Update, MagicRead, SpinRead, FountainTarget };
+struct Site {
+    U32 pc, word, next;
+    Action action;
+};
+// Keep both original grant instructions and the completion tests used by
+// fountains, maps and quest events. Only gameplay reads trade their meaning.
+inline constexpr Site Sites[]{
+    {0x1710a8, 0xe5db0146, 0xe3500000, Action::Update},    // magic state machine
+    {0x171120, 0xe5db0147, 0xe3a01008, Action::MagicRead}, // initialise capacity
+    {0x170e5c, 0xe5d03147, 0xe3a00030, Action::MagicRead},
+    {0x1cfca4, 0xe5d23147, 0xe1d028fe, Action::MagicRead}, // cost preview
+    {0x1e6e9c, 0xe5db2147, 0xe1d608bc, Action::MagicRead},
+    {0x26dfd4, 0xe5d40147, 0xe1d618bc, Action::MagicRead}, // fountain healing
+    {0x2cefc8, 0xe5d60147, 0xe2861c36, Action::MagicRead},
+    {0x3be2f0, 0xe5d00147, 0xe1d818bc, Action::MagicRead},
+    {0x425ed4, 0xe5d00147, 0xe59f2070, Action::MagicRead},
+    {0x59afb0, 0xe5d52147, 0xe5d431ea, Action::MagicRead}, // vanilla meter
+    {0x59afdc, 0xe5d50147, 0xe3500000, Action::MagicRead},
+    {0x7d2530, 0xe5d53147, 0xe2855dda, Action::MagicRead}, // Restoration HUD
+    {0x1f49e8, 0xe5d00267, 0xe3100002, Action::SpinRead},
+    {0x2273d4, 0xe5d00267, 0xe3100002, Action::SpinRead},
+    {0x22bd10, 0xe5d00267, 0xe3100002, Action::SpinRead},
+    {0x2316b8, 0xe5d00267, 0xe3100002, Action::SpinRead},
+    {0x45b2d0, 0xe5d32267, 0xe3a00003, Action::SpinRead},
+    {0x26df58, 0xe3a01060, 0xe5c48147, Action::FountainTarget},
+};
+inline U32 Instruction(U32 pc, U32 word) {
+    for (U32 i = 0; i < std::size(Sites); ++i)
+        if (pc == Sites[i].pc && word == Sites[i].word)
+            return 0xef000000 | (FirstSVC + i);
+    return word;
+}
+template <class M>
+bool CodeMatches(M& m) {
+    // A lazy JIT may already have replaced another site with its own SVC.
+    for (const auto& s : Sites) {
+        const auto word = m.Read(s.pc);
+        if ((word != s.word && word != Instruction(s.pc, s.word)) || m.Read(s.pc + 4) != s.next)
+            return false;
+    }
+    const auto writer = m.Read(0x18da54); // ClassicSaving writer entry, site 2
+    return m.Read(0x3cd7bc) == 0xe5d80267 && m.Read(0x3cd7ec) == 0xe5d70147 &&
+           m.Read(0x3becd8) == 0xe5c01267 && (writer == 0xe1a04000 || writer == 0xeffffa62);
+}
+template <class M>
+std::optional<U32> Byte(M& m, U32 a) {
+    if (auto v = m.Read(a & ~3u))
+        return (*v >> ((a & 3) * 8)) & 255;
+    return {};
+}
+template <class M>
+U32 MagicLevel(M& m, U32 native) {
+    if (active.load(std::memory_order_relaxed)) {
+        if (auto flags = Byte(m, Spin))
+            return (*flags >> 1) & 1;
+    }
+    return native;
+}
+
+constexpr unsigned Capacity(unsigned level) {
+    return level ? 96 : 48;
+}
+
+struct Hook {
+    Text text;
+    U32 archive = 0;
+    bool available = false;
+    bool refresh_meter = false;
+
+    void DisableUnsupported() {
+        available = false;
+        if (active.exchange(false))
+            refresh_meter = true;
+        status = Status::Unsupported;
+    }
+
+    template <class M>
+    void Message(M& m, U32 owner) {
+        if (!Pointer(owner, 20))
+            return;
+        const auto start = m.Read(owner + 4).value_or(0);
+        if (!Pointer(start, 16) || m.Read(start) != 0x47534d47 ||
+            m.Read(start + 8).value_or(0) < 1000 || m.Read(owner + 16) != 20)
+            return;
+        if (archive == start && (available || text.self == owner)) {
+            text.self = owner;
+            return;
+        }
+        archive = start;
+        text = {};
+        text.self = owner;
+        available = CodeMatches(m) && text.Bind(m, owner);
+        if (available && active)
+            available = text.Select(m, true);
+        if (!available) {
+            DisableUnsupported();
+            return;
+        }
+        status = Status::Available;
+    }
+
+    // Avoid switching during a grant, a spell, a sword charge or a scene transition.
+    template <class M>
+    bool SafeToSwitch(M& m) const {
+        constexpr U32 PlayState = 0x402, FountainScene = 0x26;
+        const auto context = m.Read(0x72f5c0).value_or(0);
+        if (!Pointer(context, 0x170))
+            return false;
+        const auto play = m.Read(context + 0x16c).value_or(0);
+        if (!Pointer(play, 0x20e0) || (m.Read(play + 0x13c).value_or(0) & 65535) != PlayState ||
+            (m.Read(play + 0x148).value_or(FountainScene) & 65535) == FountainScene ||
+            (m.Read(play + 0xaac).value_or(~0u) & 3))
+            return false;
+        const auto player = m.Read(play + 0x20dc).value_or(0);
+        return Pointer(player, 0x11db8) && !(m.Read(player + 0x11db0).value_or(~0u) & 0x30820081) &&
+               !(m.Read(Common + 0x3684).value_or(~0u)) &&
+               !(m.Read(0x72a008).value_or(~0u) & 2); // sword held
+    }
+
+    template <class M>
+    void Update(M& m, bool unlocked) {
+        const bool desired = enabled.load(std::memory_order_relaxed);
+
+        if (available && desired != active) {
+            if (!SafeToSwitch(m)) {
+                status = Status::Pending;
+            } else if (text.Select(m, desired)) {
+                active = desired;
+                status = Status::Available;
+                refresh_meter = true;
+            } else {
+                DisableUnsupported();
+            }
+        } else if (available && status == Status::Pending) {
+            status = Status::Available;
+        }
+        if (unlocked && (refresh_meter || active))
+            RefreshMeter(m);
+    }
+
+    template <class M>
+    void RefreshMeter(M& m) {
+        const auto data = m.Read(Common + 0x13c), upgrade = Byte(m, Magic), flags = Byte(m, Spin);
+        if (!data || !upgrade || *upgrade > 1 || !flags)
+            return;
+        const U32 level = active ? ((*flags >> 1) & 1) : *upgrade;
+        const U32 size = (*data >> 16) & 255, amount = *data >> 24;
+        // A new Snowhead reward sets the spin bit early in its cutscene.
+        // Reuse the native size animation, which runs when size is zero.
+        // Its next instructions take the fill target from the current amount.
+        if (size && size != 1 + level && m.Read(Common + 0x3684) != 0u)
+            return;
+        refresh_meter = false;
+        if ((size == 1 + level || !size) && amount <= Capacity(level))
+            return;
+        m.Write(Common + 0x13c, (*data & 0xffff) | (std::min(amount, Capacity(level)) << 24));
+    }
+
+    template <class M, class R>
+    void Handle(M& m, R& r, unsigned index) {
+        const auto& site = Sites[index];
+        if (site.action == Action::FountainTarget) {
+            r[1] = Capacity(MagicLevel(m, 1));
+            return;
+        }
+        // Replay the displaced LDRB, including all unrelated event bits.
+        const U32 address = r[(site.word >> 16) & 15] + (site.word & 4095);
+        auto& result = r[(site.word >> 12) & 15];
+        result = Byte(m, address).value_or(0);
+        if (site.action == Action::Update && address == Magic - 1) {
+            Update(m, result != 0);
+        } else if (site.action == Action::MagicRead && address == Magic) {
+            result = MagicLevel(m, result);
+        } else if (site.action == Action::SpinRead && address == Spin && active) {
+            if (auto v = Byte(m, Magic))
+                result = (result & ~2u) | ((*v & 1) << 1);
+        }
+    }
+};
+} // namespace MM3D::ClassicFairies

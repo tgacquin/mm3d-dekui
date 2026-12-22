@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/classic_fairies.h"
 #include <array>
 #include <atomic>
 #include <bit>
@@ -96,9 +97,14 @@ template<class M> std::optional<U32> CurrentDungeon(M& m) {
     if(!index||*index>=4||!Get(m,0x7753d4+*index,1))return {};
     return index;
 }
-template<class M> void FillMagic(M& m) {
-    auto unlocked=Get(m,0x77531e,1),upgrade=Get(m,0x77531f,1);
-    if(unlocked&&*unlocked&&upgrade)Set(m,0x775317,*upgrade?96:48,1);
+template <class M>
+void FillMagic(M& m) {
+    const auto unlocked = Get(m, 0x77531e, 1);
+    const auto upgrade = Get(m, 0x77531f, 1);
+    if (unlocked && *unlocked && upgrade) {
+        const auto level = ClassicFairies::MagicLevel(m, *upgrade);
+        Set(m, 0x775317, ClassicFairies::Capacity(level), 1);
+    }
 }
 // Called from Restoration's guarded pad-update hook, once per game update.
 // The slow general cheat timer is unsuitable for a steady ascent. Only change
