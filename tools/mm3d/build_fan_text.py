@@ -1,5 +1,6 @@
 """Package reviewed DekUI-specific artwork and message overrides, never a game's GMSG/GZF."""
 import base64
+import csv
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +11,29 @@ DEST = Path(__file__).resolve().parents[2] / 'src/mm3d/fan'
 BOSSES = ('odoruwa', 'goat', 'gujorg', 'twinmold', 'majora_mask', 'majora_avatar', 'majora_demon')
 
 
+def regional_boss_titles(root):
+    # Match the source card, including art shared by several cartridges.
+    languages = ('usen', 'uses', 'usfr', 'euen', 'eues', 'eufr', 'eude', 'euit')
+    needed = {(lang, name) for lang in languages for name in BOSSES}
+    images = {}
+    with (root / 'Boss/Cards.csv').open(encoding='utf-8-sig', newline='') as f:
+        for row in csv.DictReader(f):
+            lang, name = row['lang'], row['name']
+            if lang not in languages:
+                continue
+            needed.remove((lang, name))
+            key = f"{int(row['source'], 16):016x}"
+            data = (root / 'Boss/Artwork' / lang / (name + '.png')).read_bytes()
+            if images.setdefault(key, data) != data:
+                raise ValueError(f'Conflicting boss artwork for {key}')
+    if needed:
+        raise ValueError(f'Missing boss titles: {sorted(needed)}')
+    folder = DEST / 'boss'
+    folder.mkdir(parents=True, exist_ok=True)
+    for key, data in images.items():
+        (folder / (key + '.png')).write_bytes(data)
+
+
 def build(root):
     rows = json.loads((root / 'labels.json').read_text(encoding='utf-8'))
     messages = json.loads((root / 'Dialogue/messages.json').read_text(encoding='utf-8'))
@@ -18,6 +42,7 @@ def build(root):
         boxes.setdefault(row['sheet'], []).append([row[k] for k in ('x', 'y', 'w', 'h')])
     assert len(rows) == 109
     DEST.mkdir(exist_ok=True)
+    regional_boss_titles(root)
     (DEST / 'cells.json').write_text(json.dumps(boxes, indent=1) + '\n')
     # The Japanese release supplies its own script. Its four dialogue pages
     # and one furigana page use the verified Japanese character order.
