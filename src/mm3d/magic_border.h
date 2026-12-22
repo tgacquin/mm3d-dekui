@@ -6,6 +6,7 @@
 
 namespace MM3D::MagicBorder {
 using namespace NativeInventory;
+inline constexpr float MaxThickness=8.f;
 struct Options {
     bool enabled=true;
     float thickness=1.18f, roundness=.53f, opacity=1, softness=0, x=0, y=0;
@@ -20,7 +21,9 @@ inline Options Snapshot(){std::scoped_lock lock(options_mutex);return options;}
 inline Options DrawStyle() {
     auto style=Snapshot();
     const float zoom=HudAdjustments::LayoutZoom();
-    style.thickness*=zoom;style.x*=zoom;style.y*=zoom;
+    // Player adjustments leave the authored pixel width intact.
+    style.thickness=std::min(MaxThickness,style.thickness*HudAdjustments::magic_border_scale.load())*zoom;
+    style.x*=zoom;style.y*=zoom;
     style.shadow_x*=zoom;style.shadow_y*=zoom;style.shadow_softness*=zoom;
     return style;
 }

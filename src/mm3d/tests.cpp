@@ -380,6 +380,8 @@ int main(int argc, char** argv) {
             }
             Require(MM3D::HudSampling::FromSetting(-1) == Mode::Linear &&
                     MM3D::HudSampling::FromSetting(3) == Mode::Linear, "invalid HUD filter fallback");
+            Require(fresh.player_hud.magic_border_scale==1.f && legacy_filter.player_hud.magic_border_scale==1.f,
+                    "new and existing profiles keep the authored magic border");
             fresh.magic_border.roundness=.75f;
             fresh.magic_border.thickness=.75f;
             fresh.magic_border.opacity=.625f;
@@ -393,6 +395,7 @@ int main(int argc, char** argv) {
             fresh.player_hud.authored.button_x[4]=-5.5f;
             fresh.player_hud.player.button_x[4]=3.25f;
             fresh.player_hud.player.overall=1.12f;
+            fresh.player_hud.magic_border_scale=.5f;
             fresh.player_hud.player.textbox_y=-8.75f;
             fresh.player_hud.player.textbox_scale=1.25f;
             Require(fresh.Save(path),"relative HUD scale saves");
@@ -404,15 +407,30 @@ int main(int argc, char** argv) {
                     restored.magic_border.opacity==.625f,"independent F1 heart and magic styles persist");
             Require(restored.player_hud.authored==fresh.player_hud.authored &&
                     restored.player_hud.player==fresh.player_hud.player,"independent HUD layers round trip");
+            MM3D::MagicBorder::Apply(restored.magic_border);
+            H::Apply(restored.player_hud);
+            Require(restored.player_hud.magic_border_scale==.5f &&
+                    std::abs(MM3D::MagicBorder::DrawStyle().thickness-.75f*.5f*1.12f)<.00001f &&
+                    MM3D::MagicBorder::Snapshot().thickness==.75f,
+                    "player thickness survives restart and combines with HUD zoom once");
             const auto combined=restored.player_hud.Resolved();
             const auto h=combined.parts[H::Hearts];
             Require(h.x==-1.625f && h.y==-4.25f && std::abs(h.scale-1.45f*1.125f*.5f)<.00001f &&
                     combined.button_x[4]==20.75f,"pixel offsets add and percentages compound");
             H::Reset(restored.player_hud,true);
+            H::Apply(restored.player_hud);
+            Require(restored.player_hud.magic_border_scale==1.f && MM3D::MagicBorder::DrawStyle().thickness==.75f,
+                    "player reset restores the authored border thickness");
             Require(restored.player_hud.player==H::Layout{} && restored.player_hud.authored==fresh.player_hud.authored,
                     "F2 reset retains F1 layout");
             restored.player_hud=fresh.player_hud;
             H::Reset(restored.player_hud,false);
+            Require(restored.player_hud.magic_border_scale==.5f,"F1 reset retains player border thickness");
+            restored.player_hud.magic_border_scale=0.f;
+            H::Apply(restored.player_hud);
+            Require(MM3D::MagicBorder::DrawStyle().thickness==0.f,"zero hides the magic border");
+            H::Apply({});
+            MM3D::MagicBorder::Apply({});
             Require(restored.player_hud.authored==H::Layout{} && restored.player_hud.player==fresh.player_hud.player,
                     "F1 reset retains F2 layout");
             if(argc>1) {

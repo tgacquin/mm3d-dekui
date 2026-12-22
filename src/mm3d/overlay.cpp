@@ -1652,10 +1652,16 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                 percent_control("Opacity",menu.minimap_opacity,.75f,"Controls minimap transparency. Combines with overall HUD opacity.");
                             }
                             if(i==HudAdjustments::Magic) {
-                                if(!player_menu) {
+                                if(player_menu) {
+                                    const float limit=MagicBorder::MaxThickness/std::max(1.f,menu.magic_border.thickness);
+                                    changed|=ImGui::SliderFloat("Outer border thickness",&hud.magic_border_scale,0.f,limit,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
+                                    hover_help("1.00x keeps the default thickness. Set to zero to hide the outer border.");
+                                    ImGui::SameLine();
+                                    if(ImGui::Button("Reset##magic_border")){hud.magic_border_scale=1.f;changed=true;}
+                                } else {
                                     auto& border=menu.magic_border;
                                     bool border_changed=ImGui::Checkbox("Custom magic border",&border.enabled);
-                                    border_changed|=ImGui::SliderFloat("Outer border thickness",&border.thickness,0.f,8.f,"%.2f px",ImGuiSliderFlags_AlwaysClamp);
+                                    border_changed|=ImGui::SliderFloat("Outer border thickness",&border.thickness,0.f,MagicBorder::MaxThickness,"%.2f px",ImGuiSliderFlags_AlwaysClamp);
                                     border_changed|=ImGui::SliderFloat("Border softness",&border.softness,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
                                     border_changed|=RelativeValue("Border X offset",border.x,origin.magic_border.x);
                                     border_changed|=RelativeValue("Border Y offset",border.y,origin.magic_border.y);
@@ -1700,7 +1706,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                 if(i==HudAdjustments::Magic){
                                     layout.magic_one_row_y=initial.magic_one_row_y;layout.magic_two_row_y=initial.magic_two_row_y;
                                     layout.magic_height=initial.magic_height;layout.magic_width=initial.magic_width;
-                                    if(!player_menu){reset_meter();}
+                                    if(player_menu)hud.magic_border_scale=1.f;
+                                    else reset_meter();
                                 }
                                 if(i==HudAdjustments::Minimap) {
                                     menu.minimap_opacity=.75f;
@@ -1784,7 +1791,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::EndTabBar();
             }
             ImGui::Separator();
-            if(ImGui::Button("Reset HUD layout")){layout=initial;changed=true;}
+            if(ImGui::Button("Reset HUD layout")){
+                layout=initial;
+                if(player_menu)hud.magic_border_scale=1.f;
+                changed=true;
+            }
             ImGui::SameLine();
             if(ImGui::Button("Reset all HUD settings")){
                 HudAdjustments::Reset(hud,player_menu);layout=initial;

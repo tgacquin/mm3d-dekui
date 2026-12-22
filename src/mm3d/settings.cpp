@@ -565,6 +565,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     player_hud.animate_clock=object.value("player_hud_animate_clock").toBool(false);
     player_hud.filtering=HudSampling::FromSetting(object.value("player_hud_filtering").toInt(int(HudSampling::DefaultMode)));
     player_hud.opacity=value("player_hud_opacity",1.f,0.f,1.f);
+    player_hud.magic_border_scale=value("player_hud_magic_border_scale",1.f,0.f,MagicBorder::MaxThickness);
     player_hud.banner_darkness=value("player_hud_banner_darkness",0.f,0.f,1.f);
     player_hud.hide_minimap=object.value("player_hud_hide_minimap").toBool(false);
     player_hud.hide_menu_prompts=object.value("player_hud_hide_menu_prompts").toBool(false);
@@ -766,7 +767,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     magic_border.shadow_x=value("magic_shadow_x",1.5f,-20,20);
     magic_border.shadow_y=value("magic_shadow_y",2.f,-20,20);
     magic_border.shadow_opacity=value("magic_shadow_opacity",.8f,0.f,1.f);
-    magic_border.thickness=value("magic_border_thickness",MagicBorder::Options{}.thickness,0.f,8.f);
+    magic_border.thickness=value("magic_border_thickness",MagicBorder::Options{}.thickness,0.f,MagicBorder::MaxThickness);
     magic_border.color={value("magic_border_r",1.f,0.f,1.f),value("magic_border_g",1.f,0.f,1.f),value("magic_border_b",1.f,0.f,1.f)};
     magic_bar_y = value("magic_bar_y", 0.f, -64.f, 64.f);
     magic_bar_height = value("magic_bar_height", 1.f, .5f, 2.f);
@@ -902,6 +903,7 @@ QJsonObject Settings::Values() const {
     object.insert("hud_sun_pivot_y",player_hud.sun_pivot.y);
     object.insert("player_hud_filtering",int(player_hud.filtering));
     object.insert("player_hud_opacity",player_hud.opacity);
+    object.insert("player_hud_magic_border_scale",player_hud.magic_border_scale);
     object.insert("player_hud_banner_darkness",player_hud.banner_darkness);
     object.insert("hud_authored_layout",WriteHudLayout(player_hud.authored));
     object.insert("hud_player_layout",WriteHudLayout(player_hud.player));

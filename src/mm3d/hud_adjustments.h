@@ -97,6 +97,7 @@ struct RupeeBounceMotion {
 struct Options {
     Layout authored,player;
     float opacity=1,banner_darkness=0;
+    float magic_border_scale=1;
     bool hide_minimap=false,hide_menu_prompts=false,mirror_item_buttons=true;
     bool animate_clock=false, bounce_rupees=false;
     RupeeBounceMotion rupee_motion;
@@ -108,6 +109,7 @@ inline constexpr int LayoutVersion=3;
 inline constexpr float MinScale=.0001f;
 inline void Reset(Options& o,bool player) {
     const Layout retained=player?o.authored:o.player;
+    const float border_scale=o.magic_border_scale;
     const bool prompts=o.hide_menu_prompts;
     const auto motion=o.rupee_motion;
     const auto pivot=o.sun_pivot;
@@ -115,6 +117,7 @@ inline void Reset(Options& o,bool player) {
     (player?o.authored:o.player)=retained;
     o.hide_menu_prompts=prompts;
     if(player){o.rupee_motion=motion;o.sun_pivot=pivot;}
+    else o.magic_border_scale=border_scale;
 }
 
 inline std::atomic<float> opacity{1.f},banner_darkness{0.f},banner_y{0.f};
@@ -140,6 +143,7 @@ inline std::array<std::atomic<float>,6> button_x{},button_y{};
 inline std::atomic<float> overall{1},top{0},bottom{0},left{0},right{0},heart_spacing{1};
 inline std::atomic<float> reference_overall{1};
 inline std::atomic<float> magic_height_factor{1},magic_width{1},rupee_key_spacing{0};
+inline std::atomic<float> magic_border_scale{1};
 inline std::array<std::atomic<float>,Count> elements{1,1,1,1,1,1,1,1,1,1},x{},y{};
 inline std::atomic<float> magic_one_row_y{0},magic_two_row_y{0};
 inline float OverallScale(){return overall.load();}
@@ -177,6 +181,7 @@ inline void ApplyResolved(const Options& o,const Layout& l,float reference_scale
     overall=l.overall;top=l.top;bottom=l.bottom;left=l.left;right=l.right;
     magic_one_row_y=l.magic_one_row_y;magic_two_row_y=l.magic_two_row_y;
     magic_height_factor=l.magic_height;magic_width=l.magic_width;
+    magic_border_scale=o.magic_border_scale;
     rupee_key_spacing=l.rupee_key_spacing;heart_spacing=l.heart_spacing;
     for(unsigned i=0;i<Count;++i){elements[i]=l.parts[i].scale;x[i]=l.parts[i].x;y[i]=l.parts[i].y;}
 }
