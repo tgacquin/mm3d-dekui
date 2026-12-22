@@ -2059,14 +2059,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 PlayerSettings::set_game_language.store(languages[selected]);
             }
             if (Region::active_title != Region::Japan)
-                restart_help("An active translation uses a slot supplied by the pack. Settings menus remain in English.");
+                restart_help("Choose the game's language. Settings menus remain in English.");
             if(PlayerSettings::game_language_status.load()==3)
                 ImGui::TextWrapped("Could not save the game language. Try selecting it again.");
+            if (Region::active_title != Region::USA) return;
             ImGui::SeparatorText("Fan translation");
-            if (Region::active_title != Region::USA) {
-                ImGui::TextWrapped("Imported translation packs currently require the USA cartridge.");
-                return;
-            }
 #ifndef ANDROID
             if(ImGui::Button("Import translation folder...") && edit_profile()) Translation::import_requested.store(true);
             restart_help("Import a translation pack for the USA cartridge.");
@@ -2094,9 +2091,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 }
             }
             ImGui::EndDisabled();
-            restart_help("DekUI uses your preferred slot if the pack includes it. Otherwise it selects an available slot automatically. Disable the pack to return to your saved language.");
+            restart_help("Use the imported pack for game dialogue. Turn it off to return to your saved language.");
 #ifndef ANDROID
-            ImGui::BeginDisabled(!translation_installed || !translation_enabled);
+            if (!translation_enabled || !translation_installed) return;
             static constexpr auto options = [] {
                 std::array<const char*, FanText::Count + 1> names{"Auto-detect"};
                 std::copy(FanText::Names.begin(), FanText::Names.end(), names.begin() + 1);
@@ -2119,16 +2116,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     menu_status="Translation saved.";
                 } else menu_status="Could not save the translation language.";
             }
-            ImGui::EndDisabled();
-            restart_help("Auto-detect checks known packs and samples dialogue locally. Choose a language manually to override it. Uses 1x when HD text is off.");
-            if (translation_installed && fan_language.automatic) {
-                if (fan_language.resolved != FanText::Off)
-                    ImGui::Text("Detected %s", FanText::Names[fan_language.resolved]);
-                else
-                    ImGui::TextWrapped("Language unclear. DekUI uses English fallback until you choose a language manually.");
-            }
-            if (fan_language.resolved==FanText::Chinese)
-                ImGui::TextWrapped("Experimental wording. Requires a compatible USA pack with its own Chinese font.");
+            restart_help("Choose the language for extra text, button prompts, and artwork. "
+                         "Auto-detect matches the imported translation when possible and uses English otherwise.");
 #endif
         };
         const auto qol_controls=[&]() {

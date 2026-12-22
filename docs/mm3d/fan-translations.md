@@ -11,7 +11,7 @@ The desktop importer accepts any language in USA-compatible MM3D GMSG v1 archive
 slots. At launch, DekUI uses your saved game language if the pack includes that
 slot. Otherwise it uses the first available slot in English, French, Spanish order.
 For example, a Polish pack that replaces English works even when your saved
-language is Spanish. **General** shows which slot is active. Disabling the pack
+language is Spanish. Disabling the pack
 and restarting restores your saved language. This also works for packs whose
 written language is unknown.
 
@@ -19,9 +19,10 @@ Authors need to convert packs for incompatible regions, changed message IDs,
 or changed gameplay attributes first. DekUI normalizes a mismatch between the
 filename and the archive's slot header locally.
 
-New imports default to **Auto-detect** under **Text, prompts, and artwork**. DekUI
+When **Use imported translation** is checked, **Text, prompts, and artwork**
+appears below it. New imports default to **Auto-detect**. DekUI
 checks each message archive against known SHA-256 hashes. For an unfamiliar
-hash, it samples dialogue locally. The import dialog and settings show the
+hash, it samples dialogue locally. The import dialog shows the
 result. If the evidence is weak or the slots disagree, DekUI uses **English
 fallback** for its own labels and artwork. The imported dialogue stays in place.
 

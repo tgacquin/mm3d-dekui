@@ -1484,10 +1484,12 @@ void GMainWindow::ConnectWidgetEvents() {
                 if(error.empty()) {
                     const auto language=MM3D::Translation::PreferredLanguage(directory).resolved;
                     const auto message = language == MM3D::FanText::Off
-                        ? tr("Language unclear. Text, prompts, and artwork will use English.")
+                        ? tr("Language unknown. Text, prompts, and artwork will use English.")
                         : tr("Detected %1.").arg(QString::fromUtf8(MM3D::FanText::Names[language]));
-                    QMessageBox::information(this,tr("Translation imported"),message + QStringLiteral("\n\n") +
-                        tr("Restart the game to use the pack. To change the language, go to General → Fan translation → Text, prompts, and artwork."));
+                    QMessageBox::information(this, tr("Translation imported"),
+                        QStringLiteral("<p>%1</p><p><span style=\"color:#ff4d4d\">%2</span> %3</p>")
+                            .arg(message.toHtmlEscaped(), tr("Note:").toHtmlEscaped(),
+                                 tr("Needs restart to take effect").toHtmlEscaped()));
                 } else QMessageBox::warning(this,tr("Translation import failed"),QString::fromStdString(error));
             }
             render_window->setFocus();
