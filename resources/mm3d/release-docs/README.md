@@ -35,7 +35,7 @@ A custom fork of Azahar is used as the backing engine.
 - Correct bloom lighting at higher resolutions
 - Custom texture support
 - English, French, and Spanish game languages, plus German and Italian with a European cartridge and Japanese with a Japanese cartridge
-- Optional USA-compatible fan translation packs with matching DekUI text and artwork under **General → Fan translation**. Restart the game after changing the selection.
+- Optional USA-compatible fan translation packs with matching text, prompts, and artwork under **General → Fan translation**. Restart the game after changing the selection.
 - Reworked free camera that recovers its gameplay distance after targeting, form changes, and first-person items
 - First-person mouse and right-stick aiming, adjustable stick response, and optional shoulder-button firing
 

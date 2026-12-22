@@ -2103,7 +2103,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 return names;
             }();
             int next_language = fan_language.automatic ? 0 : int(fan_language.resolved) + 1;
-            if (ImGui::Combo("DekUI text and artwork", &next_language, options.data(), int(options.size())) && edit_profile()) {
+            constexpr auto language_label = "Text, prompts, and artwork";
+            const bool stack_label = ImGui::CalcItemWidth() + ImGui::GetStyle().ItemInnerSpacing.x +
+                                     ImGui::CalcTextSize(language_label).x > ImGui::GetContentRegionAvail().x;
+            if (stack_label) {
+                ImGui::TextWrapped("%s", language_label);
+                ImGui::SetNextItemWidth(-FLT_MIN);
+            }
+            if (ImGui::Combo(stack_label ? "##fan_language" : language_label, &next_language,
+                             options.data(), int(options.size())) && edit_profile()) {
                 std::optional<FanText::Language> manual;
                 if (next_language) manual = static_cast<FanText::Language>(next_language - 1);
                 if (Translation::SetLanguage(directory, manual)) {

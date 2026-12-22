@@ -1484,10 +1484,10 @@ void GMainWindow::ConnectWidgetEvents() {
                 if(error.empty()) {
                     const auto language=MM3D::Translation::PreferredLanguage(directory).resolved;
                     const auto message = language == MM3D::FanText::Off
-                        ? tr("Language unclear. DekUI text and artwork will use English fallback.")
-                        : tr("Detected %1 for DekUI text and artwork.").arg(QString::fromUtf8(MM3D::FanText::Names[language]));
+                        ? tr("Language unclear. Text, prompts, and artwork will use English.")
+                        : tr("Detected %1.").arg(QString::fromUtf8(MM3D::FanText::Names[language]));
                     QMessageBox::information(this,tr("Translation imported"),message + QStringLiteral("\n\n") +
-                        tr("Restart the game to use the pack. DekUI selects a compatible game slot automatically and keeps your saved language. You can adjust text and artwork under General → Fan translation."));
+                        tr("Restart the game to use the pack. To change the language, go to General → Fan translation → Text, prompts, and artwork."));
                 } else QMessageBox::warning(this,tr("Translation import failed"),QString::fromStdString(error));
             }
             render_window->setFocus();

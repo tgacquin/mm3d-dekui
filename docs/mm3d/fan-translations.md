@@ -19,7 +19,7 @@ Authors need to convert packs for incompatible regions, changed message IDs,
 or changed gameplay attributes first. DekUI normalizes a mismatch between the
 filename and the archive's slot header locally.
 
-New imports default to **Auto-detect** under **DekUI text and artwork**. DekUI
+New imports default to **Auto-detect** under **Text, prompts, and artwork**. DekUI
 checks each message archive against known SHA-256 hashes. For an unfamiliar
 hash, it samples dialogue locally. The import dialog and settings show the
 result. If the evidence is weak or the slots disagree, DekUI uses **English
