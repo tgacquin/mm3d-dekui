@@ -256,7 +256,7 @@ PatchResult InstallFadeOverride(const std::string& source,float width) {
     QSaveFile installed(output);
     const bool ok=installed.open(QIODevice::WriteOnly) && installed.write(bytes)==bytes.size() && installed.commit();
     QFile::remove(staged);
-    return {ok,ok?"FadeMask override installed; restart required":"FadeMask install failed"};
+    return {ok,ok?"FadeMask override installed":"FadeMask install failed"};
 }
 PatchResult RemoveFadeOverride() {
     const auto output=QString::fromStdString(FadeOverridePath()), backup=output+".mm3d-fade-source";
@@ -264,7 +264,7 @@ PatchResult RemoveFadeOverride() {
     if(!OwnFadeOverride(output,backup)) return {false,"Override has other changes; refusing to remove it"};
     if(!QFile::remove(output)) return {false,"Cannot remove FadeMask override"};
     QFile::remove(backup);
-    return {true,"Original FadeMask restored; restart required"};
+    return {true,"Original FadeMask restored"};
 }
 namespace {
 constexpr std::size_t kTelop=0xCCE8, kTelopX=kTelop+0x354;

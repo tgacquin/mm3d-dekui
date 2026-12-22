@@ -368,14 +368,29 @@ bool Pointer(float x, float y, int button, bool down) {
     return consumed;
 }
 // Printing a rounded delta must never feed it back into the stored absolute pose.
+static void hover_help(const char* text, bool needs_restart = false) {
+    if (!ImGui::IsItemHovered() || !ImGui::BeginTooltip()) return;
+    ImGui::PushTextWrapPos(ImGui::GetFontSize()*32.f);
+    ImGui::TextUnformatted(text);
+    ImGui::PopTextWrapPos();
+    if (needs_restart) {
+        ImGui::TextColored(ImVec4(1.f, .3f, .3f, 1.f), "Note:");
+        ImGui::SameLine(0.f, ImGui::CalcTextSize(" ").x);
+        ImGui::TextUnformatted("Needs restart to take effect");
+    }
+    ImGui::EndTooltip();
+}
+
 static bool RelativeValue(const char* label,float& value,float origin,LayoutUnit unit=LayoutUnit::Pixels,
-                          float minimum=-LayoutLimit,float maximum=LayoutLimit) {
+                          float minimum=-LayoutLimit,float maximum=LayoutLimit, const char* restart_hint=nullptr) {
     const bool scale=unit==LayoutUnit::Scale;
     float delta=LayoutDelta(value,origin,unit);
     const char* format=scale || unit==LayoutUnit::ScreenPercent ? "%+.2f%%" :
                        unit==LayoutUnit::Model ? "%+.2f units" : "%+.2f px";
     const bool edited=ImGui::DragFloat(label,&delta,.1f,0,0,format);
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+    if(restart_hint)
+        hover_help(restart_hint, true);
+    else if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
         ImGui::SetTooltip("Zero restores your original layout. Ctrl-click to enter a value.");
     if(!edited || !std::isfinite(delta))return false;
     if(scale && minimum<0)minimum=HudAdjustments::MinScale;
@@ -1129,18 +1144,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             "Click the left stick during gameplay to hide or show the minimap." :
             std::string("Hold ") + zr + " and press " +
                 (menu.swap_start_select?"START":"SELECT") + " during gameplay to hide or show the minimap.";
-        const auto hover_help=[](const char* text, bool needs_restart = false) {
-            if (!ImGui::IsItemHovered() || !ImGui::BeginTooltip()) return;
-            ImGui::PushTextWrapPos(ImGui::GetFontSize()*32.f);
-            ImGui::TextUnformatted(text);
-            ImGui::PopTextWrapPos();
-            if (needs_restart) {
-                ImGui::TextColored(ImVec4(1.f, .3f, .3f, 1.f), "Note:");
-                ImGui::SameLine(0.f, ImGui::CalcTextSize(" ").x);
-                ImGui::TextUnformatted("Needs restart to take effect");
-            }
-            ImGui::EndTooltip();
-        };
         const auto restart_help=[&](const char* text) {
             hover_help(text, true);
         };
@@ -3704,9 +3707,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::PopID();
                 ImGui::TreePop();
             }
-            RelativeValue("HUD scale",state.settings.restoration_hud_scale,origin.restoration_hud_scale,LayoutUnit::Scale);
+            RelativeValue("HUD scale",state.settings.restoration_hud_scale,origin.restoration_hud_scale,
+                          LayoutUnit::Scale,-LayoutLimit,LayoutLimit,"Scales the Restoration HUD. Zero restores the original scale.");
             bool apply=ImGui::IsItemDeactivatedAfterEdit();
-            RelativeValue("Magic bar Y",state.settings.magic_bar_y,origin.magic_bar_y,LayoutUnit::Pixels);
+            RelativeValue("Magic bar Y",state.settings.magic_bar_y,origin.magic_bar_y,
+                          LayoutUnit::Pixels,-LayoutLimit,LayoutLimit,"Moves only the magic meter. The HUD groups stay anchored and the clock stays centered.");
             apply |= ImGui::IsItemDeactivatedAfterEdit();
             if(RelativeValue("Magic bar height",state.settings.magic_bar_height,origin.magic_bar_height,LayoutUnit::Scale))
                 PlayerHud::ApplyMagicHeight(state.settings.magic_bar_height);
@@ -3721,21 +3726,22 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if(ImGui::Button("Reset magic bar width")){width=initial_width;width_changed=true;}
             if(width_changed){ApplyHudLayout(state.settings);
                 state.status=state.settings.Save(state.directory+"presentation.json")?"Magic bar width saved":"Magic bar width save FAILED";}
-            RelativeValue("D-pad Y",state.settings.dpad_y,origin.dpad_y,LayoutUnit::Pixels);
+            RelativeValue("D-pad Y",state.settings.dpad_y,origin.dpad_y,
+                          LayoutUnit::Pixels,-LayoutLimit,LayoutLimit,"Moves the D-pad vertically in the Restoration HUD.");
             apply |= ImGui::IsItemDeactivatedAfterEdit();
             ImGui::SameLine();
             if(ImGui::Button("Reset HUD scale")) { state.settings.restoration_hud_scale=origin.restoration_hud_scale; apply=true; }
+            restart_help("Restore the original HUD scale.");
             if(ImGui::Button("Reset magic bar Y")) { state.settings.magic_bar_y=origin.magic_bar_y; apply=true; }
+            restart_help("Restore the original magic meter position.");
             if(apply) {
                 const auto error=RestorationHud::Install(state.settings.restoration_hud_scale,state.settings.magic_bar_y,state.settings.magic_bar_height,state.settings.dpad_y);
                 if(!error.isEmpty()) state.status=error;
                 else {
                     const bool saved=state.settings.Save(state.directory+"presentation.json");
-                    state.status=saved ? "HUD scale saved — restart the game to apply" :
-                        "HUD layout updated; settings save FAILED. Restart the game to apply.";
+                    state.status=saved ? "HUD layout saved" : "HUD layout updated. Settings save FAILED.";
                 }
             }
-            ImGui::TextWrapped("Magic bar height applies live. HUD scale, Magic bar Y and D-pad Y require restarting the game. Magic bar Y moves only the meter; left/right HUD groups stay anchored and the clock stays centered.");
         }
         bool picker_tab = false, advanced_tab = false;
         if (ImGui::BeginTabBar("Presentation tabs")) {
@@ -4017,7 +4023,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     }
                     ImGui::TextWrapped("Candidates are small top-screen draws without depth writes. Start with untextured candidates; no match does not prove there is no fade. This live test changes no archive and expires automatically.");
                 }
-                ImGui::SeparatorText("Scene transition FadeMask (restart required)");
+                ImGui::SeparatorText("Scene transition FadeMask");
                 ImGui::InputText("FadeMask source GAR",state.fade_source,sizeof(state.fade_source));
                 state.notebook.fade_source=state.fade_source;
                 RelativeValue("FadeMask width",state.notebook.fade_width,state.notebook.fade_width_origin,LayoutUnit::Scale,400,1600);
@@ -4033,11 +4039,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     if(result.ok && !(QDir().mkpath(state.directory) && Notebook::Save(state.notebook,(state.directory+"notebook.json").toStdString())))
                         state.status+="; settings save FAILED";
                 }
+                restart_help("Install the selected width for scene transitions.");
                 ImGui::SameLine();
                 if(ImGui::Button("Restore original FadeMask"))
                     state.status=QString::fromStdString(Notebook::RemoveFadeOverride().message);
+                restart_help("Remove the scene transition override.");
                 ImGui::TextUnformatted(QFileInfo(QString::fromStdString(Notebook::FadeOverridePath())).isFile()
-                    ?"FadeMask override present (restart after changes)":"FadeMask: original archive active");
+                    ?"FadeMask override installed":"No FadeMask override installed");
                 ImGui::TextWrapped("%s", state.status.toUtf8().constData());
                 ImGui::EndTabItem();
             }
