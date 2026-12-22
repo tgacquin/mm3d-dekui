@@ -248,7 +248,7 @@ inline void Reset() {
 }
 
 inline std::atomic<T> gate{}, started{};
-// All 45 failure rows in the US schedule map to these message IDs.
+// All 45 failure rows share these message IDs across the supported regions.
 constexpr U CueFor(U id) {
     return id >= 0x4e47 && id <= 0x4e73 ? failureCue : cue;
 }
@@ -258,7 +258,7 @@ inline U held{};
 
 inline void StartSession(std::uint64_t title, bool selected) {
     enabled = false;
-    requested = selected && title == Region::USA;
+    requested = selected && Region::Supported(title);
     Reset();
     displayed = {};
     motionSeen = -1;

@@ -2283,8 +2283,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             restart_help("Restores the original way to obtain the Bombers' Notebook.");
             if (unsupported)
                 ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
-            const bool popup_unsupported = !authoring &&
-                (Region::active_title != Region::USA || Translation::active.load() != nullptr);
+            const bool popup_unsupported = Translation::active.load() != nullptr ||
+                (!authoring && !Region::Supported(Region::active_title));
             ImGui::BeginGroup();
             ImGui::BeginDisabled(popup_unsupported && !menu.classic_notebook_popups);
             if (ImGui::Checkbox("Classic Bomber's Notebook pop-ups", &menu.classic_notebook_popups))
@@ -2301,7 +2301,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::SameLine(0.f, ImGui::CalcTextSize(" ").x);
                 ImGui::TextUnformatted("This feature has not been thoroughly tested and can potentially "
                                        "cause soft locks or crashes. Use at your own risk.");
-                ImGui::TextUnformatted("Requires the US game with stock dialogue. Restart to apply changes.");
+                ImGui::TextUnformatted("Unavailable with imported translations. Restart to apply changes.");
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }

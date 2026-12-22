@@ -2,19 +2,43 @@
 #pragma once
 
 #include <algorithm>
+#include <span>
 #include "mm3d/classic_bomber_dialogue.h"
 #include "mm3d/notebook_popups.h"
 
 namespace MM3D::NotebookPopups {
+// Use the archive's own GMSG language ID, including distinct US and PAL slots.
+struct DialogueFile {
+    const char* path;
+    U language;
+};
+inline std::span<const DialogueFile> DialogueFiles(std::uint64_t title, bool imported) {
+    static constexpr DialogueFile usa[]{
+        {"/message/us/use.gmsg", 2}, {"/message/us/usf.gmsg", 4}, {"/message/us/uss.gmsg", 8}};
+    static constexpr DialogueFile europe[]{
+        {"/message/eu/eue.gmsg", 16}, {"/message/eu/eug.gmsg", 32}, {"/message/eu/euf.gmsg", 64},
+        {"/message/eu/eus.gmsg", 128}, {"/message/eu/eui.gmsg", 256}};
+    static constexpr DialogueFile japan[]{{"/message/jp/jpj.gmsg", 1}};
+    if (imported)
+        return {};
+    switch (title) {
+    case Region::USA: return usa;
+    case Region::Europe: return europe;
+    case Region::Japan: return japan;
+    default: return {};
+    }
+}
+
 // Operate on a private copy at mount time. Classic Bombers has already verified
 // the original archive before inserting Jim's lines, if that option is enabled.
 inline bool PrepareDialogue(ClassicBombers::Bytes& data, U language, bool expanded) {
     using namespace ClassicBombers;
     const auto count = expanded ? Count : OriginalCount;
-    if ((language != 2 && language != 4 && language != 8) ||
+    const auto* archive = FindArchive(language);
+    if (!archive ||
         data.size() < Header + count * Stride || Read(data, 8) != count ||
         Read(data, 12) != language ||
-        (!expanded && Hash(data, 0, data.size()) != FindArchive(language)->hash))
+        (!expanded && Hash(data, 0, data.size()) != archive->hash))
         return false;
 
     unsigned records = 0, rumors = 0;

@@ -33,12 +33,12 @@ int main() {
     StartSession(MM3D::Region::USA, directory);
     Require(!P::requested && !P::enabled, "Classic Bombers does not enable pop-ups");
     Write(profile, R"({"classic_notebook_popups":true})");
-    for (auto region : {MM3D::Region::Japan, MM3D::Region::Europe}) {
+    StartSession(0, directory);
+    Require(!P::requested && !P::enabled, "unrelated titles bypass pop-ups");
+    for (auto region : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
         StartSession(region, directory);
-        Require(!P::requested && !P::enabled, "unsupported regions bypass pop-ups");
+        Require(P::requested && !P::enabled, "each region waits for compatible dialogue");
     }
-    StartSession(MM3D::Region::USA, directory);
-    Require(P::requested && !P::enabled, "wait for compatible dialogue");
     P::enabled = true;
     for (auto site : P::sites)
         Require(P::Site(site.pc, site.word) && !P::Site(site.pc, site.word ^ 1),

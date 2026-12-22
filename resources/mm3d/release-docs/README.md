@@ -19,7 +19,7 @@ A custom fork of Azahar is used as the backing engine.
 - Project Restoration features (https://restoration.zora.re/)
 - Optional **Restoration** settings
   - **Classic Bombers** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
-  - **Classic Bomber's Notebook pop-ups (Experimental)** shows textboxes for rumors, events, and people you meet. This separate option defaults to off and requires a restart. It currently supports the US game with stock dialogue. It may cause soft locks or crashes. Use at your own risk.
+  - **Classic Bomber's Notebook pop-ups (Experimental)** shows textboxes for rumors, events, and people you meet. This separate option defaults to off and requires a restart. It works with the original dialogue in the USA, European, and Japanese versions. Enabling an imported translation disables these pop-ups. It may cause soft locks or crashes. Use at your own risk.
   - **Bombers don't approach automatically** lets you start conversations yourself. You can still hear rumors when you talk to the Bombers.
   - **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes apply during normal play outside the fountain and update completed Notebook entries. Saves keep the original 3DS rewards, so if you've completed only Snowhead, you can reload with at most 48 magic. If DekUI can't recognize the reward dialogue or Notebook entries, it keeps the standard rewards.
   - **Classic saving** lets you save at owl statues and disables feather statues. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.

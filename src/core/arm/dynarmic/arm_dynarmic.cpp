@@ -634,7 +634,7 @@ public:
         if (instruction && MM3D::NotebookPopups::enabled) {
             if (const auto hook = MM3D::NotebookPopups::Site(vaddr, *instruction)) {
                 const auto process = parent.system.Kernel().GetCurrentProcess();
-                if (process && process->codeset && process->codeset->program_id == MM3D::Region::USA &&
+                if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                     MM3D::NotebookPopups::CodeMatches(memory))
                     return hook;
             }

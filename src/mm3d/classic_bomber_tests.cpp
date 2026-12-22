@@ -481,15 +481,35 @@ Bytes Load(const char* file) {
     std::ifstream in(file, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
 }
+void CheckPopupRegions() {
+    namespace P = MM3D::NotebookPopups;
+    namespace R = MM3D::Region;
+    Check(P::DialogueFiles(0, false).empty(), "reject unknown popup region");
+    U32 seen = 0;
+    for (auto title : {R::USA, R::Europe, R::Japan}) {
+        Check(P::DialogueFiles(title, true).empty(), "imported translations bypass pop-ups");
+        U32 slots = 0;
+        for (auto file : P::DialogueFiles(title, false)) {
+            Check(FindArchive(file.language) && !(seen & file.language), "unique stock archive");
+            slots |= file.language;
+            seen |= file.language;
+        }
+        Check(slots == (title == R::USA ? 0x0e : title == R::Europe ? 0x1f0 : 1),
+              "all regional popup languages");
+    }
+}
 void CheckPopupDialogue(const Bytes& source, U32 language, bool expanded) {
     namespace P = MM3D::NotebookPopups;
     Bytes data = source;
-    if (language != 2 && language != 4 && language != 8) {
-        Check(!P::PrepareDialogue(data, language, expanded) && data == source,
-              "unsupported regions leave dialogue alone");
-        return;
+    Check(!P::PrepareDialogue(data, 0, expanded) && data == source, "reject unknown language");
+    Check(!P::PrepareDialogue(data, language == 1 ? 2 : 1, expanded) && data == source,
+          "reject mismatched archive");
+    if (!expanded) {
+        data.back() ^= 1;
+        Check(!P::PrepareDialogue(data, language, false), "reject changed stock archive");
+        data.back() ^= 1;
     }
-    Check(P::PrepareDialogue(data, language, expanded), "prepare US popup dialogue");
+    Check(P::PrepareDialogue(data, language, expanded), "prepare regional popup dialogue");
     Check(data.size() == source.size(), "popup edits preserve archive size");
     unsigned rumors = 0, notices = 0;
     for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
@@ -740,6 +760,7 @@ void DialogueControls() {
 }
 
 int main(int argc, char** argv) {
+    CheckPopupRegions();
     CheckNotebookCamera();
     Gameplay();
     DialogueControls();
