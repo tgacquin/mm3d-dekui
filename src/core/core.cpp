@@ -332,14 +332,13 @@ System::ResultStatus System::Load(Frontend::EmuWindow& emu_window, const std::st
 #ifdef ENABLE_MM3D_PRESENTATION
     // Pin a validated translation for this session. UI changes apply on restart.
     MM3D::Translation::active.store(nullptr);
-    MM3D::ClassicSaving::StartSession(program_id);
-    if (program_id == MM3D::Region::USA) {
-        auto directory = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir) + "mm3d-local/";
+    auto mm3d_directory = FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir) + "mm3d-local/";
 #ifdef ANDROID
-        directory = AndroidUtils::TranslateFilePath(directory);
+    mm3d_directory = AndroidUtils::TranslateFilePath(mm3d_directory);
 #endif
-        MM3D::Translation::Mount(directory);
-    }
+    MM3D::ClassicSaving::StartSession(program_id, mm3d_directory);
+    if (program_id == MM3D::Region::USA)
+        MM3D::Translation::Mount(mm3d_directory);
 #endif
     if (restore_plugin_context.has_value() && restore_plugin_context->is_enabled &&
         restore_plugin_context->use_user_load_parameters) {

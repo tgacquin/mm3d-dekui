@@ -33,7 +33,7 @@ template<class M> bool RequestTitle(M& m,std::uint32_t ctx) {
 }
 
 enum class Kind { None, Cycle, Owl };
-void StartSession(std::uint64_t title);
+void StartSession(std::uint64_t title, const std::string& directory = {});
 void RegisterPath(const std::string& path);
 void ObserveMessage(std::uint32_t id);
 bool BeginWrite(unsigned slot, Kind kind);

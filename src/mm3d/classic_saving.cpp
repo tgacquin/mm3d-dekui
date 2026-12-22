@@ -2,10 +2,13 @@
 #include "mm3d/region.h"
 #include "mm3d/native_snapshot.h"
 #include "mm3d/classic_fairies.h"
+#include "mm3d/classic_bombers.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_save_store.h"
 #include <array>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <mutex>
 #include <fstream>
 #include <chrono>
@@ -40,7 +43,17 @@ void ObserveMessage(std::uint32_t id) {
     last_message=id;
     Trace("message id=0x"+QString::number(id,16).toStdString());
 }
-void StartSession(std::uint64_t title) {
+void StartSession(std::uint64_t title, const std::string& directory) {
+    // Read these restart-only options before mounting RomFS. The overlay may
+    // not be initialized yet and its live settings must not change this session.
+    ClassicBombers::resources_ready = false;
+    ClassicBombers::status = ClassicBombers::Status::Waiting;
+    QFile profile(QString::fromStdString(directory) + "presentation.json");
+    QJsonObject settings;
+    if (!directory.empty() && profile.open(QIODevice::ReadOnly))
+        settings = QJsonDocument::fromJson(profile.readAll()).object();
+    ClassicBombers::requested = settings.value("classic_bombers").toBool();
+    ClassicBombers::no_rumors_requested = settings.value("disable_bomber_rumors").toBool();
     std::scoped_lock lock(mutex);
     Region::active_title = title;
     ClassicFairies::active = false;

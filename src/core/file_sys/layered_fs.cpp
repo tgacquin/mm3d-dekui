@@ -13,6 +13,11 @@
 #include "common/swap.h"
 #include "core/file_sys/layered_fs.h"
 #include "core/file_sys/patch.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/classic_bombers.h"
+#include "mm3d/classic_bomber_scene.h"
+#include "mm3d/translation.h"
+#endif
 
 SERIALIZE_EXPORT_IMPL(FileSys::LayeredFS)
 
@@ -29,6 +34,9 @@ struct LayeredFS::File {
     std::string name;
     std::string path;
     FileRelocationInfo relocation{};
+#ifdef ENABLE_MM3D_PRESENTATION
+    std::vector<u8> classic_tower;
+#endif
     Directory* parent;
 };
 
@@ -75,6 +83,53 @@ void LayeredFS::Load() {
     if (load_relocations) {
         LoadRelocations();
         LoadExtRelocations();
+#ifdef ENABLE_MM3D_PRESENTATION
+        const bool usa = patch_path.ends_with("/0004000000125500/romfs/");
+        const bool europe = patch_path.ends_with("/0004000000125600/romfs/");
+        const bool japan = patch_path.ends_with("/00040000000D6E00/romfs/");
+        if ((usa || europe || japan) && MM3D::ClassicBombers::NeedsDialogue()) {
+            const auto pack = MM3D::Translation::active.load();
+            const auto messages = usa ? "/message/us/" : europe ? "/message/eu/" : "/message/jp/";
+            const auto tower = file_path_map.find("/scenes/z2_insidetower_info.zsi");
+            const auto read = [](const FileRelocationInfo& file) -> std::vector<u8> {
+                if (file.type != 1 || file.size > 2 * 1024 * 1024)
+                    return {};
+                FileUtil::IOFile input(file.replace_file_path, "rb");
+                std::vector<u8> bytes(file.size);
+                if (!input.IsOpen() || input.ReadBytes(bytes.data(), bytes.size()) != bytes.size())
+                    return {};
+                return bytes;
+            };
+            std::vector<u8> scene;
+            if (MM3D::ClassicBombers::requested && tower != file_path_map.end())
+                scene = MM3D::ClassicBombers::SkipSalesmanGift(read(tower->second->relocation));
+            if (!MM3D::ClassicBombers::requested || !scene.empty()) {
+                // The imported layer sits above this one. Its messages are
+                // merged at mount time, but the Clock Tower still lives here.
+                if (pack) {
+                    MM3D::ClassicBombers::resources_ready = std::any_of(
+                        pack->archives.begin(), pack->archives.end(),
+                        [](const auto& entry) { return entry.second.bomber_compatible; });
+                } else {
+                    for (const auto& [path, file] : file_path_map) {
+                        if (!path.starts_with(messages) || !path.ends_with(".gmsg"))
+                            continue;
+                        auto& archive = file->relocation;
+                        auto text = MM3D::ClassicBombers::ExpandDialogue(
+                            read(archive), MM3D::ClassicBombers::no_rumors_requested);
+                        if (text.empty())
+                            continue;
+                        archive.type = 2;
+                        archive.size = text.size();
+                        archive.patched_file = std::move(text);
+                        MM3D::ClassicBombers::resources_ready = true;
+                    }
+                }
+                if (!scene.empty())
+                    tower->second->classic_tower = std::move(scene);
+            }
+        }
+#endif
     }
 
     RebuildMetadata();
@@ -518,6 +573,14 @@ std::size_t LayeredFS::ReadFile(std::size_t offset, std::size_t length, u8* buff
 
         // Read the file in different ways depending on relocation type
         auto& relocation = current->second->relocation;
+#ifdef ENABLE_MM3D_PRESENTATION
+        // The tower is shared by every language. Only serve the alternate
+        // after the running game has selected a compatible expanded archive.
+        const auto& tower = current->second->classic_tower;
+        if (!tower.empty() && MM3D::ClassicBombers::status == MM3D::ClassicBombers::Status::On) {
+            std::memcpy(buffer + read_size, tower.data() + relative_offset, to_read);
+        } else
+#endif
         if (relocation.type == 0) { // none
             romfs->ReadFile(relocation.original_offset + relative_offset, to_read,
                             buffer + read_size);

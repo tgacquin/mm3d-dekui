@@ -10,6 +10,7 @@
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/classic_double_time.h"
 #include "mm3d/classic_fairy_save.h"
+#include "mm3d/classic_bombers.h"
 #include "mm3d/notebook_inspector.h"
 #include "mm3d/camera_instruction_probe.h"
 #include "mm3d/form_camera.h"
@@ -616,6 +617,17 @@ public:
                 vaddr==MM3D::MenuSound::ActiveCloseVoice ? MM3D::MenuSound::CloseVoiceCodeMatches(code) :
                 vaddr==MM3D::MenuSound::PC ? MM3D::MenuSound::CodeMatches(code) : MM3D::MenuSound::CloseCodeMatches(code)))
                 return MM3D::MenuSound::Instruction(vaddr,*instruction);
+        }
+        if (instruction && MM3D::ClassicBombers::NeedsDialogue() &&
+            MM3D::ClassicBombers::Instruction(vaddr, *instruction) != *instruction) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicBombers::CodeMatches(code) && MM3D::SingleScreenText::CodeMatches(code))
+                return MM3D::ClassicBombers::Instruction(vaddr, *instruction);
         }
         if (instruction && MM3D::ClassicFairies::Instruction(vaddr, *instruction) != *instruction) {
             const auto process = parent.system.Kernel().GetCurrentProcess();
@@ -1327,7 +1339,8 @@ public:
             struct Guest {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
             auto& r=parent.jit->Regs();
-            const bool suppress=MM3D::BomberApproach::Suppress(guest,r[4]);
+            const bool suppress = MM3D::BomberApproach::Suppress(
+                guest, r[4], MM3D::ClassicBombers::RumorsDisabled());
             if(swi==MM3D::BomberApproach::FirstSVC) {
                 const auto original=static_cast<u32>(static_cast<s32>(static_cast<s16>(memory.Read16(r[5]+0x8c))));
                 r[0]=MM3D::BomberApproach::State(original,suppress);
@@ -1402,6 +1415,21 @@ public:
             else MM3D::MenuSound::Store(guest,menu_sound_context,r[4],r[0],r[13]);
             return;
         }
+        if (swi >= MM3D::ClassicBombers::FirstSVC &&
+            swi < MM3D::ClassicBombers::FirstSVC + std::size(MM3D::ClassicBombers::Sites)) {
+            struct Guest {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                u8 Read8(u32 at) { return memory.Read8(at); }
+                u16 Read16(u32 at) { return memory.Read16(at); }
+                void Write8(u32 at, u8 value) { memory.Write8(at, value); }
+                void Write16(u32 at, u16 value) { memory.Write16(at, value); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+            } guest{memory};
+            MM3D::ClassicBombers::Handle(guest, parent.jit->Regs(), parent.jit->ExtRegs(),
+                                        swi - MM3D::ClassicBombers::FirstSVC);
+            return;
+        }
         if (swi >= MM3D::ClassicFairies::FirstSVC &&
             swi < MM3D::ClassicFairies::FirstSVC + std::size(MM3D::ClassicFairies::Sites)) {
             struct Guest {
@@ -1439,9 +1467,20 @@ public:
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
             auto& r=parent.jit->Regs();
+            if (MM3D::ClassicBombers::status == MM3D::ClassicBombers::Status::Waiting || r[1] == 0x71c)
+                MM3D::ClassicBombers::Message(
+                    guest, r[0], r[1], MM3D::Translation::IncompatibleBomberPack(guest, r[0]));
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            if (MM3D::ClassicBombers::status == MM3D::ClassicBombers::Status::On &&
+                (r[1] == MM3D::ClassicBombers::NotebookPickup || r[1] == 0x2163 ||
+                 (r[1] >= 0x715 && r[1] <= 0x718) || r[1] == 0x735)) {
+                LOG_INFO(Core_ARM11, "Classic Bombers handoff message lookup {:04X}", r[1]);
+            }
+#endif
             classic_fairy_hook.Message(guest, r[0]);
             classic_double_time_hook.Message(guest,r[0],r[1]);
             MM3D::ClassicSaving::ObserveMessage(r[1]);
+            r[1] = MM3D::ClassicBombers::LookupId(guest, r[0], r[1]);
             MM3D::SingleScreenText::Apply(guest,r[0],r[1]);
             if(MM3D::Prices::CodeMatches(guest))MM3D::Prices::Message(guest,r[0],r[1],MM3D::Prices::multiplier.load());
             r[3]=memory.Read32(r[0]+4); // original LDR r3,[r0,#4]
