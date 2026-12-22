@@ -1129,14 +1129,20 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             "Click the left stick during gameplay to hide or show the minimap." :
             std::string("Hold ") + zr + " and press " +
                 (menu.swap_start_select?"START":"SELECT") + " during gameplay to hide or show the minimap.";
-        const auto hover_help=[](const char* text) {
-            if(ImGui::IsItemHovered()) {
-                ImGui::BeginTooltip();
-                ImGui::PushTextWrapPos(ImGui::GetFontSize()*32.f);
-                ImGui::TextUnformatted(text);
-                ImGui::PopTextWrapPos();
-                ImGui::EndTooltip();
+        const auto hover_help=[](const char* text, bool needs_restart = false) {
+            if (!ImGui::IsItemHovered() || !ImGui::BeginTooltip()) return;
+            ImGui::PushTextWrapPos(ImGui::GetFontSize()*32.f);
+            ImGui::TextUnformatted(text);
+            ImGui::PopTextWrapPos();
+            if (needs_restart) {
+                ImGui::TextColored(ImVec4(1.f, .3f, .3f, 1.f), "Note:");
+                ImGui::SameLine(0.f, ImGui::CalcTextSize(" ").x);
+                ImGui::TextUnformatted("Needs restart to take effect");
             }
+            ImGui::EndTooltip();
+        };
+        const auto restart_help=[&](const char* text) {
+            hover_help(text, true);
         };
         const auto help_text=[&](const char* text) {
             if(!player_menu){ImGui::TextWrapped("%s",text);return;}
@@ -2013,18 +2019,21 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::TreePop();
             }
             static QString shader_reset_error;
-            if(ImGui::Button("Reset shader cache (restart required)") && edit_profile()) {
+            if(ImGui::Button("Reset shader cache") && edit_profile()) {
                 const auto error=ShaderCacheReset::Request(state.directory);
                 shader_reset_error=error;
-                menu_status=error.isEmpty()?"Shader cache reset scheduled. Close and reopen Dekui to apply.":error;
+                menu_status=error.isEmpty()?"Shader cache reset scheduled.":error;
             }
-            hover_help("Clears this game's shader and pipeline caches on the next launch. Shaders will rebuild as you play, which may temporarily increase stuttering. Saves, settings and texture packs are kept.");
+            if (ImGui::IsItemHovered()) {
+                if (ShaderCacheReset::Pending(state.directory))
+                    restart_help("Shader cache reset scheduled. Shaders will rebuild as you play.");
+                else if (ShaderCacheReset::completed.load())
+                    hover_help("Shader cache reset complete. Shaders will rebuild as you play.");
+                else
+                    restart_help("Clears this game's shader and pipeline caches. Shaders will rebuild as you play, which may temporarily increase stuttering. Saves, settings and texture packs are kept.");
+            }
             if(!shader_reset_error.isEmpty())
                 ImGui::TextWrapped("%s",shader_reset_error.toUtf8().constData());
-            else if(ShaderCacheReset::Pending(state.directory))
-                ImGui::TextWrapped("Shader cache reset scheduled. Close and reopen Dekui to apply.");
-            else if(ShaderCacheReset::completed.load())
-                ImGui::TextWrapped("Shader cache reset complete. Shaders will rebuild as you play.");
             startup_hint_control();
             if(ImGui::Checkbox("Show frame rate",&menu.show_performance))
                 save_settings();
@@ -2049,7 +2058,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 PlayerSettings::game_language_status.store(1);
                 PlayerSettings::set_game_language.store(languages[selected]);
             }
-            hover_help("Restart DekUI to apply your preference. An active translation uses a slot supplied by the pack. Settings menus remain in English.");
+            if (Region::active_title != Region::Japan)
+                restart_help("An active translation uses a slot supplied by the pack. Settings menus remain in English.");
             if (translated) {
                 const auto slot = PlayerSettings::boot_text_language.load();
                 const auto name = slot == 4 ? "French" : slot == 8 ? "Spanish" : "English";
@@ -2058,9 +2068,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 else
                     ImGui::TextWrapped("The translation uses your selected %s slot this session.", name);
             }
-            if(PlayerSettings::game_language_status.load()==2)
-                ImGui::TextWrapped("Game language saved. Restart Dekui to apply.");
-            else if(PlayerSettings::game_language_status.load()==3)
+            if(PlayerSettings::game_language_status.load()==3)
                 ImGui::TextWrapped("Could not save the game language. Try selecting it again.");
             ImGui::SeparatorText("Fan translation");
             if (Region::active_title != Region::USA) {
@@ -2069,6 +2077,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
 #ifndef ANDROID
             if(ImGui::Button("Import translation folder...") && edit_profile()) Translation::import_requested.store(true);
+            restart_help("Import a translation pack for the USA cartridge.");
 #endif
             static Translation::LanguageChoice fan_language;
             static unsigned translation_revision=0;
@@ -2083,17 +2092,17 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             ImGui::BeginDisabled(!translation_installed && !translation_enabled);
             bool requested = translation_enabled;
-            if(ImGui::Checkbox("Use imported translation (restart required)",&requested) && edit_profile()) {
+            if(ImGui::Checkbox("Use imported translation",&requested) && edit_profile()) {
                 translation_enabled = requested;
                 if(Translation::SetEnabled(directory,translation_enabled))
-                    menu_status="Translation preference saved. Restart the game to apply.";
+                    menu_status="Translation preference saved.";
                 else {
                     translation_enabled=Translation::Requested(directory);
                     menu_status="Translation could not be enabled. Import the folder again.";
                 }
             }
             ImGui::EndDisabled();
-            help_text("On restart, DekUI uses your preferred slot if the pack includes it. Otherwise it selects an available slot automatically. Disable the pack and restart to return to your saved language.");
+            restart_help("DekUI uses your preferred slot if the pack includes it. Otherwise it selects an available slot automatically. Disable the pack to return to your saved language.");
 #ifndef ANDROID
             ImGui::BeginDisabled(!translation_installed || !translation_enabled);
             static constexpr auto options = [] {
@@ -2107,11 +2116,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (next_language) manual = static_cast<FanText::Language>(next_language - 1);
                 if (Translation::SetLanguage(directory, manual)) {
                     fan_language=Translation::PreferredLanguage(directory);
-                    menu_status="Translation saved. Restart the game to apply.";
+                    menu_status="Translation saved.";
                 } else menu_status="Could not save the translation language.";
             }
             ImGui::EndDisabled();
-            help_text("Auto-detect checks known packs and samples dialogue locally. Choose a language manually to override it. Changes apply after restart. Uses 1x when HD text is off.");
+            restart_help("Auto-detect checks known packs and samples dialogue locally. Choose a language manually to override it. Uses 1x when HD text is off.");
             if (translation_installed && fan_language.automatic) {
                 if (fan_language.resolved != FanText::Off)
                     ImGui::Text("Detected %s", FanText::Names[fan_language.resolved]);
@@ -2120,8 +2129,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             if (fan_language.resolved==FanText::Chinese)
                 ImGui::TextWrapped("Experimental wording. Requires a compatible USA pack with its own Chinese font.");
-            if (translation_enabled && fan_language.resolved!=FanText::mounted.load())
-                ImGui::TextWrapped("Restart the game to apply the selected language.");
 #endif
             ImGui::TextUnformatted(translated ? "Imported translation active this session" : "Standard resources active this session");
         };
@@ -2168,9 +2175,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             hover_help("Pauses the three-day clock inside the four main temples and their boss rooms. Time resumes when you leave.");
             changed|=ImGui::Checkbox("World ends on death",&menu.world_ends_on_death);
             changed|=ImGui::Checkbox("Increase purchase prices and fees",&menu.double_prices);
+            restart_help("Multiplies purchase prices and fees by the selected amount.");
             ImGui::BeginDisabled(!menu.double_prices);
             changed|=ImGui::SliderInt("Price multiplier",&menu.price_multiplier,2,3,"%dx",ImGuiSliderFlags_AlwaysClamp);
-            help_text("Multiplies purchase prices and fees. All-Night Mask, Biggest Bomb Bag upgrade and Chateau Romani cost at most 500 rupees. Restart Dekui after changing these settings.");
+            restart_help("All-Night Mask, Biggest Bomb Bag upgrade and Chateau Romani cost at most 500 rupees.");
             ImGui::EndDisabled();
             if(ImGui::Button("Reset difficulty")){multiplier=1;menu.weaker_enhanced_defense=false;menu.red_potion_hearts=20;menu.blue_potion_hearts=20;menu.bottled_fairy_hearts=10;menu.disable_heart_drops=false;menu.disable_rupee_drops=false;menu.disable_fairy_drops=false;menu.disable_magic_drops=false;menu.disable_ammo_pickups=false;menu.double_prices=false;menu.price_multiplier=2;menu.lose_rupees_on_death=false;menu.world_ends_on_death=false;menu.advance_six_hours_on_death=false;menu.fast_time=false;menu.stop_time_in_dungeons=false;changed=true;}
             if(changed){
@@ -2262,22 +2270,18 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (ImGui::Checkbox("Classic Bombers", &menu.classic_bombers))
                 save_settings();
             ImGui::EndDisabled();
-            hover_help("Earn the Notebook from Jim by winning hide-and-seek as a human or leaving "
-                       "the hideout after entering the code. Restart to apply.");
+            restart_help("Earn the Notebook from Jim by winning hide-and-seek as a human or leaving "
+                         "the hideout after entering the code.");
             if (unsupported)
                 ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
-            else if (!authoring && menu.classic_bombers != ClassicBombers::requested.load())
-                ImGui::TextWrapped("Restart the game to apply Classic Bombers.");
             ImGui::BeginDisabled(unsupported && !menu.disable_bomber_rumors);
             if (ImGui::Checkbox("Disable Bomber rumors", &menu.disable_bomber_rumors))
                 save_settings();
             ImGui::EndDisabled();
-            hover_help("Bombers use their regular dialogue and stop approaching you. "
-                       "Works independently of Classic Bombers. Restart to apply.");
+            restart_help("Bombers use their regular dialogue and stop approaching you. "
+                         "Works independently of Classic Bombers.");
             if (unsupported && menu.disable_bomber_rumors)
                 ImGui::TextWrapped("Disabling Bomber rumors requires compatible game dialogue.");
-            else if (!authoring && menu.disable_bomber_rumors != ClassicBombers::no_rumors_requested.load())
-                ImGui::TextWrapped("Restart the game to apply the Bomber rumor setting.");
 
             const bool force_no_approach = menu.disable_bomber_rumors && !unsupported;
             bool no_approach = force_no_approach || menu.disable_bomber_approach;
@@ -2401,22 +2405,20 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 fog_control();
                 frontend_checkbox("VSync", "Renderer/use_vsync", vsync, set_vsync);
                 frontend_checkbox("Remember compiled shaders", "Renderer/use_disk_shader_cache", cache, set_cache);
-                help_text("Shader cache changes apply fully on the next launch.");
+                restart_help("Saves compiled shaders for future sessions.");
                 ImGui::BeginDisabled(menu.interpolation_60fps);
                 frontend_checkbox("Hardware shaders", "Renderer/use_hw_shader", hardware_shaders, set_hardware_shaders);
                 ImGui::EndDisabled();
                 help_text(menu.interpolation_60fps
                     ? "Controlled by the selected 60 FPS method. Choose GPU or CPU above."
                     : "Runs vertex shaders on the GPU. Leave off to remove stuttering at cost of higher performance demands.");
-                frontend_checkbox("Async shader compilation (restart required)", "Renderer/async_shader_compilation", async_shaders, set_async_shaders);
-                if(ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Restart Dekui for this change to take effect.\nCompiles shaders in the background.\nMay temporarily cause missing graphics while shaders compile.");
+                frontend_checkbox("Async shader compilation", "Renderer/async_shader_compilation", async_shaders, set_async_shaders);
+                restart_help("Compiles shaders in the background. Some graphics may be missing while shaders compile.");
                 frontend_checkbox("Use custom textures", "Utility/custom_textures", textures, set_textures);
-                if(ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Load a compatible texture pack from your texture folder.\nRestart Dekui after adding or replacing texture files.");
+                hover_help("Load a compatible texture pack from your texture folder.");
 #ifndef __ANDROID__
                 if(ImGui::Button("Open texture folder"))open_textures.store(true);
-                help_text("Restart Dekui after installing or changing a texture pack.");
+                restart_help("Install or replace texture pack files in this folder.");
                 if(ImGui::Button("Toggle fullscreen"))fullscreen.store(true);
 #endif
                 ImGui::Text("Game: %.1f FPS | Presentation: %.1f FPS",state.timing.guest_fps,state.timing.rendered_fps);
@@ -2500,9 +2502,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             int boot = static_cast<int>(dev_boot.load());
             if (ImGui::Combo("Test region on next launch", &boot, "Normal startup\0USA\0PAL (Europe)\0Japan\0"))
                 dev_boot_request.store(boot);
-            hover_help("Restart to boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
-            if (dev_boot.load() == DevBoot::PAL && Region::active_title == Region::USA)
-                ImGui::TextWrapped("Restart Dekui to test Deutsch or Italiano with the PAL cartridge.");
+            restart_help("Boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Graphics")) {
