@@ -189,9 +189,12 @@ template<class M> bool HideGameplayHearts(M& m,U32 message) {
     if(!Pointer(context,0x170))return false;
     const U32 game=m.Read(context+0x16c).value_or(0);
     if(!Pointer(game,0x20e0) || ((m.Read(game+0x13c).value_or(0)>>8)&255)!=4)return false;
+    const U32 scene=m.Read(game+0x148).value_or(~0u)&0xffff;
+    // Z2_POSTHOUSE: the Postman's "I'll have to train more!" after the prize.
+    if(scene==0x2e && message==0x2794 && ActiveHudMessage(m,game)==message)return true;
     // Z2_ICHIBA chains cutscenes 11 and 12 for the Rosa Sisters' dance and bow.
     // Cover the silent frames as well as the dialogue during the camera handoff.
-    if((m.Read(game+0x148).value_or(~0u)&0xffff)==0x6d) {
+    if(scene==0x6d) {
         constexpr U32 manager=0x687c14;
         const U32 shot=m.Read(manager).value_or(~0u)&0xffff;
         if((shot==11 || shot==12) && m.Read(manager+0x10)==game)return true;

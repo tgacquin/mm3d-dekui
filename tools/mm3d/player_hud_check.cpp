@@ -1366,6 +1366,21 @@ void HeartSpacingChecks() {
     }
     m.words[window+0x444]=game+4;check_hearts(false);
     m.words[window+0x444]=game;m.words[window+0x3dc]=0;check_hearts(false);
+
+    // Only the Postman's follow-up after the prize, while its textbox is active.
+    m.words[game+0x148]=0x2e;m.words[window+0x3f4]=0x2794;
+    for(U32 phase:{1u,7u,13u,0u}) {
+        m.words[window+0x3dc]=phase;
+        check_hearts(phase!=0);
+    }
+    m.words[window+0x3dc]=7;
+    m.words[window+0x444]=game+4;check_hearts(false);
+    m.words[window+0x444]=game;m.words[game+0x148]=0x6d;check_hearts(false);
+    m.words[game+0x148]=0x2e;
+    for(U32 id:{0x2790u,0x2791u,0x2793u,0x2795u,0x279au}) {
+        m.words[window+0x3f4]=id;
+        check_hearts(false);
+    }
 }
 void MagicCostPlacementChecks() {
     Memory m;P::Hook hook;
