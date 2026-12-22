@@ -1184,7 +1184,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::BeginDisabled(menu.match_refresh_rate);
             changed |= ImGui::SliderInt("Target FPS",&menu.target_fps,30,120,"%d FPS",ImGuiSliderFlags_AlwaysClamp);
             ImGui::EndDisabled();
-            ImGui::Text("Display %.1f Hz",InterpolationRate::display_hz.load());
             if (changed) {
                 menu.interpolation_60fps = method != 0;
                 if (method != 0) menu.interpolation_cpu_vertices = method == 1;
@@ -1201,6 +1200,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu_status = save_settings()
                     ? "Frame rate saved" : "Frame rate save FAILED";
             }
+        };
+        const auto frame_rate_status = [&]() {
+            ImGui::TextWrapped("Game: %.1f FPS | Presentation: %.1f FPS | Display: %.1f Hz",
+                               state.timing.guest_fps, state.timing.rendered_fps,
+                               InterpolationRate::display_hz.load());
         };
         const auto font_control = [&]() {
             auto& settings = menu;
@@ -2409,7 +2413,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 restart_help("Install or replace texture pack files in this folder.");
                 if(ImGui::Button("Toggle fullscreen"))fullscreen.store(true);
 #endif
-                ImGui::Text("Game: %.1f FPS | Presentation: %.1f FPS",state.timing.guest_fps,state.timing.rendered_fps);
+                frame_rate_status();
                 ImGui::EndTabItem();
             }
             if(ImGui::BeginTabItem("Camera")){camera_controls();ImGui::EndTabItem();}
@@ -2503,6 +2507,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             scene_color_controls();
             depth_of_field_control();
             ambient_occlusion_control();
+            frame_rate_status();
             ImGui::EndTabItem();
         }
         if(ImGui::BeginTabItem("Camera")) {
