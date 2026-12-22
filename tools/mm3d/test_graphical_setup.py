@@ -11,6 +11,25 @@ from setup_game_folder import publish_restored, setup
 
 
 class GraphicalSetupTests(unittest.TestCase):
+    def test_regional_patch_staging(self):
+        bundled = graphical_setup.RESOURCES / 'project-restoration'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rom = root / 'game.cci'
+            rom.write_bytes(b'fixture')
+            for title, name in [('0004000000125500', 'code.bps'), ('0004000000125600', 'code.bps'),
+                                ('00040000000D6E00', 'code-jp.bps')]:
+                def check_stage(app, stage, game, copy_game):
+                    self.assertEqual(list(stage.glob('*.bps')), [stage / name])
+                    self.assertEqual((stage / name).read_bytes(), (bundled / name).read_bytes())
+                with self.subTest(title=title), patch('graphical_setup.validate', return_value={'program_id': title}), \
+                     patch('graphical_setup.setup', side_effect=check_stage) as setup_game:
+                    prepare(root, rom, in_place=True)
+                    other = 'code.bps' if name == 'code-jp.bps' else 'code-jp.bps'
+                    with self.assertRaisesRegex(ValueError, 'not the supported version'):
+                        prepare(root, rom, patch=bundled / other, in_place=True)
+                    setup_game.assert_called_once()
+
     def test_existing_saves_preserved(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);(root/'user').mkdir();save=root/'user/save';save.write_bytes(b'keep')

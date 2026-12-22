@@ -16,12 +16,14 @@ def prepare(root, rom, patch=None, exheader=None, hud=None, in_place=False, upgr
     if (root/'user').exists() and not upgrade_existing:
         raise ValueError('This folder already has user data. Choose a fresh application folder; existing saves will not be replaced.')
     if not rom.is_file(): raise ValueError('Select your decrypted game file (.cci or .3ds).')
-    validate(rom)
+    revision = validate(rom)
     bundled = RESOURCES/'project-restoration'
-    patch = patch if patch is not None else bundled/'code.bps'
+    japanese = revision['program_id'] == '00040000000D6E00'
+    patch_name = 'code-jp.bps' if japanese else 'code.bps'
+    patch = patch if patch is not None else bundled/patch_name
     exheader = exheader if exheader is not None else bundled/'exheader.bin'
     hud = hud if hud is not None else bundled/'romfs/layout'
-    selected = {'code.bps': patch, 'exheader.bin': exheader}
+    selected = {patch_name: patch, 'exheader.bin': exheader}
     for name in ('Joker.Main.New.gar','Joker.Main.Play.gar','Joker.mfpj'):
         matches = list(hud.rglob(name)) if hud.is_dir() else []
         if len(matches) != 1:
@@ -30,10 +32,13 @@ def prepare(root, rom, patch=None, exheader=None, hud=None, in_place=False, upgr
     expected = json.loads((RESOURCES/'setup-fingerprints.json').read_text())
     for entry in expected['files']:
         if entry['input_root'] != 'restoration': continue
+        if japanese and entry['input'] == 'code.bps':
+            entry = expected['japan_code']
         path = selected[entry['input']]
         if not path.is_file(): raise ValueError(f'Required {path.name} is missing. Extract the complete Dekui package again.')
         if hashlib.sha256(path.read_bytes()).hexdigest() != entry['input_sha256']:
-            raise ValueError(f'{path.name} is not the supported version. Use the matching Restoration v110 standard-aiming patch and original HD HUD files, not already modified layouts.')
+            version = 'v100' if japanese else 'v110'
+            raise ValueError(f'{path.name} is not the supported version. Use the matching Restoration {version} standard-aiming patch and original HD HUD files, not already modified layouts.')
     with tempfile.TemporaryDirectory(prefix='.mm3d-inputs-',dir=root) as tmp:
         restoration=Path(tmp)
         for name,path in selected.items():
