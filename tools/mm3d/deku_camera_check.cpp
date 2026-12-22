@@ -26,6 +26,85 @@ static void FreeCameraChecks() {
         base.words[p+8]=0x20140;base.words[p+28]=0x70000|(mode==5?80:45);
     }
     const auto lens=[&](Memory& m){return std::bit_cast<float>(*m.Read(cam+0x110));};
+    // Scene 27: the stick interrupted the fall at 61.968 degrees, three
+    // ticks before touchdown. Try either side of that timing with and without L.
+    for(bool target:{false,true}) for(unsigned delay=1;delay<=30;++delay) {
+        Memory m=base;
+        F::ArrivalLens arrival;
+        F::DekuFreeCamera deku;
+        m.words[game+0x148]=27;m.words[cam+0x154]=50u<<16;
+        m.words[cam+0x158]=5;m.words[actor+0x11db0]=0x40000;
+        for(unsigned axis=0;axis<3;++axis) {
+            m.words[cam+0x74+axis*4]=std::bit_cast<U32>(axis==0?131.46f:0.f);
+            m.words[cam+0x50+axis*4]=0;
+        }
+        const auto request=[&](U32 next) {
+            const U32 previous=m.words[cam+0x158];
+            arrival.Observe(m,cam,next);
+            deku.Observe(m,cam,previous,next);
+            m.words[cam+0x158]=next;
+            m.words[cam+0x170]=previous==next?1u<<16:0;
+        };
+        if(target) {
+            request(31);
+            deku.Step(m,cam);arrival.Step(m,cam);
+            assert(deku.armed && !arrival.wide_return && lens(m)==79.82338f);
+            m.words[actor+0x11db0]=0x68000;request(25);
+            m.words[actor+0x11db0]=0x40000;request(5);
+        }
+        m.words[actor+0x11db8]=0;
+        m.words[cam+0x110]=std::bit_cast<U32>(79.793655f);
+        const auto next_lens=[](float fov){return fov-45.f<.1f?45.f:fov+(45.f-fov)*.05f;};
+        for(unsigned tick=0;tick<delay;++tick) {
+            if(tick==17){m.words[actor+0x94]=0x83;m.words[actor+0x11db0]=0;}
+            const float before=lens(m);
+            request(tick<17?1:0);
+            assert(lens(m)==before);
+            m.words[cam+0x110]=std::bit_cast<U32>(next_lens(before)); // native follow
+        }
+        if(delay==14)assert(std::abs(lens(m)-61.967995f)<.001f);
+        for(unsigned frame=0;frame<130;++frame) {
+            if(delay+frame==17){m.words[actor+0x94]=0x83;m.words[actor+0x11db0]=0;}
+            request(31);
+            const float expected=next_lens(lens(m));
+            deku.Step(m,cam);arrival.Step(m,cam);
+            assert(lens(m)==expected);
+        }
+        assert(lens(m)==45.f);
+    }
+    // Scene 27: pushing a block reached 70 degrees, then the stick took over
+    // for 114 frames. Also cover one native follow tick before stick input.
+    for(bool direct:{true,false}) {
+        Memory m=base;
+        F::ArrivalLens arrival;
+        m.words[game+0x148]=27;
+        m.words[actor+0x94]=0x281;m.words[actor+0x11db8]=0;
+        m.words[cam+0x154]=50u<<16;m.words[cam+0x158]=24;
+        m.words[cam+0x110]=std::bit_cast<U32>(70.f);
+        for(unsigned axis=0;axis<3;++axis) {
+            m.words[cam+0x74+axis*4]=std::bit_cast<U32>(axis==0?84.8f:0.f);
+            m.words[cam+0x50+axis*4]=0;
+        }
+        const auto pushing=m.words;
+        arrival.Observe(m,cam,24);
+        assert(m.words==pushing && !arrival.wide_return);
+        if(!direct) {
+            arrival.Observe(m,cam,0);
+            assert(m.words==pushing);
+            m.words[cam+0x158]=0;m.words[cam+0x110]=std::bit_cast<U32>(68.75f);
+        }
+        for(unsigned frame=0;frame<114;++frame) {
+            arrival.Observe(m,cam,31);
+            m.words[cam+0x158]=31;m.words[cam+0x170]=frame?1u<<16:0;
+            auto expected=m.words;
+            const float current=lens(m);
+            expected[cam+0x110]=std::bit_cast<U32>(current-45.f<.1f?45.f:current+(45.f-current)*.05f);
+            arrival.Step(m,cam);
+            assert(m.words==expected);
+        }
+        assert(lens(m)==45.f);
+        assert(std::abs(std::bit_cast<float>(C::ProjectionValue(m.words[cam+0x110],62.f))-62.f)<.001f);
+    }
     // Palace uses one follow setting. The grotto accepts the stick in setting
     // 17 and switches to 67 before the first orbit update. Offsets are synthetic.
     for(const auto [request_setting,orbit_setting]:{std::pair{1u,1u},{50u,50u},{17u,67u}})

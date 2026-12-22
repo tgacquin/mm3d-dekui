@@ -258,7 +258,11 @@ struct ArrivalLens {
         if(active||close_return||wide_return)return;
         const auto landing_mode=[](U32 mode){return mode==0||mode==1||mode==16||mode==21;};
         const U32 previous=m.Read(cam+0x158).value_or(~0u)&65535;
-        const bool leaving_action=(previous==2||previous==26)&&(landing_mode(requested)||requested==31);
+        // Only track flower flight once the game starts its follow transition.
+        // Direct flight -> free camera still belongs to DekuFreeCamera.
+        const bool leaving_flight=previous==5&&landing_mode(requested);
+        const bool leaving_action=leaving_flight||((previous==2||previous==24||previous==26)&&
+                                                   (landing_mode(requested)||requested==31));
         if(requested!=31&&!leaving_action&&!action_exit)return;
         Hook validator;const auto identity=validator.Target(m,cam,true);
         const auto game=m.Read(cam+0xa0),state=m.Read(cam+0x154),bits=m.Read(cam+0x110);
@@ -267,14 +271,15 @@ struct ArrivalLens {
         const auto enemy=m.Read((*identity)[0]+0xdfc);
         const float current=std::bit_cast<float>(*bits);
         if(!normal||!enemy||*enemy||!std::isfinite(current)||current<30){action_exit.reset();return;}
-        // A Goron roll, ramp launch or Zora swim can hand its wide lens through
-        // several airborne/follow updates before the C-stick takes over.
+        // A wide action lens can reach the C-stick directly or after a few
+        // follow updates, while the native FOV is still settling.
         bool landing=false;
         if(leaving_action||action_exit) {
             const auto scene=m.Read(*game+0x148);
             const U32 player_form=(*identity)[1];
             const bool start=leaving_action&&((player_form==1&&(previous==2||previous==26))||
-                                               (player_form==2&&previous==2));
+                                               (player_form==2&&previous==2)||
+                                               (player_form==3&&(previous==24||leaving_flight)));
             const bool continuing=action_exit&&scene&&action_exit->camera==cam&&
                 action_exit->player==(*identity)[0]&&action_exit->form==player_form&&
                 action_exit->scene==(*scene&65535)&&landing_mode(previous)&&current<=action_exit->lens;
