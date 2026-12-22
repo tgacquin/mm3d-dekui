@@ -2124,6 +2124,12 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                          "Auto-detect matches the imported translation when possible and uses English otherwise.");
 #endif
         };
+        const auto session_controls = [&]() {
+            ImGui::Separator();
+            if(ImGui::Button("Resume"))ToggleOverlay();
+            ImGui::SameLine();
+            if(ImGui::Button("Quit game")) PlayerSettings::quit.store(true);
+        };
         const auto qol_controls=[&]() {
             if(ImGui::Checkbox("Faster Z-target recenter",&menu.fast_target_recenter)) {
                 if (!authoring) TargetRecenter::enabled.store(menu.fast_target_recenter);
@@ -2384,7 +2390,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(player_menu) {
         using namespace PlayerSettings;
         if(ImGui::BeginTabBar("Settings")) {
-            if(ImGui::BeginTabItem("General")){general_controls();ImGui::EndTabItem();}
+            if(ImGui::BeginTabItem("General")) {
+                general_controls();
+                session_controls();
+                ImGui::EndTabItem();
+            }
             if(ImGui::BeginTabItem("Graphics")) {
                 interpolation_control();
                 actor_distance_control();
@@ -2495,6 +2505,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (ImGui::Combo("Test region on next launch", &boot, "Normal startup\0USA\0PAL (Europe)\0Japan\0"))
                 dev_boot_request.store(boot);
             restart_help("Boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
+            session_controls();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Graphics")) {
@@ -4334,10 +4345,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         ImGui::EndTabBar();}
         }
 #endif
-        ImGui::Separator();
-        if(ImGui::Button("Resume"))ToggleOverlay();
-        ImGui::SameLine();
-        if(ImGui::Button("Quit game")) PlayerSettings::quit.store(true);
         }
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         // Keep authoring tools outside the player window, including its scrollable area.
