@@ -914,9 +914,11 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
             if (!Counter::PaintArtwork(sheet, region, border, staging.mapped.first(size), ammo, menu_clock, scale, types)) return nullptr;
             page.surface->Upload({staging.offset, size, rect, 0}, staging);
         }
+        // A partial repaint also invalidates the digits copied onto pack artwork.
+        page.hud_material = nullptr;
         page.border_radius = border;
     }
-    if ((hud || sheet == Sheet::WorldMap) && source.IsCustom()) {
+    if ((hud || sheet == Sheet::WorldMap || sheet == Sheet::FileDetails) && source.IsCustom()) {
         if (page.hud_material != source.material) {
             const auto pack = source.RealExtent();
             SurfaceParams params{};

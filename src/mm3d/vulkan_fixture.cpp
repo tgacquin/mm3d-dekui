@@ -715,10 +715,26 @@ static void PackedClockFixture(const Vulkan::Instance& instance, Vulkan::Schedul
             Require(map[index] == (label ? 213 : expected[index]), "custom map pixel mismatch");
         }
     }
+    namespace Font = MM3D::HDFont;
+    for (const unsigned types : {0u, unsigned(Font::FileLabels), unsigned(Font::FileNumbers), unsigned(Font::AllTypes)}) {
+        const auto file = compose(Counter::FileDetailFirst, types, false);
+        Require(file.size() == expected.size(), "read complete file-select texture");
+        for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
+            const bool label = (x >= 432 && x < 496 && y >= 152 && y < 168) ||
+                               (x >= 244 && x < 376 && y >= 184 && y < 208);
+            const bool number = (x >= 264 && x < 296 && y >= 48 && y < 64) ||
+                                (x >= 448 && x < 508 && y >= 176 && y < 196);
+            const bool replace = (label && (types & Font::FileLabels)) || (number && (types & Font::FileNumbers));
+            for (unsigned c = 0; c < 4; ++c) {
+                const unsigned index = ((255-y) * 512 + x) * 4 + c;
+                Require(file[index] == (replace ? 213 : expected[index]), "custom file-select pixel mismatch");
+            }
+        }
+    }
     runtime.Finish();
     scheduler.RegisterOnSubmit([] {});
     scheduler.RegisterOnDispatch([] {});
-    std::cout << "PASS custom HUD art, HD clock digits and world map labels\n";
+    std::cout << "PASS custom HUD art, HD clock digits, world map and file-select labels\n";
 }
 
 // Exercise the production photo readback with the resolution that crashed and

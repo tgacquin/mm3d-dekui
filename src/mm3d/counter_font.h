@@ -163,6 +163,20 @@ constexpr bool FinalHoursCell(float x, float y, float w, float h) {
 // baked into its colored plate, so a texture pack supplies that whole pane.
 template<class F>
 void ForEachHudTextRegion(int variant, unsigned types, bool clock, F copy) {
+    if (variant >= FileDetailFirst && variant < PictogramFirst) {
+        // File select batches the stones and prompt frame with the slot badges.
+        // Keep the pack's artwork, including any disabled text categories.
+        if (types & HDFont::FileLabels) {
+            copy(FileMasks);
+            for (unsigned day = 0; day < 3; ++day)
+                copy(FileDay(day));
+        }
+        if (types & HDFont::FileNumbers) {
+            copy(MaskSuffix);
+            copy(SlotBadges);
+        }
+        return;
+    }
     if (variant >= WorldMapFirst && variant < NoPictureFirst) {
         // Leave the parchment and map icons in the texture pack intact.
         if (types & HDFont::WorldMap) {
