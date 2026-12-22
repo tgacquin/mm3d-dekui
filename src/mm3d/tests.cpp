@@ -15,6 +15,7 @@
 #include "mm3d/native_menu_rate.h"
 #include "mm3d/draw_probe.h"
 #include "mm3d/settings.h"
+#include "mm3d/hud_preset.h"
 #include "mm3d/layout_units.h"
 #include "mm3d/game_folder.h"
 #include "mm3d/notebook_paths.h"
@@ -203,6 +204,86 @@ static void TextboxIndicatorChecks() {
     }
     I::Set({});
 }
+static void HudPresetChecks() {
+    namespace P = MM3D::HudPreset;
+    namespace H = MM3D::HudAdjustments;
+    QTemporaryDir temp;
+    const auto path = temp.filePath("DekUI-HUD.json");
+    const auto profile = temp.filePath("presentation.json");
+    MM3D::Settings source;
+    source.player_hud.player.parts[H::Clock] = {5.25f,-3.f,1.125f};
+    source.player_hud.player.left = -6;
+    source.player_hud.player.textbox_scale = .875f;
+    source.player_hud.player.button_y[2] = 9;
+    source.player_hud.magic_border_scale = .65f;
+    source.player_hud.filtering = MM3D::HudSampling::Mode::Nearest;
+    source.hd_text_scale = 1.5f;
+    source.hd_text_types &= ~MM3D::HDFont::Group::Map;
+    source.minimap_opacity = .25f;
+    source.minimap_parchment.enabled = true;
+    Require(P::Export(source, path).isEmpty(), "export HUD preset");
+    const auto read = [](const QString& name) {
+        QFile file(name);
+        Require(file.open(QIODevice::ReadOnly), "read HUD test file");
+        return file.readAll();
+    };
+    const auto preset = QJsonDocument::fromJson(read(path)).object();
+    auto values = preset.value("settings").toObject();
+    Require(preset.value("format") == "DekUI-HUD" && !values.contains("magic_border_thickness") &&
+            !values.contains("hud_authored_layout") && !values.contains("camera_distance"),
+            "preset contains player HUD controls only");
+    MM3D::Settings target;
+    target.magic_border.thickness = 1.75f;
+    target.player_hud.authored.parts[H::Clock].x = 13;
+    target.player_hud.hide_menu_prompts = true;
+    target.camera_distance = 1.25f;
+    const auto origin = target.LayoutOrigin();
+    target.player_hud.player.top = 10;
+    Require(P::Import(target, path, profile).isEmpty(), "import HUD preset");
+    MM3D::Settings loaded;
+    Require(loaded.Load(profile) && target.LayoutOrigin() == origin, "HUD import keeps the reset reference");
+    for (auto* s : {&target, &loaded}) {
+        Require(s->player_hud.player == source.player_hud.player && s->player_hud.magic_border_scale == .65f &&
+                s->player_hud.filtering == source.player_hud.filtering && s->hd_text_scale == 1.5f &&
+                s->hd_text_types == source.hd_text_types && s->minimap_opacity == .25f &&
+                s->minimap_parchment.enabled, "player HUD round trip, including neutral offsets");
+        Require(s->magic_border.thickness == 1.75f && s->player_hud.authored.parts[H::Clock].x == 13 &&
+                s->player_hud.hide_menu_prompts && s->camera_distance == 1.25f,
+                "HUD import preserves developer layout and unrelated preferences");
+    }
+    target.player_hud.player.top = 22;
+    const auto before = target.Values();
+    const auto saved = read(profile);
+    Require(!P::Import(target, path, temp.path()).isEmpty() && target.Values() == before,
+            "failed HUD save leaves running settings untouched");
+    const auto reject = [&](const QByteArray& bytes) {
+        QFile file(path);
+        Require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "write invalid HUD preset");
+        file.close();
+        Require(!P::Import(target, path, profile).isEmpty() && target.Values() == before &&
+                read(profile) == saved, "invalid preset changes neither running nor saved settings");
+    };
+    reject("{");
+    reject(QByteArray(256*1024+1, ' '));
+    auto invalid = preset;
+    invalid["format"] = "SariaUI-HUD";
+    reject(QJsonDocument(invalid).toJson());
+    invalid = preset;
+    invalid["version"] = 2;
+    reject(QJsonDocument(invalid).toJson());
+    invalid = preset;
+    for (const auto& bad : {QJsonValue(-1), QJsonValue(false), QJsonValue(QJsonValue::Undefined)}) {
+        values.insert("magic_border_scale", bad);
+        invalid["settings"] = values;
+        reject(QJsonDocument(invalid).toJson());
+    }
+    auto request = P::RequestDialog(true);
+    Require(P::TakeDialog() == request && !P::TakeDialog(), "HUD file picker requests are consumed once");
+    request = P::RequestDialog(false);
+    request.reset();
+    Require(!P::TakeDialog(), "closed overlay drops pending HUD dialog");
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
@@ -219,6 +300,7 @@ int main(int argc, char** argv) {
                     "older settings use native dialogue snapping");
         }
         TextboxIndicatorChecks();
+        HudPresetChecks();
         FileParticleColorChecks();
         {
             // Exercise both a shipped layout and a user's existing absolute settings.

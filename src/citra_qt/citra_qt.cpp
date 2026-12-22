@@ -8,6 +8,7 @@
 #include "mm3d/rumble.h"
 #include "mm3d/interpolation_rate.h"
 #include "mm3d/player_settings.h"
+#include "mm3d/hud_preset.h"
 #include "mm3d/shader_cache_reset.h"
 #include "mm3d/qt_user_path.h"
 #include "mm3d/translation.h"
@@ -1450,6 +1451,15 @@ void GMainWindow::ConnectWidgetEvents() {
 #endif
         ApplyPending(Settings::values, [&] { system.ApplySettings(); },
                      [&] { config->Save(); });
+        if (auto dialog = MM3D::HudPreset::TakeDialog()) {
+            const auto filter = tr("DekUI HUD presets (*.json)");
+            dialog->path = dialog->importing
+                ? QFileDialog::getOpenFileName(this, tr("Import HUD settings"), {}, filter)
+                : QFileDialog::getSaveFileName(this, tr("Export HUD settings"),
+                                               QStringLiteral("DekUI-HUD.json"), filter);
+            dialog->ready.store(true);
+            render_window->setFocus();
+        }
         if(MM3D::Translation::import_requested.exchange(false)) {
             const auto folder=QFileDialog::getExistingDirectory(this,tr("Import translation: select romfs folder"));
             if(!folder.isEmpty()) {

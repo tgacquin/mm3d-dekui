@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <type_traits>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
 #include "mm3d/settings.h"
+#include "mm3d/hud_preset.h"
 #include "mm3d/layout_units.h"
 #include "mm3d/counter_font.h"
 #include "mm3d/actor_draw_distance.h"
@@ -18,7 +20,7 @@ namespace {
 constexpr std::array PressStartColorKeys{"startup_press_start_r","startup_press_start_g","startup_press_start_b"};
 // The same schema drives both directions. An omitted adjustment is neutral.
 template<class Layout,class Field>
-void HudLayoutFields(Layout& l, Field field) {
+void HudLayoutFields(Layout& l, Field field, bool player_preset=false) {
     const auto pose=[&](const QString& key,auto& p) {
         field(key+"_x",p.x,false);
         field(key+"_y",p.y,false);
@@ -42,6 +44,7 @@ void HudLayoutFields(Layout& l, Field field) {
     field("counter_row_spacing",l.rupee_key_spacing,false);
     field("magic_width",l.magic_width,true);
     field("magic_height",l.magic_height,true);
+    if (player_preset) return; // Remaining controls are exclusive to the developer editor.
     field("magic_one_row_y",l.magic_one_row_y,false);
     field("magic_two_row_y",l.magic_two_row_y,false);
     pose("counter_digits",l.counter);
@@ -80,6 +83,88 @@ bool PlacementKey(const QString& key) {
         key.endsWith("_flip_peak") || key=="file_select_focus_growth";
 }
 } // namespace
+
+namespace HudPreset {
+// Write every player control, including neutral offsets, so importing a preset
+// also clears adjustments the sender left at their defaults.
+template<class Profile, class Field>
+static void Fields(Profile& s, Field field) {
+    auto& hud = s.player_hud;
+    HudLayoutFields(hud.player, [&](const QString& key, auto& value, bool scale) {
+        field(key, value, scale ? HudAdjustments::MinScale : -LayoutLimit, LayoutLimit);
+    }, true);
+    field("filtering", hud.filtering, 0, int(HudSampling::Mode::Nearest));
+    field("opacity", hud.opacity, 0, 1);
+    field("magic_border_scale", hud.magic_border_scale, 0, MagicBorder::MaxThickness);
+    field("banner_darkness", hud.banner_darkness, 0, 1);
+    field("mirror_item_buttons", hud.mirror_item_buttons);
+    field("animate_clock", hud.animate_clock);
+    field("bounce_rupees", hud.bounce_rupees);
+    field("minimap_opacity", s.minimap_opacity, 0, 1);
+    field("minimap_parchment", s.minimap_parchment.enabled);
+    field("hd_font", s.hd_font);
+    field("hd_text_scale", s.hd_text_scale, 1, HDFont::Scale);
+    field("hd_text_types", s.hd_text_types, 0, HDFont::AllTypes);
+    field("hd_custom_overrides", s.hd_custom_overrides);
+    field("hd_file_name_outline", s.hd_file_name_outline);
+    field("hd_ammo_enabled", s.ammo_numbers.enabled);
+    field("hd_fishing_pass_enabled", s.ammo_numbers.fishing_pass_enabled);
+    field("hd_hud_clock", s.hd_hud_clock);
+    field("hd_dawn_cards", s.dawn_cards.enabled);
+}
+
+QString Export(const Settings& settings, const QString& path) {
+    QJsonObject values;
+    Fields(settings, [&](const QString& key, auto value, auto...) {
+        if constexpr (std::is_same_v<decltype(value), bool>) values.insert(key, value);
+        else values.insert(key, static_cast<double>(value));
+    });
+    const QJsonObject preset{{"format", "DekUI-HUD"}, {"version", 1}, {"settings", values}};
+    const auto bytes = QJsonDocument(preset).toJson();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return file.errorString();
+    return {};
+}
+
+QString Import(Settings& settings, const QString& path, const QString& profile_path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return file.errorString();
+    constexpr qint64 limit = 256 * 1024;
+    const auto bytes = file.read(limit + 1);
+    if (file.error() != QFileDevice::NoError) return file.errorString();
+    if (bytes.size() > limit) return "This file is too large for a HUD preset.";
+    const auto preset = QJsonDocument::fromJson(bytes).object();
+    if (preset.value("format").toString() != "DekUI-HUD")
+        return "Choose a DekUI preset exported from the HUD tab.";
+    if (preset.value("version").toInt() != 1) return "Unsupported HUD preset version.";
+    const auto values = preset.value("settings").toObject();
+    Settings candidate = settings;
+    QString invalid;
+    Fields(candidate, [&](const QString& key, auto& target, double low=0, double high=1) {
+        if (!invalid.isEmpty()) return;
+        using T = std::remove_reference_t<decltype(target)>;
+        const auto value = values.value(key);
+        if constexpr (std::is_same_v<T, bool>) {
+            if (!value.isBool()) invalid = key;
+            else target = value.toBool();
+        } else {
+            const double number = value.toDouble();
+            if (!value.isDouble() || !std::isfinite(number) || number < low || number > high ||
+                (!std::is_floating_point_v<T> && std::trunc(number) != number))
+                invalid = key;
+            else target = static_cast<T>(number);
+        }
+    });
+    if (!invalid.isEmpty()) return QString("Missing or invalid HUD setting: %1").arg(invalid);
+    if ((candidate.hd_text_types & ~HDFont::AllTypes) ||
+        std::ranges::find(HDFont::TextScales, candidate.hd_text_scale) == HDFont::TextScales.end())
+        return "Invalid HD text settings.";
+    if (!candidate.Save(profile_path)) return "Could not save the player profile.";
+    settings = std::move(candidate);
+    return {};
+}
+} // namespace HudPreset
 
 std::shared_ptr<const Settings> Settings::LayoutOrigin(const SubmenuHeader::Options* installed_header) {
     if (!layout_origin) {

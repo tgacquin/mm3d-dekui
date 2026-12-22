@@ -69,6 +69,7 @@
 #include "mm3d/fog.h"
 #include "mm3d/bottle_healing.h"
 #include "mm3d/player_settings.h"
+#include "mm3d/hud_preset.h"
 #include "mm3d/settings.h"
 #include "mm3d/restoration_hud.h"
 #include "mm3d/player_hud.h"
@@ -589,6 +590,10 @@ struct Overlay::Impl {
     Timing timing;
     QString directory;
     QString status;
+#ifndef __ANDROID__
+    std::shared_ptr<HudPreset::Dialog> hud_dialog;
+    QString hud_preset_status;
+#endif
     QString active_profile;
     Profiles::Profile draft, last_preview;
     char group_name[64] = "";
@@ -865,6 +870,32 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         state.settings.player_hud.hide_minimap=hidden!=0;
         state.status=state.settings.Save(state.directory+"presentation.json")?"Minimap visibility saved":"Minimap visibility save FAILED";
     }
+#ifndef __ANDROID__
+    if (state.hud_dialog && state.hud_dialog->ready.load()) {
+        const auto dialog = std::move(state.hud_dialog);
+        if (!dialog->path.isEmpty()) {
+            if (dialog->importing) {
+                const auto error = HudPreset::Import(state.settings, dialog->path,
+                                                     state.directory + "presentation.json");
+                if (error.isEmpty()) {
+                    ApplyHudLayout(state.settings);
+                    ApplyHDText(state.settings);
+                    ApplyMinimapParchment(state.settings.minimap_parchment);
+                    Minimap::opacity.store(state.settings.minimap_opacity);
+                    if (inspection_paused.load()) step_requested.store(true);
+                    state.hud_preset_status = "HUD settings imported and saved.";
+                } else {
+                    state.hud_preset_status = "Import failed. " + error;
+                }
+            } else if (QFileInfo(dialog->path) == QFileInfo(state.directory + "presentation.json")) {
+                state.hud_preset_status = "Choose a different file to avoid replacing your player profile.";
+            } else {
+                const auto error = HudPreset::Export(state.settings, dialog->path);
+                state.hud_preset_status = error.isEmpty() ? "HUD settings exported." : "Export failed. " + error;
+            }
+        }
+    }
+#endif
     ImGui::SetCurrentContext(state.context);
     auto& io = ImGui::GetIO();
     io.DisplaySize = ImVec2(static_cast<float>(width), static_cast<float>(height));
@@ -1837,6 +1868,23 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     reset_hearts();reset_meter();
                 }menu.minimap_opacity=.75f;reset_parchment();changed=true;}
             hover_help("Restores the latest default HUD layout, including size, spacing and positions. Map and Notebook layouts are unchanged.");
+#ifndef __ANDROID__
+            if (player_menu && !authoring) {
+                const auto request_preset = [&](bool importing) {
+                    state.hud_preset_status.clear();
+                    state.hud_dialog = HudPreset::RequestDialog(importing);
+                };
+                ImGui::BeginDisabled(bool(state.hud_dialog));
+                if (ImGui::Button("Import HUD settings...")) request_preset(true);
+                hover_help("Replace your player HUD layout and HD text settings with a DekUI HUD preset.");
+                ImGui::SameLine();
+                if (ImGui::Button("Export HUD settings...")) request_preset(false);
+                hover_help("Save your player HUD layout and HD text settings as a shareable JSON file.");
+                ImGui::EndDisabled();
+                if (!state.hud_preset_status.isEmpty())
+                    ImGui::TextWrapped("%s", state.hud_preset_status.toUtf8().constData());
+            }
+#endif
             if(changed) {
                 if (!authoring) {
                     ApplyHudLayout(menu);

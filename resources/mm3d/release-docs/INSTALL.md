@@ -62,6 +62,12 @@ Fullscreen defaults to **F11** on Windows/Linux and **Control–Command–F** on
 
 With the default controls, **Start** opens the item menu and a left-stick click toggles the minimap. If you turn off stick-click controls, the default shortcut becomes **ZR + Start**. The HUD settings show the shortcut for your selected layout. The full map remains available from the inventory Map tab.
 
+### Share a HUD preset
+
+Open **F1 → HUD** and scroll below the reset buttons. Choose **Export HUD settings** to save your layout, appearance, and HD text choices to `DekUI-HUD.json`. You can rename this file to keep several layouts.
+
+Choose **Import HUD settings** to apply and save a DekUI preset immediately. Export your current setup first if you want to switch back. Other settings and game saves stay unchanged. SariaUI presets use a different format.
+
 ### Optional stick-click controls
 
 New installations enable **Controls → Use stick-click controls** with the following layout:
