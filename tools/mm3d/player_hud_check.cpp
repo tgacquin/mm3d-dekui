@@ -1381,6 +1381,23 @@ void HeartSpacingChecks() {
         m.words[window+0x3f4]=id;
         check_hearts(false);
     }
+
+    // Keep the fountain's native heart visibility through the notice and its closing fade.
+    namespace N=MM3D::NotebookPopups;
+    constexpr U32 wisdom=0x2199;
+    m.words[window+0x3f4]=wisdom;
+    N::enabled=true;
+    N::displayed={window,game,wisdom};
+    N::q={game,window,wisdom};
+    for(U32 phase:{7u,13u,16u}) {
+        if(phase==13)N::q={};
+        m.words[window+0x3dc]=phase;
+        m.words[game+0x148]=0x26;check_hearts(false);
+        m.words[game+0x148]=0x2e;check_hearts(true);
+    }
+    N::enabled=false;
+    N::displayed={};
+    check_hearts(false);
 }
 void MagicCostPlacementChecks() {
     Memory m;P::Hook hook;

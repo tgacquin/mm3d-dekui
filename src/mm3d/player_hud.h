@@ -1021,7 +1021,8 @@ struct Hook {
         if(hud2){
             PlaceCounterNumbers(m,layout,now);SpaceHearts(m,nodes);ExpandOutlineQuads(m,nodes);
             const U32 hearts=find("heart_status");
-            if(hearts && (NotebookPopups::displayed.OnScreen(m) || HideGameplayHearts(m,message))) {
+            if(hearts && ((NotebookPopups::displayed.OnScreen(m) && !InGreatFairyFountain(m)) ||
+                          HideGameplayHearts(m,message))) {
                 VisibleChildren(m,hearts,[&](U32 slot) {
                     if(!LayoutNamed(m,m.Read(slot+0x20).value_or(0),"Heart"))return;
                     const U32 flags=*m.Read(slot+0xd4);
