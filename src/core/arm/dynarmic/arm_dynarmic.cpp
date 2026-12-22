@@ -1863,7 +1863,9 @@ public:
                                     notebook_hook.EventCardGlyph(guest, regs[6]);
             const bool dialogue_text = !sprite && !prompt && MM3D::DialogueScale::fractional_text.load(std::memory_order_relaxed) &&
                                        MM3D::DialogueScale::GameplayGlyph(guest, regs[6]);
-            const u32 snap = prompt || event_text || dialogue_text ? 0u : parent.jit->ExtRegs()[sprite ? 0 : 17];
+            const bool file_text = !sprite && MM3D::DialogueScale::FractionalFileGlyph(file_select_hook.active) &&
+                MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed) == MM3D::NativeMenuRate::Scene::FileSelect;
+            const u32 snap = prompt || event_text || dialogue_text || file_text ? 0u : parent.jit->ExtRegs()[sprite ? 0 : 17];
             memory.Write32(regs[7]+0xd0,snap);
             return;
         }
@@ -2292,7 +2294,7 @@ public:
             struct CameraMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
             const auto projection=parent.jit->Regs()[4];
             const float configured=MM3D::CameraLive::ConfiguredFov(guest,projection,&projection_handoff,MM3D::guest_frames.load());
-            const auto output=MM3D::CameraLive::ProjectionValue(native,configured);
+            const auto output = MM3D::CameraLive::ProjectionValue(native,configured);
             parent.jit->ExtRegs()[0]=output;
             // Manual form capture remains available for all supported forms, including Deku.
             if(MM3D::FormCamera::diagnostics.load()) {

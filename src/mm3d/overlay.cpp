@@ -2637,6 +2637,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             changed|=RelativeValue("Advance icon X",state.settings.dialogue_indicator_x,origin.dialogue_indicator_x);
             changed|=RelativeValue("Advance icon Y",state.settings.dialogue_indicator_y,origin.dialogue_indicator_y);
             auto& icon=state.settings.textbox_indicator;
+            if(Region::active_title==Region::Japan) {
+                changed|=ImGui::SliderFloat("Japanese advance icon Y offset",&icon.japanese_y_offset,
+                                            -64.f,64.f,"%+.1f px",ImGuiSliderFlags_AlwaysClamp);
+                hover_help("Adds to Advance icon Y for Japanese textboxes only. Set to zero to use the shared position.");
+            }
             changed|=RelativeValue("Advance icon scale",icon.scale,origin.textbox_indicator.scale,LayoutUnit::Scale);
             changed|=ImGui::Checkbox("Stable textbox indicator",&icon.stable);
             ImGui::BeginDisabled(!icon.stable);

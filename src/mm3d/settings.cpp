@@ -680,6 +680,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     const TextboxIndicator::Options indicator_defaults;
     textbox_indicator.stable=object.value("dialogue_indicator_stable").toBool(indicator_defaults.stable);
     textbox_indicator.spring=object.value("dialogue_indicator_spring").toBool(indicator_defaults.spring);
+    textbox_indicator.japanese_y_offset=value("dialogue_indicator_japanese_y_offset",0.f,-64.f,64.f);
     textbox_indicator.stable_y=value("dialogue_indicator_stable_y",0.f,-LayoutLimit,LayoutLimit);
     textbox_indicator.scale=value("dialogue_indicator_scale",indicator_defaults.scale,HudAdjustments::MinScale,LayoutLimit);
     textbox_indicator.small=value("dialogue_indicator_small",indicator_defaults.small,.2f,1.f);
@@ -905,6 +906,7 @@ void Settings::ReadValues(const QJsonObject& object) {
 QJsonObject Settings::Values() const {
     QJsonObject object{{"fractional_dialogue_text",fractional_dialogue_text},
         {"dialogue_indicator_stable",textbox_indicator.stable},
+        {"dialogue_indicator_japanese_y_offset",textbox_indicator.japanese_y_offset},
         {"dialogue_indicator_stable_y",textbox_indicator.stable_y},{"dialogue_indicator_scale",textbox_indicator.scale},
         {"dialogue_indicator_spring",textbox_indicator.spring},{"dialogue_indicator_small",textbox_indicator.small},
         {"dialogue_indicator_big",textbox_indicator.big},{"dialogue_indicator_speed",textbox_indicator.speed},

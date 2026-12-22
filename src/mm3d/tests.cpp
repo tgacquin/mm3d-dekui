@@ -1316,6 +1316,8 @@ int main(int argc, char** argv) {
         settings.file_select.shading={.31f,false,.12f,.91f,.6f,.7f,.8f};
         settings.file_select.brown_panels=false;settings.file_select.panel_darkness={0,1};
         settings.inventory_menu.gear.poses[MM3D::GearMenu::Photo]={100,15,.5f};
+        settings.dialogue_indicator_y=10.f;
+        settings.textbox_indicator.japanese_y_offset=-2.5f;
         Require(settings.carrots_final_hours_y==-6.f,"default Final Hours carrot offset");
         settings.carrots_final_hours_y=-18.5f;
         Require(settings.Save(path), "initial atomic save");
@@ -1325,6 +1327,8 @@ int main(int argc, char** argv) {
         Require(loaded.Load(path) && loaded.scale == 1.75, "settings roundtrip");
         Require(loaded.carrots_final_hours_y==-18.5f && loaded.carrots.y==settings.carrots.y,
                 "Final Hours offset saves independently of the normal carrot row");
+        Require(loaded.dialogue_indicator_y==10.f && loaded.textbox_indicator.japanese_y_offset==-2.5f,
+                "Japanese advance offset saves independently of the shared position");
         Require(loaded.dungeon_map.item_floor_shadow_up==24.f,"item and floor shadow extension persists");
         Require(loaded.dungeon_map.shadow_extension_up==36.f,"upward map shadow extension persists");
         Require(loaded.dungeon_map.top_blend==27.5f,"top map strip blend persists");

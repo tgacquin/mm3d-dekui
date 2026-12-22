@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/gear_menu.h"
+#include "mm3d/region.h"
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/textbox_indicator.h"
 #include <array>
@@ -27,6 +28,11 @@ constexpr U32 NextPage=0x615218,NextPageSVC=0xfffaf1;
 // faces and shadows. Color and spacing use separate descriptor components.
 constexpr U32 GlyphSnap=0x144edc,GlyphSnapWord=0xedc78a34,GlyphSnapSVC=0xfffaf2;
 constexpr U32 PromptSpriteSnap=0x1451f8,PromptSpriteWord=0xed870a34,PromptSpriteSVC=0xfffaf3;
+// File plates draw their glyphs outside the gameplay message window.
+inline bool FractionalFileGlyph(bool active) {
+    return active && fractional_text.load(std::memory_order_relaxed) &&
+           Region::active_title.load(std::memory_order_relaxed) == Region::Japan;
+}
 template<class Memory> bool GameplayGlyph(Memory& m,U32 pane) {
     const auto window=m.Read(0x6b3724);
     if(!window || *window<0x100000 || *window>0x3ffffb00 || (*window&3) ||

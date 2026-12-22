@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/region.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -13,6 +14,7 @@ using U32=std::uint32_t;
 struct Options {
     bool stable=false,spring=true;
     float stable_y=0,scale=1.1f,small=.63f,big=1.23f,speed=1.f;
+    float japanese_y_offset=0.f;
 };
 inline std::mutex options_mutex;
 inline Options options;
@@ -173,6 +175,8 @@ struct State {
             p[19]=(p[19]&~flag)|(value==neutral?flag:0);
         };
         std::array<float,2> position{std::bit_cast<float>(p[0])+x,py+y};
+        if(Region::active_title.load(std::memory_order_relaxed)==Region::Japan)
+            position[1]+=s.japanese_y_offset;
         // Only the plate receives the textbox open/close scale track. The
         // waitIcon lives under its sibling front, so express the plate pivot
         // in front coordinates before applying that track to the stable pose.

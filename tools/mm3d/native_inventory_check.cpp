@@ -7397,6 +7397,26 @@ int main(int argc,char** argv) {
         description.Begin(m,message,true,true,nullptr,150000);
         assert(f(wait+0x98)==1.f);
         description.End(m,message);
+        // The Japanese editor offset adds to the shared Y on each draw, without
+        // accumulating or changing the stored pose when switching regions.
+        namespace R=MM3D::Region;
+        const auto previous_title=R::active_title.load();
+        opts.spring=false;
+        for(bool stable:{false,true}) {
+            opts.stable=stable;
+            for(float offset:{0.f,3.5f,-2.f}) {
+                opts.japanese_y_offset=offset;I::Set(opts);
+                for(auto title:{R::Japan,R::USA,R::Europe}) {
+                    R::active_title=title;
+                    description.Begin(m,message);
+                    const float base=stable?6.f:10.f;
+                    assert(f(wait+0x8c)==12 && f(wait+0x90)==base+(title==R::Japan?offset:0.f));
+                    description.End(m,message);
+                    assert(f(wait+0x8c)==0 && f(wait+0x90)==5);
+                }
+            }
+        }
+        R::active_title=previous_title;
         D::indicator_x=old_x;D::indicator_y=old_y;I::Set(saved);
     }
     MM3D::DialogueScale::background_width=1.4f;
@@ -8031,6 +8051,36 @@ int main(int argc,char** argv) {
         MM3D::HDFont::enabled=true;
         MM3D::HDFont::smooth_file_names=true;
         names.outline_sheet=sheet;
+        {
+            namespace R=MM3D::Region;
+            namespace D=MM3D::DialogueScale;
+            const auto saved_title=R::active_title.exchange(R::Japan);
+            const bool fractional=D::fractional_text.exchange(true);
+            assert(D::FractionalFileGlyph(true) && !D::FractionalFileGlyph(false));
+            D::fractional_text=false;
+            assert(!D::FractionalFileGlyph(true));
+            const auto original=names.words;
+            for(U32 i=0;i<8;++i) {
+                const U32 g=letters+i*60;
+                names.words[g+12]=1024;names.words[g+16]=128;
+                names.words[g+36]=std::bit_cast<U32>(23.f);
+                names.words[g+48]=std::bit_cast<U32>(1.f/64);
+            }
+            const auto before=names.words;
+            auto draw=fh;
+            draw.Begin(names,fl);
+            for(U32 node:panes) assert(!(names.words.at(node+0xd4)&1));
+            for(U32 i=0;i<8;++i) {
+                const U32 g=letters+i*60;
+                assert(std::bit_cast<float>(names.words.at(g+48))==-1.f/64);
+                assert(std::bit_cast<float>(names.words.at(g+36))==28.75f);
+            }
+            draw.End(names);assert(names.words==before);
+            names.words=original;
+            R::active_title=R::USA;D::fractional_text=true;
+            assert(!D::FractionalFileGlyph(true));
+            D::fractional_text=fractional;R::active_title=saved_title;
+        }
         const auto location=names.Widget("e_location_g"),contents=names.Widget("contents_g");
         const auto detail=names.Widget("plate_detail_g"),summary_all=names.Widget("all");
         names.Children(fs+8,{summary_all});names.Children(summary_all,{detail});
