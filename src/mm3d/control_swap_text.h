@@ -168,16 +168,20 @@ inline std::optional<std::string> OcarinaPickupText(const MessageButton& recipe,
 // These three stock notebook messages sit outside the single-screen rewrites.
 // Keep only the offset and signature. Reconstruct the small colored button span
 // from the user's archive so a save state can be restored under either mapping.
-struct NotebookButton {unsigned language,id,size,offset; bool space; std::uint64_t hash;};
+struct NotebookButton {
+    unsigned language,id,size,offset;
+    bool space;
+    std::uint64_t hash, no_rumors_hash = 0;
+};
 inline constexpr NotebookButton NotebookButtons[]{
     {2,0x0050,176,138,false,0xfa7e7bd931201fd5ULL},
-    {2,0x0737,548,17,false,0xe0cf3ac6520ff670ULL},
+    {2,0x0737,548,17,false,0xe0cf3ac6520ff670ULL,0x3639af59c8b4b747ULL},
     {2,0x1796,126,90,true,0x5dad8f42398c8a8eULL},
     {4,0x0050,212,164,false,0x8d0a5bc917dd927bULL},
-    {4,0x0737,502,25,false,0x757d1398479189b6ULL},
+    {4,0x0737,502,25,false,0x757d1398479189b6ULL,0xabe498be3c786be2ULL},
     {4,0x1796,152,128,false,0xf04a1d702dd55139ULL},
     {8,0x0050,212,175,false,0x2a4751c14dd42b57ULL},
-    {8,0x0737,526,19,false,0xedd8f1b90e397238ULL},
+    {8,0x0737,526,19,false,0xedd8f1b90e397238ULL,0x22617f6ec3004a6eULL},
     {8,0x1796,146,123,false,0x1e1e0c519b8651dcULL},
 };
 inline std::string ButtonSpan(unsigned offset, bool space, bool physical, bool compact) {
@@ -203,7 +207,9 @@ inline std::optional<std::string> NotebookText(const NotebookButton& recipe, std
         current.replace(at,physical.size(),logical);
         current.resize(recipe.size);
     }
-    if(Hash(current,recipe.size)!=recipe.hash || current.compare(at,logical.size(),logical)!=0)return {};
+    const auto hash = Hash(current,recipe.size);
+    if (hash != recipe.hash && (!recipe.no_rumors_hash || hash != recipe.no_rumors_hash)) return {};
+    if (current.compare(at,logical.size(),logical)!=0) return {};
     if(swap)current.replace(at,logical.size(),physical);
     current.resize(recipe.size,0);
     return current;
