@@ -22,6 +22,7 @@
 #include "mm3d/items_map_prompt.h"
 #include "mm3d/menu_help.h"
 #include "mm3d/menu_tabs.h"
+#include "mm3d/menu_sound.h"
 #include "mm3d/cpu_interpolation_capture.h"
 #include "mm3d/world_map_prompt.h"
 #include "mm3d/magic_border.h"
@@ -1321,6 +1322,40 @@ void NativeMenuRateChecks(const char* binary) {
                     execute(N::FileInput);
                     return K::Snapshot();
                 };
+                // Replay the duplicate callback while the previous WIN_OPEN is still audible.
+                {
+                    namespace S=MM3D::MenuSound;
+                    namespace R=MM3D::Region;
+                    const auto title=R::active_title.load();
+                    const auto saved=K::keyboard;
+                    Memory sound;
+                    constexpr U32 sp=0x9001000;
+                    const auto repeat=[&](U32 id,U32 callback,U32 caller) {
+                        sound.words[sp+12]=callback;
+                        sound.words[sp+0x4c]=caller;
+                        sound.words[S::Request]=0x12345601;
+                        sound.words[S::Request+4]=id;
+                        S::Store(sound,0,S::Request,0,sp);
+                        return sound.words.at(S::Request)==0x12345601;
+                    };
+                    for(auto region:{R::USA,R::Europe,R::Japan}) {
+                        R::active_title=region;
+                        assert(K::Open(menu,1));
+                        K::keyboard.view.from_file_list=false;
+                        for(U32 key:{0x100,0x200,0x100,0x200}) {
+                            const auto tab=input(key);
+                            assert((tab.japanese ? tab.japan_page : unsigned(tab.accented))==(key==0x100));
+                            assert(r[15]==N::FilePlayEffect && r[0]==0x0100076c);
+                            assert(repeat(r[0],0x198234,r[14]));
+                            assert(!repeat(r[0],0x198234,0x5bf674)); // Other menu open.
+                            assert(!repeat(r[0],0x198230,r[14]));
+                        }
+                        input(1);
+                        assert(r[0]==0x010007a6 && !repeat(r[0],0x198234,r[14]));
+                    }
+                    K::keyboard=saved;
+                    R::active_title=title;
+                }
                 for(unsigned i=0;i<rate/5;++i)input(1);
                 auto v=K::Snapshot();
                 assert(v.fade==0 && v.FilePromptOpacity()==0 && v.StoneExit(0,2)>v.StoneExit(1,2) && v.length==4);

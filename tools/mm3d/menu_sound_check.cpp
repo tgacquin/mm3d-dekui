@@ -146,6 +146,9 @@ int main(int argc,char** argv){
     assert(argc==2);std::ifstream file(argv[1],std::ios::binary);assert(file);
     U32 word;for(U32 a=0x100000;file.read(reinterpret_cast<char*>(&word),4);a+=4)m.words[a]=word;
     assert(CloseCodeMatches(m));
+    // The saved return addresses used for keyboard repeats depend on these frames.
+    assert(m.Read(0x1391d0)==0xe92d4038 && m.Read(0x198230)==0xe12fff38);
+    assert(m.Read(MM3D::NativeMenuRate::FileInputResume)==0xe5940020);
     assert(CloseVoiceCodeMatches(m));
     assert(MM3D::MenuSound::Instruction(ActiveCloseVoice,m.words.at(ActiveCloseVoice))==(0xef000000|CloseVoiceSVC));
     assert(ReturnPanelCodeMatches(m));

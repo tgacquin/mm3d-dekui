@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/menu_page_switch.h"
+#include "mm3d/native_menu_rate.h"
 #include "mm3d/pause_quit.h"
 
 namespace MM3D::MenuSound {
@@ -159,14 +160,19 @@ struct CloseCue {
         r[15]=(r[0]==CloseEffect && AlreadyPlayed(m,r[5]))?r[14]:PlayEffect;
     }
 };
-template<class M> bool AllowRepeat(M& m,U32 ctx,U32 request) {
-    if(request!=Request||m.Read(request+4)!=0x0100076cu||!Pointer(ctx,0x14))return false;
+template<class M> bool AllowRepeat(M& m,U32 ctx,U32 request,U32 sp=0) {
+    if(request!=Request || m.Read(request+4)!=static_cast<U32>(NameKeyboard::Cue::PageSwitch))return false;
+    // WIN_OPEN also plays outside the keyboard. Match both saved return addresses:
+    // the duplicate callback pushes 0x10 bytes above PlayEffect's 0x40-byte frame.
+    if(Pointer(sp,0x50) && m.Read(sp+0x0c)==0x198234 &&
+       m.Read(sp+0x10+0x3c)==NativeMenuRate::FileInputResume)return true;
+    if(!Pointer(ctx,0x14))return false;
     auto current=m.Read(ctx+8),next=m.Read(ctx+12);
     // Only handoffs within these menu pages, or their settled open state.
     return current&&MenuPage(m,*current)&&next&&(!*next||MenuPage(m,*next));
 }
-template<class M> void Store(M& m,U32 ctx,U32 address,U32 value) {
-    if(AllowRepeat(m,ctx,address))return;
+template<class M> void Store(M& m,U32 ctx,U32 address,U32 value,U32 sp=0) {
+    if(AllowRepeat(m,ctx,address,sp))return;
     // Replay STRB, retaining the adjacent request fields.
     auto word=m.Read(address&~3u);if(!word)return;
     const unsigned shift=(address&3)*8;

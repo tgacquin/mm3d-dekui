@@ -1382,7 +1382,7 @@ public:
             else if(swi==MM3D::MenuSound::TextSVC)pause_popup.TextArgument(guest,r);
             else if(swi==MM3D::MenuSound::InventorySVC)menu_close_cue.InventoryCall(guest,r);
             else if(swi==MM3D::MenuSound::StartSVC)MM3D::MenuSound::StartOptionsForCue(guest,r);
-            else MM3D::MenuSound::Store(guest,menu_sound_context,r[4],r[0]);
+            else MM3D::MenuSound::Store(guest,menu_sound_context,r[4],r[0],r[13]);
             return;
         }
         if(swi>=MM3D::ClassicDoubleTime::FirstSVC&&swi<MM3D::ClassicDoubleTime::FirstSVC+MM3D::ClassicDoubleTime::Sites.size()) {

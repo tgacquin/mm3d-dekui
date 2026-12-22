@@ -164,6 +164,7 @@ inline constexpr U32 FirstSVC = 0xfffb7f;
 constexpr U32 CutsceneTransition = 0x1adebc;
 constexpr U32 FileNameHandler = 0x5b8ea4;
 constexpr U32 FilePlayEffect = 0x2006e4;
+constexpr U32 FileInputResume = 0x5bbb50;
 
 constexpr U32 ThrobberVtable = 0x63cf28, PopupVtable = 0x63ca00;
 
@@ -201,7 +202,7 @@ bool Matches(M& memory) {
            memory.Read32OrNullopt(0x5b89b4) == 0xea00013a &&
            memory.Read32OrNullopt(0x5b9070) == 0xe59d0150 &&
            memory.Read32OrNullopt(0x5b9110) == 0xe59d115c &&
-           memory.Read32OrNullopt(0x5bbb50) == 0xe5940020 &&
+           memory.Read32OrNullopt(FileInputResume) == 0xe5940020 &&
            memory.Read32OrNullopt(0x108fa8) == 0x6a39f8 &&
            memory.Read32OrNullopt(0x1072ec) == 0x3d088889 &&
            memory.Read32OrNullopt(0x5a849c) == 0x3d088889 &&
@@ -443,7 +444,7 @@ void Execute(unsigned site, M& memory, R& r, F& fp, bool file_routed=false) {
         if (page != Scene::FileSelect) break;
         if (const auto input = NameKeyboard::Update(r[4], memory, r[5], hz)) {
             memory.Write32(r[0] + 0x200, r[5]);
-            r[15] = 0x5bbb50; // Keep native layout updates, suppress browsing and touch.
+            r[15] = FileInputResume; // Keep native layout updates, suppress browsing and touch.
             using NameKeyboard::Action;
             if (input->cue != NameKeyboard::Cue::Silent) {
                 r[0]=static_cast<U32>(input->cue); r[14]=r[15]; r[15]=FilePlayEffect;
@@ -483,7 +484,7 @@ void Execute(unsigned site, M& memory, R& r, F& fp, bool file_routed=false) {
     case FileDecideSound:
         // The native browse epilogue has restored LR. Only our automatic
         // detail entrance returns directly to the layout-update tail.
-        r[15]=(r[14]==0x5bbb50 && page==Scene::FileSelect && NameKeyboard::Snapshot().entering_detail)
+        r[15]=(r[14]==FileInputResume && page==Scene::FileSelect && NameKeyboard::Snapshot().entering_detail)
             ? r[14] : FilePlayEffect;
         break;
     case FileNameApplet:
