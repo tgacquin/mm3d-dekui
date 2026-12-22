@@ -272,18 +272,28 @@ void CustomMenuArtwork() {
     namespace Counter = MM3D::CounterFont;
     namespace Font = MM3D::HDFont;
     // Check every texel without a GPU, including the gaps that contain pack artwork.
-    const auto coverage = [](int variant, unsigned types, unsigned height) {
-        std::vector<bool> mask(512 * height);
+    const auto coverage = [](int variant, unsigned types, unsigned width, unsigned height) {
+        std::vector<bool> mask(width * height);
         Counter::ForEachHudTextRegion(variant, types, false, [&](Counter::Region r) {
-            Check(r.x + r.width <= 512 && r.y + r.height <= height, "text outside menu texture");
+            Check(r.x + r.width <= width && r.y + r.height <= height, "text outside menu texture");
             for (unsigned y = r.y; y < r.y + r.height; ++y)
-                std::fill_n(mask.begin() + y * 512 + r.x, r.width, true);
+                std::fill_n(mask.begin() + y * width + r.x, r.width, true);
         });
         return mask;
     };
+    for (int variant = Counter::PictogramFirst; variant < Counter::HudClockFirst; ++variant) {
+        const auto digits = coverage(variant, Font::PromptNumbers, 256, 128);
+        const auto captions = coverage(variant, Font::MenuDays, 256, 128);
+        for (unsigned y = 0; y < 128; ++y) for (unsigned x = 0; x < 256; ++x) {
+            const unsigned at = y * 256 + x;
+            Check(digits[at] == (x >= 96 && y >= 64 && y < 80) &&
+                  captions[at] == (x < 192 && y >= 96),
+                  "preserve alarm sun, moon and button icons");
+        }
+    }
     for (int variant = Counter::MenuTitleFirst; variant < Counter::MenuDayFirst; ++variant) {
-        const auto titles = coverage(variant, Font::AllTypes, 128);
-        const auto off = coverage(variant, Font::AllTypes & ~Font::MenuTitles, 128);
+        const auto titles = coverage(variant, Font::AllTypes, 512, 128);
+        const auto off = coverage(variant, Font::AllTypes & ~Font::MenuTitles, 512, 128);
         for (unsigned y = 0; y < 128; ++y) for (unsigned x = 0; x < 512; ++x) {
             const bool pane = x < 432 && y >= 32 && (x < 288 || y >= 56);
             const bool icon = x < 28 && y >= 56 && y < 104;
@@ -292,8 +302,8 @@ void CustomMenuArtwork() {
         }
     }
     for (int variant = Counter::FileDetailFirst; variant < Counter::PictogramFirst; ++variant) {
-        const auto labels = coverage(variant, Font::FileLabels, 256);
-        const auto numbers = coverage(variant, Font::FileNumbers, 256);
+        const auto labels = coverage(variant, Font::FileLabels, 512, 256);
+        const auto numbers = coverage(variant, Font::FileNumbers, 512, 256);
         for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
             const auto inside = [=](Counter::Region r) {
                 return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;

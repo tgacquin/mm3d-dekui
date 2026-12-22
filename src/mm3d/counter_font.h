@@ -163,6 +163,12 @@ constexpr bool FinalHoursCell(float x, float y, float w, float h) {
 // baked into its colored plate, so a texture pack supplies that whole pane.
 template<class F>
 void ForEachHudTextRegion(int variant, unsigned types, bool clock, F copy) {
+    if (variant >= PictogramFirst && variant < HudClockFirst) {
+        // The alarm batches the sun or moon with the time digits.
+        if (types & HDFont::PromptNumbers) copy(PictogramDigits);
+        if (types & HDFont::MenuDays) copy(DoubleTimeCaptions);
+        return;
+    }
     if (variant >= MenuTitleFirst && variant < MenuDayFirst) {
         if (types & HDFont::MenuTitles) {
             // Merge adjacent title cells, leaving the navigation symbols and

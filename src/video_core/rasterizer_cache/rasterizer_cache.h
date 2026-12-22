@@ -918,8 +918,8 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
         page.hud_material = nullptr;
         page.border_radius = border;
     }
-    if ((hud || sheet == Sheet::WorldMap || sheet == Sheet::FileDetails || sheet == Sheet::MenuTitle) &&
-        source.IsCustom()) {
+    if (source.IsCustom() && (hud || sheet == Sheet::WorldMap || sheet == Sheet::FileDetails ||
+                              sheet == Sheet::MenuTitle || sheet == Sheet::Pictogram)) {
         if (page.hud_material != source.material) {
             const auto pack = source.RealExtent();
             SurfaceParams params{};
@@ -930,8 +930,12 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
             if (!page.packed_hud || page.packed_hud->width != params.width ||
                 page.packed_hud->height != params.height)
                 page.packed_hud = std::make_unique<Surface>(runtime, params);
-            runtime.BlitSampledColor(source, *page.packed_hud,
-                {.src_rect = {0, pack.height, pack.width, 0}, .dst_rect = params.GetRect()}, linear);
+            if (swap_glyphs) {
+                if (!BlitSwappedPictogram(runtime, source, *page.packed_hud, linear)) return nullptr;
+            } else {
+                runtime.BlitSampledColor(source, *page.packed_hud,
+                    {.src_rect = {0, pack.height, pack.width, 0}, .dst_rect = params.GetRect()}, linear);
+            }
             const auto rect = [&source](Counter::Region region, const Surface& surface) {
                 const float sx = float(surface.width) / source.width;
                 const float sy = float(surface.height) / source.height;
