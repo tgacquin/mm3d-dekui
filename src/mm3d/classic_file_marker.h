@@ -53,16 +53,26 @@ struct FileMarker {
             auto glyphs=m.Read(*g+0x2fc),count=m.Read(*g+0x300),visible=m.Read(*g+0x308);
             if(!glyphs||!count||!visible)return;
             const U32 n=std::min(*count,*visible);if(!n||n>16)return;
-            float right=-1e6f,top=1e6f;
+            const auto body=Region::active_title.load(std::memory_order_relaxed)==Region::Japan
+                ? HDFont::JapaneseBody : HDFont::Latin;
+            float right=-1e6f,flag_y=1e6f;
             for(U32 i=0;i<n;++i) {
                 auto x=m.Read(*glyphs+i*60+20),y=m.Read(*glyphs+i*60+24),w=m.Read(*glyphs+i*60+32);
                 if(!x||!y||!w)return;
                 float px=std::bit_cast<float>(*x),py=std::bit_cast<float>(*y),width=std::bit_cast<float>(*w);
                 if(!std::isfinite(px)||!std::isfinite(py)||!std::isfinite(width))return;
-                right=std::max(right,px+width);top=std::min(top,py);
+                float anchor=py-3.f;
+                if(m.Read(*glyphs+i*60+12)==body.width) {
+                    auto h=m.Read(*glyphs+i*60+36);if(!h)return;
+                    const float height=std::bit_cast<float>(*h);
+                    if(!(height>0 && height<=160))return;
+                    // The outline expands the name quad around its center.
+                    // Ink sits ~0.5 above center. Flag and glow center at y=9.5.
+                    anchor=py+height*.5f-.5f-9.5f;
+                }
+                right=std::max(right,px+width);flag_y=std::min(flag_y,anchor);
             }
-            // The atlas flag has transparent padding above its visible artwork.
-            entries.push_back({name,icon,geo,right+4,top-3.f});
+            entries.push_back({name,icon,geo,right+4,flag_y});
         };
         if(cards) {
             auto list=m.Read(layout+0x154),count=m.Read(layout+0x158);

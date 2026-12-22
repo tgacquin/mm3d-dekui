@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "mm3d/region.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -16,7 +18,38 @@ namespace MM3D::NameKeyboard {
 
 struct Pose { float x=-6.4f, y=16.4f, scale=.8f, cursor_x=0.f, cursor_y=0.f; };
 enum class Case { Lower, Caps, Shift };
-enum class Command { Glyph, Alphabet, Accents, Caps, Shift, Okay };
+enum class Command { Glyph, Alphabet, Accents, Caps, Shift, Okay, JapanTab, Voice, HalfVoice, Small, Space };
+constexpr std::u32string_view Hiragana =
+    U"あいうえおかきくけこやゆ"
+    U"さしすせそたちつてとよわ"
+    U"なにぬねのはひふへほをん"
+    U"まみむめもらりるれろー・";
+static_assert(Hiragana.size()==48);
+
+// Use precomposed characters so a modifier never consumes a second name slot.
+constexpr char16_t ModifyKana(char16_t ch, Command command) {
+    if (command==Command::Voice && (ch==u'ウ' || ch==u'ヴ')) return ch==u'ウ'?u'ヴ':u'ウ';
+    const int offset=ch>=u'ァ' && ch<=u'ン'?0x60:0;
+    constexpr std::u16string_view plain=u"かきくけこさしすせそたちつてとはひふへほ";
+    constexpr std::u16string_view voiced=u"がぎぐげござじずぜぞだぢづでどばびぶべぼ";
+    constexpr std::u16string_view half=u"ぱぴぷぺぽ";
+    constexpr std::u16string_view full=u"あいうえおつやゆよわ", small=u"ぁぃぅぇぉっゃゅょゎ";
+    const char16_t c=ch-offset;
+    if (command==Command::Small) {
+        if (auto i=full.find(c); i!=full.npos) return small[i]+offset;
+        if (auto i=small.find(c); i!=small.npos) return full[i]+offset;
+    } else {
+        const auto h=plain.size()-half.size();
+        if (auto i=half.find(c); i!=half.npos)
+            return (command==Command::Voice?voiced:plain)[h+i]+offset;
+        const auto base=plain.find(c), marked=voiced.find(c);
+        const auto i=std::min(base,marked);
+        if (i==plain.npos) return ch;
+        if (command==Command::Voice) return (i==base?voiced:plain)[i]+offset;
+        if (command==Command::HalfVoice && i>=h) return half[i-h]+offset;
+    }
+    return ch;
+}
 constexpr std::u32string_view Alphabet = U"abcdefghijklmnopqrstuvwxyz1234567890-=,./;'[] ";
 constexpr std::u32string_view Shifted = U"ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()_+<>?:\"[] ";
 constexpr std::u32string_view Accented =
@@ -111,12 +144,32 @@ struct View {
     Case letter_case=Case::Lower;
     unsigned focus=2;
     std::array<float,MaxKeys> growth{};
-    unsigned Count() const { return accented ? MaxKeys : 2+Alphabet.size()+3; }
+    bool japanese=false;
+    unsigned japan_page=0; // Hiragana, katakana, Latin.
+    bool Kana() const { return japanese && japan_page<2; }
+    unsigned Count() const {
+        if (japanese) return 3+(Kana()?Hiragana.size()+4:Alphabet.size()+2)+1;
+        return accented ? MaxKeys : 2+Alphabet.size()+3;
+    }
     Key At(unsigned i) const {
+        if(japanese && i<3) return {34.f+126*i,50,112,Command::JapanTab,0,i==japan_page};
         if(i==0) return {TabX(94),50,128,Command::Alphabet,0,!accented};
         if(i==1) return {TabX(225),50,130,Command::Accents,0,accented};
         if(i+1==Count()) return {Column(11),181,60,Command::Okay,0,CanSave()};
-        i-=2;
+        i-=japanese?3:2;
+        if(Kana()) {
+            if(i<Hiragana.size()) {
+                auto ch=Hiragana[i];
+                if(japan_page==1 && ch<=U'ん') ch+=0x60;
+                return {Column(i%12),77.f+26*(i/12),22,Command::Glyph,ch};
+            }
+            constexpr std::array commands{Command::Voice,Command::HalfVoice,Command::Small,Command::Space};
+            const auto n=i-Hiragana.size();
+            const auto cmd=commands[n];
+            const bool active=cmd==Command::Space ? length<MaxName :
+                length && ModifyKana(name[length-1],cmd)!=name[length-1];
+            return {Column(.6f+2.5f*n),181,64,cmd,0,active};
+        }
         const float extra_caps=modifiers.caps-ModifierLayout::CapsWidth;
         if(!accented && i==Alphabet.size())
             return {Column(0)+12+extra_caps*.5f,181,modifiers.caps,Command::Caps,0,letter_case==Case::Caps};
@@ -153,7 +206,7 @@ struct Keyboard {
         float best=std::numeric_limits<float>::infinity(), wrap_best=best;
         unsigned next=view.focus, wrap=view.focus;
         for(unsigned i=0;i<view.Count();++i) {
-            if(i==view.focus || i==(view.accented?1u:0u)) continue;
+            if(i==view.focus || i==(view.japanese?view.japan_page:view.accented?1u:0u)) continue;
             const Key k=view.At(i);
             const float pos=horizontal?k.x:k.y;
             const float along=(pos-(horizontal?current.x:current.y))*sign;
@@ -165,7 +218,17 @@ struct Keyboard {
         }
         Focus(next==view.focus?wrap:next);
     }
-    void Page() {
+    void JapanPage(unsigned page) {
+        const auto previous=view.At(view.focus).command;
+        view.japan_page=page;
+        view.letter_case=Case::Lower;
+        if(previous==Command::Okay) view.focus=view.Count()-1;
+        else if(previous!=Command::Glyph || view.At(view.focus).command!=Command::Glyph) view.focus=3;
+        view.growth={};
+        cues.push_back(Cue::PageSwitch);
+    }
+    void Page(bool backward=false) {
+        if(view.japanese) return JapanPage((view.japan_page+(backward?2:1))%3);
         const auto previous=view.At(view.focus).command;
         cues.push_back(Cue::PageSwitch); // NA_SE_SY_WIN_OPEN, also used on the OoT3D keyboard.
         view.accented=!view.accented;
@@ -194,9 +257,18 @@ struct Keyboard {
             }
             else cues.push_back(Cue::Error);
             break;
+        case Command::JapanTab: JapanPage(view.focus); break;
+        case Command::Voice: case Command::HalfVoice: case Command::Small:
+            if (!view.At(view.focus).active) {cues.push_back(Cue::Error);break;}
+            view.name[view.length-1]=ModifyKana(view.name[view.length-1],command);
+            view.caret_time=0;
+            cues.push_back(Cue::Keypress);
+            break;
+        case Command::Space:
         case Command::Glyph:
             if(view.length==MaxName) {cues.push_back(Cue::Error);break;}
-            view.name[view.length++]=static_cast<char16_t>(view.At(view.focus).glyph);
+            const auto ch=command==Command::Space?U' ':view.At(view.focus).glyph;
+            view.name[view.length++]=static_cast<char16_t>(ch);
             view.name[view.length]=0;
             view.caret_time=0;
             cues.push_back(Cue::Keypress);
@@ -225,7 +297,7 @@ struct Keyboard {
                     cues.push_back(Cue::Keypress);
                 }
             }
-            else if(pressed&0x300) Page();
+            else if(pressed&0x300) Page(pressed&0x200);
             else if(direction) Navigate(direction);
             else if(pressed&1) {
                 Activate();
@@ -270,7 +342,9 @@ inline bool Open(std::uint32_t owner,unsigned slot) {
     keyboard={};keyboard.owner=owner;keyboard.slot=slot;
     keyboard.view.modifiers=modifier_layout;
     keyboard.view.from_file_list=true;
-    constexpr std::u16string_view initial=u"Link";
+    keyboard.view.japanese=Region::active_title.load()==Region::Japan;
+    if(keyboard.view.japanese) keyboard.view.focus=3;
+    const std::u16string_view initial=keyboard.view.japanese?u"リンク":u"Link";
     std::copy(initial.begin(),initial.end(),keyboard.view.name.begin());
     keyboard.view.length=initial.size();
     return true;

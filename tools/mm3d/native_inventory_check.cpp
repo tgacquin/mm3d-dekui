@@ -1054,6 +1054,68 @@ void NativeMenuRateChecks(const char* binary) {
             word = (word & ~(0xffffu << shift)) | (U32(value) << shift);
         }
     } m;
+    {
+        namespace K=MM3D::NameKeyboard;
+        namespace R=MM3D::Region;
+        const auto saved_title=R::active_title.exchange(R::Japan);
+        const bool ready=K::ready.exchange(true);
+        constexpr U32 owner=0x14100000, config=owner+0x1000, buffer=owner+0x2000;
+        assert(K::Open(owner,0));
+        auto& kb=K::keyboard;
+        auto& v=kb.view;
+        assert(v.japanese && v.Kana() && std::u16string_view(v.name.data())==u"リンク");
+        v.from_file_list=false;
+        for(unsigned page=0;page<3;++page) {
+            assert(v.japan_page==page && v.Count()<=K::MaxKeys);
+            std::array<bool,K::MaxKeys> seen{};
+            seen[v.focus]=true;
+            for(unsigned n=0;n<v.Count();++n)
+                for(unsigned i=0;i<v.Count();++i) if(seen[i])
+                    for(unsigned dir:{0x10,0x20,0x40,0x80}) {
+                        v.focus=i;
+                        kb.Navigate(dir);
+                        assert(v.focus<v.Count());
+                        seen[v.focus]=true;
+                    }
+            for(unsigned i=0;i<v.Count();++i) assert(seen[i]==(i!=page));
+            kb.Tick(0x100,0,1.f/60);
+        }
+        while(v.length) kb.Tick(2,0,1.f/60);
+        const auto press=[&](K::Command cmd,char32_t ch=0) {
+            for(unsigned i=0;i<v.Count();++i) if(v.At(i).command==cmd && v.At(i).glyph==ch) {
+                v.focus=i;kb.Activate();return;
+            }
+            assert(false);
+        };
+        using enum K::Command;
+        press(Voice);
+        assert(!v.CanSave());
+        press(Glyph,U'か');press(Voice);
+        press(Glyph,U'つ');press(Small);
+        press(Glyph,U'は');press(HalfVoice);
+        v.focus=1;kb.Activate();
+        press(Glyph,U'ウ');press(Voice);
+        press(Glyph,U'ハ');press(Voice);press(HalfVoice);
+        press(Glyph,U'ー');
+        kb.Tick(0x100,0,1.f/60);
+        press(Shift);press(Glyph,U'A');
+        kb.Tick(0x200,0,1.f/60);
+        press(Glyph,U'ヤ');press(Small);press(Space);
+        assert(v.length==8 && std::u16string_view(v.name.data())==u"がっぱヴパーAャ");
+        press(Okay);
+        assert(kb.phase==K::Keyboard::Submit);
+        kb.phase=K::Keyboard::AwaitApplet;
+        MenuMemory input;
+        input.words[owner+0x5c0]=input.words[owner+0x5d8]=0;
+        input.words[buffer]=input.words[buffer+16]=0;
+        assert(K::FinishApplet(input,std::array<U32,5>{0,config,buffer,18,owner}));
+        assert(input.Read16(config+0x148)==8);
+        for(unsigned i=0;i<=8;++i) assert(input.Read16(buffer+2*i)==v.name[i]);
+        K::Reset();
+        R::active_title=R::USA;
+        assert(K::Open(owner,0) && !v.japanese && std::u16string_view(v.name.data())==u"Link");
+        K::Reset();K::ready=ready;R::active_title=saved_title;
+    }
     if (binary) {
         std::ifstream file(binary, std::ios::binary);
         struct Binary {

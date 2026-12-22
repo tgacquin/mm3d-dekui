@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/hd_font.h"
+#include "mm3d/region.h"
 #include "mm3d/native_inventory.h"
 
 namespace MM3D::FileNameOutline {
@@ -11,18 +12,26 @@ using namespace NativeInventory;
 // outline atlas. Keep the advance fixed and expand the quad around its center.
 template<class M>
 bool PrepareGlyph(M& m, std::array<U32,15>& glyph) {
-    constexpr float cell=16.f/HDFont::Width;
+    auto layout = HDFont::Latin;
+    if (Region::active_title.load(std::memory_order_relaxed) == Region::Japan) {
+        if (glyph[3] == HDFont::JapaneseBody.width) layout = HDFont::JapaneseBody;
+        else if (glyph[12] == std::bit_cast<U32>(HDFont::Furigana.CellU())) layout = HDFont::Furigana;
+    }
+    const float cell = layout.CellU();
     constexpr float expansion=float(HDFont::OutlineScale)/HDFont::Scale;
     const float u=std::bit_cast<float>(glyph[10]);
     if (!Pointer(glyph[0]) || glyph[1]!=0x6756 || glyph[2]!=0x6761 ||
-        glyph[3]!=HDFont::Width || !(u>=0 && u<=1-cell) ||
+        glyph[3]!=layout.width || !(u>=0 && u<=1-cell) ||
         glyph[12]!=std::bit_cast<U32>(cell) || !m.HasNameOutline(glyph[0])) return false;
 
     for (unsigned axis=0;axis<2;++axis) {
         const float pos=std::bit_cast<float>(glyph[5+axis]);
         const float size=std::bit_cast<float>(glyph[8+axis]);
         if (!std::isfinite(pos) || !(size>0 && size<=128)) return false;
-        glyph[5+axis]=std::bit_cast<U32>(pos-size*(expansion-1.f)*.5f);
+        // A 23-high body cell has 11 texels above and 12 below in the 5x atlas.
+        const unsigned dim = axis ? layout.cell_height : layout.cell_width;
+        const unsigned pad = dim * (HDFont::OutlineScale-HDFont::Scale) / 2;
+        glyph[5+axis]=std::bit_cast<U32>(pos-size*(float(pad)/(dim*HDFont::Scale)));
         glyph[8+axis]=std::bit_cast<U32>(size*expansion);
     }
     glyph[1]=0x1906;

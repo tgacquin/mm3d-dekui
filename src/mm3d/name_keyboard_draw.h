@@ -43,8 +43,8 @@ inline void FillNativeFont(ImFont& font, ImFontAtlas& atlas, const ImFontAtlasCu
     font.BuildLookupTable();
 }
 
-inline constexpr PromptText::Entry CapsLabel{"Caps","Verr. maj.","Bloq. may.","Feststell","Bloc Maiusc"};
-inline constexpr PromptText::Entry ShiftLabel{"Shift","Maj.","Mayús.","Umschalt","Maiusc"};
+inline constexpr PromptText::Entry CapsLabel{"Caps","Verr. maj.","Bloq. may.","Feststell","Bloc Maiusc",{"大文字"}};
+inline constexpr PromptText::Entry ShiftLabel{"Shift","Maj.","Mayús.","Umschalt","Maiusc",{"シフト"}};
 inline ModifierLayout MeasureModifiers(ImFont& font,unsigned language) {
     const auto width=[&](const PromptText::Entry& label,float original) {
         const auto translated=PromptText::Translate(language,label);
@@ -131,7 +131,12 @@ inline void DrawKeys(const View& view,const Pose& pose,
             case Command::Accents: label="À Á";break;
             case Command::Caps: label=PromptText::Translate(language,CapsLabel).data();break;
             case Command::Shift: label=PromptText::Translate(language,ShiftLabel).data();break;
-            case Command::Okay: label="OK";break;
+            case Command::JapanTab: label=i==0?"ひらがな":i==1?"カタカナ":"ABC/123";break;
+            case Command::Voice: label="濁点";break;
+            case Command::HalfVoice: label="半濁点";break;
+            case Command::Small: label="小文字";break;
+            case Command::Space: label="空白";break;
+            case Command::Okay: label=view.japanese?"決定":"OK";break;
             default: break;
             }
             const auto text=font.CalcTextSizeA(20.f,FLT_MAX,0,label);

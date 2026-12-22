@@ -745,12 +745,24 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
     ImFontConfig font_config;
     font_config.FontDataOwnedByAtlas=false;
     static constexpr ImWchar keyboard_ranges[]{0x20,0xff,0x152,0x153,0x20ac,0x20ac,0};
+    // Small OFL subset for the startup hint, kana keys and keyboard modifiers.
+    static const auto jp_prompts = [] {
+        QFile f(":/mm3d/japanese-prompts.ttf");
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+    }();
+    static constexpr ImWchar jp_ranges[]{0x3000,0x9fff,0};
     state.native_keyboard_rect = ImGui::GetIO().Fonts->AddCustomRectRegular(
         HDFont::NativeFont::Width, HDFont::NativeFont::Height);
     for (unsigned i = 0; i < state.keyboard_fonts.size(); ++i) {
         font_config.RasterizerDensity = HDFont::TextScales[i] / HDFont::Scale;
         state.keyboard_fonts[i] = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
             const_cast<std::uint8_t*>(font_data.data()),int(font_data.size()),64.f,&font_config,keyboard_ranges);
+        if (FanText::Japanese() && !jp_prompts.isEmpty()) {
+            auto merge = font_config;
+            merge.MergeMode = true;
+            ImGui::GetIO().Fonts->AddFontFromMemoryTTF(const_cast<char*>(jp_prompts.constData()),
+                int(jp_prompts.size()),64.f,&merge,jp_ranges);
+        }
     }
     state.cursor_rect=ImGui::GetIO().Fonts->AddCustomRectRegular(ItemCursorArt::Width,ItemCursorArt::Height);
     ImGui::StyleColorsDark();
@@ -973,7 +985,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     bool editing_sun = false;
 #endif
     auto* keyboard_font = hd_keyboard ? state.keyboard_fonts[HDFont::ScaleIndex(state.settings.hd_text_scale)]
-                                      : native && native == state.uploaded_keyboard ? &state.native_keyboard : state.keyboard_fonts.front();
+                                      : !FanText::Japanese() && native && native == state.uploaded_keyboard
+                                          ? &state.native_keyboard : state.keyboard_fonts.front();
     const auto keyboard_language=PlayerSettings::boot_text_language.load();
     if(keyboard_font && (keyboard_font!=state.measured_keyboard_font || keyboard_language!=state.measured_keyboard_language)) {
         NameKeyboard::SetModifierLayout(NameKeyboard::MeasureModifiers(*keyboard_font,keyboard_language));
@@ -1007,16 +1020,17 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             constexpr PromptText::Entry hint{
                 "Press F1 to access settings", "Appuyez sur F1 pour ouvrir les paramètres",
                 "Pulsa F1 para abrir los ajustes", "Drücke F1, um die Einstellungen zu öffnen",
-                "Premi F1 per aprire le impostazioni"};
+                "Premi F1 per aprire le impostazioni", {"F1で設定を開く"}};
+            auto* hint_font = FanText::Japanese() ? keyboard_font : ImGui::GetFont();
             const char* label=PromptText::Translate(PlayerSettings::boot_text_language.load(),hint).data();
             const float scale=std::clamp(float(height)/720.f,.8f,3.f);
             const float font_size=18.f*scale,margin=16.f*scale,padding=8.f*scale;
-            const auto size=ImGui::GetFont()->CalcTextSizeA(font_size,FLT_MAX,0,label);
+            const auto size=hint_font->CalcTextSizeA(font_size,FLT_MAX,0,label);
             const ImVec2 pos{margin+padding,float(height)-margin-padding-size.y};
             auto* draw=ImGui::GetForegroundDrawList();
             draw->AddRectFilled({pos.x-padding,pos.y-padding},
                 {pos.x+size.x+padding,pos.y+size.y+padding},IM_COL32(0,0,0,int(145*alpha)),5.f*scale);
-            draw->AddText(ImGui::GetFont(),font_size,pos,IM_COL32(255,255,255,int(255*alpha)),label);
+            draw->AddText(hint_font,font_size,pos,IM_COL32(255,255,255,int(255*alpha)),label);
         } else state.startup_hint_start=-1;
     }
 #endif

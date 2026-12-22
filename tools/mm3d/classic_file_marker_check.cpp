@@ -58,6 +58,40 @@ int main() {
         assert(detail(1u<<slot)!=card+8);marker.scratch.End(m);assert(m.words==before_detail);
         assert(detail(1u<<((slot+1)%3))==card+8);marker.scratch.End(m);assert(m.words==before_detail);
     }
+    // Exercise the real outline expansion on both the list and detail plate.
+    m.outline_sheet=texture;
+    m.words[player+0x10]=std::bit_cast<U32>(0.f);
+    for(auto title:{MM3D::Region::USA,MM3D::Region::Europe,MM3D::Region::Japan}) {
+        MM3D::Region::active_title=title;
+        const bool jp=title==MM3D::Region::Japan;
+        const auto body=jp?MM3D::HDFont::JapaneseBody:MM3D::HDFont::Latin;
+        for(bool outlined:{false,true}) {
+            for(unsigned i=0;i<2;++i) {
+                std::array<U32,15> glyph{texture,0x6756,0x6761,body.width};
+                glyph[5]=std::bit_cast<U32>(float(i*8));
+                glyph[8]=std::bit_cast<U32>(8.f);
+                glyph[9]=std::bit_cast<U32>(float(body.cell_height));
+                glyph[12]=std::bit_cast<U32>(body.CellU());
+                if(outlined)assert(MM3D::FileNameOutline::PrepareGlyph(m,glyph));
+                for(unsigned k=0;k<glyph.size();++k)m.words[glyphs+i*60+4*k]=glyph[k];
+            }
+            for(bool detail:{false,true}) {
+                files.pass=detail?2:3;
+                const auto layout=detail?card:files.panel;
+                m.words[name+0xec]=std::bit_cast<U32>(detail?1.f:1.1f);
+                const auto saved=m.words;
+                assert(marker.Root(m,files,layout,layout+8,stack,1,0)==root);
+                // Odd-height JP cells add one extra quarter pixel below the face.
+                const float expected=jp?(outlined?1.625f:1.5f):-1.f;
+                for(auto layer:{flag,glow}) {
+                    assert(m.words[layer+0xec]==saved.at(name+0xec));
+                    assert(m.words[m.words[layer+0x28]+0x18]==std::bit_cast<U32>(expected));
+                }
+                marker.scratch.End(m);assert(m.words==saved);
+            }
+        }
+    }
+    MM3D::Region::active_title=MM3D::Region::USA;
     m.words[player+0x10]=std::bit_cast<U32>(3.f);assert(marker.DetailSlot(m,card)==3);
     files.pass=3;
     C::enabled=false;assert(draw(1,0)==files.panel+8);marker.scratch.End(m);
