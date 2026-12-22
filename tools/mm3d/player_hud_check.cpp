@@ -1467,5 +1467,61 @@ void CarrotChecks() {
         hook.End(m);assert(m.words==original);
     }
     P::ApplyCarrots({});ApplyNativeLayout({});hook.Begin(m,hud);assert(m.words==original);hook.End(m);
+    const auto primary=m.Layout("Hud"),clock=quad("game_timer_g",180,205,40);
+    const auto last=m.Widget("last_timer_g"),counter=m.Widget("last_counter_g");
+    const auto moon=quad("icon_last_moon00_timer_pane",190,161,16);
+    const auto flash=quad("icon_last_moon01_timer_pane",190,161,16);
+    const auto digit=quad("ten_minutes_pane",180,178,12);
+    const auto regular=quad("icon_last_moon_pane",190,211,12);
+    m.Children(primary+8,{clock,last});m.Children(clock,{regular});
+    m.Children(last,{moon,flash,counter});m.Children(counter,{digit});
+    m.words[flash+0x134]=std::bit_cast<U32>(.75f);
+    const auto check=[&](std::int64_t now,float expected) {
+        const auto saved=m.words;
+        hook.Begin(m,primary,now);hook.End(m);
+        hook.Begin(m,hud,now);
+        for(auto face:faces)assert(std::abs(f(face+0xfc)-expected)<.001f);
+        assert(f(sibling+0xfc)==30);
+        hook.End(m);assert(m.words==saved);
+    };
+    const auto check_moon=[&](float remaining,float opacity=1.f) {
+        const auto saved=m.words;
+        hook.Begin(m,primary);
+        assert(std::abs(f(moon+0x134)-.4f*remaining*opacity)<.0001f);
+        assert(std::abs(f(flash+0x134)-.75f*remaining*opacity)<.0001f);
+        for(auto pane:{digit,regular})assert(std::abs(f(pane+0x134)-.4f*opacity)<.0001f);
+        hook.End(m);assert(m.words==saved);
+    };
+    m.words[last+0xd4]=0;check(1000000,160);
+    m.words[last+0xd4]=1;check(1010000,154);
+    // Hud can read the current mount fade before Hud2 draws. The row stays
+    // at its final Y even on the very first visible frame, in both directions.
+    std::int64_t now=1010000;
+    for(int frame=0;frame<=16;++frame) {
+        const float alpha=(8-std::abs(frame-8))*.125f;
+        m.words[group+0x80]=std::bit_cast<U32>(alpha);
+        m.words[group+0x84]=alpha>0?1:0;
+        check_moon(1-alpha);
+        check(now+=16667,154);
+        check_moon(1-alpha);
+    }
+    m.words[group+0x80]=std::bit_cast<U32>(1.f);
+    check_moon(1); // Hidden row with stale local opacity.
+    m.words[group+0x84]=1;
+    P::carrots_final_hours_y=0;check(1300000,160);
+    check_moon(0);
+    P::carrots_final_hours_y=-12.5f;check(1300000,147.5f);
+    P::carrots_final_hours_y=H::FinalHoursCarrotY;
+    H::Options options;options.player.overall=.8f;options.opacity=.5f;H::ApplyResolved(options,options.player,1.f);
+    check(1400000,245+(154-245)*.8f);
+    m.words[group+0x80]=std::bit_cast<U32>(.25f);
+    check_moon(.75f,.5f);
+    ApplyNativeLayout({});
+    P::ApplyCarrots({110,0,1});check(1600000,160);check_moon(1);
+    P::ApplyCarrots({0,-40,1});check(1800000,120);check_moon(1);
+    P::ApplyCarrots({});check(2000000,154);check_moon(.75f);
+    m.words[last+0xd4]=0;check(2000001,160);check_moon(1);
+    m.words[last+0xd4]=1;m.words[moon+0x134]=m.words[flash+0x134]=m.words[digit+0x134]=0;
+    check(2400000,160);
 }
 int main(){RupeeBounceChecks();CarrotFadeChecks();RupeeLeadingZeroChecks();MinigameDigitSpacingChecks();MinigameDialogueFadeChecks();MinigameResultFadeChecks();HoneyDarlingLiftFadeChecks();BoatCruiseFadeChecks();WaterValveFadeChecks();ItemShadowChecks();MenuIsolationChecks();BannerChecks();OpacityChecks();MagicHeightChecks();TimerAnchorChecks();TatlAnchorChecks();CarrotChecks();IndividualButtonChecks();HideMinimapChecks();HeartSpacingChecks();MagicCostPlacementChecks();PlayerHudChecks();PlayerMagicShadowChecks();PlayerMinimapChecks();SmallGameplayMapChecks();std::cout<<"Player HUD checks passed\n";}

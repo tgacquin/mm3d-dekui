@@ -158,6 +158,7 @@ struct Settings {
     HudAppearance::Hearts hearts{};
     MinigameHud::Options minigame_hud;
     NativeInventory::ButtonPose rupee_keys,carrots;
+    float carrots_final_hours_y = HudAdjustments::FinalHoursCarrotY;
     bool rupee_leading_zeros = false;
     float magic_bar_y = 0.f;
     float magic_bar_height = 1.f;

@@ -723,6 +723,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     options_menu.description.scale=value("options_description_scale",1.f,.25f,2.f);
     carrots.x=value("carrots_x",0.f,-400.f,400.f);
     carrots.y=value("carrots_y",0.f,-240.f,240.f);
+    carrots_final_hours_y=value("carrots_final_hours_y",HudAdjustments::FinalHoursCarrotY,-240.f,240.f);
     carrots.scale=value("carrots_scale",1.f,.25f,3.f);
     carrot_shadow.enabled=object.value("carrot_shadow_enabled").toBool(true);
     carrot_shadow.x=value("carrot_shadow_x",1.5f,-12.f,12.f);
@@ -930,6 +931,7 @@ QJsonObject Settings::Values() const {
     object.insert("dpad_offset_y",dpad_offset_y);
     object.insert("carrots_x",carrots.x);
     object.insert("carrots_y",carrots.y);
+    object.insert("carrots_final_hours_y",carrots_final_hours_y);
     object.insert("carrots_scale",carrots.scale);
     object.insert("carrot_shadow_enabled",carrot_shadow.enabled);
     object.insert("carrot_shadow_x",carrot_shadow.x);

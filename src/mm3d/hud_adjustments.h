@@ -6,6 +6,7 @@
 #include <cmath>
 #include "mm3d/hud_sampling.h"
 namespace MM3D::HudAdjustments {
+inline constexpr float FinalHoursCarrotY=-6.f;
 enum Part : unsigned { Dpad, Magic, Hearts, Buttons, Minimap, Clock, Rupees, Minigame, Carrots, Timer, Count };
 inline constexpr std::array<const char*,Count> Keys{"dpad","magic","hearts","buttons","minimap","clock","rupees","minigame","carrots","timer"};
 inline constexpr std::array<const char*,Count> Labels{"D-pad","Magic meter","Hearts","Buttons","Minimap","Clock","Rupees and keys","Minigame counter","Epona carrots","Timer"};

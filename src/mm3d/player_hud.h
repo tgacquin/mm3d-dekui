@@ -14,6 +14,7 @@ using namespace NativeInventory;
 using namespace HudAdjustments;
 // Developer baseline, independent of player-facing HUD preferences.
 inline AtomicButtonPose rupee_keys,rupee_number,carrots;
+inline std::atomic<float> carrots_final_hours_y{FinalHoursCarrotY};
 inline std::atomic<bool> rupee_leading_zeros{false};
 inline std::atomic<float> dpad_x{0},dpad_y{0};
 inline void ApplyDpadPosition(float x,float y){dpad_x=x;dpad_y=y;}
@@ -383,6 +384,39 @@ struct Hook {
     Bounds resting_heart, rupee_icon;
     RupeeBounce rupee_bounce;
     Bounds clock_bounds; // Hud2 draws the carrots separately from Hud's clock.
+    Bounds countdown_bounds;
+    U32 countdown_carrot_row=0;
+    bool OverlapsCountdown(const Bounds& row,const NativeInventory::Hook::Affine& pose,
+                           const NativeInventory::Hook::Affine& clock) const {
+        // Use the resting position throughout the mount and dismount fades.
+        const auto& timer=countdown_bounds;
+        return timer.Valid() &&
+            pose.xx*row.left+pose.tx < clock.xx*timer.right+clock.tx &&
+            pose.xx*row.right+pose.tx > clock.xx*timer.left+clock.tx &&
+            pose.yy*row.top+pose.ty < clock.yy*timer.bottom+clock.ty &&
+            pose.yy*row.bottom+pose.ty > clock.yy*timer.top+clock.ty;
+    }
+    template<class M,class Find> void FadeCountdownMoon(M& m,const Find& find) {
+        // Hud may draw before Hud2. Read the current mount fade directly from
+        // the row, independent of which individual carrots have been spent.
+        const U32 row=countdown_carrot_row;
+        if(!Named(m,row,"carrot_status") || !(m.Read(row+0x84).value_or(0)&1))return;
+        const float alpha=Unit(std::bit_cast<float>(m.Read(row+0x80).value_or(0)),0.f);
+        if(alpha==0.f)return;
+        // The intro and idle moons use separate panes. Keep their native
+        // animation and leave the numeric counter and normal clock untouched.
+        for(const char* name:{"icon_last_moon00_timer_pane","icon_last_moon01_timer_pane"}) {
+            const auto pane=find(name);
+            if(!pane)continue;
+            const auto bits=m.Read(pane+0x134);
+            if(!bits)continue;
+            const float opacity=std::bit_cast<float>(*bits);
+            if(!(opacity>0.f && opacity<=1.f))continue;
+            const U32 faded=std::bit_cast<U32>(opacity*(1.f-alpha));
+            frames.back().push_back({pane+0x134,*bits,faded});
+            m.Write(pane+0x134,faded);
+        }
+    }
     // Tatl (Hud.chat_alart) belongs to the D-pad in Hud2. Keep the native
     // upper-left bounds so both layouts use the same anchor and vertical push.
     // Cache bounds, not a transform: slider changes apply in either draw order.
@@ -392,7 +426,7 @@ struct Hook {
         NativeInventory::Hook::Affine pose{1,0,0,1,0,0};
     };
     template<class M> bool Measure(M& m,U32 node,Bounds& bounds,const RestingCostPane* cost=nullptr,
-                                   U32 first_heart=0,bool rupee_row=false) {
+                                   U32 first_heart=0,bool rupee_row=false,bool visible_only=false) {
         std::vector<Write> unused;std::vector<U32> nodes;
         if(!helper.Transform(m,node,unused,nodes,{1,0,0,1,0,0}))return false;
         const auto f=[&](U32 at)->std::optional<float>{auto b=m.Read(at);if(!b)return {};
@@ -401,6 +435,7 @@ struct Hook {
         for(auto n:nodes){
             auto geo=m.Read(n+0x28);if(!geo)return false;if(!*geo)continue;
             auto type=m.Read(*geo+4);if(!type)return false;if((*type&65535)!=6)continue;
+            if(visible_only && (!(m.Read(n+0xd4).value_or(0)&1) || !(f(n+0x134).value_or(0)>0)))continue;
             auto x=f(*geo+0x14),y=f(*geo+0x18),w=f(*geo+0x20),h=f(*geo+0x24);
             // Hud2 nests the yellow cost strip inside heart_status. Its initial
             // matrix is identity until the game first shows it, then it retains
@@ -728,6 +763,7 @@ struct Hook {
             if(auto n=find(name))groups.push_back({{n},part,anchor,bottom,reference?find(reference):0});};
         U32 key_row=0;
         if(hud2){
+            countdown_carrot_row=0;
             add("heart_status",Hearts,Anchor::TopLeft);
             add("magic_gauge_g",Magic,Anchor::TopLeft,false,"gauge_base");
             add("hud_dpad",Dpad,Anchor::TopLeft);
@@ -758,7 +794,15 @@ struct Hook {
                     m.Write(clock+0xdc,*flags&~0xff00u);
                 }
             }
-            if(auto countdown=find("last_counter_g"))InsetCountdown(m,countdown);
+            countdown_bounds={};
+            if(auto countdown=find("last_counter_g")) {
+                InsetCountdown(m,countdown);
+                const auto last=find("last_timer_g");
+                if(!keep_hud && last && (m.Read(last+0xd4).value_or(0)&1) &&
+                   (m.Read(countdown+0xd4).value_or(0)&1) &&
+                   Measure(m,last,countdown_bounds,nullptr,0,false,true))
+                    FadeCountdownMoon(m,find);
+            }
             add("action_button_g",Buttons,Anchor::TopRight);
             add("minigame_g",Minigame,Anchor::TopRight);
             // Both clock displays share the main clock's anchor. Including the
@@ -909,13 +953,18 @@ struct Hook {
             // Convert the native anchor to its positioned, reference-size location.
             pivot_x=mapping.xx*pivot_x+mapping.tx;
             pivot_y=mapping.yy*pivot_y+mapping.ty;
-            if(g.part==Carrots && zoom!=1.f && clock_bounds.Valid()) {
+            if(g.part==Carrots && clock_bounds.Valid()) {
                 // Zoom the gap along with the artwork. Use the clock's current
                 // settings even when Hud2 draws first after a slider change.
                 const float clock_scale=global*LocalScale(Clock);
-                const auto clock=Mapping(clock_bounds,Anchor::Center,clock_scale,-Bottom());
-                pivot_x=clock.xx*(clock_bounds.left+clock_bounds.right)*.5f+clock.tx+X(Clock);
-                pivot_y=clock.yy*clock_bounds.bottom+clock.ty+Y(Clock);
+                auto clock=Mapping(clock_bounds,Anchor::Center,clock_scale,-Bottom());
+                clock.tx+=X(Clock);clock.ty+=Y(Clock);
+                pivot_x=clock.xx*(clock_bounds.left+clock_bounds.right)*.5f+clock.tx;
+                pivot_y=clock.yy*clock_bounds.bottom+clock.ty;
+                if(OverlapsCountdown(b,mapping,clock)) {
+                    countdown_carrot_row=g.roots.front();
+                    mapping.ty+=carrots_final_hours_y.load();
+                }
             }
             if(g.part==Buttons) {
                 Bounds positioned;

@@ -146,6 +146,7 @@ static void ApplyHudLayout(const Settings& settings) {
     const auto& digits=layout.counter;
     PlayerHud::ApplyRupeeNumber({digits.x,digits.y,digits.scale},layout.digit_spacing);
     PlayerHud::rupee_leading_zeros.store(settings.rupee_leading_zeros);
+    PlayerHud::carrots_final_hours_y.store(settings.carrots_final_hours_y);
     auto ammo=settings.ammo_numbers;
     ammo.hud={layout.ammo.x,layout.ammo.y,layout.ammo.scale};
     ammo.hud_spacing=layout.ammo_spacing;
@@ -1492,6 +1493,12 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (player_menu) menu.minimap_parchment.enabled = origin.minimap_parchment.enabled;
             else menu.minimap_parchment = origin.minimap_parchment;
         };
+        const auto final_hours_carrots=[&](float& offset) {
+            const bool changed=ImGui::DragFloat("Final Hours Y offset",&offset,.1f,-240.f,240.f,
+                                                "%+.2f px",ImGuiSliderFlags_AlwaysClamp);
+            hover_help("Adjusts where the carrots fade in over the Final Hours moon. Negative values move them up. Zero keeps the normal row position.");
+            return changed;
+        };
         const auto hud_controls=[&]() {
             auto& hud=menu.player_hud;
             bool changed=false;
@@ -1685,10 +1692,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             }
                             changed|=RelativeValue("X position",pose.x,initial_pose.x);
                             changed|=RelativeValue("Y position",pose.y,initial_pose.y);
+                            if(i==HudAdjustments::Carrots && !player_menu)
+                                changed|=final_hours_carrots(menu.carrots_final_hours_y);
                             if(ImGui::Button("Reset position")){pose.x=initial_pose.x;pose.y=initial_pose.y;changed=true;}
                             ImGui::SameLine();
                             if(ImGui::Button("Reset element")){
                                 pose=initial_pose;
+                                if(i==HudAdjustments::Carrots && !player_menu)
+                                    menu.carrots_final_hours_y=origin.carrots_final_hours_y;
                                 if(i==HudAdjustments::Clock) {
                                     if(player_menu)hud.animate_clock=MM3D_PLAYER_ANIMATE_CLOCK;
                                     else hud.sun_pivot={};
@@ -1793,6 +1804,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::Separator();
             if(ImGui::Button("Reset HUD layout")){
                 layout=initial;
+                if(!player_menu)menu.carrots_final_hours_y=origin.carrots_final_hours_y;
                 if(player_menu)hud.magic_border_scale=1.f;
                 changed=true;
             }
@@ -1806,6 +1818,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 }
                 if (!player_menu) {
                     menu.rupee_leading_zeros=false;
+                    menu.carrots_final_hours_y=origin.carrots_final_hours_y;
                     menu.item_shadow={};menu.item_shadow.x=origin.item_shadow.x;menu.item_shadow.y=origin.item_shadow.y;
                     menu.ammo_numbers={};menu.ammo_numbers.menu=origin.ammo_numbers.menu;menu.ammo_numbers.spacing=origin.ammo_numbers.spacing;
                     menu.hd_counter_extra_border=0;
@@ -3464,8 +3477,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 auto& p=state.settings.carrots;
                 bool changed=RelativeValue("X",p.x,origin.carrots.x);
                 changed|=RelativeValue("Y",p.y,origin.carrots.y);
+                changed|=final_hours_carrots(state.settings.carrots_final_hours_y);
                 changed|=RelativeValue("Scale",p.scale,origin.carrots.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){p=origin.carrots;changed=true;}
+                if(ImGui::Button("Reset")){p=origin.carrots;state.settings.carrots_final_hours_y=origin.carrots_final_hours_y;changed=true;}
                 auto& shadow=state.settings.carrot_shadow;
                 if(ImGui::TreeNode("Hard shadow")) {
                     changed|=ImGui::Checkbox("Enabled",&shadow.enabled);
@@ -3475,7 +3489,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     if(ImGui::Button("Reset shadow")){shadow={};changed=true;}
                     ImGui::TreePop();
                 }
-                if(changed){PlayerHud::ApplyCarrots(p);ItemShadow::ApplyCarrots(shadow);state.status=state.settings.Save(state.directory+"presentation.json")?"Epona carrots saved":"Epona carrots save FAILED";}
+                if(changed){
+                    PlayerHud::ApplyCarrots(p);
+                    PlayerHud::carrots_final_hours_y.store(state.settings.carrots_final_hours_y);
+                    ItemShadow::ApplyCarrots(shadow);
+                    if(inspection_paused.load())step_requested.store(true);
+                    state.status=state.settings.Save(state.directory+"presentation.json")?"Epona carrots saved":"Epona carrots save FAILED";
+                }
                 ImGui::TextWrapped("Moves all six carrots together and scales around their center. User HUD adjustments apply on top.");
                 ImGui::TreePop();
             }
