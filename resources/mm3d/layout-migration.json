@@ -34,8 +34,11 @@
     "interpolation_cpu_vertices": true,
     "classic_saving": false,
     "classic_double_time": false,
+    "classic_fairy_rewards": false,
+    "classic_bombers": false,
     "sword_activate_owls": false,
     "disable_bomber_approach": false,
+    "disable_bomber_rumors": false,
     "disable_tatl_reminders": false,
     "fast_target_recenter": false,
     "actor_draw_distance": 1,
@@ -895,7 +898,7 @@
   },
   "profile_hashes": {
     "notebook.json": "2eec6780836b0a6ee2d8b413b98d64e6421269224973745a8ec70cc92eca0d40",
-    "presentation.json": "e393682a3861a087f83ce7d72db364a76f945f19eb3a44318a81ee1eef0c0fb8"
+    "presentation.json": "10172b624b8b91ad4a11f587978adb7c87bb8be6bdd34b7b12ed3a409b4dcef9"
   },
   "retired_profiles": {
     "config/mm3d-local/title-screen/version.json": "b88f3593ac34151989590bd439405bced9d76f3ab73b5638f4362d0d26b5f65f",

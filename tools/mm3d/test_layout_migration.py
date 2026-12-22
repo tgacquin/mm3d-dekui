@@ -24,7 +24,9 @@ class LayoutMigrationTests(unittest.TestCase):
             self.assertEqual(migration.migrate(new, self.defaults), new)
 
     def test_preserve_supported_preferences_and_default_missing_fields(self):
-        choices = {'classic_saving': True, 'stick_click_controls': False, 'disable_fog': True,
+        choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_bombers': True,
+                   'disable_bomber_rumors': True,
+                   'stick_click_controls': False, 'disable_fog': True,
                    'single_screen_text': False, 'game_camera_fov': 68, 'prop_draw_distance': 2.5,
                    'interpolation_60fps': False, 'damage_multiplier': 4, 'red_potion_hearts': 3}
         old = {'version': 1, **choices, 'show_performance': True, 'mute_music': True,

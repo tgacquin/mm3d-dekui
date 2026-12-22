@@ -1238,7 +1238,11 @@ int main(int argc, char** argv) {
         Require(settings.song_list.panel_color_opacity==0.f,"song panel color defaults off");
         settings.song_list.panel_color={.2f,.4f,.6f};settings.song_list.panel_color_opacity=.75f;
         Require(!settings.classic_double_time,"classic Double Time defaults off");
+        Require(!settings.classic_fairy_rewards,"classic fairy rewards defaults off");
+        Require(!settings.classic_bombers,"classic Bombers defaults off");
         settings.classic_double_time=true;
+        settings.classic_fairy_rewards=true;
+        settings.classic_bombers=true;
         settings.scale = 1.5;
         Require(settings.player_hud.opacity==1.f&&settings.player_hud.banner_darkness==0.f,"HUD appearance defaults unchanged");
         settings.minimap_parchment={true,.7f,1.35f,.4f,-11.5f,3.25f,1.75f};
@@ -1248,7 +1252,9 @@ int main(int argc, char** argv) {
         settings.disable_tatl_reminders=true;
         Require(!settings.sword_activate_owls,"sword activation off by default");
         settings.sword_activate_owls=true;
-        Require(!settings.disable_bomber_approach,"Bomber approaches enabled by default");
+        Require(!settings.disable_bomber_approach && !settings.disable_bomber_rumors,
+                "Bomber approaches and rumors enabled by default");
+        settings.disable_bomber_rumors=true;
         settings.disable_bomber_approach=true;
         Require(!settings.disable_low_health_beep, "low heart alarm enabled by default");
         settings.disable_low_health_beep = true;
@@ -1403,6 +1409,8 @@ int main(int argc, char** argv) {
         Require(loaded.fast_time,"fast time persists");
         Require(loaded.fast_target_recenter,"fast Z-target recenter persists");
         Require(loaded.classic_double_time,"classic Double Time persists");
+        Require(loaded.classic_fairy_rewards,"classic fairy rewards persists");
+        Require(loaded.classic_bombers,"classic Bombers persists");
         Require(loaded.song_list.without_scarecrow.songs.y==57.5f && loaded.song_list.songs.y!=57.5f,"independent song layouts persist");
         Require(loaded.song_list.panel_color==settings.song_list.panel_color&&loaded.song_list.panel_color_opacity==.75f,"song panel color persists");
         Require(loaded.prop_draw_distance==3.f,"bush distance persists");
@@ -1421,7 +1429,8 @@ int main(int argc, char** argv) {
         Require(loaded.disable_low_health_beep, "low heart mute preference persists");
         Require(loaded.disable_tatl_reminders, "Tatl reminder preference persists");
         Require(loaded.sword_activate_owls,"sword activation preference persists");
-        Require(loaded.disable_bomber_approach,"Bomber approach preference persists");
+        Require(loaded.disable_bomber_approach && loaded.disable_bomber_rumors,
+                "Bomber approach and rumor preferences persist");
         Require(loaded.widescreen,"widescreen persists");
         Require(loaded.show_performance,"frame-rate display preference persists");
         Require(loaded.interpolation_60fps,"interpolation opt-in persists");
@@ -1475,6 +1484,8 @@ int main(int argc, char** argv) {
         Require(!loaded.weaker_enhanced_defense,"legacy enhanced defense defaults native");
         Require(!loaded.double_prices&&loaded.price_multiplier==2,"legacy price defaults");
         Require(!loaded.classic_double_time,"legacy restoration defaults off");
+        Require(!loaded.classic_fairy_rewards,"legacy fairy rewards defaults off");
+        Require(!loaded.classic_bombers,"legacy Bombers defaults off");
         Require(loaded.player_hud.player.banner_y==0,"legacy banner offset defaults unchanged");
         Require(loaded.player_hud.player.magic_width==1.f,"legacy profile starts at the new width reference");
         Require(loaded.player_hud.opacity==1.f&&loaded.player_hud.banner_darkness==0.f,"legacy HUD appearance defaults");

@@ -20,8 +20,12 @@ A custom fork of Azahar is used as the backing engine.
 - File select and options on one screen
 - Start opens the item menu. Click the left stick to show or hide the minimap with the default controls.
 - Project Restoration features (https://restoration.zora.re/)
-- New toggleable restoration features (classic saving, classic owl statue behavior, classic Song of Double Time, stop Bombers from running up to you)
-  - Classic Saving allows saving at owl statues, but not feather statues. Saving returns to the title screen only when a save from a Song of Time reset already exists.
+- Optional **Restoration** settings
+  - **Classic Bombers** lets you earn the Notebook from Jim after the first cycle. Win hide-and-seek as a human or enter the hideout with the code and come back out. The Bombers wait until you join before approaching with rumors. If you already have the Notebook, you keep it. Restart the game to apply this setting.
+  - **Disable Bomber rumors** gives the Bombers their regular conversations and stops them running up to you. It works independently of Classic Bombers. Restart the game to apply this setting. To keep rumors but start conversations yourself, use **Bombers don't approach automatically** instead.
+  - **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes apply during normal play outside the fountain and update completed Notebook entries. Saves keep the original 3DS rewards, so if you've completed only Snowhead, you can reload with at most 48 magic. If DekUI can't recognize the reward dialogue or Notebook entries, it keeps the standard rewards.
+  - **Classic saving** lets you save at owl statues and disables feather statues. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.
+  - **Activate owl statues with a sword or stick** lets you activate statues by striking them. **Classic Song of Double Time** advances to the next dawn or nightfall.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
 - HD text for dialogue, menus, counters, the clock, and day titles. Choose a resolution from 1× to 4× and whether custom textures take priority.

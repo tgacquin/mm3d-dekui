@@ -468,9 +468,12 @@ void Settings::ReadValues(const QJsonObject& object) {
     fast_target_recenter=object.value("fast_target_recenter").toBool(false);
     disable_tatl_reminders=object.value("disable_tatl_reminders").toBool(false);
     disable_bomber_approach=object.value("disable_bomber_approach").toBool(false);
+    disable_bomber_rumors=object.value("disable_bomber_rumors").toBool(false);
     sword_activate_owls=object.value("sword_activate_owls").toBool(false);
     classic_saving=object.value("classic_saving").toBool(false);
     classic_double_time=object.value("classic_double_time").toBool(false);
+    classic_fairy_rewards=object.value("classic_fairy_rewards").toBool(false);
+    classic_bombers=object.value("classic_bombers").toBool(false);
     startup.logo.x=value("startup_logo_x",0,-400,400);
     startup.logo.y=value("startup_logo_y",0,-240,240);
     startup.logo.scale=value("startup_logo_scale",1,.1f,3);
@@ -1222,8 +1225,11 @@ QJsonObject Settings::Values() const {
     object.insert("file_select_title_scale",file_select.title.scale);
     object.insert("classic_saving",classic_saving);
     object.insert("classic_double_time",classic_double_time);
+    object.insert("classic_fairy_rewards",classic_fairy_rewards);
+    object.insert("classic_bombers",classic_bombers);
     object.insert("sword_activate_owls",sword_activate_owls);
     object.insert("disable_bomber_approach",disable_bomber_approach);
+    object.insert("disable_bomber_rumors",disable_bomber_rumors);
     object.insert("fast_target_recenter",fast_target_recenter);
     object.insert("disable_tatl_reminders",disable_tatl_reminders);
     object.insert("startup_logo_x",startup.logo.x);

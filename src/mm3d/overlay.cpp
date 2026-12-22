@@ -33,6 +33,8 @@
 #include "mm3d/shader_cache_reset.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_double_time.h"
+#include "mm3d/classic_fairies.h"
+#include "mm3d/classic_bombers.h"
 #include "mm3d/audio_capture.h"
 #include "audio_core/hle/accuracy.h"
 #include "mm3d/input_latency.h"
@@ -230,6 +232,7 @@ void ApplyPresentationSettings(const Settings& settings) {
     AmbientOcclusion::Apply(settings.ambient_occlusion);
     ClassicSaving::enabled.store(settings.classic_saving);
     ClassicDoubleTime::enabled.store(settings.classic_double_time);
+    ClassicFairies::enabled.store(settings.classic_fairy_rewards);
     OwlSword::enabled.store(settings.sword_activate_owls);
     OwlIntro::disabled.store(settings.sword_activate_owls);
     BomberApproach::disabled.store(settings.disable_bomber_approach);
@@ -2240,11 +2243,49 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             else if(result.load()==-2)ImGui::TextUnformatted("Not applied: enter a temple first.");
         };
         const auto restoration_controls=[&] {
-            if(ImGui::Checkbox("Bombers don't approach automatically",&menu.disable_bomber_approach)) {
+            ImGui::SeparatorText("Bomber's Notebook");
+            const bool unsupported =
+                !authoring && ClassicBombers::status == ClassicBombers::Status::Unsupported;
+            ImGui::BeginDisabled(unsupported && !menu.classic_bombers);
+            if (ImGui::Checkbox("Classic Bombers", &menu.classic_bombers))
+                save_settings();
+            ImGui::EndDisabled();
+            hover_help("Earn the Notebook from Jim by winning hide-and-seek as a human or leaving "
+                       "the hideout after entering the code. Restart to apply.");
+            if (unsupported)
+                ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
+            else if (!authoring && menu.classic_bombers != ClassicBombers::requested.load())
+                ImGui::TextWrapped("Restart the game to apply Classic Bombers.");
+            ImGui::BeginDisabled(unsupported && !menu.disable_bomber_rumors);
+            if (ImGui::Checkbox("Disable Bomber rumors", &menu.disable_bomber_rumors))
+                save_settings();
+            ImGui::EndDisabled();
+            hover_help("Bombers use their regular dialogue and stop approaching you. "
+                       "Works independently of Classic Bombers. Restart to apply.");
+            if (unsupported && menu.disable_bomber_rumors)
+                ImGui::TextWrapped("Disabling Bomber rumors requires compatible game dialogue.");
+            else if (!authoring && menu.disable_bomber_rumors != ClassicBombers::no_rumors_requested.load())
+                ImGui::TextWrapped("Restart the game to apply the Bomber rumor setting.");
+
+            const bool force_no_approach = menu.disable_bomber_rumors && !unsupported;
+            bool no_approach = force_no_approach || menu.disable_bomber_approach;
+            ImGui::BeginDisabled(force_no_approach);
+            if (ImGui::Checkbox("Bombers don't approach automatically", &no_approach)) {
+                menu.disable_bomber_approach = no_approach;
                 if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
                 menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
             }
+            ImGui::EndDisabled();
             hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
+
+            ImGui::SeparatorText("Time and saving");
+            if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {
+                if (!authoring) ClassicSaving::enabled=menu.classic_saving;
+                save_settings();
+            }
+            hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. You cannot save at feather statues. Disable to use Restoration saving.");
+            const auto saving_status=ClassicSaving::Status();
+            if(!saving_status.empty())ImGui::TextWrapped("%s",saving_status.c_str());
             if(ImGui::Checkbox("Activate owl statues with a sword or stick",&menu.sword_activate_owls)) {
                 if (!authoring) {
                     OwlSword::enabled.store(menu.sword_activate_owls);
@@ -2258,19 +2299,40 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 save_settings();
             }
             hover_help("Replace the time selector with a Yes/No question to advance to the next dawn (6 AM) or night (6 PM). On the final night, time cannot advance further.");
-            if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {
-                if (!authoring) ClassicSaving::enabled=menu.classic_saving;
+
+            ImGui::SeparatorText("Rewards");
+            const auto fairy_status = ClassicFairies::status.load();
+            const bool unavailable = !authoring && fairy_status == ClassicFairies::Status::Unsupported;
+            // Always let the player clear a preference saved with a different language.
+            ImGui::BeginDisabled(unavailable && !menu.classic_fairy_rewards);
+            if (ImGui::Checkbox("Classic Great Fairy rewards", &menu.classic_fairy_rewards)) {
+                if (!authoring)
+                    ClassicFairies::enabled = menu.classic_fairy_rewards;
                 save_settings();
             }
-            hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. You cannot save at feather statues. Disable to use Restoration saving.");
+            ImGui::EndDisabled();
+            hover_help("Woodfall grants the upgraded Spin Attack and Snowhead grants Double Magic. "
+                       "Existing upgrades and Notebook entries update during normal play outside a fountain. "
+                       "With only Snowhead completed, saves store up to 48 magic.");
+            if (unavailable) {
+                ImGui::TextWrapped("Classic Great Fairy rewards are unavailable for this game or language.");
+            } else if (!authoring && fairy_status == ClassicFairies::Status::Pending) {
+                ImGui::TextWrapped("Fairy rewards will update when you resume normal play outside the fountain.");
+            }
+
+            ImGui::Separator();
             if(ImGui::Button("Reset Restoration")) {
                 menu.classic_saving=false;
                 menu.classic_double_time=false;
+                menu.classic_fairy_rewards = false;
+                menu.classic_bombers = false;
                 menu.sword_activate_owls=false;
                 menu.disable_bomber_approach=false;
+                menu.disable_bomber_rumors=false;
                 if (!authoring) {
                     ClassicSaving::enabled=false;
                     ClassicDoubleTime::enabled=false;
+                    ClassicFairies::enabled = false;
                     OwlSword::enabled=false;
                     OwlIntro::disabled=false;
                     BomberApproach::disabled=false;
@@ -2278,8 +2340,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu_status=save_settings()?"Restoration reset":"Restoration reset save FAILED";
             }
             hover_help("Turns off every option in this tab.");
-            const auto saving_status=ClassicSaving::Status();
-            if(!saving_status.empty())ImGui::TextWrapped("%s",saving_status.c_str());
         };
         const auto actor_distance_control=[&] {
             if(ImGui::SliderFloat("Enemy / NPC draw distance",&menu.actor_draw_distance,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
