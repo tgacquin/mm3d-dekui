@@ -25,7 +25,7 @@ A custom fork of Azahar is used as the backing engine.
   - **Activate owl statues with a sword or stick** lets you activate statues by striking them. **Classic Song of Double Time** advances to the next dawn or nightfall.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
-- HD text for dialogue, menus, counters, the clock, and day titles. Choose a resolution from 1× to 4× and whether custom textures take priority.
+- HD text for dialogue, menus, counters, the clock, day titles, and boss introductions. Choose a resolution from 1× to 4× and whether custom textures take priority.
 - Difficulty options (damage multiplier, adjustable red potion, blue potion, and bottled fairy healing, no heart, rupee, fairy, or magic drops, disabled ammo pickups, rupee loss, a six-hour time advance, or moon crash on death, fast first-cycle time, and 2×/3× purchase prices). The optional six-hour death penalty ends the world if it reaches or passes the final dawn.
 - Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience

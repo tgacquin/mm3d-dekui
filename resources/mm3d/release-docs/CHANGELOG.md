@@ -9,6 +9,7 @@
 
 ### Languages and HUD
 
+- **Boss titles** under HD text sharpens boss names and subtitles in every supported desktop language.
 - Added experimental desktop support for Japanese Rev 1 cartridges, including Japanese name entry and HD text.
 - Compatible USA fan translation packs can now use matching text, prompts, and artwork in Brazilian Portuguese, Russian, Polish, Arabic and experimental Simplified Chinese.
 - Share HUD presets through **F1 → HUD** and adjust the thickness of the magic meter border.
