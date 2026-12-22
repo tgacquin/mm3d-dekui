@@ -2275,8 +2275,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (ImGui::Checkbox("Classic Bombers", &menu.classic_bombers))
                 save_settings();
             ImGui::EndDisabled();
-            restart_help("Earn the Notebook from Jim by winning hide-and-seek as a human or leaving "
-                         "the hideout after entering the code.");
+            restart_help("Restores the original way to obtain the Bombers' Notebook.");
             if (unsupported)
                 ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
             if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
