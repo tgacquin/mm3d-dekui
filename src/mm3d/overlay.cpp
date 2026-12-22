@@ -2329,7 +2329,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
 
             ImGui::Separator();
-            if(ImGui::Button("Reset Restoration")) {
+            if(ImGui::Button("Reset to defaults")) {
                 menu.classic_saving=false;
                 menu.classic_double_time=false;
                 menu.classic_fairy_rewards = false;
