@@ -4,8 +4,7 @@
 
 ### Restoration
 
-- **Classic Bombers** lets you earn the Notebook from Jim after the first cycle. Win hide-and-seek as human Link or leave the hideout after entering with the code. Existing saves keep the Notebook.
-- **Disable Bomber rumors** stops automatic approaches and lets you talk to the Bombers without receiving rumors. You can use it independently of Classic Bombers. Restart the game after changing either option.
+- **Classic Bombers** lets you earn the Notebook from Jim after the first cycle. Win hide-and-seek as human Link or leave the hideout after entering with the code. Existing saves keep the Notebook. Restart the game after changing this option.
 - **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes take effect outside the fountain. If you've only completed Snowhead, you can reload with up to 48 magic.
 
 ### Languages and HUD

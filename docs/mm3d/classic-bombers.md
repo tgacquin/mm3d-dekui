@@ -8,15 +8,15 @@ Japanese allows three lines of 18 full-width characters per page. Other language
 
 The [supplemental messages](../../src/mm3d/classic_bomber_dialogue.h) use the US N64 wording. Square brackets mark red text, `\f` starts a new page, and MM3D supplies the player's name and five-digit code at runtime. The original MM3D rows remain available. Other languages use the local MM3D greetings, choices, pickup, popup and farewell alongside [adaptations of the US script](../../src/mm3d/classic_bomber_locales.h) for missing lines. The [fan dialogue](../../src/mm3d/classic_bomber_fan.h) supplies both greetings and the other new lines. It keeps the imported choice, Notebook instructions and farewell. Only the session copy changes.
 
-Jim uses MM3D’s own Notebook instructions at both handoffs and when he repeats the rules. With **Disable Bomber rumors** on, he skips the page about sharing information. The last rule becomes number 2 in languages that number the rules. Check the button prompt with START and SELECT swapped, then turn rumors back on and restart to verify all three pages return.
+Jim uses MM3D’s own Notebook instructions at both handoffs and when he repeats the rules. Check all three pages with START and SELECT swapped.
 
-**Disable Bomber rumors** works independently and also takes effect at the next game boot. It forces **Bombers don't approach automatically** on while retaining the player's separate preference. Turn it on with Classic Bombers off to keep the salesman's gift. Check manual conversations before and after joining, then try a transformed form. Ordinary dialogue should play without registering a rumor. Turn it off and restart to restore the previous approach preference. Existing rumors stay in the Notebook.
+**Bombers don't approach automatically** stops roaming Bombers from running up to Link. After joining, Link can still hear rumors by talking to them. Check this with Classic Bombers both on and off.
 
 | Encounter | Messages | What to check |
 |---|---|---|
 | Clock Tower | `071C` copies `2053` | The salesman says farewell without handing over the Notebook. |
 | Jim before joining | `071D` uses N64 `0719` | He talks about his blowgun without mentioning a Notebook. |
-| Roaming Bomber | `073D` | Both pages play without a rumor or notification. |
+| Roaming Bomber before joining | `073D` | Both pages play without a rumor or notification. |
 | Balloon challenge | `0753–0759` | The choice uses MM3D's `070C`. Test declining, returning, accepting, failing and retrying. |
 | Catching all five as a human | `0710–0711` | Jim should turn his head toward Link when he asks the player's name, then look forward for the group reply. His feet stay aligned with the row. His slot depends on the file's code. |
 | Leaving the hideout as a human | `072F` or `0730`, then `0731–0734` | Jim approaches from the right. Check the alternate opening during hide-and-seek. |

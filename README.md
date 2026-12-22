@@ -22,7 +22,7 @@ A custom fork of Azahar is used as the backing engine.
 - Project Restoration features (https://restoration.zora.re/)
 - Optional **Restoration** settings
   - **Classic Bombers** lets you earn the Notebook from Jim after the first cycle. Win hide-and-seek as a human or enter the hideout with the code and come back out. The Bombers wait until you join before approaching with rumors. If you already have the Notebook, you keep it. Restart the game to apply this setting.
-  - **Disable Bomber rumors** gives the Bombers their regular conversations and stops them running up to you. It works independently of Classic Bombers. Restart the game to apply this setting. To keep rumors but start conversations yourself, use **Bombers don't approach automatically** instead.
+  - **Bombers don't approach automatically** lets you start conversations yourself. You can still hear rumors when you talk to the Bombers.
   - **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes apply during normal play outside the fountain and update completed Notebook entries. Saves keep the original 3DS rewards, so if you've completed only Snowhead, you can reload with at most 48 magic. If DekUI can't recognize the reward dialogue or Notebook entries, it keeps the standard rewards.
   - **Classic saving** lets you save at owl statues and disables feather statues. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.
   - **Activate owl statues with a sword or stick** lets you activate statues by striking them. **Classic Song of Double Time** advances to the next dawn or nightfall.
