@@ -2060,14 +2060,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             if (Region::active_title != Region::Japan)
                 restart_help("An active translation uses a slot supplied by the pack. Settings menus remain in English.");
-            if (translated) {
-                const auto slot = PlayerSettings::boot_text_language.load();
-                const auto name = slot == 4 ? "French" : slot == 8 ? "Spanish" : "English";
-                if (slot != PlayerSettings::BootTextLanguage(languages[selected]))
-                    ImGui::TextWrapped("The translation overrides your preference with the %s slot this session. Your saved language is unchanged.", name);
-                else
-                    ImGui::TextWrapped("The translation uses your selected %s slot this session.", name);
-            }
             if(PlayerSettings::game_language_status.load()==3)
                 ImGui::TextWrapped("Could not save the game language. Try selecting it again.");
             ImGui::SeparatorText("Fan translation");
@@ -2130,7 +2122,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (fan_language.resolved==FanText::Chinese)
                 ImGui::TextWrapped("Experimental wording. Requires a compatible USA pack with its own Chinese font.");
 #endif
-            ImGui::TextUnformatted(translated ? "Imported translation active this session" : "Standard resources active this session");
         };
         const auto qol_controls=[&]() {
             if(ImGui::Checkbox("Faster Z-target recenter",&menu.fast_target_recenter)) {
