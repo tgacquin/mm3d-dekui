@@ -2210,7 +2210,19 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if(i==Masks)ImGui::SeparatorText("Inventory and gear");
                 if(i==DungeonKeys)ImGui::SeparatorText("Dungeon inventory");
                 const bool current_dungeon=i==RemoveDungeonMap||i==RemoveDungeonCompass;
-                ImGui::BeginDisabled(current_dungeon&&!dungeon_ready.load());
+                const bool needs_bombers = i == ResetBomberMembership &&
+                                           ClassicBombers::status != ClassicBombers::Status::On;
+                if (i == ResetBomberMembership) {
+                    ImGui::SeparatorText("Bombers");
+                    bool one_catch = one_bomber.load();
+                    if (ImGui::Checkbox("Catch one Bomber to win", &one_catch))
+                        one_bomber = one_catch;
+                    hover_help("Your next catch wins hide-and-seek as human or Deku Link. "
+                               "Works with or without Classic Bombers. Session only.");
+                    if (needs_bombers)
+                        ImGui::TextWrapped("To reset membership, enable Classic Bombers and restart the game.");
+                }
+                ImGui::BeginDisabled((current_dungeon && !dungeon_ready.load()) || needs_bombers);
                 if(ImGui::Button(Labels[i]))Queue(Action(i));
                 ImGui::EndDisabled();
                 hover_help(Help[i]);

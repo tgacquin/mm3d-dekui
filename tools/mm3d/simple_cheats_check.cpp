@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/simple_cheats.h"
+#include <algorithm>
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -19,7 +20,59 @@ Memory Fixture() {
     Set(m,0x775312,80,2);Set(m,0x775314,16,2);
     return m;
 }
+void TestBomberCatch() {
+    using namespace BomberCatch;
+    Memory initial;
+    for (auto [addr, word] : BomberCatch::Guards)
+        initial.words[addr] = word;
+    assert(Matches(initial));
+    initial.words[PC] ^= 1;
+    assert(!Matches(initial));
+    initial.words[PC] ^= 1;
+    for (auto addr : {WeekMask, EventMask, Caught, Order + 4})
+        initial.words[addr & ~3u] = 0xa0a0a0a0;
+
+    std::array<U32, 5> order{1, 2, 3, 4, 5};
+    do {
+        for (U32 count = 0; count < 5; ++count) {
+            auto m = initial;
+            Set(m, Caught, count, 1);
+            for (U32 i = 0; i < count; ++i)
+                Set(m, Order + i, order[i], 1);
+            const U32 index = order[count] - 1;
+            const auto before = m.words;
+            PrepareLastCatch(m, count, index);
+            if (count == 4) {
+                assert(m.words == before);
+                continue;
+            }
+            assert(Get(m, Caught, 1) == 4 && Get(m, Order + 4, 1) == 0xa0);
+            U32 seen = 1u << index;
+            for (U32 i = 0; i < 4; ++i) {
+                const auto id = Get(m, Order + i, 1).value();
+                assert(id >= 1 && id <= 5 && (i >= count || id == order[i]));
+                seen |= 1u << (id - 1);
+            }
+            assert(seen == 31);
+            const auto mask = 0xbfu ^ (1u << index);
+            assert(Get(m, WeekMask, 1) == mask && Get(m, EventMask, 1) == mask);
+            assert(Get(m, Caught - 2, 2) == 0xa0a0 && Get(m, WeekMask + 1, 1) == 0xa0);
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
+    for (U32 id : {0u, 1u, 6u}) {
+        auto m = initial;
+        Set(m, Caught, 1, 1);
+        Set(m, Order, id, 1);
+        const auto before = m.words;
+        PrepareLastCatch(m, 1, 0);
+        assert(m.words == before);
+    }
+    one_bomber = true;
+    Reset();
+    assert(!one_bomber);
+}
 int main(int argc,char** argv) {
+    TestBomberCatch();
     auto m=Fixture();Reset();const auto initial=m.words;
     Tick(m,true);assert(ready&&m.words==initial);
     for(int bad=0;bad<5;++bad) {
@@ -76,6 +129,66 @@ int main(int argc,char** argv) {
         m=Fixture();Reset();Queue(DungeonKeys);Queue(Heal);
         if(bad==0)m.words.erase(0x7753e0);else m.words[0x234b18]++;
         const auto before=m.words;Tick(m,true);assert(result==-1&&before==m.words);
+    }
+    for (Action action : {WoodfallFairies, SnowheadFairies}) {
+        m=Fixture(); Reset();
+        for (auto [at, word] : FairyGuards) m.words[at]=word;
+        m.words[FairyCounts]=0x03040702;
+        auto expected=m.words;
+        expected[FairyCounts]=action==WoodfallFairies ? 0x0304070f : 0x03040f02;
+        Queue(action); Tick(m,true);
+        assert(result==1 && m.words==expected && !dungeon_ready);
+        m.words[FairyCounts]=0; Tick(m,true);
+        assert(m.words[FairyCounts]==0);
+        for (auto at : {FairyCounts, FairyGuards[0].first, FairyGuards[1].first}) {
+            auto invalid=m; invalid.words.erase(at);
+            auto before=invalid.words;
+            Queue(action); Queue(Hearts20); Tick(invalid,true);
+            assert(result==-1 && invalid.words==before);
+        }
+    }
+    {
+        namespace Bombers = MM3D::ClassicBombers;
+        m = Fixture();
+        Reset();
+        for (const auto& site : Bombers::Sites) {
+            m.words[site.pc] = site.word;
+            m.words[site.pc + 4] = site.next;
+        }
+        Bombers::status = Bombers::Status::On;
+        m.words[Bombers::Quest] |= Bombers::Notebook;
+        m.words[Bombers::Week] = 0x13572468;
+        for (U32 byte = 0; byte < 256; ++byte) {
+            m.words[Bombers::Events] = 0xa500beef | (byte << 16);
+            auto expected = m.words;
+            expected[0x77646c] &= ~0x00200000u;
+            Queue(ResetBomberMembership);
+            Tick(m, true);
+            assert(result == 1 && m.words == expected);
+        }
+        // Earning the Notebook after a reset must stick on the next tick.
+        m.words[Bombers::Events] |= Bombers::Received;
+        const auto earned = m.words;
+        Tick(m, true);
+        assert(m.words == earned && pending == 0);
+        for (auto state : {Bombers::Status::Waiting, Bombers::Status::Off,
+                           Bombers::Status::Unsupported}) {
+            Bombers::status = state;
+            Queue(ResetBomberMembership);
+            Tick(m, true);
+            assert(result == -1 && m.words == earned);
+        }
+        Bombers::status = Bombers::Status::On;
+        for (auto at : {Bombers::Events, Bombers::Sites[0].pc}) {
+            auto invalid = m;
+            invalid.words.erase(at);
+            const auto before = invalid.words;
+            Queue(ResetBomberMembership);
+            Queue(Hearts20);
+            Tick(invalid, true);
+            assert(result == -1 && invalid.words == before);
+        }
+        Bombers::status = Bombers::Status::Waiting;
     }
     const auto temple=[](U32 scene,U32 index) {
         auto m=Fixture();for(auto [at,word]:DungeonGuards)m.words[at]=word;
@@ -136,6 +249,6 @@ int main(int argc,char** argv) {
     Reset();assert(!ready&&!dungeon_ready&&pending==0&&continuous==0&&result==0&&!moon_jump);
     if(argc>1){std::ifstream f(argv[1],std::ios::binary);assert(f);
         const auto check=[&](const auto& guards){for(auto [a,w]:guards){U32 v=0;f.seekg(a-0x100000);f.read(reinterpret_cast<char*>(&v),4);assert(f&&v==w);}};
-        check(Guards);check(DungeonGuards);}
+        check(Guards);check(DungeonGuards);check(FairyGuards);check(BomberCatch::Guards);}
     std::cout<<"Simple cheats: title/code/play guards, atomic preflight, one-shot effects, ownership, capacities, adjacent fields and session reset passed.\n";
 }

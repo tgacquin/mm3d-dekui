@@ -579,6 +579,17 @@ public:
             if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::MenuClose::CodeMatches(code))
                 return MM3D::MenuClose::Instruction(vaddr,*instruction);
         }
+        if (vaddr == MM3D::SimpleCheats::BomberCatch::PC &&
+            instruction == MM3D::SimpleCheats::BomberCatch::Word) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::SimpleCheats::BomberCatch::Matches(code))
+                return 0xef000000 | MM3D::SimpleCheats::BomberCatch::SVC;
+        }
         if(instruction&&MM3D::BomberApproach::Instruction(vaddr,*instruction)!=*instruction) {
             const auto process=parent.system.Kernel().GetCurrentProcess();
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
@@ -1334,6 +1345,22 @@ public:
             const u32 a=r[1],b=r[2],d=a-b;
             const u32 flags=(d&0x80000000u)|(d==0?0x40000000u:0)|(a>=b?0x20000000u:0)|(((a^b)&(a^d)&0x80000000u)>>3);
             parent.jit->SetCpsr((parent.jit->Cpsr()&0x0fffffffu)|flags);return;
+        }
+        if (swi == MM3D::SimpleCheats::BomberCatch::SVC) {
+            namespace Catch = MM3D::SimpleCheats::BomberCatch;
+            auto& r = parent.jit->Regs();
+            if (MM3D::SimpleCheats::one_bomber && r[4] == Catch::FlagsBase &&
+                r[7] == Catch::OrderBase && r[5] == r[8] + 0xb00) {
+                struct Guest {
+                    Memory::MemorySystem& memory;
+                    auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+                    void Write(u32 at, u32 value) { memory.Write32(at, value); }
+                } guest{memory};
+                Catch::PrepareLastCatch(guest, memory.Read8(Catch::Caught), memory.Read16(r[5] + 0xa4));
+            }
+            // Replay the displaced LDRSB even when the cheat is off.
+            r[0] = static_cast<s8>(memory.Read8(r[7] + 0x7a));
+            return;
         }
         if(swi==MM3D::BomberApproach::FirstSVC||swi==MM3D::BomberApproach::FirstSVC+1) {
             struct Guest {Memory::MemorySystem& memory;

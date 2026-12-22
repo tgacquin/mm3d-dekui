@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/classic_bombers.h"
 #include "mm3d/classic_fairies.h"
 #include <array>
 #include <atomic>
@@ -12,13 +13,16 @@
 namespace MM3D::SimpleCheats {
 using U32=std::uint32_t;
 enum Action : unsigned { Rupees500, Rupees0, Heal, Hearts20, Magic, Masks, Items,
-    Defense, Gilded, Razor, Songs, Bags, DungeonKeys, RemoveDungeonMap, RemoveDungeonCompass, Count };
+    Defense, Gilded, Razor, Songs, Bags, DungeonKeys, RemoveDungeonMap, RemoveDungeonCompass,
+    WoodfallFairies, SnowheadFairies, ResetBomberMembership, Count };
 inline constexpr std::array<const char*,Count> Labels{
     "500 rupees", "0 rupees", "Refill hearts", "20 hearts + refill", "Refill magic",
     "All masks", "All items", "Enhanced defense",
     "Mirror Shield + Gilded Sword", "Mirror Shield + Razor Sword",
     "All boss remains and songs", "Largest quiver and bomb bag",
-    "All dungeon small keys + boss keys", "Remove current dungeon map", "Remove current dungeon compass"};
+    "All dungeon small keys + boss keys", "Remove current dungeon map", "Remove current dungeon compass",
+    "15 Woodfall Stray Fairies", "15 Snowhead Stray Fairies",
+    "Reset Bomber membership"};
 inline constexpr std::array<const char*,Count> Help{
     "Sets carried rupees to 500.", "Clears carried rupees and pending rupee changes.",
     "Refills health to your current maximum.", "Sets maximum health to 20 hearts and refills it.",
@@ -30,7 +34,16 @@ inline constexpr std::array<const char*,Count> Help{
     "Upgrades quiver and bomb bag capacity; preserves wallet, stick and nut upgrades.",
     "Gives 99 small keys and the boss key for each of the four temples. Preserves maps, compasses and stray fairies.",
     "Removes only this temple's map. Reopen the map screen to refresh it.",
-    "Removes only this temple's compass. Reopen the map screen to refresh it."};
+    "Removes only this temple's compass. Reopen the map screen to refresh it.",
+    "Sets Woodfall's count to 15. Enter the fountain to claim the reward.",
+    "Sets Snowhead's count to 15. Enter the fountain to claim the reward.",
+    "Earn the Notebook from Jim again. Keeps your code and other quest progress. "
+    "Re-enter Clock Town after using this. Saving will keep the change."};
+// The pickup routine and fairy counter both index this byte array.
+inline constexpr U32 FairyCounts = 0x7753e8;
+inline constexpr std::array<std::pair<U32,U32>,2> FairyGuards{{
+    {0x25a824,FairyCounts}, {0x599274,FairyCounts}
+}};
 struct Ammo {const char* label;U32 count;U32 slot;U32 item;U32 amount;};
 // USA Restoration uses the 0x775xxx save layout, not the supplied v1.1
 // 0x776xxx layout. Inventory IDs and equipment masks match game/common_data.h.
@@ -47,8 +60,9 @@ inline std::atomic<U32> pending{0}, continuous{0};
 inline std::atomic<bool> ready{false};
 inline std::atomic<bool> dungeon_ready{false};
 inline std::atomic<bool> moon_jump{false};
+inline std::atomic<bool> one_bomber{false};
 inline std::atomic<int> result{0}; // 0 idle, 1 applied, -1 unsupported save, -2 no current temple.
-inline void Reset(){pending=0;continuous=0;ready=false;dungeon_ready=false;moon_jump=false;result=0;}
+inline void Reset(){pending=0;continuous=0;ready=false;dungeon_ready=false;moon_jump=false;one_bomber=false;result=0;}
 inline void Queue(Action a){if(a<Count)pending.fetch_or(1u<<a);}
 inline constexpr std::array<std::pair<U32,U32>,7> Guards{{
     {0x4bfab4,0xe92d4ff0},{0x4bfabc,0xe1a04000},{0x4bfdbc,0x7752d8},
@@ -64,6 +78,56 @@ template<class M> void Set(M& m,U32 at,U32 value,unsigned bytes) {
     const U32 shift=(at&3)*8,mask=(bytes==1?255u:65535u)<<shift;
     if(auto word=m.Read(at&~3u))m.Write(at&~3u,(*word&~mask)|((value<<shift)&mask));
 }
+namespace BomberCatch {
+// Both hide-and-seek routes reach this load only after a valid catch.
+// The game uses the old count as the index into its five catch messages.
+constexpr U32 PC = 0x317a44, Word = 0xe1d707da, SVC = 0xfffac4;
+constexpr U32 FlagsBase = ClassicBombers::SaveBase + 0x1000;
+constexpr U32 OrderBase = ClassicBombers::SaveBase + 0x1300;
+constexpr U32 Caught = OrderBase + 0x7a, Order = Caught + 1;
+constexpr U32 WeekMask = FlagsBase + 0x29c, EventMask = FlagsBase + 0x25b;
+inline constexpr std::array<std::pair<U32, U32>, 9> Guards{{
+    {PC, Word}, {PC + 4, 0xe0810080}, {0x317a68, 0xe7c10002}, {0x317a7c, 0xe5c4037a},
+    {0x317c18, FlagsBase}, {0x317c1c, OrderBase}, {0x317c20, 0x671a84},
+    {0x671a8c, 0x72c}, {0x568db4, OrderBase},
+}};
+
+template <class M>
+bool Matches(M& m) {
+    for (const auto& [address, value] : Guards)
+        if (m.Read(address) != value)
+            return false;
+    return true;
+}
+
+template <class M>
+void PrepareLastCatch(M& m, U32 count, U32 actorIndex) {
+    if (count >= 4 || actorIndex >= 5)
+        return;
+    const auto week = Get(m, WeekMask, 1), events = Get(m, EventMask, 1);
+    if (!week || !events || !Get(m, Order + 4, 1))
+        return;
+
+    // Keep earlier catches in order. Reserve the final slot for the real
+    // catch, which sets its own flags and starts the normal victory scene.
+    U32 seen = 1u << actorIndex;
+    for (U32 i = 0; i < count; ++i) {
+        const auto id = Get(m, Order + i, 1);
+        if (!id || *id < 1 || *id > 5 || (seen & (1u << (*id - 1))))
+            return;
+        seen |= 1u << (*id - 1);
+    }
+    for (U32 i = 0; i < 5; ++i) {
+        if (!(seen & (1u << i)))
+            Set(m, Order + count++, i + 1, 1);
+    }
+    const U32 others = 0x1fu & ~(1u << actorIndex);
+    Set(m, WeekMask, *week | others, 1);
+    Set(m, EventMask, *events | others, 1);
+    Set(m, Caught, 4, 1);
+}
+} // namespace BomberCatch
+
 template<class M> bool InGame(M& m) {
     auto context=m.Read(0x72f5c0);
     if(!context||*context<0x100000||*context>0x3ffff000||(*context&3))return false;
@@ -150,6 +214,17 @@ template<class M> void Apply(M& m,Action action) {
             Set(m,0x7753de + i,99,1);
         }
         break;
+    case WoodfallFairies:
+    case SnowheadFairies:
+        Set(m, FairyCounts + (action == SnowheadFairies ? 1 : 0), 15, 1);
+        break;
+    case ResetBomberMembership:
+        // Keep native Notebook ownership intact for saves loaded with Classic Bombers off.
+        if (const auto events = m.Read(ClassicBombers::Events);
+            events && (*events & ClassicBombers::Received)) {
+            m.Write(ClassicBombers::Events, *events & ~ClassicBombers::Received);
+        }
+        break;
     case RemoveDungeonMap:case RemoveDungeonCompass:
         if(const auto dungeon=CurrentDungeon(m)) {
             const U32 address=0x7753d4+*dungeon,mask=action==RemoveDungeonMap?4u:2u;
@@ -168,6 +243,15 @@ template<class M> void Tick(M& m,bool supported_title) {
     if(supported && (requests&(1u<<DungeonKeys))) {
         if(m.Read(0x234b18)!=0x7753d4u || m.Read(0x234b1c)!=0x7753deu)supported=false;
         for(U32 at=0x7753d4;at<=0x7753e0;at+=4)if(!m.Read(at))supported=false;
+    }
+    if (supported && (requests & ((1u << WoodfallFairies) | (1u << SnowheadFairies)))) {
+        for (auto [address, word] : FairyGuards)
+            if (m.Read(address) != word) supported = false;
+        if (!m.Read(FairyCounts)) supported = false;
+    }
+    if (supported && (requests & (1u << ResetBomberMembership))) {
+        supported = ClassicBombers::status == ClassicBombers::Status::On &&
+                    ClassicBombers::CodeMatches(m) && m.Read(ClassicBombers::Events).has_value();
     }
     ready=supported;dungeon_ready=false;
     if(!supported){if(requests)result=-1;return;}
