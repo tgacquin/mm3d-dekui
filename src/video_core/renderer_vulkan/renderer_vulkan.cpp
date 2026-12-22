@@ -348,6 +348,17 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
 #endif
     if (sampled || !Settings::values.use_skip_duplicate_frames.GetValue() ||
         Core::PerfStats::game_frames_updated) {
+#ifdef ENABLE_MM3D_PRESENTATION
+        if (!isSecondaryWindow && MM3D::InterpolationPerformance::pending.load(std::memory_order_relaxed)) {
+            namespace Rate = MM3D::InterpolationRate;
+            const auto& plan = rasterizer.RatePlan();
+            MM3D::InterpolationPerformance::RecordPlan(
+                {Rate::display_hz.load(), Rate::target.load(), Rate::Target(), Rate::match_display.load(),
+                 Settings::values.use_vsync.GetValue(), Settings::values.use_skip_duplicate_frames.GetValue()},
+                sampled ? plan.fps : 0, sampled ? plan.IntermediateCount() : 0,
+                MM3D::NativeMenuRate::Active());
+        }
+#endif
         for(unsigned pass=0;pass<passes;++pass) {
 #ifdef ENABLE_MM3D_PRESENTATION
         presentation_slot=pass;
@@ -368,7 +379,10 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
         #ifdef ENABLE_MM3D_PRESENTATION
         if(sampled && pass+1<passes && rasterizer.RatePlan().fps>60) {
             frame=window.TryGetIntermediateFrame();
-            if(!frame)continue;
+            if (!frame) {
+                frame_timing.DroppedIntermediate();
+                continue;
+            }
         } else
 #endif
         frame = window.GetRenderFrame();

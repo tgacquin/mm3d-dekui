@@ -1,13 +1,20 @@
 # Opt-in performance captures
 
 Normal builds hide these controls and do not automatically start a capture.
-Set this Steam launch option for the native Linux AppImage (no Proton):
+On Windows, open PowerShell in the folder containing Dekui.exe and run
+
+```powershell
+$env:DEKUI_DIAGNOSTICS = "1"
+.\Dekui.exe
+```
+
+For the native Linux AppImage, use this Steam launch option
 
 ```text
 DEKUI_DIAGNOSTICS=1 %command%
 ```
 
-Or launch from a terminal beside the AppImage:
+Or launch from a terminal beside the AppImage
 
 ```sh
 DEKUI_DIAGNOSTICS=1 ./Dekui.AppImage
@@ -30,9 +37,28 @@ where timestamps are supported. Scopes may overlap; submission timing includes
 GPU waits and does not measure utilization or display latency. Capturing itself
 adds overhead. Use matching captures for comparisons. Nothing is uploaded.
 
-Remove the launch option and restart to hide the tab again. This option is not
+Remove the launch option or close the PowerShell session and restart to hide the tab again. This option is not
 saved in user settings. It does not enable the developer editor or change the
 rendering algorithm. It is a support switch, not a password or access control.
+
+## Diagnosing a frame rate mismatch
+
+Capture during gameplay with the camera moving. Compare Original and CPU
+interpolation in the same location. Search the log for `Interpolation FPS`
+and group the three lines by session.
+
+- **Settings** shows the detected display rate and the manual slider value.
+  `requested_fps` follows Match Refresh Rate when enabled. If `settings_changed`
+  is true, the line shows the last values observed during capture.
+- **Plan** shows the lowest and highest effective rates used for gameplay
+  interpolation. Zero means no sampled plans ran, as expected in Original.
+  Native and menu frames are counted separately. `intermediate_dropped` counts
+  planned intermediate frames skipped when no render frame was available.
+- **Output** reports successful Vulkan presents per second on the primary
+  window. `new_output_fps` excludes repeat submissions and paused redraws.
+  For example, 60 presents per second with 30 new outputs means half were
+  repeats. The maximum gap measures time between successful present returns.
+  Neither rate measures physical monitor scanout.
 
 ## Presentation scheduling comparison
 

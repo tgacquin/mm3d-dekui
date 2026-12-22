@@ -24,6 +24,51 @@ struct Present {
     bool shared_queue{};
 };
 
+enum class PresentResult { Secondary, Failed, Repeat, NewOutput };
+
+// Capture-wide counters. A successful Vulkan present can reuse an old image.
+// Count it separately from new output and from the renderer's requested work.
+struct FrameRates {
+    struct Settings {
+        float display_hz{};
+        unsigned manual_fps{}, requested_fps{};
+        bool match_display{}, vsync{}, skip_duplicates{};
+        bool operator==(const Settings&) const = default;
+    } last;
+    bool settings_changed{};
+    unsigned min_fps{}, max_fps{};
+    U64 plans{}, native{}, menus{}, intermediate{}, dropped{};
+    U64 outputs{}, repeats{}, failures{}, previous_present{}, max_gap_ns{};
+
+    void Plan(Settings settings, unsigned effective_fps, unsigned extra, bool menu) {
+        if (plans || native || menus) settings_changed |= last != settings;
+        last = settings;
+        if (menu) {
+            ++menus;
+        } else if (!effective_fps) {
+            ++native;
+        } else {
+            min_fps = plans ? std::min(min_fps, effective_fps) : effective_fps;
+            max_fps = std::max(max_fps, effective_fps);
+            ++plans;
+            intermediate += extra;
+        }
+    }
+
+    void Presented(PresentResult result, U64 returned) {
+        if (result == PresentResult::Secondary) return;
+        if (result == PresentResult::Failed) {
+            ++failures;
+            return;
+        }
+        if (result == PresentResult::NewOutput) ++outputs;
+        else ++repeats;
+        if (previous_present && returned >= previous_present)
+            max_gap_ns = std::max(max_gap_ns, returned - previous_present);
+        previous_present = returned;
+    }
+};
+
 struct Breakdown {
     U64 total{}, before_worker{}, queue_lock{}, submit{}, after_submit{}, overlap{};
     bool valid{};

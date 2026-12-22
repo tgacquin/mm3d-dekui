@@ -513,6 +513,8 @@ void PresentWindow::NotifySurfaceChanged() {
 
 void PresentWindow::CopyToSwapchain(Frame* frame, bool repeat) {
 #ifdef ENABLE_MM3D_PRESENTATION
+    using MM3D::InterpolationTimeline::PresentResult;
+    auto result = PresentResult::Secondary;
     MM3D::InterpolationPerformance::PresentTrace present_trace;
     present_trace.session = MM3D::InterpolationPerformance::ActiveSession();
     if (present_trace.session) {
@@ -749,7 +751,14 @@ void PresentWindow::CopyToSwapchain(Frame* frame, bool repeat) {
 #endif
         [[maybe_unused]] const bool presented = swapchain.Present();
 #ifdef ENABLE_MM3D_PRESENTATION
-        if (present_trace.session) present_trace.returned = MM3D::InterpolationPerformance::Now();
+        if (present_trace.session) {
+            present_trace.returned = MM3D::InterpolationPerformance::Now();
+            if (mm3d_overlay) {
+                if (!presented) result = PresentResult::Failed;
+                else if (repeat || !frame->new_output) result = PresentResult::Repeat;
+                else result = PresentResult::NewOutput;
+            }
+        }
         if(frame->input_timing.id)
             MM3D::InputLatency::Presented(frame->input_timing,timing_copy,timing_acquired,
                                         MM3D::InputLatency::Now(),repeat);
@@ -761,7 +770,7 @@ void PresentWindow::CopyToSwapchain(Frame* frame, bool repeat) {
 #ifdef ENABLE_MM3D_PRESENTATION
     if (present_trace.session) {
         present_trace.unlocked = MM3D::InterpolationPerformance::Now();
-        MM3D::InterpolationPerformance::RecordPresent(present_trace);
+        MM3D::InterpolationPerformance::RecordPresent(present_trace, result);
     }
 #endif
 }

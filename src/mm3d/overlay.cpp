@@ -2245,7 +2245,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::EndDisabled();
                 ImGui::TextWrapped(capturing ? "Capture pending or active." : "Ready to capture.");
                 ImGui::TextWrapped("Starts after 3 seconds. Close F1 and reproduce the slowdown for 30 seconds. Keep graphics settings unchanged during each capture. Repeat in Original and CPU interpolation at the same resolution and scene.");
-                ImGui::TextWrapped("Records CPU work, replay batching, waits and supported GPU timestamps. Timings include diagnostic overhead and do not measure display latency. No game files or screenshots are captured; nothing is uploaded.");
+                ImGui::TextWrapped("The log includes display refresh rate, requested and effective FPS, skipped interpolation frames, repeated frames and Vulkan presentation rate.");
+                ImGui::TextWrapped("Also records CPU work, replay batching, waits and supported GPU timestamps. Timings include diagnostic overhead and do not measure display latency. No game files or screenshots are captured. Nothing is uploaded.");
                 const auto logs = FileUtil::GetUserPath(FileUtil::UserPath::LogDir);
                 ImGui::TextWrapped("After capturing, quit the game and copy azahar_log.txt from:\n%s\nCopy it before launching again. Multiple captures in one launch share this log.", logs.c_str());
                 ImGui::EndTabItem();

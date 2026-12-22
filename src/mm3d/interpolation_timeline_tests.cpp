@@ -10,6 +10,26 @@ static void Check(bool condition, const char* message) {
 
 int main() {
     try {
+        FrameRates rates;
+        FrameRates::Settings settings{60.f, 120, 120, false, true, true};
+        rates.Plan(settings, 0, 0, false);
+        rates.Plan(settings, 0, 0, true);
+        Check(!rates.plans && rates.native == 1 && rates.menus == 1,
+              "Native and menu frames have no gameplay interpolation plan");
+        rates.Plan(settings, 60, 1, false);
+        Check(rates.last.requested_fps == 120 && rates.min_fps == 60 && rates.max_fps == 60 &&
+                  !rates.settings_changed, "Keep the measured plan separate from the requested rate");
+        settings.display_hz = 120.f;
+        rates.Plan(settings, 120, 3, false);
+        Check(rates.min_fps == 60 && rates.max_fps == 120 && rates.settings_changed &&
+                  rates.plans == 2 && rates.intermediate == 4, "Track display changes and planned samples");
+        rates.Presented(PresentResult::NewOutput, 100);
+        rates.Presented(PresentResult::Secondary, 110);
+        rates.Presented(PresentResult::Failed, 120);
+        rates.Presented(PresentResult::Repeat, 130);
+        Check(rates.outputs == 1 && rates.repeats == 1 && rates.failures == 1 && rates.max_gap_ns == 30,
+              "Only successful primary presents contribute to cadence, including repeated images");
+
         Submission s;
         s.session = 1;
         s.owner = 123;

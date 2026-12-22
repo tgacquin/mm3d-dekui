@@ -86,6 +86,7 @@ inline U64 ActiveSession() {
 
 using SubmissionTrace = InterpolationTimeline::Submission;
 using PresentTrace = InterpolationTimeline::Present;
+inline InterpolationTimeline::FrameRates rates{};
 inline std::array<std::shared_ptr<SubmissionTrace>, 2048> submission_traces{};
 inline std::array<PresentTrace, 4096> present_traces{};
 inline unsigned submission_trace_count{}, present_trace_count{};
@@ -172,10 +173,19 @@ inline std::shared_ptr<SubmissionTrace> BeginFinish(const void* owner, U64 tick,
     return trace;
 }
 
-inline void RecordPresent(const PresentTrace& trace) {
+inline void RecordPlan(InterpolationTimeline::FrameRates::Settings settings,
+                       unsigned effective_fps, unsigned intermediate, bool menu) {
+    const auto now = Now();
+    std::scoped_lock lock{mutex};
+    if (!pending || now < begin || now >= end) return;
+    rates.Plan(settings, effective_fps, intermediate, menu);
+}
+
+inline void RecordPresent(const PresentTrace& trace, InterpolationTimeline::PresentResult result) {
     if (!trace.session) return;
     std::scoped_lock lock{mutex};
     if (!pending || trace.session != session || trace.unlocked > end) return;
+    rates.Presented(result, trace.returned);
     if (present_trace_count == present_traces.size()) {
         ++present_traces_dropped;
         return;
@@ -186,6 +196,24 @@ inline void RecordPresent(const PresentTrace& trace) {
 // Called with the capture mutex held. Worker timestamps are atomic; an unfinished
 // tail is explicitly excluded, never waited for. No logging inside queue locks.
 inline void ReportTimeline() {
+    const double seconds = double(end - begin) / 1e9;
+    const auto& config = rates.last;
+    LOG_INFO(Render_Vulkan,
+             "Interpolation FPS settings session={} display_hz={:.2f} manual_fps={} match_display={} "
+             "requested_fps={} vsync={} skip_duplicates={} settings_changed={}",
+             session, config.display_hz, config.manual_fps, config.match_display,
+             config.requested_fps, config.vsync, config.skip_duplicates, rates.settings_changed);
+    LOG_INFO(Render_Vulkan,
+             "Interpolation FPS plan session={} effective_fps_min={} effective_fps_max={} "
+             "sampled_plans={} native_frames={} menu_frames={} intermediate_planned={} "
+             "intermediate_dropped={}",
+             session, rates.min_fps, rates.max_fps, rates.plans, rates.native, rates.menus,
+             rates.intermediate, rates.dropped);
+    LOG_INFO(Render_Vulkan,
+             "Interpolation FPS output session={} presented_fps={:.2f} new_output_fps={:.2f} "
+             "repeated_presents={} failed_presents={} max_present_gap_ms={:.2f}",
+             session, (rates.outputs + rates.repeats) / seconds, rates.outputs / seconds,
+             rates.repeats, rates.failures, double(rates.max_gap_ns) / 1e6);
     LOG_INFO(Render_Vulkan, "Interpolation visibility depth session={} reads={} cached={} exact_fallback={} snapshots={}; bounded to one guest frame and {}ms; ordinary depth reads remain exact", session, visibility_reads, visibility_hits, visibility_reads - visibility_hits, visibility_snapshots, VisibilityDepth::MaxAgeNs / 1'000'000);
     constexpr std::array visibility_names{
         "clean_memory", "unsupported_surface", "invalid_current_pixel", "candidate_pending",
@@ -345,6 +373,7 @@ inline void Start(bool replay_enabled,bool presentation_enabled) {
     std::scoped_lock lock{mutex};
     ++session;begin=Now()+3000000000ULL;end=begin+30000000000ULL;
     enabled=replay_enabled;present=presentation_enabled;
+    rates={};
     wait_sites={};wait_site_count=0;wait_sites_dropped=0;
     submission_traces={};submission_trace_count=present_trace_count=0;
     submission_traces_dropped=present_traces_dropped=0;
@@ -384,6 +413,12 @@ public:
         std::scoped_lock lock{mutex};
         const auto now=Now();
         if(pending && now>=begin && now<end){id=session;start=now;}
+    }
+    void DroppedIntermediate() {
+        if (!start) return;
+        std::scoped_lock lock{mutex};
+        if (pending && session == id) ++rates.dropped;
+        start = 0; // No pass was rendered.
     }
     ~FrameScope() {
         if(!start)return;
