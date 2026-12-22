@@ -13,6 +13,7 @@
 #include "mm3d/pause_control.h"
 #include "mm3d/pause_quit.h"
 #include "mm3d/native_menu_rate.h"
+#include "mm3d/native_inventory.h"
 #include "mm3d/draw_probe.h"
 #include "mm3d/settings.h"
 #include "mm3d/hud_preset.h"
@@ -81,16 +82,47 @@ static void FileParticleColorChecks() {
     animation.Prepare(uniforms.regions,uniforms.hud,settings,400.f);
     Require(uniforms.hud.softness[1]==0 && colors[0][2]==.63f,"uniform particles use the chosen color");
 }
+struct LayoutMemory {
+    using U32=std::uint32_t;
+    std::map<U32,U32> words;
+    std::optional<U32> Read(U32 at) const {
+        auto it=words.find(at);if(it==words.end())return {};return it->second;
+    }
+    void Write(U32 at,U32 value){words.at(at)=value;}
+};
+static void FileSongChecks() {
+    using U32=std::uint32_t;
+    LayoutMemory m;
+    MM3D::NativeInventory::Hook hook;
+    constexpr U32 layout=0x100000,list=0x200000,pane=0x300000,geo=0x400000;
+    m.words[layout+0x154]=list;m.words[layout+0x158]=1;
+    m.words[list]=pane;m.words[pane+0x28]=geo;m.words[geo+4]=6;
+    const auto bits=[](float f){return std::bit_cast<U32>(f);};
+    m.words[geo+0x20]=m.words[geo+0x24]=bits(16);
+    m.words[geo+0x30]=bits(16.f/512);m.words[geo+0x34]=bits(16.f/256);
+    m.words[geo+0x2c]=bits(196.f/256);
+    const auto check=[&](unsigned height,float x,float top,float bottom){
+        MM3D::HudSampling::file_art_height=height;
+        m.words[geo+0x28]=bits(x/512);
+        const auto original=m.words;
+        hook.frames.emplace_back();
+        hook.InsetFileSprites(m,layout,true);
+        Require(m.Read(geo+0x2c)==bits((196+top)/256) &&
+                m.Read(geo+0x34)==bits((16-top-bottom)/256),"file note vertical sampling");
+        Require(m.Read(geo+0x28)==bits((x+.5f)/512) && m.Read(geo+0x30)==bits(15.f/512),
+                "file note horizontal sampling unchanged");
+        hook.End(m);
+        Require(m.words==original,"file sprite UVs restored after draw");
+    };
+    check(2048,96,.5f/8,1.5f/8);
+    check(2048,112,.5f,.5f);
+    check(1024,96,.5f/4,1.5f/4);
+    check(256,96,.5f,.5f);
+}
 static void TextboxIndicatorChecks() {
     namespace I=MM3D::TextboxIndicator;
     using U32=I::U32;
-    struct Memory {
-        std::map<U32,U32> words;
-        std::optional<U32> Read(U32 at) const {
-            auto it=words.find(at);if(it==words.end())return {};return it->second;
-        }
-        void Write(U32 at,U32 value){words.at(at)=value;}
-    } m;
+    LayoutMemory m;
     constexpr U32 window=0x100000,icon=0x200000,art=0x300000,game=0x400000;
     auto bits=[](float f){return std::bit_cast<U32>(f);};
     for(U32 node:{icon,art}) {
@@ -300,6 +332,7 @@ int main(int argc, char** argv) {
                     "older settings use native dialogue snapping");
         }
         TextboxIndicatorChecks();
+        FileSongChecks();
         HudPresetChecks();
         FileParticleColorChecks();
         {

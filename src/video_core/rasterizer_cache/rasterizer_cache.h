@@ -619,6 +619,11 @@ std::optional<typename RasterizerCache<T>::TextureFilter> RasterizerCache<T>::Ge
 
     const auto filter = mode == Hud::Mode::Linear ? TextureFilter::Linear : TextureFilter::Nearest;
     if (menu_layout && layout_shader && !check_lettering) {
+        if (page == Menu::Scene::FileSelect && surface.width == 512 && surface.height == 256 &&
+            texture.format == Pica::TexturingRegs::TextureFormat::RGBA8) {
+            // Use the artwork resolution before any HD text is composited.
+            Hud::file_art_height.store(surface.RealExtent(false).height, std::memory_order_relaxed);
+        }
         // Pause panels, tab cards, button glyphs and localized banner lettering
         // share the layout shader. Font materials can sample secondary units.
         // The 512x256 RGB565 pause/photo capture holds the rendered scene.

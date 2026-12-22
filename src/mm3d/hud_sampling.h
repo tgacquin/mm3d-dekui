@@ -12,6 +12,8 @@ namespace MM3D::HudSampling {
 enum class Mode { GameDefault, Linear, Nearest };
 inline constexpr Mode DefaultMode = Mode::Linear;
 inline std::atomic<Mode> active{DefaultMode};
+// UpPlateDetail shares the file stone texture already drawn by the slot list.
+inline std::atomic<unsigned> file_art_height{256};
 
 constexpr Mode FromSetting(int value) {
     switch (value) {

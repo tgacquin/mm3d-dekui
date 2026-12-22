@@ -1115,12 +1115,13 @@ struct Hook {
         if(!Pointer(geo,0x38)||(m.Read(geo+4).value_or(0)&0xffff)!=6)return;
         InsetGeometry(m,geo,width,height,cell);
     }
-    template<class M> void InsetGeometry(M& m,U32 geo,int width,int height,std::array<int,4> cell) {
+    template<class M> void InsetGeometry(M& m,U32 geo,int width,int height,std::array<int,4> cell,
+                                         float top=.5f,float bottom=.5f) {
         const auto step=[](int span){return span<0?-1.f:1.f;};
         const float du=step(cell[2]),dv=step(cell[3]);
         const std::array<float,4> inset{
-            (cell[0]+.5f*du)/width,(cell[1]+.5f*dv)/height,
-            cell[2]?(cell[2]-du)/width:0.f,cell[3]?(cell[3]-dv)/height:0.f};
+            (cell[0]+.5f*du)/width,(cell[1]+top*dv)/height,
+            cell[2]?(cell[2]-du)/width:0.f,cell[3]?(cell[3]-(top+bottom)*dv)/height:0.f};
         std::array<Write,4> changes;
         for(unsigned i=0;i<changes.size();++i) {
             const U32 at=geo+0x28+4*i;
@@ -1141,6 +1142,7 @@ struct Hook {
     template<class M> void InsetFileSprites(M& m,U32 layout,bool detail) {
         const U32 list=m.Read(layout+0x154).value_or(0),count=m.Read(layout+0x158).value_or(0);
         if(!count || count>512 || !Pointer(list,4*count))return;
+        const auto art_height=HudSampling::file_art_height.load(std::memory_order_relaxed);
         for(unsigned i=0;i<count;++i) {
             const U32 pane=m.Read(list+4*i).value_or(0);
             if(!Pointer(pane,0x138))continue;
@@ -1157,8 +1159,16 @@ struct Hook {
             const int width=std::abs(w-std::abs(du)*512)<.001f?512:128;
             const int height=width==128?128:std::abs(h-std::abs(dv)*256)<.001f?256:512;
             if(!(std::abs(w-std::abs(du)*width)<.001f && std::abs(h-std::abs(dv)*height)<.001f))continue;
-            InsetGeometry(m,geo,width,height,{int(std::round(u*width)),int(std::round(v*height)),
-                                               int(std::round(du*width)),int(std::round(dv*height))});
+            const std::array cell{int(std::round(u*width)),int(std::round(v*height)),
+                                  int(std::round(du*width)),int(std::round(dv*height))};
+            if(detail && width==512 && height==256 && cell==std::array{96,196,16,16} && art_height>256) {
+                // All ten songs use the same full-height note. Sample the first pack
+                // texel, but guard against the stone bleeding into the last row.
+                const float texel=256.f/art_height;
+                InsetGeometry(m,geo,width,height,cell,.5f*texel,std::min(.5f,1.5f*texel));
+            } else {
+                InsetGeometry(m,geo,width,height,cell);
+            }
         }
     }
     template<class M> static void StageItemIconVerticalInset(M& m, U32 pane, std::vector<Write>& writes) {
