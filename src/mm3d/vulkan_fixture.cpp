@@ -644,12 +644,15 @@ static void PackedClockFixture(const Vulkan::Instance& instance, Vulkan::Schedul
     row = 0;
     Require(Vulkan::PhotoTransfer::UploadRows(runtime, ink, colors, row), "upload test digits");
     const auto full = params.GetRect();
-    runtime.BlitSampledColor(pack, result, {.src_rect = full, .dst_rect = full}, false);
-    Counter::ForEachHudTextRegion(Counter::NativeHud, 0, true, [&](Counter::Region r) {
-        const Common::Rectangle<u32> rect{r.x, 256-r.y, r.x+r.width, 256-r.y-r.height};
-        runtime.BlitSampledColor(ink, result, {.src_rect = rect, .dst_rect = rect}, true);
-    });
-    const auto actual = Vulkan::PhotoTransfer::Read(runtime, result, full);
+    const auto compose = [&](int variant, unsigned types, bool clock) {
+        runtime.BlitSampledColor(pack, result, {.src_rect = full, .dst_rect = full}, false);
+        Counter::ForEachHudTextRegion(variant, types, clock, [&](Counter::Region r) {
+            const Common::Rectangle<u32> rect{r.x, 256-r.y, r.x+r.width, 256-r.y-r.height};
+            runtime.BlitSampledColor(ink, result, {.src_rect = rect, .dst_rect = rect}, true);
+        });
+        return Vulkan::PhotoTransfer::Read(runtime, result, full);
+    };
+    const auto actual = compose(Counter::NativeHud, 0, true);
     Require(actual.size() == expected.size(), "read complete clock texture");
     for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
         const unsigned top_y = 255-y;
@@ -684,10 +687,21 @@ static void PackedClockFixture(const Vulkan::Instance& instance, Vulkan::Schedul
     for (unsigned y=0; y<13; ++y) for (unsigned x=0; x<13; ++x) for (unsigned c=0; c<4; ++c)
         Require(crop.at((13*y+x)*4+c) == expected.at(((203+y)*512+72+x)*4+c), "sun picker samples the correct texel");
 #endif
+    const auto map = compose(Counter::WorldMapFirst, MM3D::HDFont::AllTypes, false);
+    Require(map.size() == expected.size(), "read complete map texture");
+    for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
+        const bool label = (x < 274 && y < 171) || (x >= 274 && x < 404 && y < 114) ||
+                           (x >= 404 && y < 84) || (x < 192 && y >= 180) ||
+                           (x >= 213 && x < 324 && y >= 208);
+        for (unsigned c = 0; c < 4; ++c) {
+            const unsigned index = ((255-y) * 512 + x) * 4 + c;
+            Require(map[index] == (label ? 213 : expected[index]), "custom map pixel mismatch");
+        }
+    }
     runtime.Finish();
     scheduler.RegisterOnSubmit([] {});
     scheduler.RegisterOnDispatch([] {});
-    std::cout << "PASS custom HUD art and HD clock digit regions\n";
+    std::cout << "PASS custom HUD art, HD clock digits and world map labels\n";
 }
 
 // Exercise the production photo readback with the resolution that crashed and

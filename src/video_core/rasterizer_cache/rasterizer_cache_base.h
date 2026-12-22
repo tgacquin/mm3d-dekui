@@ -113,6 +113,7 @@ public:
 #ifdef ENABLE_MM3D_PRESENTATION
     // The HUD may detach the world's depth attachment before a host post-process.
     Surface* FindCachedSurface(const SurfaceParams& params);
+    bool IdentifyHudAtlas(Surface& surface, const Pica::TexturingRegs::FullTextureConfig& texture);
     std::optional<TextureFilter> GetHudFilter(Surface& surface,
         const Pica::TexturingRegs::FullTextureConfig& texture, u32 unit, Pica::ShaderSetup& shader,
         bool* lettering = nullptr);
@@ -250,8 +251,8 @@ private:
     std::unordered_map<SamplerParams, SamplerId> samplers;
 #ifdef ENABLE_MM3D_PRESENTATION
     // Keep sampled image handles alive through submitted GPU work and midpoint replay.
-    std::array<std::array<std::unique_ptr<Surface>, 3>, 2> font_pages;
-    std::array<std::unique_ptr<Surface>, 3> file_name_pages;
+    std::array<std::array<std::unique_ptr<Surface>, MM3D::HDFont::FontPages>, 2> font_pages;
+    std::array<std::unique_ptr<Surface>, MM3D::HDFont::FontPages> file_name_pages;
     std::unique_ptr<Surface> ocarina_vignette;
     struct DawnPage {
         std::unique_ptr<Surface> surface;

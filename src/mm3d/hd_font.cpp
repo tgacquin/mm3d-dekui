@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/hd_font.h"
+#include "mm3d/fan_text.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -93,20 +94,47 @@ void FitGlyph(const stbtt_fontinfo& font, int glyph, float sy, float left, float
 
 std::span<const std::uint8_t> RocknRollData() { return RocknRollOne; }
 
-int Identify(std::span<const std::uint8_t> tiled) {
-    if (tiled.size() != Width*256/2 && tiled.size() != Width*128/2) return -1;
+constexpr std::array JapaneseHeights{128u, 128u, 1024u, 256u, 128u};
+constexpr std::array JapaneseHashes{
+    "0c0d2201a9e945945071c65fbdb854608da3965dae4821bb6bbfec9b5dbe160e",
+    "456b140ca7beb746f03248425632746ce4c6f81f28ef335f7e9981d56bc461e9",
+    "4d7fa4e06098e993c2dd3f905945ea5ecf926ab3d984bf779fea097aad1cdc19",
+    "6afb1c425a8c97703089eceda086dcf5550b85bb789747c6d73d86ca5f1a1105",
+    "fc4a3663238fdc344bd62efe08388df0cb33d41e1d0292c030bd3d9eb1b2ddbb"};
+static_assert(JapaneseHashes.size() + LatinPages == FontPages);
+
+int Identify(std::span<const std::uint8_t> tiled, unsigned width) {
+    if (width == Width) {
+        if (tiled.size() != Width*256/2 && tiled.size() != Width*128/2) return -1;
+    } else if (!FanText::Japanese() || width != 1024 || tiled.size() > 1024*1024/2) {
+        return -1;
+    }
     const auto hash = QCryptographicHash::hash(
         QByteArrayView(reinterpret_cast<const char*>(tiled.data()), tiled.size()),
         QCryptographicHash::Sha256).toHex();
+    if (FanText::Japanese()) {
+        for (unsigned i = 0; i < JapaneseHashes.size(); ++i)
+            if (width == (i == 4 ? 256u : 1024u) && tiled.size() == width * JapaneseHeights[i] / 2 &&
+                hash == JapaneseHashes[i]) return int(LatinPages + i);
+    }
+    if (width != Width) return -1;
+    // Only the verified page layouts have matching artwork. Other fonts retain native glyphs.
+    const auto language = FanText::Current();
+    if (language == FanText::Russian) {
+        if (hash=="c5503c733141080a43cfe7c721ec89b3ae01a9fea3d7ad340c0fbb138e488206") return 1;
+        if (hash=="574880a8cb9726b5ddae92661467a47434aba331ea0c79d8424a9cb8aacd2e2b") return 2;
+    }
+    if (language == FanText::Polish && hash=="aaf4b5c970c8cf335e0504c40d4d2263445f4db87ee95f10021782506a3a8c0c") return 1;
+    if (language == FanText::Arabic && hash=="142516dedd181e67412c78ed2e49e5132a431fa813007500aae07f371285aa60") return 2;
     const auto it = std::find(Digests.begin(), Digests.end(), hash.toStdString());
     return it == Digests.end() ? -1 : int(it - Digests.begin());
 }
 
-static void DecodeSheet(std::span<const std::uint8_t> tiled, std::span<std::uint8_t> native, unsigned height) {
+static void DecodeSheet(std::span<const std::uint8_t> tiled, std::span<std::uint8_t> native, unsigned height, unsigned width = Width) {
     for (unsigned y = 0; y < height; ++y) {
-        for (unsigned x = 0; x < Width; ++x) {
-            const unsigned index = (y / 8 * (Width / 8) + x / 8) * 64 + Morton(x, y);
-            native[y*Width + x] = ((tiled[index/2] >> (4*(index%2))) & 15) * 17;
+        for (unsigned x = 0; x < width; ++x) {
+            const unsigned index = (y / 8 * (width / 8) + x / 8) * 64 + Morton(x, y);
+            native[y*width + x] = ((tiled[index/2] >> (4*(index%2))) & 15) * 17;
         }
     }
 }
@@ -141,13 +169,30 @@ std::shared_ptr<const NativeFont> DecodeNativeFont(std::span<const std::uint8_t>
 
 std::vector<std::uint8_t> MakeAlpha(unsigned page, std::span<const std::uint8_t> tiled,
                                     float scale) {
-    if (!std::ranges::count(TextScales, scale) || page >= Digests.size() || tiled.size() != Width * Height(page) / 2) return {};
+    if (!std::ranges::count(TextScales, scale) || page >= FontPages) return {};
+    if (page >= LatinPages) {
+#ifndef ANDROID
+        const auto index = page - LatinPages;
+        const unsigned width = index == 4 ? 256 : 1024, height = JapaneseHeights[index];
+        if (!FanText::Japanese() || tiled.size() != width * height / 2) return {};
+        std::vector<std::uint8_t> native(width * height);
+        DecodeSheet(tiled, native, height, width);
+        const auto stride = PixelBoundary(width, scale), rows = PixelBoundary(height, scale);
+        std::vector<std::uint8_t> alpha(stride * rows);
+        for (unsigned y = 0; y < rows; ++y)
+            for (unsigned x = 0; x < stride; ++x)
+                alpha[y * stride + x] = native[unsigned((y+.5f)/scale)*width + unsigned((x+.5f)/scale)];
+        if (FanText::Glyphs(index, height, alpha, scale)) return alpha;
+#endif
+        return {};
+    }
+    const unsigned height = page==2 && FanText::Current()==FanText::Arabic ? 256 : Height(page);
+    if (tiled.size()!=Width*height/2) return {};
     stbtt_fontinfo font{};
     if (!stbtt_InitFont(&font, RocknRollOne, 0)) return {};
     int capTop;
     stbtt_GetCodepointBox(&font, 'H', nullptr, nullptr, nullptr, &capTop);
     const float sy = 10.f * scale / capTop;
-    const unsigned height = Height(page);
     std::vector<std::uint8_t> native(Width * height);
     const unsigned stride = PixelBoundary(Width, scale), rows = PixelBoundary(height, scale);
     std::vector<std::uint8_t> alpha(stride * rows);
@@ -159,6 +204,9 @@ std::vector<std::uint8_t> MakeAlpha(unsigned page, std::span<const std::uint8_t>
             alpha[y * stride + x] = native[unsigned((y + .5f) / scale) * Width + unsigned((x + .5f) / scale)];
         }
     }
+#ifndef ANDROID
+    if (FanText::Current() && FanText::Glyphs(page,height,alpha,scale)) return alpha;
+#endif
     for (unsigned y = 0; y + CellHeight <= height; y += CellHeight) {
         for (unsigned x = 0; x < Width; x += CellWidth) {
             const auto code = Character(page, y / CellHeight * (Width / CellWidth) + x / CellWidth);
@@ -232,30 +280,44 @@ void CopyInk(std::span<const std::uint8_t> ia, unsigned width, unsigned height, 
 
 bool MakeNameOutline(unsigned page, std::span<const std::uint8_t> alpha,
                      std::span<std::uint8_t> rgba, float scale) {
-    if (page>=3 || !std::ranges::count(TextScales, scale)) return false;
-    const unsigned width=Width*OutlineScale, height=Height(page)*OutlineScale;
+    if (page>=FontPages || !std::ranges::count(TextScales, scale)) return false;
+    const auto layout = Layout(page);
+    const unsigned page_height = page >= LatinPages ? JapaneseHeights[page-LatinPages] :
+        page == 2 && FanText::Current()==FanText::Arabic ? 256 : Height(page);
+    const unsigned width=layout.width*OutlineScale, height=page_height*OutlineScale;
     const unsigned output_width = width * scale / Scale, output_height = height * scale / Scale;
-    if (alpha.size()!=Width*Height(page)*Scale*Scale || rgba.size()!=output_width*output_height*4) return false;
-    std::vector<std::uint8_t> ink(width * height * 2);
-    constexpr int pad_x=CellWidth*(OutlineScale-Scale)/2, pad_y=CellHeight*(OutlineScale-Scale)/2;
-    for (unsigned row=0;row<Height(page)/CellHeight;++row) {
-        for (unsigned col=0;col<Width/CellWidth;++col) {
-            const unsigned src=row*CellRows*Width*Scale+col*CellPixels;
-            constexpr unsigned w=CellWidth*OutlineScale,h=CellHeight*OutlineScale;
-            std::array<std::uint8_t,w*h> face{}, outline;
-            for(unsigned y=0;y<CellRows;++y)
-                std::copy_n(alpha.data()+src+y*Width*Scale,CellPixels,face.data()+(y+pad_y)*w+pad_x);
-            StrokeGlyph(face,w,outline);
+    if (alpha.size()!=layout.width*page_height*Scale*Scale || rgba.size()!=output_width*output_height*4) return false;
+    const unsigned w=layout.cell_width*OutlineScale, h=layout.cell_height*OutlineScale;
+    const unsigned cw=layout.cell_width*Scale, ch=layout.cell_height*Scale;
+    const unsigned pad_x=(w-cw)/2, pad_y=(h-ch)/2;
+    // At 4x, write straight to the staging buffer. A full Japanese kanji page
+    // would otherwise need another 50 MiB just to resample it at the same size.
+    const bool direct = scale == Scale;
+    std::vector<std::uint8_t> ink(direct ? 0 : width * height * 2);
+    if (direct) std::ranges::fill(rgba,0);
+    std::vector<std::uint8_t> face(w*h), outline(w*h);
+    for (unsigned row=0;row<page_height/layout.cell_height;++row) {
+        for (unsigned col=0;col<layout.width/layout.cell_width;++col) {
+            const unsigned src=row*ch*layout.width*Scale+col*cw;
+            for(unsigned y=0;y<ch;++y)
+                std::copy_n(alpha.data()+src+y*layout.width*Scale,cw,face.data()+(y+pad_y)*w+pad_x);
+            StrokeGlyph(face,w,outline,layout.cell_width==8 ? 3 : BaseStrokeRadius);
             for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x) {
                 // The guest requests mirrored UVs. The host upload is bottom-up.
-                auto* pixel=&ink[2*((height-1-row*h-y)*width+col*w+w-1-x)];
+                const unsigned at=(height-1-row*h-y)*width+col*w+w-1-x;
                 const unsigned a=outline[y*w+x];
-                pixel[0]=a?(255u*face[y*w+x]+a/2)/a:0;
-                pixel[1]=a;
+                const auto value=a?(255u*face[y*w+x]+a/2)/a:0;
+                if (direct) {
+                    rgba[4*at]=rgba[4*at+1]=rgba[4*at+2]=value;
+                    rgba[4*at+3]=a;
+                } else {
+                    ink[2*at]=value;
+                    ink[2*at+1]=a;
+                }
             }
         }
     }
-    CopyInk(ink, width, height, scale, rgba.data(), output_width * 4);
+    if (!direct) CopyInk(ink, width, height, scale, rgba.data(), output_width * 4);
     return true;
 }
 } // namespace MM3D::HDFont

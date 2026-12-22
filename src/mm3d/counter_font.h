@@ -70,6 +70,13 @@ constexpr Region CounterDigits{0,30,128,42};
 constexpr Region FileMasks{432,152,64,16};
 constexpr Region FileDay(unsigned day) { return {244 + 44*day,184,44,24}; }
 constexpr Region NoMapLabel{344,192,96,24};
+// World map labels are stored column by column. The last column excludes
+// the button icons beside Zoom Out, Zoom In and Select.
+struct MapColumn { Region first; unsigned rows; };
+inline constexpr std::array WorldMapColumns{
+    MapColumn{{0,0,144,19},9}, MapColumn{{144,0,130,19},9}, MapColumn{{274,0,130,19},6},
+    MapColumn{{404,0,108,21},4}, MapColumn{{0,180,192,19},4}, MapColumn{{213,208,111,16},3}
+};
 constexpr Region NoPictureLabel{368,232,144,24};
 constexpr Region EventNotesPane{0,80,144,24}, EventNotesText{28,80,116,24};
 
@@ -154,6 +161,16 @@ constexpr bool FinalHoursCell(float x, float y, float w, float h) {
 // baked into its colored plate, so a texture pack supplies that whole pane.
 template<class F>
 void ForEachHudTextRegion(int variant, unsigned types, bool clock, F copy) {
+    if (variant >= WorldMapFirst && variant < NoPictureFirst) {
+        // Leave the parchment and map icons in the texture pack intact.
+        if (types & HDFont::WorldMap) {
+            for (auto [region, rows] : WorldMapColumns) {
+                region.height *= rows;
+                copy(region);
+            }
+        }
+        return;
+    }
     if (clock) {
         copy(Region{88, 80, 143, 11});
         copy(FinalHoursStrip);

@@ -118,6 +118,15 @@ if (ANDROID)
     return()
 endif()
 
+file(GLOB_RECURSE fan_assets CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/fan/*.json" "${CMAKE_CURRENT_SOURCE_DIR}/fan/*.png")
+qt_add_resources(mm3d_overlay "mm3d_japanese_prompts" PREFIX "/mm3d"
+    BASE "${PROJECT_SOURCE_DIR}/externals/rocknroll-one"
+    FILES "${PROJECT_SOURCE_DIR}/externals/rocknroll-one/japanese-prompts.ttf")
+qt_add_resources(mm3d_overlay "mm3d_fan" PREFIX "/mm3d" BASE "${CMAKE_CURRENT_SOURCE_DIR}" FILES ${fan_assets})
+target_link_libraries(mm3d_overlay PRIVATE Qt6::Gui)
+target_sources(mm3d_overlay PRIVATE fan_text.cpp fan_text.h)
+
 add_executable(mm3d_player_settings_tests player_settings_bridge_tests.cpp)
 add_executable(mm3d_translation_tests translation_tests.cpp translation.cpp)
 target_include_directories(mm3d_translation_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

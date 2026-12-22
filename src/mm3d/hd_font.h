@@ -66,7 +66,16 @@ constexpr unsigned Width = 256;
 // Five host texels per original sheet pixel leave a clear margin around
 // the four-texel face. Native cell UVs are shared by both atlases.
 constexpr unsigned OutlineScale = 5;
-inline std::array<std::atomic<const void*>,3> outline_sources{};
+constexpr unsigned LatinPages = 3, FontPages = LatinPages + 5;
+struct GlyphLayout {
+    unsigned width, cell_width, cell_height;
+    constexpr float CellU() const { return float(cell_width) / width; }
+};
+constexpr GlyphLayout Latin{256,16,18}, JapaneseBody{1024,16,23}, Furigana{256,8,8};
+constexpr GlyphLayout Layout(unsigned page) {
+    return page < LatinPages ? Latin : page == FontPages-1 ? Furigana : JapaneseBody;
+}
+inline std::array<std::atomic<const void*>,FontPages> outline_sources{};
 inline bool HasOutline(const void* source) {
     if (!source) return false;
     for (const auto& page : outline_sources)
@@ -96,8 +105,8 @@ struct NativeFont {
 inline std::shared_ptr<const NativeFont> keyboard_source;
 std::shared_ptr<const NativeFont> DecodeNativeFont(std::span<const std::uint8_t> file);
 
-// Only exact, unmodified ltn16 sheets are eligible.
-int Identify(std::span<const std::uint8_t> tiled);
+// Latin pages 0..2, Japanese body pages 3..6, furigana page 7.
+int Identify(std::span<const std::uint8_t> tiled, unsigned width = Width);
 std::vector<std::uint8_t> MakeAlpha(unsigned page, std::span<const std::uint8_t> tiled,
                                     float scale = Scale);
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/counter_font.h"
 #include "mm3d/hd_font.h"
+#include "mm3d/fan_text.h"
 #include "mm3d/hud_sampling.h"
 #include "common/color.h"
 #include "counter_font_data.h"
@@ -143,13 +144,6 @@ bool PaintFinalHours(unsigned atlas_width, unsigned atlas_height, float scale, s
 }
 
 bool PaintWorldMap(int variant, Region target, std::span<u8> rgba, float scale) {
-    // Each column contains consecutive equal-height cells. The last column
-    // here is the text portion of Zoom Out, Zoom In and Select.
-    struct Column { Region first; unsigned rows; };
-    static constexpr std::array columns{
-        Column{{0,0,144,19},9}, Column{{144,0,130,19},9}, Column{{274,0,130,19},6},
-        Column{{404,0,108,21},4}, Column{{0,180,192,19},4}, Column{{213,208,111,16},3}
-    };
     static constexpr std::array<std::span<const u8>,RegionalLabelLocales> artwork{
         WorldMapLabelsEN, WorldMapLabelsFR, WorldMapLabelsES, WorldMapLabelsDE, WorldMapLabelsIT,
         WorldMapLabelsEU_FR, WorldMapLabelsEU_ES
@@ -160,12 +154,12 @@ bool PaintWorldMap(int variant, Region target, std::span<u8> rgba, float scale) 
     const auto pixels = qUncompress(compressed.data(), compressed.size());
     constexpr size_t expected = [] {
         size_t bytes = 0;
-        for (auto column : columns) bytes += column.rows * PatchBytes(column.first);
+        for (auto column : WorldMapColumns) bytes += column.rows * PatchBytes(column.first);
         return bytes;
     }();
     if (pixels.size() != expected) return false;
     const auto* src = reinterpret_cast<const u8*>(pixels.constData());
-    for (auto [cell, rows] : columns) {
+    for (auto [cell, rows] : WorldMapColumns) {
         for (unsigned row = 0; row < rows; ++row) {
             CopyLabel(src, cell, target, rgba, scale);
             src += PatchBytes(cell);
@@ -251,6 +245,24 @@ int FindVariant(std::span<const std::uint8_t> tiled, int first, int end) {
     const auto hash = QCryptographicHash::hash(
         QByteArrayView(reinterpret_cast<const char*>(tiled.data()), tiled.size()),
         QCryptographicHash::Sha256).toHex();
+    // These Japanese sheets use the same cell rectangles as the first
+    // variant of each family. Keep the original controls and non-text art.
+    if (FanText::Japanese()) {
+        struct SheetKey { int variant; const char* digest; };
+        constexpr SheetKey keys[] = {
+            {FileDetailFirst, "d79befdae1dfbcaea299eb07a3681b1a5327d55055c3a91987c07a512bed1f1c"},
+            {PictogramFirst, "4e7d90d627864b4145bf950c634346f455a6f42e7cf804a9b25e5ee64653e183"},
+            {HudClockFirst, "5f5c741fe8782378727ecae9e3be4322a17ef8e6eb373bd8535d594f9786435e"},
+            {WorldMapFirst, "70465609b183947d2c33548d71493a7e9c0ba65258bd8c6e77d02da817526b99"},
+            {NoPictureFirst, "593c520d84cb2414e94cb734bef8bba92aba5d35f301a528e0c4e13992ed7518"},
+            {MenuTitleFirst, "f1ac73a2828052546569c8a06b69481808abc04f706969b1a16b686b41a059f1"},
+            {MenuDayFirst, "ef5cab4c7542b80ba695a597d0146924b3bb118fbb8c77566f8513a401c6efb0"},
+            {PressStartFirst, "7ea28670868c2c8b5e730832eb5cf39fd44ff39a3d011aa5cd414668c1c5e5fe"},
+            {PerfectFirst, "704227f4dd8478209ea223daf0fb46454eba34f406d27373ae0107364ed67c09"},
+        };
+        for (const auto& key : keys)
+            if (first <= key.variant && key.variant < end && hash == key.digest) return key.variant;
+    }
     for (int i = first; i < end; ++i)
         if (hash == Digests[i]) return i;
     return -1;
@@ -281,7 +293,7 @@ int Identify(Sheet sheet, std::span<const std::uint8_t> tiled) {
     return FindVariant(tiled, first, end);
 }
 
-bool MakeImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool linear,
+static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool linear,
                std::span<std::uint8_t> bottom_up_rgba, int border, bool items_enabled, bool menu_clock, bool hud_clock, float scale, bool swap_shoulders, bool native_only, unsigned types, int glow_percent) {
     if (!std::ranges::count(HDFont::TextScales, scale)) return false;
     if (sheet == Sheet::Countdown || sheet == Sheet::Perfect) {
@@ -434,6 +446,37 @@ bool MakeImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool linear,
         if (!PaintFinalHours(width, height, scale, bottom_up_rgba)) return false;
     }
     return day || title || PaintArtwork(sheet, {0, 0, unsigned(width), unsigned(height)}, border, bottom_up_rgba, items_enabled, menu_clock, scale, types);
+}
+
+bool MakeImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool linear,
+               std::span<std::uint8_t> bottom_up_rgba, int border, bool items_enabled, bool menu_clock, bool hud_clock, float scale, bool swap_shoulders, bool native_only, unsigned types, int glow_percent) {
+    if (!BaseImage(sheet,tiled,linear,bottom_up_rgba,border,items_enabled,menu_clock,hud_clock,
+                   scale,swap_shoulders,native_only,types,glow_percent)) return false;
+#ifndef ANDROID
+    if (!native_only && FanText::HasArtwork()) {
+        const char* name = nullptr;
+        switch (sheet) {
+        case Sheet::MenuTitle: name="MenuTitle"; break;
+        case Sheet::MenuDay: name="MenuDay"; break;
+        case Sheet::WorldMap: name="WorldMap"; break;
+        case Sheet::HudClock:
+            if (Identify(sheet,tiled)!=NativeHud) name="HudClock";
+            break;
+        case Sheet::Pictogram: if (types & HDFont::MenuDays) name="Pictogram"; break;
+        case Sheet::FileDetails: if (types & HDFont::FileLabels) name="FileDetails"; break;
+        case Sheet::NoPicture: if (types & HDFont::NoPicture) name="NoPicture"; break;
+        case Sheet::PressStart: name="PressStart"; break;
+        case Sheet::Countdown:
+            // Japan uses the same complete, resolution-specific 3-2-1-Go! page as US English.
+            if (!FanText::Japanese()) name="Countdown";
+            break;
+        case Sheet::Perfect: name="Perfect"; break;
+        default: break;
+        }
+        if (name) return FanText::Paint(name,bottom_up_rgba,scale,types,glow_percent);
+    }
+#endif
+    return true;
 }
 
 static void PaintGlyph(const u8* ia, Region cell, int border, Region target, std::span<u8> rgba, float scale) {

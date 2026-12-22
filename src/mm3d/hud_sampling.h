@@ -30,7 +30,7 @@ struct Atlas {
 inline constexpr unsigned RGBA4 = 4, IA4 = 9, I4 = 10, A4 = 11, ETC1 = 12, ETC1A4 = 13;
 inline constexpr std::array CountdownAtlases{
     // Minigame countdown numerals and Go! lettering.
-    Atlas{128, 128, ETC1A4, 0x260063eb411c7535ULL}, // US English, EU English
+    Atlas{128, 128, ETC1A4, 0x260063eb411c7535ULL}, // US English, EU English, Japanese
     Atlas{128, 128, ETC1A4, 0x9ca1cd9f6cb71d8cULL}, // US French
     Atlas{128, 128, ETC1A4, 0x15ce33172da35d47ULL}, // US Spanish, EU Spanish
     Atlas{128, 128, ETC1A4, 0x5bbbf56cbf580fe8ULL}, // EU Dutch
@@ -44,6 +44,7 @@ constexpr bool CountdownAtlas(unsigned w,unsigned h,unsigned format,std::optiona
 }
 inline constexpr std::array PerfectAtlases{
     // Minigame Perfect! lettering and highlights.
+    Atlas{256, 64, ETC1A4, 0x7b034f013f4a589aULL}, // Japanese
     Atlas{256, 64, ETC1A4, 0xfd22c9a358343696ULL}, // US English, EU English
     Atlas{256, 64, ETC1A4, 0x6782c6edd45b436fULL}, // US French
     Atlas{256, 64, ETC1A4, 0xeb21f3da96182ae9ULL}, // US Spanish
@@ -131,6 +132,7 @@ inline constexpr std::array Atlases{
     Atlas{256, 256, ETC1A4, 0x516b392227c78bf7ULL}, // Common message plate
     Atlas{256, 256, ETC1A4, 0x1ac7ba0e6ca03f98ULL}, // Shared English, French and Spanish message plate
     Atlas{256, 128, RGBA4, 0x42092c380c6e1423ULL}, // Message pictograms, choice and wait cursors, English
+    Atlas{256, 128, RGBA4, 0x2088fd70f434c1e5ULL}, // Japanese pictograms, including ocarina notes
     Atlas{256, 128, RGBA4, 0x774a9cf9eb023a2bULL}, // French
     Atlas{256, 128, RGBA4, 0x18e599335a28312dULL}, // Spanish
     Atlas{256, 128, RGBA4, 0x3f77d7eff24e29f8ULL}, // EU French
