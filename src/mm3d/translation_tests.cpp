@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/translation.h"
+#include "mm3d/classic_bombers.h"
+#include "mm3d/classic_bomber_fan.h"
 #include "common/hash.h"
 #include "mm3d/hud_sampling.h"
 #include "mm3d/game_folder.h"
@@ -21,6 +23,7 @@
 #include <iostream>
 
 namespace T = MM3D::Translation;
+namespace Bombers = MM3D::ClassicBombers;
 using T::U32;
 void Check(bool ok, const char* reason) {
     if (!ok) { std::cerr << reason << '\n'; std::exit(1); }
@@ -34,11 +37,21 @@ void Write(const QString& path, const QByteArray& bytes) {
 }
 U32 Word(const QByteArray& bytes, U32 offset) { return qFromLittleEndian<U32>(bytes.constData() + offset); }
 void Put(QByteArray& bytes, U32 offset, U32 value) { qToLittleEndian(value, bytes.data() + offset); }
-QByteArray Synthetic(const QByteArray& sample = "translated-") {
+QByteArray Synthetic(const QByteArray& sample = "translated-", bool bombers = false) {
     std::map<U32, std::pair<U32,U32>> ids{{0x0008,{0x3fffffff,0}}, {0xc01,{0x3fffffff,0xff0001}},
                                        {0x1b8a,{0x3fffffff,0}}};
     for (const auto& r : MM3D::SingleScreenText::Replacements) ids.emplace(r.id, std::pair{0x3fffffffu,0u});
     for (const auto& r : MM3D::Prices::Messages) ids.emplace(r.id, std::pair{r.metadata,0u});
+    if (bombers) {
+        for (const U32 id : {0x70d, 0x70e, 0x737, 0x2053})
+            ids[id] = {0x3fffffff, 0xff0000};
+        ids[0x70c] = {0x3fffffff, 0xff1001};
+        ids[0x738] = {0x3fffffff, 0xff0001};
+        ids[0x50] = {0x3fffffff, 0x6d1020};
+        ids[0x2163] = {0x3fffffff, 0xcc0060};
+        for (U32 id = 0x8000; ids.size() < Bombers::OriginalCount; ++id)
+            ids.emplace(id, std::pair{0x3fffffffu, 0u});
+    }
     QByteArray bytes(16 + ids.size() * 20, '\0');
     Put(bytes,0,0x47534d47); Put(bytes,4,1); Put(bytes,8,U32(ids.size())); Put(bytes,12,8);
     U32 row = 16;
@@ -46,6 +59,10 @@ QByteArray Synthetic(const QByteArray& sample = "translated-") {
         Put(bytes,row,id); Put(bytes,row+4,attrs.first); Put(bytes,row+8,attrs.second);
         QByteArray text = id == 0x09e3 ? QByteArray("Foto: \x7f\0%\0 \0!\x7f\0\0",16)
             : sample + QByteArray::number(id) + QByteArray("\x7f\0\0\0",4);
+        if (id == Bombers::NotebookRules) {
+            const auto rules = Bombers::Dialogue::Encode({id, "1. Open\f2. Share\f3. Explore"});
+            text = QByteArray(reinterpret_cast<const char*>(rules.data()), rules.size());
+        }
         const auto size = (text.size()+1)&~1;
         Put(bytes,row+12,U32(bytes.size())); Put(bytes,row+16,U32(size));
         bytes.append(text); if (text.size()!=size) bytes.append('\0'); row+=20;
@@ -144,6 +161,93 @@ void Exercise(const std::string& directory) {
     Check(T::Mount(directory).empty() && !T::active.load(),"next session disabled");
     Check(T::SetEnabled(directory,true),"reenable pack");
     Check(!T::Mount(directory).empty(),"next session reenabled");
+}
+void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language language,
+                      bool rumors_only = false) {
+    const auto before = T::active.load();
+    Bombers::requested = !rumors_only;
+    Bombers::no_rumors_requested = rumors_only;
+    Check(!T::Mount(directory).empty(), "mount translated Bomber session");
+    const auto pack = T::active.load();
+    for (const auto& [slot, archive] : pack->archives) {
+        const auto file = slot == 2 ? "use.gmsg" : slot == 4 ? "usf.gmsg" : "uss.gmsg";
+        const auto read = [&](const auto& layer) {
+            return Read(QString::fromStdString(layer->romfs) + "message/us/" + file);
+        };
+        Memory original(read(before)), current(read(pack));
+        Check(archive.count == Bombers::Count && !T::IncompatibleBomberPack(current, Memory::Self),
+              "translated Bomber session recognized");
+        Check(T::IncompatibleBomberPack(original, Memory::Self), "reject unexpanded dialogue");
+        auto payload = [](const Memory& m, U32 id) {
+            const auto row = m.Row(id);
+            return m.bytes.mid(Word(m.bytes, row + 12), Word(m.bytes, row + 16));
+        };
+        auto rules = payload(original, Bombers::NotebookRules);
+        if (rumors_only) {
+            const QByteArray page("\x7f\0\x02\0", 4);
+            Check(rules.count(page) == 2, "original three-page explanation");
+            const auto first = rules.indexOf(page), last = rules.lastIndexOf(page);
+            auto final = rules.mid(last);
+            const auto number = final.indexOf('3');
+            if (number >= 0)
+                final[number] = '2';
+            rules = (rules.left(first) + final).leftJustified(rules.size(), '\0');
+        }
+        Check(payload(current, Bombers::NotebookRules) == rules, "localized Notebook reminder");
+        for (const auto& english : Bombers::Dialogue::Lines) {
+            const auto line = Bombers::Dialogue::LocalizeFan(english, language);
+            const auto expected = line.id == Bombers::JimRules ? rules :
+                                  line.source ? payload(original, line.source) : [&]() {
+                const auto encoded = Bombers::Dialogue::Encode(line);
+                return QByteArray(reinterpret_cast<const char*>(encoded.data()), encoded.size());
+            }();
+            Check(!expected.isEmpty() && payload(current, line.id) == expected, "localized Bomber row");
+        }
+        for (const U32 id : {0x50, 0x70c, 0x738, 0x2053, 0x2163})
+            Check(payload(current, id) == payload(original, id), "keep imported quest messages");
+        for (const auto& [id, entry] : archive.entries) {
+            Check(Word(current.bytes, current.Row(id) + 12) == entry.offset,
+                  "runtime variants follow the expanded index");
+            if (entry.variants.size() > 1) {
+                Check(T::Apply(current, Memory::Self, id, entry.kind, 1) &&
+                      T::Apply(current, Memory::Self, id, entry.kind, 0),
+                      "switch and restore variants alongside Bomber rows");
+            }
+        }
+        Check(current.bytes == read(pack), "variant round trip preserves all Bomber messages");
+    }
+    Bombers::requested = false;
+    Bombers::no_rumors_requested = false;
+    Check(!T::Mount(directory).empty(), "restart without classic dialogue");
+    const auto restored = T::active.load();
+    for (const auto& [slot, archive] : restored->archives)
+        Check(archive.count == Bombers::OriginalCount, "private rows removed on restart");
+}
+
+void BomberTranslations(const QString& root) {
+    namespace Fan = MM3D::FanText;
+    const auto input = root + "/bomber-input";
+    const auto path = input + "/message/us/usf.gmsg";
+    const auto directory = (root + "/bomber-config").toStdString();
+    auto bytes = Synthetic("translated-", true);
+    Write(path, bytes);
+    Check(T::Import(input.toStdString(), directory).empty(), "import Bomber fixture");
+    for (unsigned i = 1; i < Fan::Count; ++i) {
+        const auto language = static_cast<Fan::Language>(i);
+        Check(T::SetLanguage(directory, language) && !T::Mount(directory).empty(), "select fan language");
+        CheckBomberLayer(directory, language);
+        CheckBomberLayer(directory, language, true);
+    }
+    // A private ID collision must leave the imported script usable.
+    Put(bytes, Memory(bytes).Row(0x70e), 0x710);
+    Write(path, bytes);
+    Bombers::requested = true;
+    Check(T::Import(input.toStdString(), directory).empty() &&
+          T::SetLanguage(directory, Fan::Polish) && !T::Mount(directory).empty(), "mount conflicting pack");
+    const auto& archive = T::active.load()->archives.at(4);
+    Check(!archive.bomber_compatible && archive.count == Bombers::OriginalCount, "preserve conflicting pack");
+    Bombers::requested = false;
+    T::active.store(nullptr);
 }
 // The same place can appear in a centered banner and an edge-aligned map label.
 // Measure the final bottom-up texture, including the outline, at each HD scale.
@@ -439,6 +543,7 @@ int main(int argc,char** argv) {
         return 0;
     }
     QTemporaryDir temp; Check(temp.isValid(),"temporary root");
+    BomberTranslations(temp.path());
     Detection(temp.path());
     GameLanguageSlots(temp.path());
     const auto input=temp.path()+"/input", config=temp.path()+"/config";
@@ -504,6 +609,8 @@ int main(int argc,char** argv) {
         }
         Exercise(real);
         if (argc == 3) {
+            CheckBomberLayer(real, static_cast<Fan::Language>(std::stoi(argv[2])));
+            CheckBomberLayer(real, static_cast<Fan::Language>(std::stoi(argv[2])), true);
             MM3D::PlayerSettings::boot_text_language =
                 MM3D::PlayerSettings::BootTextLanguage(T::active.GameLanguage(5));
             Check(Fan::Current() == static_cast<Fan::Language>(std::stoi(argv[2])),

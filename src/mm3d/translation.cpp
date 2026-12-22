@@ -16,6 +16,8 @@
 #include <QtEndian>
 #include "common/logging/log.h"
 #include "mm3d/single_screen_text_data.h"
+#include "mm3d/classic_bombers.h"
+#include "mm3d/classic_bomber_fan.h"
 #include "mm3d/classic_owl_text_data.h"
 #include "mm3d/classic_owl_return_text.h"
 #include "mm3d/classic_double_time_text.h"
@@ -111,6 +113,24 @@ std::map<U32, Message> Parse(const QByteArray& bytes) {
                 "Overlapping translation message payloads.");
     return messages;
 }
+// Check the common line template, choice and farewell before reusing their
+// attributes. A conflicting pack can still run with its own dialogue.
+bool BomberCompatible(const std::map<U32, Message>& messages) {
+    if (messages.size() != ClassicBombers::OriginalCount) return false;
+    for (const auto& line : ClassicBombers::Dialogue::Lines)
+        if (messages.contains(line.id)) return false;
+    constexpr std::pair<U32, U32> required[]{
+        {0x50, 0x6d1020}, {0x70c, 0xff1001}, {0x70d, 0xff0000}, {0x737, 0xff0000},
+        {0x738, 0xff0001}, {0x2053, 0xff0000}, {0x2163, 0xcc0060},
+    };
+    for (const auto& [id, flags] : required) {
+        const auto it = messages.find(id);
+        if (it == messages.end() || it->second.metadata != 0x3fffffff ||
+            it->second.flags != flags)
+            return false;
+    }
+    return true;
+}
 // Build local runtime variants from existing, tested DekUI messages. Imported game
 // archives stay local. All untouched entries keep
 // their original bytes, attributes and IDs. Extra capacity is allocated in the
@@ -119,8 +139,23 @@ Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {
                 FanText::Language profile = FanText::Off) {
     auto messages = Parse(bytes);
     Archive archive;
-    archive.count = Word(bytes, 8);
     Put(bytes, 12, language);
+    // Only the session-private layer is localized. Merge before allocating
+    // variants so every runtime edit uses the final row and payload offsets.
+    archive.bomber_compatible = profile != FanText::Off && BomberCompatible(messages);
+    if (archive.bomber_compatible && ClassicBombers::NeedsDialogue()) {
+        const auto expanded = ClassicBombers::MergeDialogue(
+            ClassicBombers::Bytes(bytes.begin(), bytes.end()),
+            [profile](auto line) { return ClassicBombers::Dialogue::LocalizeFan(line, profile); },
+            false, ClassicBombers::no_rumors_requested);
+        if (expanded.empty() || expanded.size() > MaxFile) {
+            archive.bomber_compatible = false;
+        } else {
+            bytes = QByteArray(reinterpret_cast<const char*>(expanded.data()), expanded.size());
+            messages = Parse(bytes);
+        }
+    }
+    archive.count = Word(bytes, 8);
     const auto add = [&](U32 id, Kind kind, const std::vector<Variant>& replacements) {
         const auto found = messages.find(id);
         Require(found != messages.end(), "Translation is missing a message required by DekUI.");

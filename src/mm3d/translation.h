@@ -32,6 +32,7 @@ struct Entry {
 struct Archive {
     std::map<U32, Entry> entries;
     U32 archive_size{}, count{};
+    bool bomber_compatible = false;
 };
 struct Pack {
     std::map<U32, Archive> archives;
@@ -90,20 +91,29 @@ inline std::string RomFS() {
 inline bool Pointer(U32 p, U32 size) {
     return p >= 0x100000 && size <= 0x1000000 && p <= 0x40000000 - size;
 }
-template<class M> bool Owns(M& m, U32 self) {
-    const auto pack = active.load();
-    if (!pack || !Pointer(self, 20)) return false;
+template<class M> const Archive* OwnedArchive(const Pack& pack, M& m, U32 self) {
+    if (!Pointer(self, 20)) return nullptr;
     const auto base = m.Read(self + 4);
-    if (!base || !Pointer(*base, 16)) return false;
+    if (!base || !Pointer(*base, 16)) return nullptr;
     const auto language = m.Read(*base + 12);
-    if (!language) return false;
-    const auto slot = pack->archives.find(*language);
-    if (slot == pack->archives.end()) return false;
+    if (!language) return nullptr;
+    const auto slot = pack.archives.find(*language);
+    if (slot == pack.archives.end()) return nullptr;
     const auto& a = slot->second;
     return Pointer(*base, a.archive_size) &&
         m.Read(self + 8) == *base + 16 && m.Read(self + 12) == a.archive_size &&
         m.Read(self + 16) == 20 && m.Read(*base) == 0x47534d47 &&
-        m.Read(*base + 4) == 1 && m.Read(*base + 8) == a.count;
+        m.Read(*base + 4) == 1 && m.Read(*base + 8) == a.count ? &a : nullptr;
+}
+template<class M> bool Owns(M& m, U32 self) {
+    const auto pack = active.load();
+    return pack && OwnedArchive(*pack, m, self);
+}
+template<class M> bool IncompatibleBomberPack(M& m, U32 self) {
+    const auto pack = active.load();
+    if (!pack) return false;
+    const auto* archive = OwnedArchive(*pack, m, self);
+    return !archive || !archive->bomber_compatible;
 }
 template<class M> bool Apply(M& m, U32 self, U32 id, Kind kind, unsigned variant) {
     const auto pack = active.load();
