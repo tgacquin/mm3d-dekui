@@ -8,6 +8,7 @@
 #include "mm3d/native_minimap.h"
 #include "mm3d/native_startup.h"
 #include "mm3d/photo_capture.h"
+#include "mm3d/notebook_popups.h"
 #include <span>
 namespace MM3D::PlayerHud {
 using namespace NativeInventory;
@@ -1009,7 +1010,7 @@ struct Hook {
         if(hud2){
             PlaceCounterNumbers(m,layout,now);SpaceHearts(m,nodes);ExpandOutlineQuads(m,nodes);
             const U32 hearts=find("heart_status");
-            if(hearts && DrinkingFromBottle(m)) {
+            if(hearts && (NotebookPopups::displayed.OnScreen(m) || DrinkingFromBottle(m))) {
                 VisibleChildren(m,hearts,[&](U32 slot) {
                     if(!LayoutNamed(m,m.Read(slot+0x20).value_or(0),"Heart"))return;
                     const U32 flags=*m.Read(slot+0xd4);

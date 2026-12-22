@@ -36,6 +36,7 @@
     "classic_double_time": false,
     "classic_fairy_rewards": false,
     "classic_bombers": false,
+    "classic_notebook_popups": false,
     "sword_activate_owls": false,
     "disable_bomber_approach": false,
     "disable_tatl_reminders": false,
@@ -897,7 +898,7 @@
   },
   "profile_hashes": {
     "notebook.json": "2eec6780836b0a6ee2d8b413b98d64e6421269224973745a8ec70cc92eca0d40",
-    "presentation.json": "87cfba1379099119541b4277e4c96ed0411a5962e26836e495fe6ff6df711da1"
+    "presentation.json": "708ae0ee4d38efac1e1290fe9d01ed905c6ee65206c47777b1a96d7fd474ae76"
   },
   "retired_profiles": {
     "config/mm3d-local/title-screen/version.json": "b88f3593ac34151989590bd439405bced9d76f3ab73b5638f4362d0d26b5f65f",

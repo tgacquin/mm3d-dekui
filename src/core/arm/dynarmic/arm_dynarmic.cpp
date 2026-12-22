@@ -11,6 +11,8 @@
 #include "mm3d/classic_double_time.h"
 #include "mm3d/classic_fairy_save.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/notebook_popup_bridge.h"
+#include "mm3d/notebook_popup_plate.h"
 #include "mm3d/notebook_inspector.h"
 #include "mm3d/camera_instruction_probe.h"
 #include "mm3d/form_camera.h"
@@ -629,6 +631,14 @@ public:
                 vaddr==MM3D::MenuSound::PC ? MM3D::MenuSound::CodeMatches(code) : MM3D::MenuSound::CloseCodeMatches(code)))
                 return MM3D::MenuSound::Instruction(vaddr,*instruction);
         }
+        if (instruction && MM3D::NotebookPopups::enabled) {
+            if (const auto hook = MM3D::NotebookPopups::Site(vaddr, *instruction)) {
+                const auto process = parent.system.Kernel().GetCurrentProcess();
+                if (process && process->codeset && process->codeset->program_id == MM3D::Region::USA &&
+                    MM3D::NotebookPopups::CodeMatches(memory))
+                    return hook;
+            }
+        }
         if (instruction && MM3D::ClassicBombers::requested &&
             MM3D::ClassicBombers::Instruction(vaddr, *instruction) != *instruction) {
             const auto process = parent.system.Kernel().GetCurrentProcess();
@@ -941,6 +951,14 @@ public:
 
     void CallSVC(std::uint32_t swi) override {
 #ifdef ENABLE_MM3D_PRESENTATION
+        if (swi >= MM3D::NotebookPopups::SVC &&
+            swi < MM3D::NotebookPopups::SVC + MM3D::NotebookPopups::sites.size() &&
+            MM3D::NotebookPopups::enabled) {
+            MM3D::NotebookPopups::Dispatch(memory, parent.jit->Regs(), parent.jit->ExtRegs(),
+                                          swi - MM3D::NotebookPopups::SVC,
+                                          parent.system.CoreTiming().GetGlobalTimeUs().count());
+            return;
+        }
         static_assert(MM3D::NativeMenuRate::FirstSVC + MM3D::NativeMenuRate::Sites.size() <=
                       MM3D::ShopCursor::FirstSVC);
         static_assert(MM3D::BottleHealing::FirstSVC + MM3D::BottleHealing::PCs.size() <=
@@ -1437,7 +1455,12 @@ public:
             else if(swi==MM3D::MenuSound::CloseVoiceSVC)MM3D::MenuSound::ResolveCloseVoice(guest,r);
             else if(swi==MM3D::MenuSound::TextSVC)pause_popup.TextArgument(guest,r);
             else if(swi==MM3D::MenuSound::InventorySVC)menu_close_cue.InventoryCall(guest,r);
-            else if(swi==MM3D::MenuSound::StartSVC)MM3D::MenuSound::StartOptionsForCue(guest,r);
+            else if (swi == MM3D::MenuSound::StartSVC) {
+                if (MM3D::NotebookPopups::enabled)
+                    MM3D::NotebookPopups::Sound(r[6], r[1],
+                        parent.system.CoreTiming().GetGlobalTimeUs().count());
+                MM3D::MenuSound::StartOptionsForCue(guest, r);
+            }
             else MM3D::MenuSound::Store(guest,menu_sound_context,r[4],r[0],r[13]);
             return;
         }
@@ -1887,6 +1910,12 @@ public:
                      Settings::values.custom_textures.GetValue() && parent.system.CustomTexManager().HasColorReplacement(
                          MM3D::ItemNumbers::TiledAtlasHash,MM3D::ItemNumbers::LegacyAtlasHash));}
                 MM3D::PauseCursorLayers::OrderEquippedFrames(guest,inventory_hook,regs[4]);
+                if (MM3D::NotebookPopups::enabled && !inventory_hook.frames.empty()) {
+                    MM3D::NotebookPopups::CapturePlate(
+                        guest, inventory_hook.frames.back(), regs[4],
+                        parent.system.CoreTiming().GetGlobalTimeUs().count(), MM3D::guest_frames.load(),
+                        MM3D::LinkPoseCapture::interpolation_generation.load());
+                }
                 dialogue_hook.advance.Render(guest,dialogue_hook.indicator_draws.emplace_back(),regs[4],
                     parent.system.CoreTiming().GetGlobalTimeUs().count());
                 if(MM3D::CameraMidpoint::PresentPairs()) {

@@ -25,6 +25,7 @@
 #include "core/hle/service/service.h"
 #include "core/movie.h"
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/notebook_popups.h"
 #include "mm3d/input_latency.h"
 #include "mm3d/first_person_aim.h"
 #include "mm3d/shop_cursor.h"
@@ -240,6 +241,11 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
         MM3D::OcarinaInput::Filter(state.hex);
         MM3D::ClassicSaving::FilterArrivalPad(state.hex,circle_pad_x,circle_pad_y);
         MM3D::FileSelectInput::Filter(state.hex,circle_pad_x,circle_pad_y);
+        if (MM3D::NotebookPopups::enabled) {
+            const auto now = system.CoreTiming().GetGlobalTimeUs().count();
+            MM3D::NotebookPopups::Input(system.Memory(), state.hex, now);
+            MM3D::NotebookPopups::Movement(system.Memory(), state.hex, circle_pad_x, circle_pad_y, now);
+        }
 #endif
 
         mem->pad.current_state.hex = state.hex;
@@ -357,6 +363,11 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
         MM3D::OcarinaInput::Filter(state.hex);
         MM3D::ClassicSaving::FilterArrivalPad(state.hex,circle_pad_x,circle_pad_y);
         MM3D::FileSelectInput::Filter(state.hex,circle_pad_x,circle_pad_y);
+        if (MM3D::NotebookPopups::enabled) {
+            const auto now = system.CoreTiming().GetGlobalTimeUs().count();
+            MM3D::NotebookPopups::Input(system.Memory(), state.hex, now);
+            MM3D::NotebookPopups::Movement(system.Memory(), state.hex, circle_pad_x, circle_pad_y, now);
+        }
 #endif
 
         const DirectionState direction = GetStickDirectionState(circle_pad_x, circle_pad_y);

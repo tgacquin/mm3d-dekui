@@ -3,6 +3,7 @@
 #include "mm3d/native_snapshot.h"
 #include "mm3d/classic_fairies.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/notebook_popups.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_save_store.h"
 #include <array>
@@ -52,6 +53,7 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     QJsonObject settings;
     if (!directory.empty() && profile.open(QIODevice::ReadOnly))
         settings = QJsonDocument::fromJson(profile.readAll()).object();
+    NotebookPopups::StartSession(title, settings.value("classic_notebook_popups").toBool());
     ClassicBombers::requested = settings.value("classic_bombers").toBool();
     std::scoped_lock lock(mutex);
     Region::active_title = title;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "classic_saving.h"
 #include "region.h"
+#include "notebook_popups.h"
 #include "classic_save_store.h"
 #include <QTemporaryDir>
 #include <cstdlib>
@@ -25,6 +26,35 @@ int main() {
         Require(x==(classic&&pending?0:154)&&y==(classic&&pending?0:-154),"arrival stick cannot move or turn Link");
     }
     QTemporaryDir temp;Require(temp.isValid(),"temp");
+    namespace P = MM3D::NotebookPopups;
+    const auto directory = (temp.path() + "/").toStdString();
+    auto profile = temp.filePath("presentation.json");
+    Write(profile, R"({"classic_bombers":true})");
+    StartSession(MM3D::Region::USA, directory);
+    Require(!P::requested && !P::enabled, "Classic Bombers does not enable pop-ups");
+    Write(profile, R"({"classic_notebook_popups":true})");
+    for (auto region : {MM3D::Region::Japan, MM3D::Region::Europe}) {
+        StartSession(region, directory);
+        Require(!P::requested && !P::enabled, "unsupported regions bypass pop-ups");
+    }
+    StartSession(MM3D::Region::USA, directory);
+    Require(P::requested && !P::enabled, "wait for compatible dialogue");
+    P::enabled = true;
+    for (auto site : P::sites)
+        Require(P::Site(site.pc, site.word) && !P::Site(site.pc, site.word ^ 1),
+                "only hook matching instructions");
+    Require(!P::Site(0x1d76b4, 0xe2804044), "leave native icon selection alone");
+    P::q.add(0x213b);
+    P::displayed = {1, 2, 0x213b};
+    P::Arm(1);
+    P::ObserveWindow(1);
+    P::held = 1;
+    Write(profile, R"({"classic_notebook_popups":false})");
+    StartSession(MM3D::Region::USA, directory);
+    Require(!P::requested && !P::enabled && !P::gate && !P::held && !P::motionWindow &&
+                !P::q.count && !P::displayed.id, "restart clears pending dialogue and input gates");
+    for (auto site : P::sites)
+        Require(!P::Site(site.pc, site.word), "disabled pop-ups install no instruction hooks");
     const auto check_region = [&](auto title, const QString& low) {
         StartSession(title);
         Require(!BeginWrite(0,Kind::Cycle), "a new session must register its own save paths");

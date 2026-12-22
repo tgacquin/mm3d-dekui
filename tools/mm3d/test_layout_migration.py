@@ -25,6 +25,7 @@ class LayoutMigrationTests(unittest.TestCase):
 
     def test_preserve_supported_preferences_and_default_missing_fields(self):
         choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_bombers': True,
+                   'classic_notebook_popups': True,
                    'stick_click_controls': False, 'disable_fog': True,
                    'single_screen_text': False, 'game_camera_fov': 68, 'prop_draw_distance': 2.5,
                    'interpolation_60fps': False, 'damage_multiplier': 4, 'red_potion_hearts': 3}

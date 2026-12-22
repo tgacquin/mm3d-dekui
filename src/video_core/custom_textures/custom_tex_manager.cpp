@@ -15,6 +15,10 @@
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
+#ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/notebook_popup_paper.h"
+#include "mm3d/notebook_popups.h"
+#endif
 #include "video_core/rasterizer_cache/surface_params.h"
 #include "video_core/rasterizer_cache/utils.h"
 
@@ -58,7 +62,11 @@ CustomTexManager::CustomTexManager(Core::System& system_)
     : system{system_}, image_interface{*system.GetImageInterface()},
       async_custom_loading{Settings::values.async_custom_loading.GetValue()} {}
 
-CustomTexManager::~CustomTexManager() = default;
+CustomTexManager::~CustomTexManager() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    MM3D::NotebookPopups::SetPaper({});
+#endif
+}
 
 void CustomTexManager::TickFrame() {
     MICROPROFILE_SCOPE(CustomTexManager_TickFrame);
@@ -133,6 +141,22 @@ void CustomTexManager::FindCustomTextures() {
             material->AddMapTexture(texture);
         }
     }
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::NotebookPopups::requested) {
+        // Resolve once while indexing, even if no notebook screen has opened yet.
+        // Use the pack's own aliases and flip setting. The render thread never
+        // touches the pack's texture pointers or reads files during a popup.
+        MM3D::NotebookPopups::PaperPtr paper;
+        const auto background = material_map.find(MM3D::NotebookPopups::PaperHash(use_new_hash));
+        if (background != material_map.end()) {
+            auto* color = background->second->Map(MapType::Color);
+            if (color && color->file_format == CustomFileFormat::PNG &&
+                color->LoadFromDisk(flip_png_files) && color->format == CustomPixelFormat::RGBA8)
+                paper = MM3D::NotebookPopups::CopyPaper(*color);
+        }
+        MM3D::NotebookPopups::SetPaper(std::move(paper));
+    }
+#endif
     indexed_with_new_hash = use_new_hash;
     textures_loaded = true;
 }

@@ -32,6 +32,7 @@
 
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/magic_border.h"
+#include "mm3d/notebook_popup_plate.h"
 #include "mm3d/counter_font.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/cpu_interpolation.h"
@@ -4299,6 +4300,71 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                 texture_view = corner->ImageView();
             else if (auto* font = res_cache.GetHDFontSurface(surface, texture, texture_index, pica.vs_setup, filter))
                 texture_view = font->ImageView();
+        }
+#endif
+#ifdef ENABLE_MM3D_PRESENTATION
+        namespace Popup = MM3D::NotebookPopups;
+        if (Popup::enabled && !is_feedback_loop && texture_index == 0 &&
+            MM3D::MessageInterpolation::Candidate(
+                pica.vs_setup.GetProgramCodeHash(), pica.vs_setup.GetSwizzleDataHash(),
+                unsigned(regs.pipeline.num_vertices), pica.vs_setup.uniforms.f[10].w.ToFloat32(),
+                true)) {
+            Popup::Plate bg;
+            {
+                std::scoped_lock guard(Popup::lock);
+                bg = Popup::active;
+            }
+            const auto frame = MM3D::guest_frames.load();
+            if (bg.pane.source[0] && frame >= bg.frame && frame - bg.frame <= 1) {
+                MM3D::MessageInterpolation::Values u{};
+                for (unsigned r : {10u, 11u, 12u, 13u, 94u, 95u})
+                    for (unsigned c = 0; c < 4; c++)
+                        u[r][c] = pica.vs_setup.uniforms.f[r][c].ToFloat32();
+                if (Popup::Fits(bg, u, frame,
+                                MM3D::LinkPoseCapture::interpolation_generation.load()) &&
+                    u[10][2] == 94 && u[94][3] == 1 && u[95][2] == .25f && u[95][1] == 0) {
+                    const auto paper = Popup::GetPaper(Settings::values.custom_textures.GetValue());
+                    auto& page = notebook_pages[paper ? 1 : 0];
+                    if (!page) {
+                        VideoCore::SurfaceParams params{};
+                        params.width = params.stride = 1024;
+                        params.height = 1024;
+                        params.pixel_format = VideoCore::PixelFormat::IA4;
+                        params.UpdateParams();
+                        const auto info = Pica::Texture::TextureInfo::FromPicaRegister(
+                            texture.config, texture.format);
+                        const auto ref = memory.GetPhysicalRef(texture.config.GetPhysicalAddress());
+                        const u32 bytes = info.stride * (info.height / 8);
+                        if (ref && info.width >= 8 && info.height >= 8 && info.width <= 2048 &&
+                            info.height <= 2048 && !(info.width % 8) && !(info.height % 8) &&
+                            bytes && ref.GetSize() >= bytes) {
+                            const auto raw = ref.GetReadBytes<u8>(bytes);
+                            // The normal message occupies the top quarter of the atlas.
+                            const auto center = Pica::Texture::LookupTexture(
+                                raw.data(), info.width / 2, info.height / 8, info)[3];
+                            const u32 size = params.width * params.height * 4;
+                            auto staging = runtime.FindStaging(size, true);
+                            std::fill_n(staging.mapped.data(), size, 0);
+                            for (unsigned y = 0; y < 256; y++) {
+                                auto* dst = staging.mapped.data() + (1023 - y) * 4096;
+                                for (unsigned x = 0; x < 1024; x++, dst += 4) {
+                                    auto alpha = Pica::Texture::LookupTexture(
+                                        raw.data(), x * info.width / 1024, y * info.height / 1024,
+                                        info)[3];
+                                    const auto mask = Popup::PaperAlpha(alpha, center);
+                                    const auto ink = paper ? paper->Color(x, y, mask)
+                                                           : Popup::Ink((y + .5f) / 256, mask);
+                                    std::copy(ink.begin(), ink.end(), dst);
+                                }
+                            }
+                            page = std::make_unique<Surface>(runtime, params);
+                            page->Upload({staging.offset, size, params.GetRect(), 0}, staging);
+                        }
+                    }
+                    if (page)
+                        texture_view = page->ImageView();
+                }
+            }
         }
 #endif
         update_queue.AddImageSampler(texture_set, texture_index, 0, texture_view, sampler.Handle());

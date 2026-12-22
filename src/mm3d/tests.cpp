@@ -1273,9 +1273,11 @@ int main(int argc, char** argv) {
         Require(!settings.classic_double_time,"classic Double Time defaults off");
         Require(!settings.classic_fairy_rewards,"classic fairy rewards defaults off");
         Require(!settings.classic_bombers,"classic Bombers defaults off");
+        Require(!settings.classic_notebook_popups,"classic Notebook pop-ups defaults off");
         settings.classic_double_time=true;
         settings.classic_fairy_rewards=true;
         settings.classic_bombers=true;
+        settings.classic_notebook_popups=true;
         settings.scale = 1.5;
         Require(settings.player_hud.opacity==1.f&&settings.player_hud.banner_darkness==0.f,"HUD appearance defaults unchanged");
         settings.minimap_parchment={true,.7f,1.35f,.4f,-11.5f,3.25f,1.75f};
@@ -1442,6 +1444,7 @@ int main(int argc, char** argv) {
         Require(loaded.classic_double_time,"classic Double Time persists");
         Require(loaded.classic_fairy_rewards,"classic fairy rewards persists");
         Require(loaded.classic_bombers,"classic Bombers persists");
+        Require(loaded.classic_notebook_popups,"classic Notebook pop-ups persists");
         Require(loaded.song_list.without_scarecrow.songs.y==57.5f && loaded.song_list.songs.y!=57.5f,"independent song layouts persist");
         Require(loaded.song_list.panel_color==settings.song_list.panel_color&&loaded.song_list.panel_color_opacity==.75f,"song panel color persists");
         Require(loaded.prop_draw_distance==3.f,"bush distance persists");
@@ -1516,6 +1519,7 @@ int main(int argc, char** argv) {
         Require(!loaded.classic_double_time,"legacy restoration defaults off");
         Require(!loaded.classic_fairy_rewards,"legacy fairy rewards defaults off");
         Require(!loaded.classic_bombers,"legacy Bombers defaults off");
+        Require(!loaded.classic_notebook_popups,"legacy Notebook pop-ups defaults off");
         Require(loaded.player_hud.player.banner_y==0,"legacy banner offset defaults unchanged");
         Require(loaded.player_hud.player.magic_width==1.f,"legacy profile starts at the new width reference");
         Require(loaded.player_hud.opacity==1.f&&loaded.player_hud.banner_darkness==0.f,"legacy HUD appearance defaults");

@@ -11,6 +11,7 @@
 #include "mm3d/classic_bombers.h"
 #include "mm3d/control_swap_text.h"
 #include "mm3d/name_keyboard.h"
+#include "mm3d/notebook_popup_dialogue.h"
 
 using namespace MM3D::ClassicBombers;
 void Check(bool ok, const char* label) {
@@ -480,10 +481,49 @@ Bytes Load(const char* file) {
     std::ifstream in(file, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
 }
+void CheckPopupDialogue(const Bytes& source, U32 language, bool expanded) {
+    namespace P = MM3D::NotebookPopups;
+    Bytes data = source;
+    if (language != 2 && language != 4 && language != 8) {
+        Check(!P::PrepareDialogue(data, language, expanded) && data == source,
+              "unsupported regions leave dialogue alone");
+        return;
+    }
+    Check(P::PrepareDialogue(data, language, expanded), "prepare US popup dialogue");
+    Check(data.size() == source.size(), "popup edits preserve archive size");
+    unsigned rumors = 0, notices = 0;
+    for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+        const U32 id = Read(data, row, 2);
+        const U32 offset = Read(source, row + 12), length = Read(source, row + 16);
+        if (P::IsRumor(id)) {
+            ++rumors;
+            Check(Read(data, row + 8) == 0xff0000 && Read(data, row + 12) == offset + 8 &&
+                      Read(data, row + 16) == length - 8 &&
+                      Read(data, offset + length - 8, 2) == 0x2b &&
+                      std::equal(data.begin() + offset + 8, data.begin() + offset + length - 8,
+                                 source.begin() + offset + 8),
+                  "rumors keep native text and wrapping with no icon");
+        } else if (id && std::find(std::begin(P::notices), std::end(P::notices), id) !=
+                             std::end(P::notices)) {
+            ++notices;
+            Check(Read(data, row + 8) == (Read(source, row + 8) & 0xffff0000) &&
+                      std::equal(data.begin() + offset, data.begin() + offset + length,
+                                 source.begin() + offset),
+                  "preserve event and character text, icons and timing");
+        } else {
+            Check(std::equal(data.begin() + row, data.begin() + row + Stride, source.begin() + row),
+                  "unrelated dialogue metadata is unchanged");
+        }
+    }
+    Check(rumors == 62 && notices == 192, "all popup messages");
+}
+
 void Assets(const Bytes& archive, const Bytes& scene) {
     const auto text = ExpandDialogue(archive);
     Check(!text.empty() && Read(text, 8) == Count, "regional archive");
     const auto language = Read(archive, 12);
+    CheckPopupDialogue(archive, language, false);
+    CheckPopupDialogue(text, language, true);
     const auto message = [](const Bytes& data, U32 field) {
         const auto off = Read(data, field);
         return std::string(reinterpret_cast<const char*>(data.data() + off), Read(data, field + 4));

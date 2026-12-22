@@ -17,6 +17,7 @@
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_bomber_scene.h"
 #include "mm3d/translation.h"
+#include "mm3d/notebook_popup_dialogue.h"
 #endif
 
 SERIALIZE_EXPORT_IMPL(FileSys::LayeredFS)
@@ -87,7 +88,8 @@ void LayeredFS::Load() {
         const bool usa = patch_path.ends_with("/0004000000125500/romfs/");
         const bool europe = patch_path.ends_with("/0004000000125600/romfs/");
         const bool japan = patch_path.ends_with("/00040000000D6E00/romfs/");
-        if ((usa || europe || japan) && MM3D::ClassicBombers::requested) {
+        const bool popups = usa && MM3D::NotebookPopups::requested && !MM3D::Translation::active.load();
+        if ((usa || europe || japan) && (MM3D::ClassicBombers::requested || popups)) {
             const auto pack = MM3D::Translation::active.load();
             const auto messages = usa ? "/message/us/" : europe ? "/message/eu/" : "/message/jp/";
             const auto tower = file_path_map.find("/scenes/z2_insidetower_info.zsi");
@@ -101,7 +103,7 @@ void LayeredFS::Load() {
                 return bytes;
             };
             std::vector<u8> scene;
-            if (tower != file_path_map.end())
+            if (MM3D::ClassicBombers::requested && tower != file_path_map.end())
                 scene = MM3D::ClassicBombers::SkipSalesmanGift(read(tower->second->relocation));
             if (!scene.empty()) {
                 // The imported layer sits above this one. Its messages are
@@ -125,6 +127,38 @@ void LayeredFS::Load() {
                     }
                 }
                 tower->second->classic_tower = std::move(scene);
+            }
+            if (popups) {
+                // Commit all three together so a language change can never leave
+                // the CPU intercepting records without compatible dialogue.
+                struct Pending {
+                    const char* path;
+                    u32 language;
+                    FileRelocationInfo* file{};
+                    std::vector<u8> bytes{};
+                };
+                std::array<Pending, 3> pending{{
+                    {"/message/us/use.gmsg", 2},
+                    {"/message/us/usf.gmsg", 4},
+                    {"/message/us/uss.gmsg", 8},
+                }};
+                const auto prepare = [&](Pending& entry) {
+                    const auto found = file_path_map.find(entry.path);
+                    if (found == file_path_map.end())
+                        return false;
+                    entry.file = &found->second->relocation;
+                    const bool expanded = entry.file->type == 2 && MM3D::ClassicBombers::resources_ready;
+                    entry.bytes = expanded ? entry.file->patched_file : read(*entry.file);
+                    return MM3D::NotebookPopups::PrepareDialogue(entry.bytes, entry.language, expanded);
+                };
+                if (std::all_of(pending.begin(), pending.end(), prepare)) {
+                    for (auto& entry : pending) {
+                        entry.file->type = 2;
+                        entry.file->size = entry.bytes.size();
+                        entry.file->patched_file = std::move(entry.bytes);
+                    }
+                    MM3D::NotebookPopups::enabled = true;
+                }
             }
         }
 #endif

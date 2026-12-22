@@ -34,6 +34,7 @@
   "classic_double_time": false,
   "classic_fairy_rewards": false,
   "classic_bombers": false,
+  "classic_notebook_popups": false,
   "sword_activate_owls": false,
   "disable_bomber_approach": false,
   "disable_tatl_reminders": false,

@@ -125,6 +125,7 @@ struct Settings {
     bool classic_double_time = false;
     bool classic_fairy_rewards = false;
     bool classic_bombers = false;
+    bool classic_notebook_popups = false;
     bool sword_activate_owls = false;
     bool disable_bomber_approach = false;
     TextboxIndicator::Options textbox_indicator;

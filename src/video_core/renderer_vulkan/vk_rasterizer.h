@@ -342,6 +342,7 @@ private:
     void QueuePauseWorld(Surface& source,const Common::Rectangle<u32>& region);
     std::optional<u64> pause_world_frame;
     std::unique_ptr<Surface> pause_world_image;
+    std::array<std::unique_ptr<Surface>, 2> notebook_pages;
     VkBuffer pause_world_buffer{};
     VmaAllocation pause_world_allocation{};
     const u8* pause_world_pixels{};

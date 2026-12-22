@@ -2269,6 +2269,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         };
         const auto restoration_controls=[&] {
             ImGui::SeparatorText("Bomber's Notebook");
+            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
+                if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
+                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
+            }
+            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
             const bool unsupported =
                 !authoring && ClassicBombers::status == ClassicBombers::Status::Unsupported;
             ImGui::BeginDisabled(unsupported && !menu.classic_bombers);
@@ -2278,11 +2283,28 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             restart_help("Restores the original way to obtain the Bombers' Notebook.");
             if (unsupported)
                 ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
-            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
-                if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
-                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
+            const bool popup_unsupported = !authoring &&
+                (Region::active_title != Region::USA || Translation::active.load() != nullptr);
+            ImGui::BeginGroup();
+            ImGui::BeginDisabled(popup_unsupported && !menu.classic_notebook_popups);
+            if (ImGui::Checkbox("Classic Bomber's Notebook pop-ups", &menu.classic_notebook_popups))
+                save_settings();
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextColored(ImVec4(1.f, 1.f, 1.f, 1.f), "(Experimental)");
+            ImGui::EndGroup();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip()) {
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.f);
+                ImGui::TextUnformatted("Restores original Bomber's Notebook textboxes that appear. "
+                                       "Used for rumors, events, and new people you meet.");
+                ImGui::TextColored(ImVec4(1.f, .3f, .3f, 1.f), "Note:");
+                ImGui::SameLine(0.f, ImGui::CalcTextSize(" ").x);
+                ImGui::TextUnformatted("This feature has not been thoroughly tested and can potentially "
+                                       "cause soft locks or crashes. Use at your own risk.");
+                ImGui::TextUnformatted("Requires the US game with stock dialogue. Restart to apply changes.");
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
             }
-            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
 
             ImGui::SeparatorText("Time and saving");
             if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {
@@ -2332,6 +2354,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu.classic_double_time=false;
                 menu.classic_fairy_rewards = false;
                 menu.classic_bombers = false;
+                menu.classic_notebook_popups = false;
                 menu.sword_activate_owls=false;
                 menu.disable_bomber_approach=false;
                 if (!authoring) {
