@@ -11,6 +11,7 @@ from scipy.ndimage import distance_transform_edt
 ROOT = Path(__file__).resolve().parents[2]
 FONT = ROOT / "externals/dawn-card-fonts/ArchivoBlack-Regular.ttf"
 SS = 8
+PERFECT_BORDER = 3.0  # Native pixels, shared by the normal and flash frames.
 # Face bounds and final punctuation gap, measured in each localized native pane.
 GO = [
     ("Go!", (28, 10, 102, 40), 16), ("Partez!", (6, 11, 121, 40), 5),
@@ -37,7 +38,7 @@ def rgb(code):
 
 def lettering(font, text, box, gap, size, color=None, flash=False):
     left, top, right, bottom = box
-    # Keep a clear half texel inside every UV pane for linear filtering.
+    # Keep face placement fixed when tuning the outer outline.
     margin = 4.5 if color is None else 4.3
     left, top = max(left, margin), max(top, margin)
     right, bottom = min(right, size[0]-margin), min(bottom, size[1]-margin)
@@ -60,7 +61,7 @@ def lettering(font, text, box, gap, size, color=None, flash=False):
                                Image.Resampling.LANCZOS), (round(x0*SS), round(top*SS)))
     mask = np.asarray(face) >= 128
     d = (distance_transform_edt(mask)-distance_transform_edt(~mask))/SS
-    border = 3.8 if color else 4
+    border = 3.8 if color else PERFECT_BORDER
     y = ((np.arange(d.shape[0])+.5)/SS-top)/(bottom-top)
     def gradient(stops):
         return np.stack([np.interp(y, [t for t,_ in stops], [rgb(c)[i] for _,c in stops])
