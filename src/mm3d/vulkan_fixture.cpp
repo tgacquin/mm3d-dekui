@@ -34,6 +34,7 @@
 #include "video_core/shader/generator/glsl_shader_gen.h"
 #include "video_core/shader/generator/shader_uniforms.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
+#include "video_core/rasterizer_cache/mm3d_pictogram.h"
 #include "video_core/rasterizer_cache/utils.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -644,6 +645,22 @@ static void PackedClockFixture(const Vulkan::Instance& instance, Vulkan::Schedul
     row = 0;
     Require(Vulkan::PhotoTransfer::UploadRows(runtime, ink, colors, row), "upload test digits");
     const auto full = params.GetRect();
+    // A 2x replacement for the 256x128 pictogram sheet. Check both directions
+    // and every neighboring pixel, including the number row just above ZL/ZR.
+    Require(VideoCore::BlitSwappedPictogram(runtime, pack, result), "swap custom shoulder prompts");
+    const auto swapped = Vulkan::PhotoTransfer::Read(runtime, result, full);
+    Require(swapped.size() == expected.size(), "read complete swapped pictogram");
+    for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
+        unsigned from = y;
+        if (x >= 352 && x < 416) {
+            if (y >= 224) from -= 160;
+            else if (y >= 64 && y < 96) from += 160;
+        }
+        for (unsigned c = 0; c < 4; ++c)
+            Require(swapped[(y * 512 + x) * 4 + c] == expected[(from * 512 + x) * 4 + c],
+                    "custom shoulder icon or adjacent pixel mismatch");
+    }
+    Require(Vulkan::PhotoTransfer::Read(runtime, pack, full) == expected, "original pictogram preserved");
     const auto compose = [&](int variant, unsigned types, bool clock) {
         runtime.BlitSampledColor(pack, result, {.src_rect = full, .dst_rect = full}, false);
         Counter::ForEachHudTextRegion(variant, types, clock, [&](Counter::Region r) {

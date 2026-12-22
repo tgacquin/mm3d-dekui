@@ -24,6 +24,7 @@
 #include "mm3d/ocarina_vignette.h"
 #include "mm3d/native_menu_rate.h"
 #include "video_core/pica/shader_setup.h"
+#include "video_core/rasterizer_cache/mm3d_pictogram.h"
 #endif
 #include "video_core/custom_textures/custom_tex_manager.h"
 #include "video_core/pica/regs_external.h"
@@ -806,8 +807,8 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
                     overlaps_clock = true;
             }
         }
-        native_glyph_page = swap_glyphs && !found;
-        if (source.IsCustom() && native_glyph_page) return nullptr;
+        // Custom text priority applies to the artwork, not the control mapping.
+        native_glyph_page = swap_glyphs && (!found || (source.IsCustom() && Font::custom_overrides.load()));
         if (!numbers && !found && !samples_hud_number && !swap_glyphs) return nullptr;
         menu_clock = numbers && found && !overlaps_clock;
         if (menu_clock && !(types & Font::MenuClock)) return nullptr;
@@ -835,7 +836,9 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
         sheet == Sheet::FileDetails ? types & (Font::FileLabels | Font::FileNumbers) : 0u) << 3 |
         (unsigned(ammo) << 2) | (unsigned(swap_glyphs) << 1) | unsigned(hd_clock);
     const float scale = (native_glyph_page || native_translation) ? 1.f : MM3D::HDFont::text_scale.load(std::memory_order_relaxed);
+    const bool custom_glyph_page = native_glyph_page && source.IsCustom();
     const auto needs_upload = [&](const CounterPage& page) {
+        if (custom_glyph_page) return false; // Use the verified pack directly on the GPU.
         return !page.surface || page.surface->width != source.width * scale || page.ink_revision != revision ||
                (page.border_radius != border && ((numbers && !(types & Font::Counters)) ||
                 (sheet == Sheet::FileDetails && !(types & Font::FileNumbers)) ||
@@ -874,6 +877,23 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
     }
 
     auto& page = cached_page();
+    if (custom_glyph_page) {
+        const auto pack = source.RealExtent();
+        if (!page.packed_hud || page.packed_hud->width != pack.width || page.packed_hud->height != pack.height) {
+            SurfaceParams params{};
+            params.width = params.stride = pack.width;
+            params.height = pack.height;
+            params.pixel_format = PixelFormat::RGBA8;
+            params.UpdateParams();
+            page.packed_hud = std::make_unique<Surface>(runtime, params);
+            page.hud_material = nullptr;
+        }
+        if (changed || page.hud_material != source.material) {
+            if (!BlitSwappedPictogram(runtime, source, *page.packed_hud)) return nullptr;
+            page.hud_material = source.material;
+        }
+        return page.packed_hud.get();
+    }
     if (!native_glyph_page && page.border_radius != border) {
         // Update only fully painted strips. Native artwork occupies the gaps.
         constexpr std::array number_regions{Counter::CounterDigits, Counter::EventPeriod, Counter::EventComma, Counter::ItemDigits};
@@ -994,7 +1014,7 @@ typename T::Surface* RasterizerCache<T>::GetHDFontSurface(
         source.addr != texture.config.GetPhysicalAddress() ||
         source.width != texture.config.width || source.height != texture.config.height ||
         source.levels != 1) return nullptr;
-    if (source.IsCustom() && Font::custom_overrides.load(std::memory_order_relaxed)) {
+    if (!swap_pictogram && source.IsCustom() && Font::custom_overrides.load(std::memory_order_relaxed)) {
         if (texture.format == Format::A4 && (source.width == Font::Width || source.width == Font::JapaneseBody.width)) {
             const void* address = memory.GetPhysicalPointer(source.addr);
             for (auto& entry : Font::outline_sources) {
@@ -1852,6 +1872,7 @@ void RasterizerCache<T>::ClearAll(bool flush) {
     for (auto& page:MM3D::HDFont::outline_sources) page.store(nullptr,std::memory_order_relaxed);
     for (auto& pages : counter_pages)
         for (auto& page : pages) page.hud_material = nullptr;
+    for (auto& page : swapped_prompt_pages) page.hud_material = nullptr;
 #endif
     const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);
     // Force flush all surfaces from the cache

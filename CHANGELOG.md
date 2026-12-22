@@ -14,6 +14,7 @@
 
 ### Fixes
 
+- Pause menu icons now follow the L/R and ZL/ZR swap when using custom textures.
 - Fixed the camera staying zoomed out after Deku flower flight or pushing a block.
 - Corrected Tatl’s glow in widescreen and improved the placement of Epona’s carrots during the final hours.
 

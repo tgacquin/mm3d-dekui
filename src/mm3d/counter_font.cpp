@@ -353,11 +353,11 @@ static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool lin
             [&](unsigned x, unsigned y) { return native[y * width + x].AsArray(); });
     }
     if (pictogram && swap_shoulders) {
-        // Pictogram.mfl frames 5/6 and 45/46. Exchange complete L/R and ZL/ZR
-        // cells in the localized atlas, including glyphs in native dialogue.
-        for (int y=0; y<16; ++y)
-            std::swap_ranges(native.begin()+y*width+176, native.begin()+y*width+208,
-                             native.begin()+(y+80)*width+176);
+        for (unsigned y = 0; y < ShoulderLR.height; ++y) {
+            const auto lr = native.begin() + (y + ShoulderLR.y) * width + ShoulderLR.x;
+            const auto z = native.begin() + (y + ShoulderZLZR.y) * width + ShoulderZLZR.x;
+            std::swap_ranges(lr, lr + ShoulderLR.width, z);
+        }
     }
     // Mixed layout batches may sample native artwork beside the redrawn cells.
     // Follow the active sampler when expanding that artwork onto the host surface.

@@ -110,6 +110,8 @@ constexpr Region MaskSuffix{264,48,32,16}, SlotBadges{448,176,60,20};
 // Pictogram.mfl's number track selects ten adjacent 16x16 cells in parts.ctxb.
 constexpr Region DoubleTimeCaptions{0,96,192,32};
 constexpr Region PictogramDigits{96,64,160,16};
+// Pictogram.mfl frames 5/6 and 45/46, shared by the pause menu and dialogue.
+constexpr Region ShoulderLR{176, 0, 32, 16}, ShoulderZLZR{176, 80, 32, 16};
 constexpr bool PictogramDigit(float x,float y,float w,float h) {
     for(float inset : {0.f,.5f}) {
         if(y!=PictogramDigits.y+inset || w!=16-2*inset || h!=16-2*inset)continue;
