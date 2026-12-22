@@ -1338,15 +1338,34 @@ void HeartSpacingChecks() {
     m.words[0x72f5c0]=context;m.words[context+0x16c]=game;
     m.words[game+0x13c]=0x402;m.words[game+0x20dc]=player;
     m.words[hearts.back()+0xd4]=14;
-    for(U32 action:{0x1e6d6cu,0u}) {
-        m.words[player+0xe14]=action;
+    const auto check_hearts=[&](bool hidden) {
         const auto before=m.words;
         hook.Begin(m,hud);
         for(U32 slot:hearts)
-            assert(m.words.at(slot+0xd4)==(action?14:before.at(slot+0xd4)));
+            assert(m.words.at(slot+0xd4)==(hidden?14:before.at(slot+0xd4)));
         assert(m.words.at(meter+0xd4)==15 && m.words.at(group+0xd4)==15);
         hook.End(m);assert(m.words==before);
+    };
+    m.words[player+0xe14]=0x1e6d6c;check_hearts(true);
+    m.words[player+0xe14]=0;check_hearts(false);
+
+    // Rosa Sisters in West Clock Town, including the silent lead-in and bow.
+    m.words[game+0x148]=0x6d;m.words[0x687c24]=game;
+    for(U32 shot:{10u,11u,12u,13u,0xffffu}) {
+        m.words[0x687c14]=shot;
+        check_hearts(shot==11 || shot==12);
     }
+    m.words[0x687c14]=12;m.words[0x687c24]=game+4;check_hearts(false);
+    m.words[0x687c24]=game;m.words[game+0x148]=0x6c;check_hearts(false);
+    m.words[game+0x148]=0x6d;m.words[0x687c14]=0xffff;
+    const U32 window=m.Layout("MessageWindow",0,0,0x448);
+    m.words[0x6b3724]=window;m.words[window+0x444]=game;m.words[window+0x3dc]=7;
+    for(U32 id:{0x291cu,0x2925u,0x2926u,0x2927u,0x2928u,0x2929u}) {
+        m.words[window+0x3f4]=id;
+        check_hearts(id>=0x2927);
+    }
+    m.words[window+0x444]=game+4;check_hearts(false);
+    m.words[window+0x444]=game;m.words[window+0x3dc]=0;check_hearts(false);
 }
 void MagicCostPlacementChecks() {
     Memory m;P::Hook hook;

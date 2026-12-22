@@ -184,11 +184,19 @@ constexpr bool KnownGameplayNotice(U32 message) {
         return false;
     }
 }
-template<class M> bool DrinkingFromBottle(M& m) {
+template<class M> bool HideGameplayHearts(M& m,U32 message) {
     const U32 context=m.Read(0x72f5c0).value_or(0);
     if(!Pointer(context,0x170))return false;
     const U32 game=m.Read(context+0x16c).value_or(0);
     if(!Pointer(game,0x20e0) || ((m.Read(game+0x13c).value_or(0)>>8)&255)!=4)return false;
+    // Z2_ICHIBA chains cutscenes 11 and 12 for the Rosa Sisters' dance and bow.
+    // Cover the silent frames as well as the dialogue during the camera handoff.
+    if((m.Read(game+0x148).value_or(~0u)&0xffff)==0x6d) {
+        constexpr U32 manager=0x687c14;
+        const U32 shot=m.Read(manager).value_or(~0u)&0xffff;
+        if((shot==11 || shot==12) && m.Read(manager+0x10)==game)return true;
+        if(message>=0x2927 && message<=0x2929 && ActiveHudMessage(m,game)==message)return true;
+    }
     const U32 player=m.Read(game+0x20dc).value_or(0);
     // The bottle dispatcher at 0x1e3990 installs this action for every drink.
     return Pointer(player,0xe18) && m.Read(player+0xe14)==0x1e6d6c;
@@ -1010,7 +1018,7 @@ struct Hook {
         if(hud2){
             PlaceCounterNumbers(m,layout,now);SpaceHearts(m,nodes);ExpandOutlineQuads(m,nodes);
             const U32 hearts=find("heart_status");
-            if(hearts && (NotebookPopups::displayed.OnScreen(m) || DrinkingFromBottle(m))) {
+            if(hearts && (NotebookPopups::displayed.OnScreen(m) || HideGameplayHearts(m,message))) {
                 VisibleChildren(m,hearts,[&](U32 slot) {
                     if(!LayoutNamed(m,m.Read(slot+0x20).value_or(0),"Heart"))return;
                     const U32 flags=*m.Read(slot+0xd4);
