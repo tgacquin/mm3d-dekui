@@ -17,7 +17,7 @@ PRESERVE = frozenset("""
     damage_multiplier red_potion_hearts blue_potion_hearts bottled_fairy_hearts weaker_enhanced_defense
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
     lose_rupees_on_death advance_six_hours_on_death world_ends_on_death fast_time
-    double_prices price_multiplier disable_bomber_approach disable_bomber_rumors sword_activate_owls classic_double_time classic_fairy_rewards classic_bombers classic_saving
+    double_prices price_multiplier disable_bomber_approach sword_activate_owls classic_double_time classic_fairy_rewards classic_bombers classic_saving
 """.split())
 
 

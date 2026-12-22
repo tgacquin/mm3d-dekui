@@ -629,7 +629,7 @@ public:
                 vaddr==MM3D::MenuSound::PC ? MM3D::MenuSound::CodeMatches(code) : MM3D::MenuSound::CloseCodeMatches(code)))
                 return MM3D::MenuSound::Instruction(vaddr,*instruction);
         }
-        if (instruction && MM3D::ClassicBombers::NeedsDialogue() &&
+        if (instruction && MM3D::ClassicBombers::requested &&
             MM3D::ClassicBombers::Instruction(vaddr, *instruction) != *instruction) {
             const auto process = parent.system.Kernel().GetCurrentProcess();
             struct CodeMemory {
@@ -1366,8 +1366,7 @@ public:
             struct Guest {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
             auto& r=parent.jit->Regs();
-            const bool suppress = MM3D::BomberApproach::Suppress(
-                guest, r[4], MM3D::ClassicBombers::RumorsDisabled());
+            const bool suppress = MM3D::BomberApproach::Suppress(guest, r[4]);
             if(swi==MM3D::BomberApproach::FirstSVC) {
                 const auto original=static_cast<u32>(static_cast<s32>(static_cast<s16>(memory.Read16(r[5]+0x8c))));
                 r[0]=MM3D::BomberApproach::State(original,suppress);

@@ -87,7 +87,7 @@ void LayeredFS::Load() {
         const bool usa = patch_path.ends_with("/0004000000125500/romfs/");
         const bool europe = patch_path.ends_with("/0004000000125600/romfs/");
         const bool japan = patch_path.ends_with("/00040000000D6E00/romfs/");
-        if ((usa || europe || japan) && MM3D::ClassicBombers::NeedsDialogue()) {
+        if ((usa || europe || japan) && MM3D::ClassicBombers::requested) {
             const auto pack = MM3D::Translation::active.load();
             const auto messages = usa ? "/message/us/" : europe ? "/message/eu/" : "/message/jp/";
             const auto tower = file_path_map.find("/scenes/z2_insidetower_info.zsi");
@@ -101,9 +101,9 @@ void LayeredFS::Load() {
                 return bytes;
             };
             std::vector<u8> scene;
-            if (MM3D::ClassicBombers::requested && tower != file_path_map.end())
+            if (tower != file_path_map.end())
                 scene = MM3D::ClassicBombers::SkipSalesmanGift(read(tower->second->relocation));
-            if (!MM3D::ClassicBombers::requested || !scene.empty()) {
+            if (!scene.empty()) {
                 // The imported layer sits above this one. Its messages are
                 // merged at mount time, but the Clock Tower still lives here.
                 if (pack) {
@@ -115,8 +115,7 @@ void LayeredFS::Load() {
                         if (!path.starts_with(messages) || !path.ends_with(".gmsg"))
                             continue;
                         auto& archive = file->relocation;
-                        auto text = MM3D::ClassicBombers::ExpandDialogue(
-                            read(archive), MM3D::ClassicBombers::no_rumors_requested);
+                        auto text = MM3D::ClassicBombers::ExpandDialogue(read(archive));
                         if (text.empty())
                             continue;
                         archive.type = 2;
@@ -125,8 +124,7 @@ void LayeredFS::Load() {
                         MM3D::ClassicBombers::resources_ready = true;
                     }
                 }
-                if (!scene.empty())
-                    tower->second->classic_tower = std::move(scene);
+                tower->second->classic_tower = std::move(scene);
             }
         }
 #endif

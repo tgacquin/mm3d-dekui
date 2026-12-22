@@ -13,14 +13,6 @@ namespace MM3D::ClassicBombers {
 enum class Status { Waiting, Off, On, Unsupported };
 inline std::atomic<Status> status{Status::Waiting};
 inline std::atomic_bool requested{false};
-inline std::atomic_bool no_rumors_requested{false};
-inline bool NeedsDialogue() {
-    return requested || no_rumors_requested;
-}
-inline bool RumorsDisabled() {
-    const auto mode = status.load();
-    return no_rumors_requested && (mode == Status::Off || mode == Status::On);
-}
 inline std::atomic_bool resources_ready{false};
 
 constexpr U32 SaveBase = 0x7751d8;
@@ -232,7 +224,7 @@ void Message(M& m, U32 self, U32 id, bool incompatible_import) {
         const auto lang = m.Read(base + 12).value_or(0);
         if (incompatible_import || !FindArchive(lang) || !CodeMatches(m))
             status = Status::Unsupported;
-        else if (NeedsDialogue() && (!resources_ready || m.Read(base + 8) != Count))
+        else if (requested && (!resources_ready || m.Read(base + 8) != Count))
             status = Status::Unsupported;
         else
             status = requested ? Status::On : Status::Off;
@@ -363,7 +355,7 @@ void Handle(M& m, Registers& r, FloatRegisters& fp, U32 index) {
         // and head tracking still see human Link. Talk uses r11, roaming r9.
         constexpr U32 human = 4;
         const U32 form = m.Read8(r[site.BaseRegister()] + 0x1ff);
-        r[0] = (pending || RumorsDisabled()) && form == human ? 0 : form;
+        r[0] = pending && form == human ? 0 : form;
         break;
     }
     case Action::MemberGreeting:

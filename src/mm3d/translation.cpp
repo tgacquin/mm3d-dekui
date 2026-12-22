@@ -143,11 +143,11 @@ Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {
     // Only the session-private layer is localized. Merge before allocating
     // variants so every runtime edit uses the final row and payload offsets.
     archive.bomber_compatible = profile != FanText::Off && BomberCompatible(messages);
-    if (archive.bomber_compatible && ClassicBombers::NeedsDialogue()) {
+    if (archive.bomber_compatible && ClassicBombers::requested) {
         const auto expanded = ClassicBombers::MergeDialogue(
             ClassicBombers::Bytes(bytes.begin(), bytes.end()),
             [profile](auto line) { return ClassicBombers::Dialogue::LocalizeFan(line, profile); },
-            false, ClassicBombers::no_rumors_requested);
+            false);
         if (expanded.empty() || expanded.size() > MaxFile) {
             archive.bomber_compatible = false;
         } else {

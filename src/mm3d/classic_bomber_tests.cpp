@@ -452,33 +452,28 @@ void Gameplay() {
     constexpr U32 bomber = 0x2200000, player = 0x2300000;
     m.words[bomber] = 0x20f;
     m.words[bomber + 0xb68] = 0x56dd04;
+    m.words[Events] |= Received;
     for (bool classic : {false, true}) {
-        for (bool quiet : {true, false}) {
-            no_rumors_requested = quiet;
-            start(256, classic);
-            Check((status == Status::On) == classic && RumorsDisabled() == quiet,
-                  "independent settings");
-            Check(LookupId(m, self, JimRules) == (classic ? NotebookRules : JimRules) &&
-                      LookupId(m, self, NotebookRules) == NotebookRules &&
-                      LookupId(m, self, 0x717) == 0x717, "only redirect the handoff rules");
-            m.words[base + 8] = OriginalCount;
-            Check(LookupId(m, self, JimRules) == JimRules, "leave unexpanded archives alone");
-            m.words[base + 8] = Count;
-            Check(MM3D::BomberApproach::Suppress(m, bomber, RumorsDisabled()) == quiet,
-                  "suppress automatic approaches with rumors");
+        start(256, classic);
+        Check(LookupId(m, self, JimRules) == (classic ? NotebookRules : JimRules) &&
+                  LookupId(m, self, NotebookRules) == NotebookRules &&
+                  LookupId(m, self, 0x717) == 0x717, "only redirect the handoff rules");
+        m.words[base + 8] = OriginalCount;
+        Check(LookupId(m, self, JimRules) == JimRules, "leave unexpanded archives alone");
+        m.words[base + 8] = Count;
+        for (bool disabled : {true, false}) {
+            MM3D::BomberApproach::disabled = disabled;
+            Check(MM3D::BomberApproach::Suppress(m, bomber) == disabled,
+                  "automatic approaches follow their own setting");
             for (U32 pc : {0x56de8cu, 0x56e0c4u, 0x56e394u, 0x56836cu}) {
                 r[9] = r[11] = player;
                 m.Write8(player + 0x1ff, 4);
                 run(pc);
-                Check(r[0] == (quiet ? 0 : 4) && m.Read8(player + 0x1ff) == 4,
-                      "member uses ordinary dialogue only when requested");
+                Check(r[0] == 4 && m.Read8(player + 0x1ff) == 4,
+                      "members can hear rumors even with automatic approaches off");
             }
         }
     }
-    no_rumors_requested = true;
-    Check(start(4, false, true) == Status::Unsupported && !RumorsDisabled(),
-          "unsupported dialogue leaves roaming behavior unchanged");
-    no_rumors_requested = false;
 }
 
 Bytes Load(const char* file) {
@@ -488,8 +483,6 @@ Bytes Load(const char* file) {
 void Assets(const Bytes& archive, const Bytes& scene) {
     const auto text = ExpandDialogue(archive);
     Check(!text.empty() && Read(text, 8) == Count, "regional archive");
-    const auto quiet = ExpandDialogue(archive, true);
-    Check(quiet.size() == text.size(), "same archive layout with rumors disabled");
     const auto language = Read(archive, 12);
     const auto message = [](const Bytes& data, U32 field) {
         const auto off = Read(data, field);
@@ -500,23 +493,13 @@ void Assets(const Bytes& archive, const Bytes& scene) {
         const std::string page("\x7f\0\x02\0", 4);
         const auto first = full.find(page), last = full.rfind(page);
         Check(first < last, "original rules have three pages");
-        auto expected = full.substr(0, first) + full.substr(last);
-        const auto digit = first + page.size() + 10;
-        if (language != 256) {
-            Check(expected.at(digit) == (language == 1 ? 0x13 : '3'), "native third heading");
-            --expected[digit];
-        }
-        expected.resize(full.size(), 0);
-        Check(message(quiet, field) == expected, "only remove rumor page and renumber final rule");
         for (const auto& recipe : MM3D::ControlSwap::NotebookButtons) {
             if (recipe.id != NotebookRules || recipe.language != (language == 16 ? 2 : language))
                 continue;
-            for (const auto& rules : {full, expected}) {
-                const auto swapped = MM3D::ControlSwap::NotebookText(recipe, rules, true);
-                Check(swapped && swapped->find("SELECT") != std::string::npos &&
-                      MM3D::ControlSwap::NotebookText(recipe, *swapped, false) == rules,
-                      "rules follow START/SELECT in both directions");
-            }
+            const auto swapped = MM3D::ControlSwap::NotebookText(recipe, full, true);
+            Check(swapped && swapped->find("SELECT") != std::string::npos &&
+                  MM3D::ControlSwap::NotebookText(recipe, *swapped, false) == full,
+                  "rules follow START/SELECT in both directions");
         }
     };
     U32 handoff = 0;
@@ -530,9 +513,8 @@ void Assets(const Bytes& archive, const Bytes& scene) {
             handoff = row + 12;
         if (id == NotebookRules) {
             check_rules(row + 12);
-            for (const auto* data : {&text, &quiet})
-                Check(handoff && message(*data, handoff) == message(*data, row + 12),
-                      "handoff matches reminder");
+            Check(handoff && message(text, handoff) == message(text, row + 12),
+                  "handoff matches reminder");
         }
         if (Read(archive, old, 2) == id) {
             Check(std::equal(text.begin() + row, text.begin() + row + 12, archive.begin() + old) &&
@@ -715,12 +697,6 @@ void DialogueControls() {
               "Jim's voice cue preserves the opening word with or without a pause");
     }
     Check(Dialogue::Encode({0, "{unknown}"}).empty(), "reject invalid controls");
-    for (auto invalid : {"1. Open", "1. Open\f2. Share", "1. Open\f2. Share\f3. Try\f4. More",
-                         "1. Open\f2. Share\f4. Try"}) {
-        auto data = Dialogue::Encode({NotebookRules, invalid});
-        const auto before = data;
-        Check(!OmitRumorRule(data, false) && data == before, "reject unexpected rule layouts");
-    }
 }
 
 int main(int argc, char** argv) {

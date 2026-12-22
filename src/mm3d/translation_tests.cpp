@@ -162,11 +162,9 @@ void Exercise(const std::string& directory) {
     Check(T::SetEnabled(directory,true),"reenable pack");
     Check(!T::Mount(directory).empty(),"next session reenabled");
 }
-void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language language,
-                      bool rumors_only = false) {
+void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language language) {
     const auto before = T::active.load();
-    Bombers::requested = !rumors_only;
-    Bombers::no_rumors_requested = rumors_only;
+    Bombers::requested = true;
     Check(!T::Mount(directory).empty(), "mount translated Bomber session");
     const auto pack = T::active.load();
     for (const auto& [slot, archive] : pack->archives) {
@@ -182,17 +180,8 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
             const auto row = m.Row(id);
             return m.bytes.mid(Word(m.bytes, row + 12), Word(m.bytes, row + 16));
         };
-        auto rules = payload(original, Bombers::NotebookRules);
-        if (rumors_only) {
-            const QByteArray page("\x7f\0\x02\0", 4);
-            Check(rules.count(page) == 2, "original three-page explanation");
-            const auto first = rules.indexOf(page), last = rules.lastIndexOf(page);
-            auto final = rules.mid(last);
-            const auto number = final.indexOf('3');
-            if (number >= 0)
-                final[number] = '2';
-            rules = (rules.left(first) + final).leftJustified(rules.size(), '\0');
-        }
+        const auto rules = payload(original, Bombers::NotebookRules);
+        Check(rules.count(QByteArray("\x7f\0\x02\0", 4)) == 2, "original three-page explanation");
         Check(payload(current, Bombers::NotebookRules) == rules, "localized Notebook reminder");
         for (const auto& english : Bombers::Dialogue::Lines) {
             const auto line = Bombers::Dialogue::LocalizeFan(english, language);
@@ -217,7 +206,6 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
         Check(current.bytes == read(pack), "variant round trip preserves all Bomber messages");
     }
     Bombers::requested = false;
-    Bombers::no_rumors_requested = false;
     Check(!T::Mount(directory).empty(), "restart without classic dialogue");
     const auto restored = T::active.load();
     for (const auto& [slot, archive] : restored->archives)
@@ -236,7 +224,6 @@ void BomberTranslations(const QString& root) {
         const auto language = static_cast<Fan::Language>(i);
         Check(T::SetLanguage(directory, language) && !T::Mount(directory).empty(), "select fan language");
         CheckBomberLayer(directory, language);
-        CheckBomberLayer(directory, language, true);
     }
     // A private ID collision must leave the imported script usable.
     Put(bytes, Memory(bytes).Row(0x70e), 0x710);
@@ -610,7 +597,6 @@ int main(int argc,char** argv) {
         Exercise(real);
         if (argc == 3) {
             CheckBomberLayer(real, static_cast<Fan::Language>(std::stoi(argv[2])));
-            CheckBomberLayer(real, static_cast<Fan::Language>(std::stoi(argv[2])), true);
             MM3D::PlayerSettings::boot_text_language =
                 MM3D::PlayerSettings::BootTextLanguage(T::active.GameLanguage(5));
             Check(Fan::Current() == static_cast<Fan::Language>(std::stoi(argv[2])),

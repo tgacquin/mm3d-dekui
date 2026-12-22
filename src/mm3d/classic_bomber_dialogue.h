@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <initializer_list>
-#include <span>
 #include <string_view>
 #include <vector>
 #include "common/string_util.h"
@@ -208,54 +207,9 @@ inline Bytes Payload(const Bytes& original, U32 row, Dialogue::Line line, U32 la
     return copy;
 }
 
-// Jim's instructions have one page per rule. Keep the native formatting,
-// closing commands and allocated size (including space for a swapped button).
-inline bool OmitRumorRule(std::span<std::uint8_t> text, bool japanese) {
-    constexpr std::uint8_t page[]{0x7f, 0, 2, 0};
-    const auto next = [&](auto start) {
-        return std::search(start, text.end(), std::begin(page), std::end(page));
-    };
-    const auto first = next(text.begin());
-    if (first == text.end())
-        return false;
-    const auto middle = first + sizeof(page);
-    const auto second = next(middle);
-    if (second == text.end())
-        return false;
-    const auto last = second + sizeof(page);
-    if (next(last) != text.end() || last == text.end() || middle == second)
-        return false;
-
-    // Japanese uses full-width digits. Arabic places the number at the end
-    // of the first line. Italian has no numbers at all.
-    const auto number = [japanese](auto begin, auto end, int digit) {
-        // Skip the color reset and optional alignment command.
-        if (end - begin >= 6 && begin[0] == 0x7f && begin[2] == 0x3a)
-            begin += 6;
-        if (end - begin >= 4 && begin[0] == 0x7f && (begin[2] == 0x37 || begin[2] == 0x27))
-            begin += 4;
-        const auto stop = std::find(begin, end, 0x7f);
-        if (japanese)
-            return end - begin >= 2 && begin[0] == 0x10 + digit && begin[1] == 0xff
-                       ? begin : end;
-        const auto found = std::find(begin, stop, '0' + digit);
-        return found == stop ? end : found;
-    };
-    const auto two = number(middle, second, 2);
-    const auto three = number(last, text.end(), 3);
-    if ((two == second) != (three == text.end()))
-        return false;
-    if (three != text.end())
-        *three = *two;
-    const auto end = std::copy(last, text.end(), middle);
-    std::fill(end, text.end(), 0);
-    return true;
-}
-
 // Setup appends a PAL1 directory to European non-English and Japanese archives.
 // Each entry references both an index row and a table of alternative messages.
-inline void RelocateVariants(Bytes& data, U32 shift, const std::vector<U32>& rows,
-                             std::vector<U32>& rules) {
+inline void RelocateVariants(Bytes& data, U32 shift, const std::vector<U32>& rows) {
     const auto footer = data.size() - 16;
     if (Read(data, footer + 12) != 0x314c4150)
         return;
@@ -269,8 +223,6 @@ inline void RelocateVariants(Bytes& data, U32 shift, const std::vector<U32>& row
         for (U32 i = 0; i < Read(data, entry + 12); ++i) {
             const auto offset = table + i * 16 + 8;
             Put(data, offset, Read(data, offset) + shift);
-            if (Read(data, entry) == NotebookRules)
-                rules.push_back(offset);
         }
     }
 }
@@ -278,8 +230,7 @@ inline void RelocateVariants(Bytes& data, U32 shift, const std::vector<U32>& row
 // Only merge an authenticated regional archive or a parsed USA translation.
 // The PAL1 directory is specific to the verified setup assets.
 template <class Localizer>
-inline Bytes MergeDialogue(const Bytes& original, Localizer localize, bool relocate_variants,
-                           bool no_rumors) {
+inline Bytes MergeDialogue(const Bytes& original, Localizer localize, bool relocate_variants) {
     constexpr U32 oldEnd = Header + Stride * OriginalCount;
     if (original.size() < oldEnd || Read(original, 8) != OriginalCount)
         return {};
@@ -291,7 +242,7 @@ inline Bytes MergeDialogue(const Bytes& original, Localizer localize, bool reloc
     Put(out, 8, Count);
     std::vector<U32> rows;
     rows.reserve(OriginalCount);
-    U32 next = Header, added = 0, handoff = 0;
+    U32 next = Header, added = 0;
     for (U32 i = 0; i < Count; ++i) {
         const auto row = Header + Stride * i;
         const auto id = next < oldEnd ? Read(original, next, 2) : 0x10000;
@@ -302,8 +253,6 @@ inline Bytes MergeDialogue(const Bytes& original, Localizer localize, bool reloc
             continue;
         }
         const auto line = localize(Dialogue::Lines[added++]);
-        if (line.id == JimRules)
-            handoff = row + 12;
         U32 src = Header;
         while (src < oldEnd && Read(original, src, 2) != (line.source ? line.source : 0x70d))
             src += Stride;
@@ -320,36 +269,17 @@ inline Bytes MergeDialogue(const Bytes& original, Localizer localize, bool reloc
         out.resize((out.size() + 3) & ~size_t(3));
     }
     const U32 shift = out.size() - oldEnd;
-    std::vector<U32> rules{handoff};
     for (U32 row : rows) {
         if (const auto offset = Read(out, row + 12))
             Put(out, row + 12, offset + shift);
-        if (Read(out, row, 2) == NotebookRules) {
-            // Imported archives can share payloads with unrelated messages.
-            if (!relocate_variants && no_rumors)
-                Put(out, row + 12, Read(out, handoff));
-            rules.push_back(row + 12);
-        }
     }
     out.insert(out.end(), original.begin() + oldEnd, original.end());
     if (relocate_variants)
-        RelocateVariants(out, shift, rows, rules);
-    if (no_rumors) {
-        // Multiple PAL1 layouts can reference the same message.
-        std::vector<U32> edited;
-        for (const auto field : rules) {
-            const auto offset = Read(out, field);
-            if (std::find(edited.begin(), edited.end(), offset) != edited.end())
-                continue;
-            if (!OmitRumorRule(std::span(out).subspan(offset, Read(out, field + 4)), language == 1))
-                return {};
-            edited.push_back(offset);
-        }
-    }
+        RelocateVariants(out, shift, rows);
     return out;
 }
 
-inline Bytes ExpandDialogue(const Bytes& original, bool no_rumors = false) {
+inline Bytes ExpandDialogue(const Bytes& original) {
     constexpr U32 oldEnd = Header + Stride * OriginalCount;
     if (original.size() < oldEnd || Read(original, 8) != OriginalCount)
         return {};
@@ -358,6 +288,6 @@ inline Bytes ExpandDialogue(const Bytes& original, bool no_rumors = false) {
     if (!archive || Hash(original, 0, original.size()) != archive->hash)
         return {};
     return MergeDialogue(original, [language](Dialogue::Line line) { return Localize(line, language); },
-                         true, no_rumors);
+                         true);
 }
 } // namespace MM3D::ClassicBombers

@@ -2275,24 +2275,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                          "the hideout after entering the code.");
             if (unsupported)
                 ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
-            ImGui::BeginDisabled(unsupported && !menu.disable_bomber_rumors);
-            if (ImGui::Checkbox("Disable Bomber rumors", &menu.disable_bomber_rumors))
-                save_settings();
-            ImGui::EndDisabled();
-            restart_help("Bombers use their regular dialogue and stop approaching you. "
-                         "Works independently of Classic Bombers.");
-            if (unsupported && menu.disable_bomber_rumors)
-                ImGui::TextWrapped("Disabling Bomber rumors requires compatible game dialogue.");
-
-            const bool force_no_approach = menu.disable_bomber_rumors && !unsupported;
-            bool no_approach = force_no_approach || menu.disable_bomber_approach;
-            ImGui::BeginDisabled(force_no_approach);
-            if (ImGui::Checkbox("Bombers don't approach automatically", &no_approach)) {
-                menu.disable_bomber_approach = no_approach;
+            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
                 if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
                 menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
             }
-            ImGui::EndDisabled();
             hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
 
             ImGui::SeparatorText("Time and saving");
@@ -2345,7 +2331,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu.classic_bombers = false;
                 menu.sword_activate_owls=false;
                 menu.disable_bomber_approach=false;
-                menu.disable_bomber_rumors=false;
                 if (!authoring) {
                     ClassicSaving::enabled=false;
                     ClassicDoubleTime::enabled=false;

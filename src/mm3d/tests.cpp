@@ -1252,9 +1252,7 @@ int main(int argc, char** argv) {
         settings.disable_tatl_reminders=true;
         Require(!settings.sword_activate_owls,"sword activation off by default");
         settings.sword_activate_owls=true;
-        Require(!settings.disable_bomber_approach && !settings.disable_bomber_rumors,
-                "Bomber approaches and rumors enabled by default");
-        settings.disable_bomber_rumors=true;
+        Require(!settings.disable_bomber_approach, "Bomber approaches enabled by default");
         settings.disable_bomber_approach=true;
         Require(!settings.disable_low_health_beep, "low heart alarm enabled by default");
         settings.disable_low_health_beep = true;
@@ -1429,8 +1427,7 @@ int main(int argc, char** argv) {
         Require(loaded.disable_low_health_beep, "low heart mute preference persists");
         Require(loaded.disable_tatl_reminders, "Tatl reminder preference persists");
         Require(loaded.sword_activate_owls,"sword activation preference persists");
-        Require(loaded.disable_bomber_approach && loaded.disable_bomber_rumors,
-                "Bomber approach and rumor preferences persist");
+        Require(loaded.disable_bomber_approach, "Bomber approach preference persists");
         Require(loaded.widescreen,"widescreen persists");
         Require(loaded.show_performance,"frame-rate display preference persists");
         Require(loaded.interpolation_60fps,"interpolation opt-in persists");

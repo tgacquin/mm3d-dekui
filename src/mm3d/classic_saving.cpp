@@ -53,7 +53,6 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     if (!directory.empty() && profile.open(QIODevice::ReadOnly))
         settings = QJsonDocument::fromJson(profile.readAll()).object();
     ClassicBombers::requested = settings.value("classic_bombers").toBool();
-    ClassicBombers::no_rumors_requested = settings.value("disable_bomber_rumors").toBool();
     std::scoped_lock lock(mutex);
     Region::active_title = title;
     ClassicFairies::active = false;
