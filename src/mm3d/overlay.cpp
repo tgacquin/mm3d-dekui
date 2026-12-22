@@ -3112,7 +3112,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 changed|=RelativeValue("X offset",o.prompt_x,origin.notebook_live.prompt_x);
                 changed|=RelativeValue("Scale",o.prompt_scale,origin.notebook_live.prompt_scale,LayoutUnit::Scale);
                 changed|=RelativeValue("Button icon scale",o.prompt_icon_scale,origin.notebook_live.prompt_icon_scale,LayoutUnit::Scale);
-                ImGui::TextUnformatted("Both prompts share the same left edge and scale.");
+                ImGui::TextUnformatted("Button icons share a column on both notebook pages. Labels extend to the left.");
                 changed|=ImGui::Checkbox("A — Schedule details",&o.event_prompt);
                 changed|=RelativeValue("Schedule details Y",o.prompt_y,origin.notebook_live.prompt_y);
                 changed|=ImGui::Checkbox("X — View Map",&o.map_prompt);

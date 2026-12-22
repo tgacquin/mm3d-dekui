@@ -2360,10 +2360,23 @@ void NotebookPromptChecks() {
     using MM3D::PromptText::Codes;
     using MM3D::PromptText::Translate;
     std::u32string chars=U"Song listBackReturnConfirmMove cursorItemsChange tabChooseEquip to IIZR +/Zoom inout";
-    for(unsigned lang:{2u,4u,8u,0x20u,0x100u})
+    namespace Fan=MM3D::FanText;
+    const auto saved_fan=Fan::mounted.load();
+    const auto saved_slots=Fan::slots_mask.load();
+    const auto for_languages=[&](auto visit) {
+        for(unsigned lang:{2u,4u,8u,0x20u,0x100u,1u})visit(lang);
+        Fan::slots_mask=2;
+        for(unsigned pack=1;pack<Fan::Count;++pack) {
+            Fan::mounted=static_cast<Fan::Language>(pack);
+            visit(2u);
+        }
+        Fan::mounted=saved_fan;Fan::slots_mask=saved_slots;
+    };
+    for_languages([&](unsigned lang) {
         for(auto label:{P::Label,P::MapLabel,P::ScheduleLabel,P::AlarmLabel,P::EventsLabel,
                         P::ScheduleDetailsLabel,std::string_view("Back"),std::string_view("Return")})
             chars+=Codes(Translate(lang,label));
+    });
     for(unsigned lang:{2u,4u,8u,0x20u,0x100u}) {
         for(auto label:MM3D::MenuHelp::Labels)chars+=Codes(Translate(lang,label));
         chars+=Codes(Translate(lang,"Cancel"));
@@ -3487,8 +3500,9 @@ void NotebookPromptChecks() {
         assert(m.Read(at+56)==0xffffffff);
         pen+=P::Label[i]==' '?4:8+unsigned(P::Label[i])%3;
     }
-    assert(std::bit_cast<float>(*m.Read(label+0xec))==0.f);
-    assert(std::bit_cast<float>(*m.Read(icon+0xec))==pen*.75f+4.f);
+    constexpr float column=116.f*12.f/18.f+4.f;
+    assert(std::abs(std::bit_cast<float>(*m.Read(icon+0xec))-column)<.0001f);
+    assert(std::abs(std::bit_cast<float>(*m.Read(label+0xec))+pen*.75f+4.f-column)<.0001f);
     assert(hook.End(m)==sp&&m.words==original&&hook.frames.empty());
     P::map_enabled=true;
     for(bool a:{true,false})for(float icons:{.5f,1.f,2.f}) {
@@ -3509,7 +3523,7 @@ void NotebookPromptChecks() {
         assert(std::bit_cast<float>(*m.Read(x_icon+0xfc))==168.f-12.f*icons);
         assert(std::bit_cast<float>(*m.Read(x_icon+0xe0))==1.5f*icons);
         assert(std::bit_cast<float>(*m.Read(x_icon+0xf4))==1.5f*icons);
-        assert(std::bit_cast<float>(*m.Read(map_text+0xec))>=10.f);
+        assert(std::abs(std::bit_cast<float>(*m.Read(x_icon+0xec))-(10.f+1.5f*column))<.0001f);
         assert(std::bit_cast<float>(*m.Read(x_icon+0x134))==.5f);
         assert(hook.End(m)==sp&&m.words==original);
     }
@@ -3542,8 +3556,12 @@ void NotebookPromptChecks() {
     // glyph of each row, so another translation cannot overwrite its neighbor.
     const auto archive=m.Alloc(16);
     m.words[0x6b373c]=archive;m.words[archive]=0x47534d47;m.words[archive+4]=1;
+    P::pose.x=P::map_pose.x=331.4f;
+    P::pose.scale=P::map_pose.scale=.69f;
+    P::icon_scale=.9f;
     std::array<std::array<U32,2>,4> event_icon_positions{};
-    for(unsigned lang:{2u,4u,8u,0x20u,0x100u}) for(bool schedule:{false,true}) {
+    for_languages([&](unsigned lang) {
+      for(bool schedule:{false,true}) {
         m.words[archive+12]=lang;
         const auto before=m.words;
         const auto page=schedule?schedule_layout:layout;
@@ -3553,6 +3571,7 @@ void NotebookPromptChecks() {
         for(unsigned i=0;i<4;++i) {
             const auto icon=*m.Read(children+4*std::array<unsigned,4>{0,3,5,6}[i]);
             const std::array<U32,2> position{*m.Read(icon+0xec),*m.Read(icon+0xfc)};
+            assert(std::abs(std::bit_cast<float>(position[0])-(331.4f+column*.69f))<.0001f);
             if(schedule)assert(position==event_icon_positions[i]);
             else event_icon_positions[i]=position;
         }
@@ -3574,9 +3593,14 @@ void NotebookPromptChecks() {
                 for(unsigned k=0;k<15;++k)assert(m.Read(record+i*60+4*k)==glyph->words[k]);
                 pen+=glyph->advance;
             }
+            const auto pane=*m.Read(children+4*index);
+            const float right=std::bit_cast<float>(*m.Read(pane+0xec))+pen*std::bit_cast<float>(*m.Read(pane+0xe0));
+            assert(std::abs(right-(331.4f+(column-4.f)*.69f))<.0001f);
         }
         assert(hook.End(m)==sp && m.words==before);
-    }
+      }
+    });
+    P::pose.x=0;P::map_pose.x=10;P::icon_scale=1;
     m.words[archive+12]=2;
     for(float scale:{.75f,1.f,1.5f})for(float gap:{16.1f,20.f}) {
         P::pose.scale=scale;P::map_pose.scale=scale;P::map_pose.y=-gap;

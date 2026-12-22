@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <optional>
+#include <span>
 #include <vector>
 #include "mm3d/classic_saving.h"
 #include "mm3d/prompt_text.h"
@@ -67,22 +68,32 @@ struct OwlPresentation {
         struct Choices { std::string_view yes,no; };
         static constexpr std::array choices{
             Choices{"Yes","No"}, Choices{"Oui","Non"}, Choices{"Sí","No"},
-            Choices{"Ja","Nein"}, Choices{"Sì","No"}
+            Choices{"Ja","Nein"}, Choices{"Sì","No"},
+            Choices{"Sim","Não"}, Choices{"Да","Нет"}, Choices{"Tak","Nie"},
+            Choices{"ﻢﻌﻧ","ﻻ"}, Choices{"是","否"}, Choices{"はい","いいえ"}
         };
+        const bool japanese = Region::active_title == Region::Japan;
+        const bool localized = FanText::Current() || japanese;
+        static const auto jp_yes = PromptText::JapaneseSpan("はい");
+        static const auto jp_no = PromptText::JapaneseSpan("いいえ");
+        const auto allowed = std::span{choices}.first(localized ? choices.size() : 5);
         Label y,n;
         for(U32 i=0;i<*count;++i) {
             auto obj=m.Read(*list+4*i);if(!obj||!Pointer(*obj)||m.Read(*obj)!=0x63d4fc)continue;
             auto ptr=m.Read(*obj+8),size=m.Read(*obj+12);
-            if(!ptr||!size||!Pointer(*ptr)||*size<2||*size>4)continue;
+            if(!ptr||!size||!Pointer(*ptr)||*size<2||*size>(localized ? 9u : 4u))continue;
             Label label{*ptr,{}};
             for(U32 j=0;j<*size;++j)label.bytes.push_back(static_cast<char>(Byte(m,*ptr+j)));
-            for(const auto& pair:choices) {
+            if (japanese && label.bytes==jp_yes) {y=label;continue;}
+            if (japanese && label.bytes==jp_no) {n=label;continue;}
+            for(const auto& pair:allowed) {
                 if(label.bytes==pair.yes){y=label;break;}
                 if(label.bytes==pair.no){n=label;break;}
             }
         }
-        for(const auto& pair:choices) {
-            if(y.bytes!=pair.yes || n.bytes!=pair.no)continue;
+        for(const auto& pair:allowed) {
+            const bool wide = japanese && pair.yes=="はい" && y.bytes==jp_yes && n.bytes==jp_no;
+            if(!wide && (y.bytes!=pair.yes || n.bytes!=pair.no))continue;
             // Use the accepted pair for the draw too. UTF-8 byte counts differ
             // from the native glyph count for both Spanish Sí and Italian Sì.
             choice_glyphs=PromptText::Codes(pair.yes);

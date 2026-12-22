@@ -21,12 +21,20 @@ inline std::string Warning(unsigned language) {
         "Quitter le jeu ?\nToute progression non sauvegardée\nsera perdue.",
         "¿Salir del juego?\nSe perderán los avances sin guardar.",
         "Spiel beenden?\nUngespeicherter Fortschritt\ngeht verloren.",
-        "Uscire dal gioco?\nI progressi non salvati andranno persi."};
+        "Uscire dal gioco?\nI progressi non salvati andranno persi.",
+        {"ゲームを終了しますか？\nセーブしていない内容は消えます。",
+         "Sair do jogo?\nO progresso não salvo será perdido.",
+         "Выйти из игры?\nНесохранённый прогресс\nбудет потерян.",
+         "Wyjść z gry?\nUtracisz niezapisane postępy.",
+         "؟ﺝﻭﺮﺨﻟﺍ ﺪﻳﺮﺗ ﻞﻫ\n.ﻅﻮﻔﺤﻤﻟﺍ ﺮﻴﻏ ﻡﺪﻘﺘﻟﺍ ﺪﻘﻔﺘﺳ",
+         "退出游戏？\n未保存的进度将会丢失。"}};
     auto lines = PromptText::Translate(language, warnings);
     std::string message;
     for (;;) {
         const auto end = lines.find('\n');
-        message.append(lines.substr(0, end));
+        const auto line=lines.substr(0,end);
+        if (language==1) message.append(PromptText::JapaneseSpan(line));
+        else message.append(line);
         message.push_back(0x7f);
         if (message.size() % 2) message.push_back(0); // align the GMSG command
         message.push_back(end == lines.npos ? 0 : 1);

@@ -271,34 +271,12 @@ struct Hook {
         if(show_a){child(Icon);child(Text);}
         // Render at 12 native pixels high, using the textbox font's own advances.
         const float font_scale=12.f/text_height;
-        // Keep the icon column inside the screen. Every label extends left
-        // from that column at the configured text size.
-        float column_width=std::max({detail_width,map_width,page_width,back_width})*font_scale;
-        const auto language=PromptText::Language(m);
-        if(schedule) {
-            // Anchor to the same translated Event Notes rows even on direct
-            // Schedule entry. Schedule's own labels extend left of that column.
-            const U32 font=m.Read(text_geometry+0x28).value_or(0);
-            float widest=0;
-            for(auto label:{Label,MapLabel,ScheduleLabel,std::string_view("Return")}) {
-                if((label==MapLabel&&!show_map)||(label==ScheduleLabel&&!show_schedule))continue;
-                float width=0;
-                for(char32_t code:PromptText::Codes(PromptText::Translate(language,label))) {
-                    auto glyph=NotebookFont::Lookup(m,font,code,width);
-                    if(!glyph)return layout+8;
-                    width+=glyph->advance;
-                }
-                widest=std::max(widest,width);
-            }
-            column_width=widest*font_scale;
-        }
-        const auto label_space=[&](float left,float group_scale) {
-            if(language==2)return column_width;
-            const float available=(400.f-left-4.f)/group_scale-16.f*icons-4.f;
-            return std::min(column_width,std::max(1.f,available));
-        };
+        // The editor's X origin is the left edge of English "Schedule details"
+        // (116 units in the 18-high Latin font). Keep that reference on both
+        // notebook pages, even for fonts with different advances or no Latin.
+        constexpr float reference_width=116.f*(12.f/18.f);
         const auto icon_x=[&](float left,float group_scale) {
-            return left+(label_space(left,group_scale)+4.f)*group_scale;
+            return std::min(left+(reference_width+4.f)*group_scale,400.f-16.f*icons*group_scale);
         };
         const auto text_x=[&](float width,float left,float group_scale) {
             return icon_x(left,group_scale)-(4.f+width*font_scale)*group_scale;
