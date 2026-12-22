@@ -163,6 +163,16 @@ constexpr bool FinalHoursCell(float x, float y, float w, float h) {
 // baked into its colored plate, so a texture pack supplies that whole pane.
 template<class F>
 void ForEachHudTextRegion(int variant, unsigned types, bool clock, F copy) {
+    if (variant >= MenuTitleFirst && variant < MenuDayFirst) {
+        if (types & HDFont::MenuTitles) {
+            // Merge adjacent title cells, leaving the navigation symbols and
+            // the first 28 pixels of the Schedule and Event Notes rows intact.
+            copy(Region{0, 32, 288, 24});
+            copy(Region{EventNotesText.x, 56, 432 - EventNotesText.x, 48});
+            copy(Region{0, 104, 432, 24});
+        }
+        return;
+    }
     if (variant >= FileDetailFirst && variant < PictogramFirst) {
         // File select batches the stones and prompt frame with the slot badges.
         // Keep the pack's artwork, including any disabled text categories.

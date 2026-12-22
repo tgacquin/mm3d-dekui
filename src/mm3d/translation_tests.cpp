@@ -268,6 +268,45 @@ void MapAnchors(std::span<const std::uint8_t> pixels, float scale) {
     check(144, 152, 130, 19, 1);  // Swamp
 }
 
+void CustomMenuArtwork() {
+    namespace Counter = MM3D::CounterFont;
+    namespace Font = MM3D::HDFont;
+    // Check every texel without a GPU, including the gaps that contain pack artwork.
+    const auto coverage = [](int variant, unsigned types, unsigned height) {
+        std::vector<bool> mask(512 * height);
+        Counter::ForEachHudTextRegion(variant, types, false, [&](Counter::Region r) {
+            Check(r.x + r.width <= 512 && r.y + r.height <= height, "text outside menu texture");
+            for (unsigned y = r.y; y < r.y + r.height; ++y)
+                std::fill_n(mask.begin() + y * 512 + r.x, r.width, true);
+        });
+        return mask;
+    };
+    for (int variant = Counter::MenuTitleFirst; variant < Counter::MenuDayFirst; ++variant) {
+        const auto titles = coverage(variant, Font::AllTypes, 128);
+        const auto off = coverage(variant, Font::AllTypes & ~Font::MenuTitles, 128);
+        for (unsigned y = 0; y < 128; ++y) for (unsigned x = 0; x < 512; ++x) {
+            const bool pane = x < 432 && y >= 32 && (x < 288 || y >= 56);
+            const bool icon = x < 28 && y >= 56 && y < 104;
+            const unsigned at = y * 512 + x;
+            Check(titles[at] == (pane && !icon) && !off[at], "preserve Notebook and navigation icons");
+        }
+    }
+    for (int variant = Counter::FileDetailFirst; variant < Counter::PictogramFirst; ++variant) {
+        const auto labels = coverage(variant, Font::FileLabels, 256);
+        const auto numbers = coverage(variant, Font::FileNumbers, 256);
+        for (unsigned y = 0; y < 256; ++y) for (unsigned x = 0; x < 512; ++x) {
+            const auto inside = [=](Counter::Region r) {
+                return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+            };
+            const unsigned at = y * 512 + x;
+            Check(labels[at] == (inside(Counter::FileMasks) || inside(Counter::FileDay(0)) ||
+                                 inside(Counter::FileDay(1)) || inside(Counter::FileDay(2))) &&
+                  numbers[at] == (inside(Counter::MaskSuffix) || inside(Counter::SlotBadges)),
+                  "preserve file stones, hearts and prompt frame");
+        }
+    }
+}
+
 void RegionalBossTitles() {
     namespace Fan = MM3D::FanText;
     namespace Font = MM3D::HDFont;
@@ -572,6 +611,7 @@ int main(int argc,char** argv) {
         return 0;
     }
     QTemporaryDir temp; Check(temp.isValid(),"temporary root");
+    CustomMenuArtwork();
     RegionalBossTitles();
     BomberTranslations(temp.path());
     Detection(temp.path());

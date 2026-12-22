@@ -918,7 +918,8 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
         page.hud_material = nullptr;
         page.border_radius = border;
     }
-    if ((hud || sheet == Sheet::WorldMap || sheet == Sheet::FileDetails) && source.IsCustom()) {
+    if ((hud || sheet == Sheet::WorldMap || sheet == Sheet::FileDetails || sheet == Sheet::MenuTitle) &&
+        source.IsCustom()) {
         if (page.hud_material != source.material) {
             const auto pack = source.RealExtent();
             SurfaceParams params{};
@@ -931,8 +932,9 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
                 page.packed_hud = std::make_unique<Surface>(runtime, params);
             runtime.BlitSampledColor(source, *page.packed_hud,
                 {.src_rect = {0, pack.height, pack.width, 0}, .dst_rect = params.GetRect()}, linear);
-            const auto rect = [](Counter::Region region, const Surface& surface) {
-                const float sx = surface.width / 512.f, sy = surface.height / 256.f;
+            const auto rect = [&source](Counter::Region region, const Surface& surface) {
+                const float sx = float(surface.width) / source.width;
+                const float sy = float(surface.height) / source.height;
                 using Font::PixelBoundary;
                 return Common::Rectangle<u32>{
                     PixelBoundary(region.x, sx), surface.height - PixelBoundary(region.y, sy),
