@@ -5,6 +5,7 @@
 #include <iostream>
 #include <map>
 #include "mm3d/classic_fairy_save.h"
+#include "mm3d/classic_koume_text.h"
 #include "mm3d/simple_cheats.h"
 
 namespace {
@@ -251,6 +252,46 @@ void CheckSaves() {
 }
 
 // Optional integration check using a local, unmodified GMSG.
+void CheckKoumeNotes(Memory& m, U32 size) {
+    namespace K = MM3D::ClassicKoume;
+    K::Text text;
+    MM3D::RewardHistory history;
+    history.SelectSlot(0);
+    history.koume_swapped = true;
+    m.Write(K::Slot, 0);
+    auto before = m.words;
+    auto count = *m.Read(Base + 8);
+    std::vector<Text::Row> rows;
+    for (U32 id = K::CruiseText; id <= K::GraveText; ++id)
+        rows.push_back(Text::ReadRow(m, Base, size, count, id).value());
+    text.Message(m, Owner, K::GraveText, history);
+    Check(text.archive.swapped && m.words != before, "Koume reward notes switched");
+    auto read = [&](U32 at) { return (*m.Read(at & ~3u) >> (8 * (at & 3))) & 255; };
+    for (auto& row : rows) {
+        auto offset = *m.Read(row.entry + 12), length = *m.Read(row.entry + 16);
+        Check(offset % 2 == 0 && length % 2 == 0 && offset + length <= size, "note bounds");
+        std::string result;
+        for (U32 i = 0; i < length; ++i) result.push_back(char(read(Base + offset + i)));
+        if (&row == &rows.front() || &row == &rows.back()) {
+            Check(result != row.bytes, "each prize changed");
+            if (row.bytes.starts_with("You "))
+                Check(result.find(&row == &rows.front() ? "Piece of Heart" : "empty bottle") !=
+                      std::string::npos, "English note names the correct prize");
+        } else {
+            Check(result == row.bytes, "unrelated Event Note preserved");
+        }
+    }
+    text.Message(m, Owner, K::CruiseText, {});
+    Check(m.words == before, "stock save restores exact original notes");
+    auto at = Base + rows.front().offset;
+    m.Write(at, *m.Read(at) ^ 1);
+    auto modified = m.words;
+    K::Text unknown;
+    unknown.Message(m, Owner, K::CruiseText, history);
+    Check(m.words == modified, "leave unrecognized translations alone");
+    m.words = std::move(before);
+}
+
 void CheckArchive(std::istream& stream) {
     const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(stream), {}};
     Memory m;
@@ -258,6 +299,7 @@ void CheckArchive(std::istream& stream) {
     m.Write(Owner + 8, Base + 16);
     m.Write(Owner + 12, bytes.size());
     m.Write(Owner + 16, 20);
+    CheckKoumeNotes(m, bytes.size());
     const auto before = m.words;
     Hook hook;
     hook.Message(m, Owner);

@@ -20,6 +20,185 @@ Memory Fixture() {
     Set(m,0x775312,80,2);Set(m,0x775314,16,2);
     return m;
 }
+void TestForgetSoaring() {
+    Reset();
+    auto m = Fixture();
+    m.words[0x7753d0] = 0xffffffffu;
+    auto expected = m.words;
+    expected[0x7753d0] = 0xffff7fffu;
+    for (int i = 0; i < 2; ++i) {
+        Queue(ForgetSoaring);
+        Tick(m, true);
+        assert(result == 1 && m.words == expected);
+    }
+    // Learning the song again must stick on subsequent frames.
+    m.words[0x7753d0] |= 0x8000u;
+    Tick(m, true);
+    assert(m.words[0x7753d0] == 0xffffffffu);
+
+    m.words.erase(0x7753d0);
+    const auto before = m.words;
+    Queue(ForgetSoaring);
+    Queue(Heal);
+    Tick(m, true);
+    assert(result == -1 && m.words == before);
+}
+void TestSoaringDestinations() {
+    Reset();
+    auto initial = Fixture();
+    for (auto [address, word] : SoaringGuards)
+        initial.words[address] = word;
+    for (U32 first : {0xffu, 0u, 4u, 9u}) {
+        auto m = initial;
+        Set(m, 0x775322, first, 1);
+        m.words[0x775324] = 0xabcd8000u | (first == 0xff ? 0u : 1u << first);
+        auto expected = m.words;
+        expected[0x775324] = 0xabcd83ffu;
+        if (first == 0xff) expected[0x775320] = 0xa504a5a5u;
+        Queue(SoaringDestinations);
+        Tick(m, true);
+        assert(result == 1 && m.words == expected);
+        m.words[0x775324] = 0;
+        Tick(m, true);
+        assert(m.words[0x775324] == 0);
+    }
+    for (auto [address, word] : SoaringGuards) {
+        auto m = initial;
+        m.words[address] = word ^ 1;
+        const auto before = m.words;
+        Queue(SoaringDestinations);
+        Queue(Heal);
+        Tick(m, true);
+        assert(result == -1 && m.words == before);
+    }
+}
+void TestRewardShortcuts() {
+    namespace K = MM3D::ClassicKoume;
+    namespace R = MM3D::SimpleCheats::RewardTests;
+    auto save = Fixture();
+    for (auto [pc, word] : SwampGuards)
+        save.words[pc] = word;
+    save.words[K::Week + 12] = save.words[K::Week + 20] = 0x12345601;
+    save.words[K::Week + 24] = 0xabcdef00;
+    for (U32 missing : {K::Week + 12, K::Week + 20, SwampGuards.front().first}) {
+        auto invalid = save;
+        invalid.words.erase(missing);
+        auto before = invalid.words;
+        Queue(CleanSwamp);
+        Tick(invalid, true);
+        assert(result == -1 && invalid.words == before);
+    }
+    auto expected = save.words;
+    expected[K::Week + 12] |= 8;
+    expected[K::Week + 20] |= 2;
+    for (int i = 0; i < 2; ++i) {
+        Queue(CleanSwamp);
+        Tick(save, true);
+        assert(result == 1 && save.words == expected);
+    }
+
+    Memory code;
+    for (auto [pc, word] : R::Guards)
+        code.words[pc] = word;
+    assert(R::Matches(code));
+    code.words[R::ChestPC] ^= 1;
+    assert(!R::Matches(code));
+
+    struct Guest {
+        std::unordered_map<U32, U32> values;
+        U32 Read32(U32 at) const { return values.at(at); }
+        U32 Read16(U32 at) const { return Read32(at) & 0xffff; }
+        U32 Read8(U32 at) const { return Read32(at) & 0xff; }
+        void Write16(U32 at, U32 value) { values.at(at) = value; }
+    };
+    constexpr U32 actor = 0x900000, play = 0x910000;
+    for (bool on : {false, true}) {
+        one_koume_hit = reveal_grave_chest = on;
+        const Guest boat{{{actor + 0x214, 123}, {K::Save + 0x2e, 0x20}, {K::Save + 0x2f, 0},
+                          {R::WrongHits, 0}, {R::Hits, 1}, {R::Record, 19}}};
+        auto check_boat = [&](U32 address, U32 value, U32 score) {
+            auto guest = boat;
+            guest.values.at(address) = value;
+            auto after = guest.values;
+            if (on && score)
+                after[R::Hits] = score;
+            std::array<U32, 16> r{};
+            r[4] = actor;
+            r[11] = K::Save;
+            r[15] = R::BoatPC + 4;
+            R::Handle(guest, r, R::BoatSVC);
+            assert(r[0] == after.at(actor + 0x214) && guest.values == after);
+            assert(r[15] == (on && score ? R::FinishCruise : R::BoatPC + 4));
+        };
+        check_boat(R::Hits, 0, 0);
+        check_boat(R::Hits, 1, 21);
+        check_boat(R::Hits, 35, 35);
+        check_boat(R::Record, 24, 25);
+        check_boat(R::Record, 0xffff, 0);
+        check_boat(R::WrongHits, 10, 0);
+        check_boat(actor + 0x214, 0, 0);
+        check_boat(K::Save + 0x2e, 0, 0); // ordinary ferry
+        check_boat(K::Save + 0x2e, 0x60, 0);
+        check_boat(K::Save + 0x2f, 1, 0);
+        for (U32 other : {0u, play + 0x148, play + 0xc260, actor + 0x1c, actor + 0x418}) {
+            Guest chest{{{play + 0x148, 48}, {play + 0xc260, 0},
+                         {actor + 0x1c, 0xb190}, {actor + 0x418, K::Heart}}};
+            if (other)
+                chest.values.at(other) ^= 1;
+            const auto before = chest.values;
+            std::array<U32, 16> r{};
+            r[4] = actor;
+            r[5] = play;
+            r[15] = R::ChestPC + 4;
+            R::Handle(chest, r, R::ChestSVC);
+            assert(r[0] == play && chest.values == before);
+            assert(r[15] == (on && !other ? R::VisibleChest : R::ChestPC + 4));
+        }
+    }
+    Reset();
+    assert(!one_koume_hit && !reveal_grave_chest);
+}
+
+void TestSpiderToken() {
+    Memory code;
+    for (auto [pc, word] : SpiderToken::Guards)
+        code.words[pc] = word;
+    assert(SpiderToken::Matches(code));
+    code.words[SpiderToken::PC] ^= 1;
+    assert(!SpiderToken::Matches(code));
+    struct Counts {
+        U32 value;
+        U32 Read16(U32 at) const {
+            assert(at == SpiderToken::Counts || at == SpiderToken::Counts + 2);
+            return (value >> (at == SpiderToken::Counts ? 0 : 16)) & 0xffff;
+        }
+        void Write16(U32 at, U32 count) {
+            if (at == SpiderToken::Counts)
+                value = (value & 0xffff0000) | count;
+            else
+                value = (value & 0xffff) | (count << 16);
+        }
+    };
+    for (bool on : {false, true})
+        for (U32 scene : {0x26u, 0x27u, 0x28u, 0x29u})
+            for (U32 count : {0u, 9u, 29u, 30u})
+                for (U32 caller : {0x233cdcu, 0x1234u}) {
+                    one_skulltula = on;
+                    Counts m{scene == 0x27 ? (count << 16) | 7 : 0x70000 | count};
+                    const auto before = m.value;
+                    std::array<U32, 16> r{};
+                    r[0] = scene;
+                    r[14] = caller;
+                    r[15] = SpiderToken::PC + 4;
+                    SpiderToken::Handle(m, r);
+                    const bool active = on && caller == 0x233cdc && (scene == 0x27 || scene == 0x28);
+                    assert(r[1] == SpiderToken::Base && r[0] == scene && r[14] == caller);
+                    assert(r[15] == (active && count == 30 ? 0x239778 : SpiderToken::PC + 4));
+                    assert(m.value == (active && count < 30 ? (scene == 0x27 ? 0x1d0007 : 0x7001d) : before));
+                }
+    Reset();
+    assert(!one_skulltula);
+}
 void TestBomberCatch() {
     using namespace BomberCatch;
     Memory initial;
@@ -72,7 +251,24 @@ void TestBomberCatch() {
     assert(!one_bomber);
 }
 int main(int argc,char** argv) {
+    one_town_hit = true;
+    Reset();
+    assert(!one_town_hit);
+    for (U32 arrows : {0, 12, 30, 40, 50}) {
+        auto save = Fixture();
+        Set(save, Ammunition[0].count, arrows, 1);
+        auto expected = save;
+        expected.words[0x7753cc] = (save.words[0x7753cc] & ~7u) | 1;
+        Set(expected, Ammunition[0].count, std::min(arrows, 30u), 1);
+        Queue(SmallestQuiver);
+        Tick(save, true);
+        assert(result == 1 && save.words == expected.words);
+    }
+    TestRewardShortcuts();
+    TestSpiderToken();
     TestBomberCatch();
+    TestForgetSoaring();
+    TestSoaringDestinations();
     auto m=Fixture();Reset();const auto initial=m.words;
     Tick(m,true);assert(ready&&m.words==initial);
     for(int bad=0;bad<5;++bad) {
@@ -96,7 +292,18 @@ int main(int argc,char** argv) {
         Queue(Magic);Tick(m,true);assert(Get(m,0x775317,1)==(unlocked?(upgrade?96u:48u):4u));
     }
     m=Fixture();Reset();Queue(Masks);Queue(Items);Tick(m,true);
-    for(U32 i=0;i<24;++i)assert(Get(m,0x77536c+i,1)==0x32+i);
+    // Masks have fixed slots. A misplaced Deku Mask bypasses the rewind question.
+    assert(Get(m,0x775371,1)==0x32);
+    for(U32 i=0;i<24;++i)assert(Get(m,0x77536c+i,1)==MM3D::MaskInventory::BySlot[i]);
+    const auto granted=m.words;
+    for(U32 mismatch=0;mismatch<=24;++mismatch) {
+        for(U32 i=0;i<24;++i)Set(m,0x77536c+i,i==mismatch?0xff:0x32+i,1);
+        const auto before=m.words;
+        MM3D::MaskInventory::RepairLegacyOrder(m);
+        assert(m.words==(mismatch==24?granted:before));
+    }
+    MM3D::MaskInventory::RepairLegacyOrder(m);
+    assert(m.words==granted);
     for(U32 i=0;i<7;++i)assert(Get(m,0x775384+i,1)==0x12);
     assert(Get(m,0x775354,1)==0xa5&&Get(m,0x77538b,1)==0xa5);
     assert(Get(m,0x775355,1)==1&&Get(m,0x775364,1)==16);
@@ -155,6 +362,8 @@ int main(int argc,char** argv) {
             m.words[site.pc] = site.word;
             m.words[site.pc + 4] = site.next;
         }
+        for (const auto& site : Bombers::Lineup::Code)
+            m.words[site.pc] = site.word;
         Bombers::status = Bombers::Status::On;
         m.words[Bombers::Quest] |= Bombers::Notebook;
         m.words[Bombers::Week] = 0x13572468;
@@ -249,6 +458,13 @@ int main(int argc,char** argv) {
     Reset();assert(!ready&&!dungeon_ready&&pending==0&&continuous==0&&result==0&&!moon_jump);
     if(argc>1){std::ifstream f(argv[1],std::ios::binary);assert(f);
         const auto check=[&](const auto& guards){for(auto [a,w]:guards){U32 v=0;f.seekg(a-0x100000);f.read(reinterpret_cast<char*>(&v),4);assert(f&&v==w);}};
-        check(Guards);check(DungeonGuards);check(FairyGuards);check(BomberCatch::Guards);}
+        // Cross-check all 24 grants against the game's own lookup table.
+        for(U32 id=0x32;id<=0x49;++id) {
+            f.seekg(0x626cdc+id-0x100000);
+            const auto slot=f.get();
+            assert(slot>=24&&slot<48&&MM3D::MaskInventory::BySlot[slot-24]==id);
+        }
+        check(Guards);check(LullabyGuards);check(SoaringGuards);check(DungeonGuards);check(FairyGuards);check(BomberCatch::Guards);check(SpiderToken::Guards);
+        check(SwampGuards);check(RewardTests::Guards);}
     std::cout<<"Simple cheats: title/code/play guards, atomic preflight, one-shot effects, ownership, capacities, adjacent fields and session reset passed.\n";
 }

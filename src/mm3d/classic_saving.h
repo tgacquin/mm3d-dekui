@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/reward_history.h"
 #include <atomic>
 #include <cstdint>
 #include <span>
 #include <string>
 namespace MM3D::ClassicSaving {
 inline std::atomic<bool> enabled{false};
+inline std::atomic_bool restoration_save_prompt{true};
 // Renderer acknowledges full black before the guest changes state.
 enum class ExitFade { Idle, Out, Black, In };
 inline std::atomic<ExitFade> exit_fade{ExitFade::Idle};
@@ -39,6 +41,8 @@ void ObserveMessage(std::uint32_t id);
 bool BeginWrite(unsigned slot, Kind kind);
 bool FinishWrite(unsigned slot, Kind kind);
 bool CopySlot(unsigned source, unsigned destination);
+RewardHistory LoadRewards(unsigned slot);
+bool SaveRewards(const RewardHistory& history);
 bool Resume(unsigned slot, std::span<const std::uint8_t> loaded);
 // Armed by verified checkpoint consumption, consumed before the first idle update.
 inline bool ResumeNoticeArmed() { return enabled.load() && resume_notice.load(); }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/depth_of_field.h"
+#include "mm3d/project_restoration.h"
 #include "mm3d/textbox_indicator.h"
 #include "mm3d/ambient_occlusion.h"
 #include "mm3d/scene_color_settings.h"
@@ -74,12 +75,19 @@ struct Settings {
     float actor_draw_distance = 1.f;
     float prop_draw_distance = 1.f;
     int damage_multiplier = 1;
+    int boss_damage_multiplier = 0;
+    bool limit_repeat_chest_rupees = false;
+    bool limit_enemy_rewards = false;
+    bool reduce_light_arrow_rewards = false;
+    bool harder_deku_playground = false;
+    bool harder_honey_darling = false;
+    bool harder_town_shooting_gallery = false;
+    bool harder_swamp_shooting_gallery = false;
+    bool harder_swordsman_school = false;
     bool weaker_enhanced_defense = false;
     int red_potion_hearts = 20, blue_potion_hearts = 20, bottled_fairy_hearts = 10;
-    bool disable_heart_drops = false;
-    bool disable_rupee_drops = false;
+    int heart_drop_rate = 10, rupee_drop_rate = 10, magic_drop_rate = 10, ammo_drop_rate = 10;
     bool disable_fairy_drops = false;
-    bool disable_magic_drops = false, disable_ammo_pickups = false;
     bool lose_rupees_on_death = false;
     bool world_ends_on_death = false;
     bool advance_six_hours_on_death = false;
@@ -98,6 +106,10 @@ struct Settings {
     GameControls::Values game_controls=GameControls::Defaults;
     bool swap_start_select = false, swap_shoulders = false;
     bool shoulder_fire = false;
+    bool controller_deadzones_only = false;
+    bool free_aim = false;
+    bool show_aim_reticle = true;
+    float reticle_size = 1.f;
     bool right_stick_tabs = false;
     bool stick_click_controls = true; // First launch only; legacy settings retain their controls.
     bool fxaa = false;
@@ -121,12 +133,27 @@ struct Settings {
     bool match_refresh_rate = false;
     bool interpolation_60fps = true;
     bool interpolation_cpu_vertices = true;
+    bool restoration_save_prompt = true;
     bool classic_saving = false;
     bool classic_double_time = false;
     bool classic_fairy_rewards = false;
+    bool classic_koume_rewards = false;
     bool classic_bombers = false;
+    bool classic_stone_mask = false;
+    bool classic_bomber_locations = false;
+    bool classic_stray_fairies = false;
+    bool classic_anju_kafei = false;
+    bool classic_boss_warps = false;
+    bool classic_soaring = false;
+    bool classic_tatl = false;
+    bool classic_octoroks = false;
+    bool classic_deku_palace = false;
+    bool classic_goron_elder = false;
+    bool classic_spider_house = false;
+    ProjectRestoration::Options project_restoration = ProjectRestoration::Defaults;
+    bool classic_well = false;
     bool classic_notebook_popups = false;
-    bool sword_activate_owls = false;
+    bool sword_activate_owls = true;
     bool disable_bomber_approach = false;
     TextboxIndicator::Options textbox_indicator;
     bool fractional_dialogue_text = false;

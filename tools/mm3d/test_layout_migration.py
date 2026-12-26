@@ -24,8 +24,17 @@ class LayoutMigrationTests(unittest.TestCase):
             self.assertEqual(migration.migrate(new, self.defaults), new)
 
     def test_preserve_supported_preferences_and_default_missing_fields(self):
-        choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_bombers': True,
-                   'classic_notebook_popups': True,
+        choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_koume_rewards': True, 'classic_bombers': True,
+                   'classic_bomber_locations': True, 'classic_anju_kafei': True, 'classic_boss_warps': True,
+                   'classic_notebook_popups': True, 'classic_stray_fairies': True, 'classic_soaring': True, 'classic_octoroks': True,
+                   'classic_deku_palace': True, 'classic_goron_elder': True, 'classic_well': True, 'classic_spider_house': True,
+                   'classic_tatl': True, 'project_restoration': {'goht': False, 'ice_arrows': True},
+                   'boss_damage_multiplier': 3, 'limit_repeat_chest_rupees': True,
+                   'harder_deku_playground': True, 'harder_honey_darling': True,
+                   'harder_town_shooting_gallery': True, 'harder_swamp_shooting_gallery': True,
+                   'harder_swordsman_school': True,
+                   'limit_enemy_rewards': True, 'reduce_light_arrow_rewards': True,
+                   'heart_drop_rate': 0, 'rupee_drop_rate': 4, 'magic_drop_rate': 7, 'ammo_drop_rate': 10,
                    'stick_click_controls': False, 'disable_fog': True,
                    'single_screen_text': False, 'game_camera_fov': 68, 'prop_draw_distance': 2.5,
                    'interpolation_60fps': False, 'damage_multiplier': 4, 'red_potion_hearts': 3}

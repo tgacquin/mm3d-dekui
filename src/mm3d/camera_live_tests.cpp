@@ -9,6 +9,7 @@
 #include "mm3d/camera_distance.h"
 #include "mm3d/camera_response.h"
 #include "mm3d/first_person_aim.h"
+#include "mm3d/aim_reticle.h"
 #include "mm3d/target_recenter.h"
 using namespace MM3D::CameraLive;
 namespace {
@@ -39,6 +40,340 @@ struct Memory {
         Camera(0x08001000);
     }
 };
+}
+static void ThirdPersonAimChecks() {
+    namespace Aim = MM3D::ThirdPersonAim;
+    constexpr U32 game = 0x8000000, player = 0x8100000, sp = 0x9000000;
+    constexpr U32 mode = game + 0x560, item = player + 0x1f8, flags = player + 0x11db0;
+    constexpr U32 shape = player + 0xc0, focus = player + 0x48, travel = player + 0x11e34;
+    Memory base;
+    auto& w = base.words;
+    w[game + 0x13c] = 0x402;
+    w[game + 0x148] = 0x6c;
+    w[game + 0x20dc] = w[game + 0x4ac] = player;
+    w[game + 0x4a8] = game;
+    w[game + 0xa78] = w[player + 0xdfc] = w[0x7786fc] = 0;
+    // Captured after holding L then drawing the bow with Y. The target
+    // button bit is set even though the focus actor is null.
+    w[mode] = 0x320004;
+    w[player] = 0xff020000;
+    w[player + 0x1fc] = 0x04090101;
+    w[flags] = 0x28008;
+    w[flags + 4] = 0x120;
+    w[item] = 0x09010101;
+    w[shape] = 0x1234;
+    w[focus] = 0;
+    w[travel] = 0x4000;
+    w[sp + 44] = 0x23a89c;
+    w[sp + 48] = 0xabcd1000;
+    base.Float(sp + 52, 5.f);
+    base.Float(game + 0x80, 60.f);
+    base.Float(game + 0x84, 60.f);
+    std::array<U32,16> regs{};
+    regs[4] = player;
+    regs[5] = 0x1000;
+    regs[6] = sp + 52;
+    regs[7] = sp + 48;
+    regs[9] = player + 0x11e00;
+    regs[10] = game;
+    regs[13] = sp;
+    regs[15] = Aim::MovePC + 4;
+    Aim::Motion motion;
+    auto vanilla = [&](Memory m) {
+        auto r = regs;
+        Aim::Handle(m, r, Aim::MoveSVC, motion);
+        Check(m.writes == 0 && r[0] == 0x1000 && r[15] == Aim::MovePC + 4, "vanilla movement replay");
+    };
+    const auto recenter = [&](Memory m, U32 caller) {
+        std::array<U32,16> r{};
+        r[0] = player;
+        r[1] = game;
+        r[14] = caller;
+        Aim::Handle(m, r, Aim::ServiceFor(Aim::RecenterPC), motion);
+        return r[15];
+    };
+    Check(!Aim::enabled.load(), "free third-person aiming is opt-in");
+    Check(recenter(base, 0x23a910) == 0x23671c, "stock bow keeps pitch recentering");
+    vanilla(base);
+    Aim::enabled = true;
+    Check(recenter(base, 0x23a910) == 0x23a910, "forward walking holds free bow pitch");
+    Check(recenter(base, 0x232134) == 0x23671c, "other movement keeps recentering");
+    for (auto [address,value] : std::initializer_list<std::pair<U32,U32>>{
+             {mode,12}, {mode,13}, {mode,10}, {game+0xa78,0x10000}, {player+0xdfc,0x9100000},
+             {flags,0x8008}, {flags,0x828008}, {flags,8}, {item,0x0e010000}, {item,0x09000000},
+             {player+0x1fc,0x03000001}, {game+0x148,0x11}, {game+0x148,0x20}, {game+0x148,0x24},
+             {sp+44,0x233b20}, {game+0x84,0x7fc00000}, {game+0x20dc,0}}) {
+        auto m = base;
+        m.words[address] = value;
+        vanilla(m);
+        if (address != sp+44 && address != game+0x84)
+            Check(recenter(m, 0x23a910) == 0x23671c, "other actions keep normal pitch");
+    }
+    auto missing = base;
+    missing.words.erase(focus);
+    vanilla(missing);
+    auto cruise = base;
+    cruise.words[game+0x148] = 0;
+    cruise.words[0x775204] = 0x200000;
+    vanilla(cruise);
+    MM3D::CameraResponse::Apply({1.f,0.f,0.f});
+    for (U32 action = 9; action <= 13; ++action) {
+        for (U32 angle = 0; angle < 65536; angle += 256) {
+            auto m = base;
+            auto r = regs;
+            r[8] = std::int16_t(angle);
+            r[5] = std::min(angle, 65536u - angle);
+            m.words[item] = (action << 24) | 0x20000;
+            m.words[sp + 48] = 0xabcd0000 | angle;
+            Aim::Handle(m, r, Aim::MoveSVC, motion);
+            Check(r[15] == 0x23c57c && m.Float(sp + 52) == 5.f, "preserve full stick speed and native pose");
+            Check(m.words[sp + 48] == (0xabcd0000u | std::uint16_t(angle - 720)), "all movement headings");
+            Check(m.words[flags + 4] == 0x100 && m.words[shape] == 0xfd301234 &&
+                  m.words[focus] == 0xfd30fe98 && (m.words[travel] >> 16) == 0xfd30, "independent aim and travel");
+            Check(r[8] == U32(std::int16_t(angle)) && Aim::ServiceFor(0x23c588) == 0,
+                  "let native aiming pose return without overriding gait");
+        }
+    }
+    for (int step : {-0x2aab, -0x1000, 0x1000, 0x2aab}) {
+        U32 current = 0;
+        for (int i = 1; i <= 64; ++i) {
+            const U32 desired = std::uint16_t(i * step);
+            current = Aim::FollowStick(current, desired);
+            Check(std::abs(int(std::int16_t(desired - current))) <= std::abs(step) / 2,
+                  "continuous circles follow the short arc across zero");
+        }
+    }
+    Check(Aim::FollowStick(0x4000, 0xc000) == 0x4000, "sudden reversal keeps native braking");
+    auto back = base;
+    auto backward_regs = regs;
+    back.words[sp + 44] = 0x2038b4;
+    back.words[sp + 48] = 0xabcd8000;
+    Aim::Handle(back, backward_regs, Aim::MoveSVC, motion);
+    Check(back.words[travel] == 0xfd307d30, "start backward from rest without turning the body");
+    auto m = base;
+    auto r = regs;
+    m.words[sp + 44] = 0x2038b4;
+    m.words[focus] = 14395;
+    m.words[0x7786fc] = 3;
+    Aim::Handle(m, r, Aim::MoveSVC, motion);
+    Check(m.words[sp + 48] == 0xabcd12d0 && m.words[travel] == 0x02d012d0 &&
+          m.words[focus] == (720u << 16 | 14400u) &&
+          m.words[flags + 4] == 0x120, "forward entry protects facing, inversion and pitch limit");
+    m.Float(game + 0x80, 0.f);
+    m.Float(game + 0x84, 0.f);
+    m.Float(sp + 52, 0.f);
+    r = regs;
+    Aim::Handle(m, r, Aim::MoveSVC, motion);
+    Check(m.words[focus] == (720u << 16 | 14400u), "centered stick holds aim");
+    Check(m.words[sp + 48] == 0xabcd02d0, "idle direction follows aim");
+    MM3D::CameraResponse::Apply({2.f,.2f,1.f});
+    MM3D::FirstPersonAim::sensitivity = .25f;
+    motion = {};
+    m = base;
+    r = regs;
+    Aim::Handle(m, r, Aim::MoveSVC, motion);
+    Check(motion.yaw == -719 && motion.pitch == -359, "bow shares third-person acceleration and gain");
+    m.Float(game+0x80,0);
+    m.Float(game+0x84,0);
+    Aim::Handle(m, r, Aim::MoveSVC, motion);
+    Check(motion.yaw < -600 && motion.yaw > -719, "bow coasts at configured deceleration");
+    m.words[player+0xdfc] = player+100;
+    Aim::Handle(m, r, Aim::MoveSVC, motion);
+    Check(!motion.yaw && !motion.pitch, "enemy lock clears free aim momentum");
+    MM3D::CameraResponse::Apply({});
+    MM3D::FirstPersonAim::sensitivity = 1.f;
+
+    namespace Sight = MM3D::AimReticle;
+    constexpr U32 arrow = 0x8700000, col = 0x8800000;
+    m = base;
+    m.Camera(game+0x1f8);
+    auto pos = [&](U32 at, float x, float y, float z) {
+        m.Float(at,x); m.Float(at+4,y); m.Float(at+8,z);
+    };
+    pos(game+0x220, 0, 45, -75);
+    pos(game+0x22c, 0, 45, 0);
+    pos(player+0x24, 0, 0, 0);
+    pos(arrow+0x24, 10, 40, 0);
+    m.words[arrow] = 0xff07000f;
+    m.words[arrow+28] = 2;
+    m.words[arrow+0x128] = player;
+    m.words[arrow+0x524] = 0x25818c;
+    m.words[arrow+0x458] = 0x20;
+    m.words[arrow+0x30] = 0;
+    m.words[game+0xc604] = 1;
+    m.words[game+0xc608] = col;
+    m.words[col] = col-0x200;
+    m.words[col+16] = 0x900;
+    m.words[col+20] = 0x100;
+    m.words[col+0x20] = 0x20;
+    m.words[col+0x2c] = 0x10000;
+    pos(col+0x40,12,40,0);
+    pos(col+0x4c,0,20,112);
+    static_assert(Sight::StrokeAlpha(0) == 0 && Sight::StrokeAlpha(132) == 132 &&
+                  Sight::StrokeAlpha(212) == 255 && Sight::StrokeAlpha(255) == 255);
+    Sight::Fade fade;
+    Check(fade.Update(false,.1f) == 0, "reticle starts hidden");
+    const auto halfway = fade.Update(true,.040f);
+    Check(halfway == 128 && fade.Update(true,.040f) == 255, "reticle fades in over 80 ms");
+    Check(fade.Update(false,.050f) == halfway && fade.Update(true,0.f) == halfway,
+          "re-entering aim preserves current opacity");
+    Check(fade.Update(true,.040f) == 255 && fade.Update(false,.100f) == 0,
+          "reticle fades back out over 100 ms");
+    static_assert(Sight::FullDrawAngle(0) == 0 && Sight::FullDrawAngle(500000) == 0 &&
+                  Sight::FullDrawAngle(1000000) == 0);
+    Sight::Sight sight;
+    m.words[player+0x8e4] = m.words[player+0x12c] = 0;
+    for (U32 tick = 3; tick <= 33; ++tick) {
+        sight.Observe(m,game,tick,tick*1000000LL/30);
+        const auto relaxed = Sight::brackets.load();
+        Check(!sight.projectile && Sight::visible_frame.load() == tick &&
+              relaxed.offset == Sight::RelaxedOffset && relaxed.angle == 0,
+              "relaxed bow stays visible with stationary open brackets");
+    }
+    m.words[player+0xdfc] = col-0x200;
+    sight.Observe(m,game,34);
+    Check(Sight::visible_frame.load() == Sight::Hidden, "lock-on hides relaxed free aim");
+    m.words[player+0xdfc] = 0;
+    m.words[player+0x8e4] = m.words[player+0x12c] = arrow;
+    float previous = 1.f;
+    for (U32 timer = 21; timer >= 15; --timer) {
+        m.words[player+0x11e2c] = 0x14000000 | timer;
+        sight.Observe(m,game,56-timer,1200000 + (21-timer)*33333);
+        Check(Sight::brackets.load().angle == 0, "arcs close before they start rocking");
+        const float offset = Sight::brackets.load().offset;
+        Check(offset >= 0 && offset < previous && sight.ray.end == 175,
+              "brackets converge without shifting aim");
+        previous = offset;
+    }
+    m.words[player+0x11e2c] = 0x1402000f;
+    sight.Observe(m,game,42,1649998);
+    const auto peak = Sight::brackets.load();
+    Check(previous == 0 && peak.offset == 0 && std::abs(peak.angle-.17453292f) < 1e-6f,
+          "arcs reach ten degrees a quarter second after full draw");
+    sight.Observe(m,game,42,1649998);
+    Check(Sight::brackets.load().angle == peak.angle, "paused aim holds the arc angle");
+    sight.Observe(m,game,42,2149998);
+    Check(Sight::brackets.load().angle == -peak.angle, "arcs rock to the opposite side");
+    Check(sight.projectile == arrow && sight.ray.end == 175, "center ray stops at near face of enemy");
+    sight.Release(m,game,player,arrow,43);
+    const auto rot = m.words[arrow+0x30];
+    const float yaw = std::int16_t(rot>>16)*6.2831853f/65536.f;
+    const float pitch = std::int16_t(rot)*6.2831853f/65536.f;
+    Check(m.writes == 1 && std::abs(10 + 100*std::tan(yaw)) < .01f &&
+          std::abs(5 + 100*std::tan(pitch)/std::cos(yaw)) < .01f,
+          "close shot from offset bow crosses stationary center dot");
+    sight.Release(m,game,player,arrow,43);
+    Check(m.writes == 1, "release is consumed once");
+    Check(Sight::visible_frame.load() == 42 && Sight::brackets.load().offset == Sight::RelaxedOffset &&
+          Sight::brackets.load().angle == 0, "release levels and opens the brackets without blinking");
+    m.words[player+0x8e4] = m.words[player+0x12c] = 0;
+    sight.Observe(m,game,43,1500000);
+    Check(!sight.projectile && Sight::visible_frame.load() == 43 &&
+          Sight::brackets.load().offset == Sight::RelaxedOffset, "reticle stays visible between shots");
+    sight.Observe(m,game,44,2000000);
+    m.words[player+0x8e4] = m.words[player+0x12c] = arrow;
+    m.words[player+0x11e2c] = 21;
+    pos(col+0x4c,13,20,112);
+    sight.Observe(m,game,45,2033333);
+    Check(Sight::visible_frame.load() == 45 && Sight::brackets.load().offset == Sight::RelaxedOffset,
+          "a new draw starts with open brackets");
+    Check(sight.ray.end > 3000, "no snapping to adjacent or moving targets");
+    sight.ray.Sphere({0,45,300},10);
+    Check(sight.ray.end == 365, "sphere beneath dot");
+    sight.ray.Triangle({-10,35,50},{0,55,50},{10,35,50},true);
+    Check(sight.ray.end == 125, "near obstacle takes precedence");
+    sight.Release(m,game,player,arrow,50);
+    Check(m.writes == 1, "ignore stale HUD frame");
+    sight.Observe(m,game,51);
+    m.words[player+0xdfc] = col-0x200;
+    sight.Release(m,game,player,arrow,52);
+    Check(m.writes == 1, "enemy lock acquired before release stays native");
+    m.words[player+0xdfc] = 0;
+    constexpr U32 mesh = 0x8900000, verts = mesh+64, poly = verts+64;
+    m.words[game+0xab0] = mesh;
+    m.words[mesh+12] = 3u<<16;
+    m.words[mesh+16] = 1;
+    m.words[mesh+24] = verts;
+    m.words[mesh+28] = poly;
+    // Three packed vertices and a projectile-blocking wall at Z=50.
+    m.words[verts] = 0x0023fff6;
+    m.words[verts+4] = 50;
+    m.words[verts+8] = 0x00320037;
+    m.words[verts+12] = 0x0023000a;
+    m.words[verts+16] = 50;
+    m.words[poly] = 0;
+    m.words[poly+4] = 0x20001;
+    pos(col+0x4c,0,20,112);
+    sight.Observe(m,game,53);
+    sight.Release(m,game,player,arrow,54);
+    Check(sight.ray.end == 125, "center ray hits scene in front of enemy");
+    m.words[poly] = 0x80000000;
+    sight.Observe(m,game,55);
+    sight.Release(m,game,player,arrow,56);
+    Check(sight.ray.end == 175, "no obstruction from projectile-transparent face");
+    // Reuse the same camera and collision fixture across form changes.
+    m.words[item] = 0x0d010101;
+    m.words[arrow] = 0xff070032;
+    const auto writes = m.writes;
+    sight.Observe(m,game,60);
+    sight.Release(m,game,player,arrow,61);
+    Check(Aim::Active(m,game,player) && Sight::visible_frame.load() == Sight::Hidden &&
+          m.writes == writes, "Hookshot uses free movement and only its native laser and release");
+
+    m.words[item] = 0x12000301;
+    m.words[player+0x1fc] = 0x03120309;
+    m.words[arrow] = 0xff07000f;
+    m.words[arrow+28] = 7;
+    sight.Observe(m,game,62);
+    Check(sight.projectile == arrow && Sight::bubble_sight.load() && sight.ray.end == 175,
+          "Deku bubble uses its own sight and the center ray");
+    m.words[arrow+28] = 2;
+    sight.Release(m,game,player,arrow,63);
+    Check(m.writes == writes, "a replacement arrow cannot consume a prepared bubble shot");
+    m.words[arrow+28] = 7;
+    m.words[arrow+0x30] = 0;
+    sight.Observe(m,game,64);
+    sight.Release(m,game,player,arrow,65);
+    Check(m.writes == writes+1 && m.words[arrow+0x30] == rot, "bubble corrects close parallax");
+    m.words[game+0xc604] = 0;
+    pos(arrow+0x24,0,45,0);
+    sight.Observe(m,game,66);
+    sight.Release(m,game,player,arrow,67);
+    Check(m.writes == writes+2 && m.words[arrow+0x30] == 0, "no arrow drop compensation on bubbles");
+    m.words[item] |= 0x10000;
+    Check(!Aim::Active(m,game,player), "bubble requires the Deku B action");
+
+    m.words[item] = 0x08000401;
+    m.words[player+0x1fc] = 0x0208044d;
+    m.words[flags] = 0x1028000;
+    m.words[player+0x8e4] = m.words[player+0x12c] = 0;
+    m.words[player+0x11e20] = Aim::RaiseFins;
+    sight.Observe(m,game,68,0);
+    Check(!sight.projectile && Sight::visible_frame.load() == 68 && !Sight::bubble_sight.load() &&
+          Sight::brackets.load().offset == Sight::RelaxedOffset, "fins start with open pointer");
+    m.words[player+0x11e20] = Aim::HoldFins;
+    sight.Observe(m,game,69,100000);
+    sight.Observe(m,game,70,350000);
+    Check(Sight::brackets.load().angle == peak.angle, "held fins rock the pointer");
+    auto fin_regs = regs;
+    Aim::Handle(m,fin_regs,Aim::MoveSVC,motion);
+    const auto held_aim = m.words[focus];
+    Check(held_aim != 0 && fin_regs[15] == 0x23c57c, "fins turn with the right stick");
+    m.words[player+0x11e20] = Aim::ThrowFins;
+    sight.Observe(m,game,71);
+    fin_regs = regs;
+    Aim::Handle(m,fin_regs,Aim::MoveSVC,motion);
+    Check(m.words[focus] == held_aim && Sight::visible_frame.load() == Sight::Hidden,
+          "freeze aim during the fin throw windup");
+    m.words[player+0x11e20] = 0x231410;
+    Check(!Aim::Active(m,game,player), "fins in flight use normal movement");
+    m.words[player+0x11e20] = Aim::HoldFins;
+    m.words[player+0xdfc] = col;
+    Check(!Aim::Active(m,game,player), "fin lock-on stays native");
+    m.words[player+0xdfc] = 0;
+    Aim::enabled = false;
+    sight.Observe(m,game,57);
+    Check(!sight.projectile && Sight::visible_frame.load() == Sight::Hidden, "disabled sight stays hidden");
 }
 static void ResponseChecks() {
     namespace Response = MM3D::CameraResponse;
@@ -638,6 +973,7 @@ static void DistanceChecks() {
 int main() {
  try {
     RecenterChecks();
+    ThirdPersonAimChecks();
     ResponseChecks();
     FirstPersonAxisChecks();
     FirstPersonChecks();

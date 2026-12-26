@@ -1,14 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <stdexcept>
+#include <string>
+#include <vector>
 #include "mm3d/bomber_approach.h"
+#include "mm3d/classic_anju_dialogue.h"
+#include "mm3d/classic_bomber_glide.h"
+#include "mm3d/classic_bomber_locations.h"
 #include "mm3d/classic_bomber_scene.h"
 #include "mm3d/classic_bomber_fan.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/classic_soaring_dialogue.h"
+#include "mm3d/classic_spider_house_dialogue.h"
+#include "mm3d/classic_well.h"
+#include "mm3d/classic_well_dialogue.h"
+#include "mm3d/classic_stone_mask_resources.h"
+#include "mm3d/classic_tatl.h"
+#include "mm3d/classic_tatl_dialogue.h"
 #include "mm3d/control_swap_text.h"
 #include "mm3d/name_keyboard.h"
 #include "mm3d/notebook_popup_dialogue.h"
@@ -25,6 +38,8 @@ struct Memory {
             return {};
         return words[a];
     }
+    U32 Read32(U32 a) { return words[a]; }
+    void Write32(U32 a, U32 v) { words[a] = v; }
     U32 Read8(U32 a) {
         return (words[a & ~3u] >> ((a & 3) * 8)) & 255;
     }
@@ -481,13 +496,172 @@ Bytes Load(const char* file) {
     std::ifstream in(file, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
 }
+void CheckBomberGlide() {
+    namespace G = MM3D::ClassicBomberGlide;
+    namespace Locations = MM3D::ClassicBomberLocations;
+    Memory m;
+    for (auto s : G::Guards) m.Write32(s.pc, s.word);
+    for (auto s : G::Sites) {
+        m.Write32(s.pc, s.word);
+        Check(G::Instruction(s.pc, s.word) != s.word && !G::Instruction(s.pc, 0),
+              "glide instruction signature");
+    }
+    Check(G::CodeMatches(m), "compatible glide code");
+    m.Write32(G::ChangeAnim, 0);
+    Check(!G::CodeMatches(m), "reject incompatible animation code");
+
+    constexpr U32 kid = 0x10000, bird = 0x20000, play = 0x30000, player = 0x40000, sp = 0x50000;
+    std::array<U32, 16> r{};
+    std::array<U32, 64> fp{};
+    m.Write16(kid, 0x20e);
+    m.Write16(kid + 28, 0xb22);
+    for (U32 offset : {8u, 36u}) {
+        m.Write32(kid + offset, G::Bits(1291));
+        m.Write32(kid + offset + 4, G::Bits(300));
+        m.Write32(kid + offset + 8, G::Bits(-808));
+    }
+    m.Write32(play + 0x20dc, player);
+    r[4] = kid;
+    r[5] = play;
+    r[13] = sp;
+    r[0] = G::Wander;
+    Locations::enabled = false;
+    G::Handle(m, r, fp, G::Spawn);
+    Check(!r[15] && m.Read32(kid + G::Action) == G::Wander, "default has no Cucco");
+    Locations::enabled = true;
+    m.Write16(kid + 28, 0xb21);
+    Check(!G::Rooftop(m, kid), "other hiders unchanged");
+    m.Write16(kid + 28, 0xb22);
+    G::Handle(m, r, fp, G::SavePlay);
+    G::Handle(m, r, fp, G::Spawn);
+    Check(r[15] == G::SpawnActor && r[1] == play && r[2] == G::Cucco &&
+              m.Read32(sp + 8) == 2 && fp[1] == G::Bits(330), "spawn a held Cucco");
+    auto failed = r;
+    failed[0] = 0;
+    G::Handle(m, failed, fp, G::FinishInit);
+    Check(failed[13] == sp + 20 && !m.Read32(kid + G::Bird), "spawn failure exits normally");
+    m.Write16(bird, G::Cucco);
+    m.Write32(bird + 0x140, G::CuccoUpdate);
+    r[0] = bird;
+    G::Handle(m, r, fp, G::FinishInit);
+    Check(r[15] == G::ChangeAnim && r[1] == 11 && m.Read32(kid + G::Bird) == bird,
+          "hold animation and attachment");
+    G::Handle(m, r, fp, G::FinishInit);
+    Check(r[13] == sp + 20, "return from animation once");
+
+    r[6] = play;
+    const auto update = [&] {
+        r[15] = G::Sites[G::Update].pc + 4;
+        G::Handle(m, r, fp, G::Update);
+    };
+    m.Write8(kid + 0x94, 1);
+    m.Write32(kid + 0x9c, G::Bits(100));
+    m.Write32(player + 40, G::Bits(100));
+    update();
+    Check(!m.Read32(kid + G::Speed) && r[15] == G::Move, "wait above the street");
+    m.Write32(player + 40, G::Bits(300));
+    m.Write32(kid + 0x9c, G::Bits(200));
+    update();
+    Check(!m.Read32(kid + G::Speed), "wait outside approach radius");
+    m.Write32(kid + 0x9c, G::Bits(199));
+    update();
+    Check(m.Read32(kid + G::Speed) == G::Bits(2), "run toward edge");
+    m.Write8(kid + 0x94, 0);
+    m.Write32(kid + 0x9c, G::Bits(500));
+    update();
+    Check(m.Read32(kid + G::Speed) == G::Bits(4) && !m.Read32(bird + 0x6f8),
+          "keep gliding away from Link");
+    auto flying = m;
+    m.Write8(kid + 0x94, 1);
+    m.Write32(kid + 40, G::Bits(100));
+    update();
+    Check(m.Read32(bird + 0x6f8) == G::Bits(90000) && !m.Read32(kid + G::Bird) &&
+              m.Read32(kid + 0xb80) == G::Bits(100) && m.Read32(kid + G::Gravity) == G::Bits(-2) &&
+              r[15] == G::ChangeAnim && r[1] == 6, "release and react at landing");
+    update();
+    Check(r[2] == G::Surprise && r[15] == G::Sites[G::Update].pc + 4, "native chase resumes");
+    m = flying;
+    m.Write8(kid + 0xbd5, 3);
+    update();
+    Check(!m.Read32(kid + G::Bird) && m.Read8(kid + 0xbd5) == 1, "hit interrupts glide");
+    m = flying;
+    m.Write32(bird + 0x140, 0);
+    update();
+    Check(!m.Read32(bird + 0x6f8) && !m.Read32(kid + G::Bird), "lost bird stays untouched");
+    Locations::enabled = false;
+}
+
+void CheckBomberLocations(const std::string& directory) {
+    namespace Locations = MM3D::ClassicBomberLocations;
+    const auto room = [&](const char* name) {
+        return Load((directory + "/z2_" + name + "_0_info.zsi").c_str());
+    };
+    std::array rooms{room("backtown"), room("town"), room("clocktower"), room("alley")};
+    const auto prepare = [](auto& r) { return Locations::Prepare(r[0], r[1], r[2], r[3]); };
+    const auto original = rooms;
+    for (unsigned i = 0; i < rooms.size(); ++i) {
+        auto custom = original;
+        custom[i].clear();
+        Check(!prepare(custom), "reject missing room");
+    }
+    Check(prepare(rooms), "recognize Clock Town rooms");
+    auto west = room("ichiba");
+    Check(MM3D::SceneResources::Unpack(west, 1027624), "West Clock Town");
+    const auto actors = [](const Bytes& data, size_t header) {
+        std::vector<std::array<unsigned char, 16>> list;
+        Check(data.at(header) == 1, "room actor command");
+        const size_t start = 16 + Read(data, header + 4);
+        Check(start + 16 * data[header + 1] <= data.size(), "actor bounds");
+        for (unsigned i = 0; i < data[header + 1]; ++i) {
+            list.emplace_back();
+            std::copy_n(data.begin() + start + 16 * i, 16, list.back().begin());
+        }
+        return list;
+    };
+    const auto mask = [&](const Bytes& data, size_t header) {
+        unsigned flags = 0;
+        for (auto& actor : actors(data, header)) {
+            if (actor[0] != 0x0e || actor[1] != 2) continue;
+            const unsigned index = actor[14] >> 4 ? (actor[14] & 15) + 1 : 0;
+            Check(index < 5 && !(flags & (1u << index)), "distinct Bomber identities");
+            flags |= 1u << index;
+        }
+        return flags;
+    };
+    Check(mask(west, 0x48) == 2, "west hider");
+    constexpr unsigned expected[]{0x11, 0x0c, 0, 0};
+    for (unsigned i = 0; i < rooms.size(); ++i) {
+        const size_t header = i == 3 ? 0x40 : 0x48;
+        Check(mask(rooms[i], header) == expected[i], "original catch flags per district");
+        auto raw = original[i];
+        Check(MM3D::SceneResources::Unpack(raw, Read(raw, 8)), "unpack original");
+        auto before = actors(raw, header);
+        auto after = actors(rooms[i], header);
+        if (i < 2) {
+            auto alternate = actors(raw, 0x88);
+            Check(actors(rooms[i], 0x88) == alternate, "preserve alternate setup");
+            Check(std::find(alternate.begin(), alternate.end(), after.back()) != alternate.end(),
+                  "reuse the original hiding spot");
+            after.pop_back();
+        } else {
+            std::erase_if(before, [](const auto& a) {
+                return (a[0] == 0x5b && a[1] == 0 && a[14] == 0x80 && a[15] == 0x82) ||
+                       (a[0] == 0x0e && a[1] == 2);
+            });
+        }
+        Check(before == after, "preserve all unrelated actors in order");
+    }
+    Check(!prepare(rooms), "never duplicate hiders");
+    std::cout << directory << " Bomber locations passed\n";
+}
+
 void CheckPopupRegions() {
     namespace P = MM3D::NotebookPopups;
     namespace R = MM3D::Region;
     Check(P::DialogueFiles(0, false).empty(), "reject unknown popup region");
     U32 seen = 0;
     for (auto title : {R::USA, R::Europe, R::Japan}) {
-        Check(P::DialogueFiles(title, true).empty(), "imported translations bypass pop-ups");
+        Check(P::DialogueFiles(title, true).empty(), "imported pop-ups use the translation layer only");
         U32 slots = 0;
         for (auto file : P::DialogueFiles(title, false)) {
             Check(FindArchive(file.language) && !(seen & file.language), "unique stock archive");
@@ -759,8 +933,419 @@ void DialogueControls() {
     Check(Dialogue::Encode({0, "{unknown}"}).empty(), "reject invalid controls");
 }
 
+namespace Stone = MM3D::ClassicStoneMask;
+
+void CheckStoneMask() {
+    Check(!Stone::requested && !Stone::enabled, "Stone Mask is opt-in");
+    Bytes bad;
+    Check(!Stone::PrepareRoad({}, bad) && !Stone::PrepareSchedule(bad) &&
+              !Stone::PrepareDialogue(bad, 2, true), "reject missing Stone Mask files");
+    Bytes lzs{0x4c, 0x7a, 0x53, 1, 0, 0, 0, 0, 6, 0, 0, 0, 6, 0, 0, 0,
+              7, 'a', 'b', 'c', 0xee, 0xf0};
+    auto short_file = lzs;
+    short_file.pop_back();
+    Check(!Stone::Unpack(short_file, 6) && Stone::Unpack(lzs, 6) &&
+              lzs == Bytes{'a', 'b', 'c', 'a', 'b', 'c'}, "road LzS bounds and back-reference");
+    for (const auto& archive : Archives) {
+        const auto text = Stone::Localize(archive.language);
+        for (auto line : {text.patrol, text.farewell, text.healed, text.gossip, text.bomber,
+                          text.rumor, text.missed})
+            CheckDialogue({}, {0x1474, line}, MM3D::Region::TextLanguage(archive.language));
+    }
+}
+
+namespace AK = MM3D::ClassicAnjuKafei;
+void CheckAnjuKafei() {
+    const auto booked = [](U32 id, U32 language, std::string_view input, std::string_view expected) {
+        const auto original = Dialogue::Encode({id, input});
+        const auto kept = Dialogue::Encode({id, expected});
+        Bytes data(Header + Stride);
+        Put(data, Header, id, 2);
+        Put(data, Header + 12, Header + Stride);
+        Put(data, Header + 16, static_cast<U32>(original.size()));
+        data.insert(data.end(), original.begin(), original.end());
+        AK::RemoveGoronHint(data, Header, language);
+        Check(Read(data, Header + 16) == kept.size() &&
+                  std::equal(kept.begin(), kept.end(), data.begin() + Header + Stride),
+              "keep Anju's localized pages, voice and continue command");
+    };
+    booked(0x28a3, 2, "Full.\f[Goron]\fCarnival.\fReserve.", "Full.\fCarnival.\fReserve.");
+    booked(0x28a4, 2, "{voice1}Oh!\fFull.\f[Goron]\fReserve.", "{voice1}Oh!\fFull.\fReserve.");
+    booked(0x28a3, 256, "Full.\fCarnival.\f[Goron]\fReserve.", "Full.\fCarnival.\fReserve.");
+    booked(0x28a3, 2, "A\f[B]\fC", "A\f[B]\fC");
+    booked(0x28a3, 2, "A\fB\fC\fD", "A\fB\fC\fD");
+
+    Bytes layout(128);
+    const auto field = [&](U32 off, float value) {
+        Put(layout, off, std::bit_cast<U32>(value));
+    };
+    field(0, 8);   // anchor
+    field(16, 47); // right cap
+    field(64, -28);
+    field(76, 75);
+    field(112, -36);
+    auto expected = layout;
+    AK::ShortenBar(layout, {64, 0, 36});
+    std::swap(layout, expected);
+    field(0, 26);
+    field(64, 8);
+    field(76, 39);
+    field(112, 0);
+    Check(layout == expected, "move bar start and anchor while preserving the right edge");
+    Bytes schedule(14896);
+    Put(schedule, 0, 0x01646373);
+    for (const auto event : AK::Events) {
+        const auto i = event.offset;
+        Put(schedule, i + 12, event.location);
+        Put(schedule, i + 36, event.description);
+        schedule[i + 18] = schedule[i + 21] = 3;
+        schedule[i + 25] = event.start;
+        schedule[i + 30] = event.end_minute;
+        schedule[i + 31] = event.end;
+    }
+    auto invalid = schedule;
+    invalid[0xa5c + 36] ^= 1;
+    auto copy = invalid;
+    Check(!AK::PrepareSchedule(copy) && copy == invalid, "reject mismatched Notebook without edits");
+    copy = schedule;
+    schedule[0xad1] = 13;
+    schedule[0x961] = schedule[0xa75] = 18;
+    Check(AK::PrepareSchedule(copy) && copy == schedule, "only move three Final Day start times");
+    Check(!AK::Matches(copy), "reject truncated game image");
+    std::map<U32, unsigned> writes;
+    const auto write = [&](U32 address, unsigned value) { writes[address] = value; };
+    AK::requested = AK::room_key = AK::handoff = true;
+    AK::Apply(write);
+    Check(writes.empty(), "no changes for unknown game scripts");
+    AK::compatible = true;
+    AK::handoff = false;
+    AK::Apply(write);
+    Check(writes.size() == 1 && writes.at(0x66f71f) == 0x19, "only change the Yes form gate");
+    writes.clear();
+    AK::room_key = false;
+    AK::handoff = true;
+    AK::Apply(write);
+    Check(writes.size() == 9 && writes.at(0x68091e) == 6 && writes.at(0x674850) == 13 && writes.at(0x66ea99) == 18 &&
+          writes.at(0x66eaa0) == 18 && writes.at(0x674810) == 18 && writes.at(0x68090d) == 18 &&
+          writes.at(0x68093b) == 18 && writes.at(0x680924) == 21 && writes.at(0x68094f) == 20,
+          "restore back room, Milk Bar and both Post Office schedules together");
+    AK::requested = AK::room_key = AK::handoff = AK::compatible = false;
+}
+
+void StoneAssets(const Bytes& scene, Bytes room, Bytes schedule) {
+    Check(Stone::PrepareRoad(scene, room), "road geometry and room");
+    Check(room.at(0x41) == 83 && Read(room, 604996, 2) == 0x1d9 &&
+              Read(room, 604998, 2) == 1550 && Read(room, 605000, 2) == 200 &&
+              Read(room, 605002, 2) == 50, "Shiro placement");
+    for (size_t i = 1; i <= 7; ++i)
+        Check(Read(room, 604996 + 16 * i, 2) == 0x7c, "stone ring");
+    auto original = schedule;
+    Check(Stone::PrepareSchedule(schedule), "Shiro event");
+    original.at(0x1130 + 49) = 0xff;
+    Check(original == schedule, "only remove the fortress map from Shiro's card");
+    original[0xad1] = 13;
+    original[0x961] = original[0xa75] = 18;
+    Check(AK::PrepareSchedule(schedule) && original == schedule, "keep Shiro's Notebook edits");
+}
+
+namespace Tatl = MM3D::ClassicTatl;
+void CheckTatl() {
+    Check(!Tatl::enabled && !Tatl::requested, "Classic Tatl defaults off");
+    Bytes empty;
+    Check(!Tatl::PrepareDialogue(empty, 0, false), "unknown language");
+    Memory memory;
+    std::array<U32, 16> r{};
+    r[6] = 0x09000000;
+    const U32 prompt = r[6] + 0xcc;
+    constexpr U32 queue = 0x08000000 + 0x4f4;
+    for (U32 id = 0; id <= 0x7fff; ++id) {
+        const bool skip = id == 0x268 || id == 0x269 || (id >= 0x26b && id <= 0x270) ||
+                          (id >= 0x273 && id <= 0x275) || id == 0x27a ||
+                          (id >= 0x280 && id <= 0x285);
+        for (U32 value : {id, (0u - id) & 0xffff}) {
+            memory.Write32(prompt, 0xabcd0000 | value);
+            Tatl::Handle(memory, r, Tatl::PromptSVC);
+            Check(r[1] == (skip ? 0 : value) && memory.Read32(prompt) == (0xabcd0000 | r[1]),
+                  "preserve unrelated prompts and neighboring data");
+        }
+        r[0] = queue - 0x4f4;
+        memory.Write32(queue, id);
+        Tatl::Handle(memory, r, Tatl::QueueSVC);
+        Check(r[0] == (skip ? 0 : id) && memory.Read32(queue) == r[0], "queued dialogue");
+    }
+    for (const auto& [pc, word] : Tatl::Guards) {
+        const auto out = Tatl::Instruction(pc, word);
+        if (pc == Tatl::GearTransition || pc == Tatl::GearWait)
+            Check(out == 0xe3a00020, "skip gear transition and cutscene queue");
+        else if (pc == Tatl::GearPickup)
+            Check(out == 0xe3a01020, "finish the Tear pickup normally");
+        else
+            Check((out != word) == (pc == Tatl::PromptPC || pc == Tatl::QueuePC || pc == Tatl::FairyPC),
+                  "only patch Tatl selection");
+        Check(Tatl::Instruction(pc, word ^ 1) == (word ^ 1), "unexpected opcode");
+    }
+}
+
+void CheckOwlDialogue(Bytes data, bool verified);
+
+namespace Spider = MM3D::ClassicSpiderHouse;
+
+namespace Well = MM3D::ClassicWell;
+
+void CheckWellDialogue(Bytes data, bool verified) {
+    const auto language = Read(data, 12);
+    const auto before = data;
+    Check(Well::PrepareClues(data, language, verified, false), "prepare Well clues");
+    CheckOwlDialogue(data, true);
+    const bool english = MM3D::Region::TextLanguage(language) == 2;
+    unsigned changed = 0;
+    for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+        const auto id = Read(data, row, 2);
+        const auto offset = Read(data, row + 12), size = Read(data, row + 16);
+        if (offset == Read(before, row + 12)) {
+            Check(size == Read(before, row + 16) &&
+                  std::equal(data.begin() + offset, data.begin() + offset + size,
+                             before.begin() + offset), "unrelated dialogue unchanged");
+            continue;
+        }
+        Check(changed < std::size(Well::Clues) && Well::Clues[changed].id == id &&
+              Read(data, offset + size - 8) == 0x1002b && Read(data, offset + size - 4) == 0x7f,
+              "Well clues still open item selection");
+        ++changed;
+    }
+    Check(changed == (english ? 5 : 4), "all Well clues present");
+    if (Read(before, before.size() - 4) == 0x314c4150) {
+        const auto directory = Read(before, before.size() - 16);
+        Check(Read(data, data.size() - 16) == directory + data.size() - before.size() &&
+              std::equal(before.begin() + directory, before.end() - 16,
+                         data.begin() + Read(data, data.size() - 16)), "preserve PAL1 variants");
+    }
+}
+
+void CheckSpiderDialogue(Bytes data, bool verified) {
+    const auto language = Read(data, 12);
+    auto expected = data;
+    if (!verified) {
+        data.back() ^= 1;
+        Check(!Spider::PrepareDialogue(data, language, false), "reject changed Spider House archive");
+        data = expected;
+    }
+    Check(Spider::PrepareDialogue(data, language, verified), "prepare Spider House dialogue");
+    CheckWellDialogue(data, true);
+    CheckOwlDialogue(data, true);
+    unsigned changed = 0;
+    for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+        const auto id = Read(data, row, 2);
+        if (id != 0x113c && id != 0x113d && id != 0x1141 && id != Spider::RepeatRed)
+            continue;
+        const auto offset = Read(expected, row + 12), old_size = Read(expected, row + 16);
+        const auto size = Read(data, row + 16);
+        Check(size > 10 && size < old_size && Read(data, offset + size - 8) == 0x2b &&
+              Read(data, offset + size - 4) == 0x7f, "hand back to the Spider House owner");
+        if (MM3D::Region::TextLanguage(language) == 2) {
+            const auto text = Dialogue::Encode({id, id == 0x1141 ? Spider::LastDay :
+                id == Spider::RepeatRed ? Spider::LastDayRepeat : Spider::Savings, true});
+            Check(size == text.size() && std::equal(text.begin(), text.end(), data.begin() + offset),
+                  "N64 Rupee response");
+        } else {
+            Check(Read(expected, offset + size - 4) == 0x2007f &&
+                  std::equal(data.begin() + offset, data.begin() + offset + size - 8,
+                             expected.begin() + offset), "only retain the localized first page");
+        }
+        Put(expected, row + 16, size);
+        std::copy_n(data.begin() + offset, size, expected.begin() + offset);
+        std::fill(expected.begin() + offset + size, expected.begin() + offset + old_size, 0);
+        ++changed;
+    }
+    Check(changed == 4 && expected == data, "preserve pass, wallet hints and unrelated dialogue");
+}
+
+void CheckTatlDialogue(Bytes data, bool verified) {
+    const auto before = data;
+    const auto language = Read(data, 12);
+    if (!verified) {
+        data.back() ^= 1;
+        Check(!Tatl::PrepareDialogue(data, language, false), "reject modified Tatl archive");
+        data = before;
+    }
+    Check(Tatl::PrepareDialogue(data, language, verified), "localized Tatl clues");
+    Check(data.size() == before.size(), "retain Tatl archive size");
+    CheckSpiderDialogue(data, true);
+    CheckOwlDialogue(data, true);
+    for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+        const auto id = Read(data, row, 2), offset = Read(data, row + 12);
+        const U32 size = Read(data, row + 16);
+        Check(offset == Read(before, row + 12), "Tatl message offsets");
+        if (id == 0x251 || id == 0x253 || id == 0x25e) {
+            Check(size < Read(before, row + 16) && !(size % 2) &&
+                  Read(data, offset + size - 10) == 0x31007f &&
+                  Read(data, offset + size - 4) == 0x7f, "end shortened Tatl clue");
+        } else {
+            Check(size == Read(before, row + 16) &&
+                  std::equal(data.begin() + offset, data.begin() + offset + size,
+                             before.begin() + offset), "other dialogue unchanged");
+        }
+    }
+}
+
+void CheckOwlDialogue(Bytes data, bool verified) {
+    namespace Song = MM3D::ClassicSoaring;
+    const auto before = data;
+    const auto language = Read(data, 12);
+    if (MM3D::Region::TextLanguage(language) != 2) {
+        Check(!Song::PrepareDialogue(data, language, verified) && data == before,
+              "preserve non-English owl dialogue");
+        return;
+    }
+    Check(Song::PrepareDialogue(data, language, verified), "restore English owl question");
+    const auto text = Dialogue::Encode(Song::OwlQuestion);
+    for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+        if (Read(data, row, 2) != 0xbfa)
+            continue;
+        const auto offset = Read(data, row + 12);
+        Check(offset == before.size() && Read(data, row + 16) == text.size() &&
+              std::equal(text.begin(), text.end(), data.begin() + offset), "owl question payload");
+        Check(Read(data, offset + text.size() - 8) == 0x1002b, "continue owl dialogue");
+        Check(std::equal(before.begin(), before.begin() + row + 12, data.begin()) &&
+              std::equal(before.begin() + row + Stride, before.end(), data.begin() + row + Stride),
+              "preserve all other messages");
+        return;
+    }
+    Check(false, "missing owl question");
+}
+
+void StoneDialogue(const Bytes& archive) {
+    CheckSpiderDialogue(archive, false);
+    CheckOwlDialogue(archive, false);
+    CheckTatlDialogue(archive, false);
+    const auto language = Read(archive, 12);
+    for (bool expanded : {false, true}) {
+        for (bool popups : {false, true}) {
+            auto data = expanded ? ExpandDialogue(archive) : archive;
+            if (popups)
+                Check(MM3D::NotebookPopups::PrepareDialogue(data, language, expanded), "popups");
+            const auto before = data;
+            Check(Stone::PrepareDialogue(data, language, expanded || popups), "Stone Mask dialogue");
+            CheckTatlDialogue(data, true);
+            Check(data.size() == before.size(), "retain archive size");
+            U32 road = 0;
+            for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+                const auto id = Read(data, row, 2), offset = Read(data, row + 12);
+                Check(offset == Read(before, row + 12), "retain message offsets");
+                if (id == 0x1091) {
+                    const U32 size = Read(data, row + 16);
+                    Check(size < Read(before, row + 16) && Read(data, offset + size - 8) == 0x1002b,
+                          "keep the coastal warning and advance past the outdated soldier lead");
+                }
+                if (id == 0x14e)
+                    road = row;
+                if (id == 0x507c) {
+                    Check(road != 0, "road name present");
+                    const auto name = data.begin() + Read(data, road + 12);
+                    const auto size = Read(data, road + 16);
+                    const bool two_flags = language == 1 || language == 32;
+                    Check(Read(data, row + 16) == size + (two_flags ? 12 : 6) &&
+                              std::equal(name, name + size - 2, data.begin() + offset + 6),
+                          "localized road label");
+                    if (two_flags)
+                        Check(Read(data, offset + 6 + size - 2) == 0x002f0025,
+                              "retain second flag after road name");
+                }
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv) {
+    CheckAnjuKafei();
+    if (argc == 4 && std::string(argv[1]) == "--anju-bars") {
+        auto upper = Load(argv[2]), lower = Load(argv[3]);
+        const auto original = upper;
+        lower.at(0x45d0) ^= 1;
+        Check(!AK::PrepareBars(upper, lower) && upper == original, "reject mismatched layouts together");
+        lower.at(0x45d0) ^= 1;
+        Check(AK::PrepareBars(upper, lower), "both character schedule archives");
+        const auto x = [](const Bytes& bytes, U32 offset) {
+            return std::bit_cast<float>(Read(bytes, offset));
+        };
+        Check(x(upper, 0x2c48) == 0 && x(upper, 0x3898) == 0 && x(upper, 0x42c0) == 0 &&
+              x(lower, 0x2ecc) == 743 && x(lower, 0x3b7c) == 743 && x(lower, 0x4600) == 684,
+              "Final Day bar starts at 6 PM, 6 PM and 1 PM in both layouts");
+        Check(x(upper, 0x403c) == 21 && x(lower, 0x43c0) == 738 &&
+              x(upper, 0x4290) + x(upper, 0x429c) == 35 &&
+              x(lower, 0x45d0) + x(lower, 0x45dc) == 783,
+              "back room selection moves and closing edge stays put");
+        return 0;
+    }
+    if (argc >= 4 && std::string(argv[1]) == "--anju") {
+        auto code = Load(argv[2]);
+        Check(AK::Matches(code), "expected Anju and Kafei scripts");
+        code[0x68093b - AK::Base] ^= 1;
+        Check(!AK::Matches(code), "reject modified Postman schedule");
+        for (int i = 3; i < argc; ++i) {
+            auto data = Load(argv[i]);
+            const auto language = Read(data, 12);
+            const bool imported = std::string(argv[i]).find("/translations/") != std::string::npos;
+            const auto original = data;
+            Check(AK::PrepareDialogue(data, language, imported), "Anju's translated reservation");
+            unsigned replies = 0;
+            for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
+                const auto id = Read(data, row, 2);
+                if (id != 0x28a3 && id != 0x28a4)
+                    continue;
+                const auto offset = Read(data, row + 12), size = Read(data, row + 16);
+                const auto old_size = Read(original, row + 16);
+                Check(size < old_size && offset == Read(original, row + 12) &&
+                          std::equal(data.begin() + offset + size - 10, data.begin() + offset + size,
+                                     original.begin() + offset + old_size - 10),
+                      "trim the hint and preserve the end of the booked reply");
+                ++replies;
+            }
+            Check(replies == 2, "both fully booked replies");
+            Check(!AK::PrepareDialogue(data, language, imported), "reject missing first page");
+        }
+        return 0;
+    }
+    for (const auto& clue : Well::Clues)
+        CheckDialogue({}, clue, 2);
+    if (argc >= 4 && std::string(argv[1]) == "--well") {
+        auto code = Load(argv[2]);
+        const auto original = code;
+        Check(!Well::Apply(0, code) && code == original, "skip unsupported title");
+        code[0x585164] ^= 1;
+        const auto mismatch = code;
+        Check(!Well::Apply(MM3D::Region::USA, code) && code == mismatch, "reject modified request table");
+        code = original;
+        Check(Well::Apply(MM3D::Region::USA, code), "apply original Gibdo requirements");
+        for (unsigned i = 0; i < 10; ++i)
+            Check(Read(code, 0x585164 + 16 * i) == (i == 1 ? 5 : i == 5 || i == 6 ? 10 : 1),
+                  "Gibdo request amount");
+        for (int i = 3; i < argc; ++i) {
+            const auto data = Load(argv[i]);
+            CheckWellDialogue(data, false);
+            CheckSpiderDialogue(ExpandDialogue(data), true);
+        }
+        return 0;
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--locations") {
+        for (int i = 2; i < argc; ++i)
+            CheckBomberLocations(argv[i]);
+        return 0;
+    }
+    for (const auto line : {Spider::Savings, Spider::LastDay, Spider::LastDayRepeat})
+        CheckDialogue({}, {0x1141, line, true}, 2);
+    CheckDialogue({}, MM3D::ClassicSoaring::OwlQuestion, 2);
+    CheckTatl();
+    CheckStoneMask();
+    if (argc >= 5) {
+        StoneAssets(Load(argv[1]), Load(argv[2]), Load(argv[3]));
+        for (int i = 4; i < argc; ++i) {
+            std::cerr << "Shiro: " << argv[i] << '\n';
+            StoneDialogue(Load(argv[i]));
+        }
+    }
     CheckPopupRegions();
+    CheckBomberGlide();
     CheckNotebookCamera();
     Gameplay();
     DialogueControls();

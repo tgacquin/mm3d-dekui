@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <future>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -34,7 +35,15 @@
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_double_time.h"
 #include "mm3d/classic_fairies.h"
+#include "mm3d/classic_koume.h"
+#include "mm3d/classic_deku_palace.h"
+#include "mm3d/classic_goron_elder.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/classic_soaring.h"
+#include "mm3d/classic_stone_mask.h"
+#include "mm3d/classic_tatl.h"
+#include "mm3d/classic_bomber_locations.h"
+#include "mm3d/classic_stray_fairies.h"
 #include "mm3d/audio_capture.h"
 #include "audio_core/hle/accuracy.h"
 #include "mm3d/input_latency.h"
@@ -43,7 +52,17 @@
 #include "mm3d/pause_control.h"
 #include "mm3d/pause_quit.h"
 #include "mm3d/prompt_layer.h"
+#include "mm3d/deku_playground.h"
+#include "mm3d/honey_darling.h"
+#include "mm3d/town_shooting_gallery.h"
+#include "mm3d/swamp_shooting_gallery.h"
+#include "mm3d/swordsman_school.h"
+#include "mm3d/classic_boss_warps.h"
+#include "mm3d/classic_octoroks.h"
+#include "mm3d/classic_anju_kafei.h"
+#include "mm3d/classic_well.h"
 #include "mm3d/difficulty.h"
+#include "mm3d/repeat_chests.h"
 #include "mm3d/actor_draw_distance.h"
 #include "mm3d/prop_draw_distance.h"
 #include "mm3d/death_penalties.h"
@@ -62,6 +81,7 @@
 #include "mm3d/texture_picker.h"
 #include "mm3d/overlay.h"
 #include "mm3d/first_person_aim.h"
+#include "mm3d/aim_reticle.h"
 #include "mm3d/player_defaults_editor.h"
 #if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
 #include "player_parchment.h"
@@ -73,6 +93,7 @@
 #include "mm3d/player_settings.h"
 #include "mm3d/hud_preset.h"
 #include "mm3d/settings.h"
+#include "mm3d/restoration_presets.h"
 #include "mm3d/restoration_hud.h"
 #include "mm3d/player_hud.h"
 #include "mm3d/minimap.h"
@@ -100,6 +121,8 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include <imgui.h>
 #include "mm3d/name_keyboard_draw.h"
+#include "mm3d/n64_clock_draw.h"
+#include "mm3d/n64_clock_import.h"
 #include "mm3d/item_cursor_art.h"
 #include <backends/imgui_impl_vulkan.h>
 #include "mm3d/cpu_interpolation.h"
@@ -193,6 +216,38 @@ static void ApplyFirstPersonSettings(const Settings& settings) {
     FirstPersonAim::mouse_enabled.store(settings.first_person_mouse);
 }
 
+static void ApplyDifficultyModifiers(const Settings& settings) {
+    Difficulty::damage_multiplier.store(settings.damage_multiplier);
+    Difficulty::boss_damage_multiplier.store(settings.boss_damage_multiplier);
+    Difficulty::weaker_enhanced_defense.store(settings.weaker_enhanced_defense);
+    RepeatChests::enabled.store(settings.limit_repeat_chest_rupees);
+    EnemyRewards::enabled.store(settings.limit_enemy_rewards);
+    Difficulty::reduce_light_arrow_rewards.store(settings.reduce_light_arrow_rewards);
+    DekuPlayground::enabled.store(settings.harder_deku_playground);
+    HoneyDarling::enabled.store(settings.harder_honey_darling);
+    TownShootingGallery::enabled.store(settings.harder_town_shooting_gallery);
+    SwampShootingGallery::enabled.store(settings.harder_swamp_shooting_gallery);
+    SwordsmanSchool::enabled.store(settings.harder_swordsman_school);
+    Difficulty::heart_drop_rate.store(settings.heart_drop_rate);
+    Difficulty::rupee_drop_rate.store(settings.rupee_drop_rate);
+    Difficulty::magic_drop_rate.store(settings.magic_drop_rate);
+    Difficulty::ammo_drop_rate.store(settings.ammo_drop_rate);
+    Difficulty::disable_fairy_drops.store(settings.disable_fairy_drops);
+}
+
+void ApplyLiveRestorations(const Settings& settings) {
+    ClassicSaving::restoration_save_prompt = settings.restoration_save_prompt;
+    ClassicSaving::enabled.store(settings.classic_saving);
+    ClassicDoubleTime::enabled.store(settings.classic_double_time);
+    ClassicKoume::enabled.store(settings.classic_koume_rewards);
+    ClassicFairies::enabled.store(settings.classic_fairy_rewards);
+    ClassicOctoroks::enabled.store(settings.classic_octoroks);
+    ClassicBossWarps::enabled.store(settings.classic_boss_warps);
+    OwlSword::enabled.store(settings.sword_activate_owls);
+    OwlIntro::disabled.store(settings.sword_activate_owls);
+    BomberApproach::disabled.store(settings.disable_bomber_approach);
+}
+
 void ApplyPresentationSettings(const Settings& settings) {
     SubmenuHeader::ConfigureClock(settings.header_clock);
     const auto header = InstalledSubmenuHeader();
@@ -217,6 +272,8 @@ void ApplyPresentationSettings(const Settings& settings) {
     ControlSwap::start_select=settings.swap_start_select;
     ControlSwap::shoulders=settings.swap_shoulders;
     StickControls::shoulder_fire = settings.shoulder_fire;
+    StickControls::controller_deadzones_only = settings.controller_deadzones_only;
+    ThirdPersonAim::enabled = settings.free_aim;
     MenuPageSwitch::right_stick_tabs = settings.right_stick_tabs;
     StickControls::Configure(settings.stick_click_controls);
     Fxaa::enabled = settings.fxaa;
@@ -230,25 +287,14 @@ void ApplyPresentationSettings(const Settings& settings) {
     Fog::disabled.store(settings.disable_fog);
     DepthOfField::Apply(settings.depth_of_field);
     AmbientOcclusion::Apply(settings.ambient_occlusion);
-    ClassicSaving::enabled.store(settings.classic_saving);
-    ClassicDoubleTime::enabled.store(settings.classic_double_time);
-    ClassicFairies::enabled.store(settings.classic_fairy_rewards);
-    OwlSword::enabled.store(settings.sword_activate_owls);
-    OwlIntro::disabled.store(settings.sword_activate_owls);
-    BomberApproach::disabled.store(settings.disable_bomber_approach);
+    ApplyLiveRestorations(settings);
     BottleHealing::red_hearts.store(settings.red_potion_hearts);
     BottleHealing::blue_hearts.store(settings.blue_potion_hearts);
     BottleHealing::fairy_hearts.store(settings.bottled_fairy_hearts);
-    Difficulty::damage_multiplier.store(settings.damage_multiplier);
     PropDrawDistance::multiplier.store(ActorDrawDistance::Clamp(settings.prop_draw_distance));
     ActorDrawDistance::multiplier.store(ActorDrawDistance::Clamp(settings.actor_draw_distance));
-    Difficulty::weaker_enhanced_defense.store(settings.weaker_enhanced_defense);
     Prices::Initialize(settings.double_prices,settings.price_multiplier);
-    Difficulty::disable_heart_drops.store(settings.disable_heart_drops);
-    Difficulty::disable_rupee_drops.store(settings.disable_rupee_drops);
-    Difficulty::disable_fairy_drops.store(settings.disable_fairy_drops);
-    Difficulty::disable_magic_drops.store(settings.disable_magic_drops);
-    Difficulty::disable_ammo_pickups.store(settings.disable_ammo_pickups);
+    ApplyDifficultyModifiers(settings);
     DeathPenalties::lose_rupees.store(settings.lose_rupees_on_death);
     DeathPenalties::world_ends.store(settings.world_ends_on_death);
     DeathPenalties::advance_six_hours.store(settings.advance_six_hours_on_death);
@@ -591,6 +637,7 @@ struct Overlay::Impl {
     vk::RenderPass renderpass;
     ImGuiContext* context{};
     std::array<ImFont*, HDFont::TextScales.size()> keyboard_fonts{};
+    N64Clock::Art clock_art;
     ImFont native_keyboard;
     int native_keyboard_rect = -1;
     std::shared_ptr<const HDFont::NativeFont> uploaded_keyboard;
@@ -611,7 +658,9 @@ struct Overlay::Impl {
 #ifndef __ANDROID__
     std::shared_ptr<HudPreset::Dialog> hud_dialog;
     QString hud_preset_status;
+    std::future<QString> clock_import;
 #endif
+    QString clock_status;
     QString active_profile;
     Profiles::Profile draft, last_preview;
     char group_name[64] = "";
@@ -625,6 +674,9 @@ struct Overlay::Impl {
     int song_profile=0;
     float atlas_zoom = 2.f;
     bool quit_black_drawn=false;
+    int reticle_rect=-1;
+    bool reticle_uploaded=false;
+    AimReticle::Fade reticle_fade;
     int cursor_rect=-1;
     bool cursor_uploaded=false;
     double previous = Now();
@@ -634,6 +686,10 @@ struct Overlay::Impl {
     std::mutex* submit_mutex{};
     vk::Sampler nearest_sampler{};
     VkDescriptorSet nearest_font_set{};
+    void LoadClock() {
+        clock_art.Load(*ImGui::GetIO().Fonts, directory + "n64-clock/",
+                       QtUserPath(FileUtil::UserPath::LoadDir) + "textures/" + TitleDirectory() + "/");
+    }
     bool UploadFonts() {
         // Rebuilding waits for prior draws and replaces the atlas image view.
         if(!ImGui_ImplVulkan_CreateFontsTexture())return false;
@@ -782,6 +838,7 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
                 int(jp_prompts.size()),64.f,&merge,jp_ranges);
         }
     }
+    state.reticle_rect=ImGui::GetIO().Fonts->AddCustomRectRegular(AimReticle::Size,AimReticle::Size);
     state.cursor_rect=ImGui::GetIO().Fonts->AddCustomRectRegular(ItemCursorArt::Width,ItemCursorArt::Height);
     ImGui::StyleColorsDark();
     state.base_style=ImGui::GetStyle();
@@ -812,7 +869,6 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
         .addressModeU = vk::SamplerAddressMode::eClampToEdge,
         .addressModeV = vk::SamplerAddressMode::eClampToEdge,
         .addressModeW = vk::SamplerAddressMode::eClampToEdge});
-    state.UploadFonts();
 #ifdef ANDROID
     // FileUtil's Android paths are virtual; QFile/QDir need the physical path.
     state.directory = QString::fromStdString(AndroidUtils::TranslateFilePath(
@@ -820,6 +876,8 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
 #else
     state.directory = QString::fromStdString(FileUtil::GetUserPath(FileUtil::UserPath::ConfigDir)) + "mm3d-local/";
 #endif
+    state.LoadClock();
+    if(!state.UploadFonts())state.clock_art.Invalidate();
     if(state.settings.Load(state.directory + "presentation.json")) {
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         const auto backup=SettingsBackupPath(state.directory,"startup");
@@ -867,6 +925,9 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
     if (state.startup_trace) Trace::Start();
 }
 Overlay::~Overlay() {
+    AimReticle::visible_frame.store(AimReticle::Hidden);
+    N64Clock::enabled=false;
+    N64Clock::Publish({});
     {std::scoped_lock lock(SongList::layout_mutex);SongList::preview.reset();}
     PauseQuit::prompt.Reset();
     NameKeyboard::ready=false;
@@ -904,7 +965,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     if (state.hud_dialog && state.hud_dialog->ready.load()) {
         const auto dialog = std::move(state.hud_dialog);
         if (!dialog->path.isEmpty()) {
-            if (dialog->importing) {
+            if (dialog->action == HudPreset::Action::ImportClock) {
+                state.clock_status = "Importing N64 clock...";
+                state.clock_import = std::async(std::launch::async, N64Clock::Import, dialog->path,
+                                                state.directory + "n64-clock");
+            } else if (dialog->action == HudPreset::Action::ImportHud) {
                 const auto error = HudPreset::Import(state.settings, dialog->path,
                                                      state.directory + "presentation.json");
                 if (error.isEmpty()) {
@@ -971,13 +1036,28 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         io.AddMouseButtonEvent(0, false);
         io.ClearInputKeys();
     }
+    auto* reticle=io.Fonts->GetCustomRectByIndex(state.reticle_rect);
+    const bool add_reticle=!state.reticle_uploaded && AimReticle::ready.load();
     auto* cursor=io.Fonts->GetCustomRectByIndex(state.cursor_rect);
     const auto quit_prompt=PauseQuit::prompt.Snapshot();
     const bool add_cursor=keyboard.fade>0 && !state.cursor_uploaded && ItemCursorArt::available.load();
     const bool hd_keyboard = state.settings.hd_font && (state.settings.hd_text_types & HDFont::Keyboard);
     const auto native = !hd_keyboard ? std::atomic_load(&HDFont::keyboard_source) : nullptr;
     const bool add_native = native && native != state.uploaded_keyboard;
-    if (add_cursor || add_native) {
+    bool add_clock = false;
+#ifndef __ANDROID__
+    if (state.clock_import.valid() &&
+        state.clock_import.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        state.clock_status = state.clock_import.get();
+        if (state.clock_status.isEmpty()) {
+            state.LoadClock();
+            add_clock = state.clock_art.originals_ready;
+            if (!add_clock)
+                state.clock_status = "Clock saved. Restart the game to load the textures.";
+        }
+    }
+#endif
+    if (add_reticle || add_cursor || add_native || add_clock) {
         unsigned char* atlas;
         int atlas_width,atlas_height;
         io.Fonts->GetTexDataAsRGBA32(&atlas,&atlas_width,&atlas_height);
@@ -985,6 +1065,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             NameKeyboard::FillNativeFont(state.native_keyboard, *io.Fonts, *io.Fonts->GetCustomRectByIndex(state.native_keyboard_rect),
                                atlas, *native);
             state.measured_keyboard_font = nullptr;
+        }
+        if (add_reticle) {
+            for (unsigned y=0; y<AimReticle::Size; ++y) {
+                auto* row=atlas+4*((reticle->Y+y)*atlas_width+reticle->X);
+                for (unsigned x=0; x<AimReticle::Size; ++x) {
+                    row[4*x]=row[4*x+1]=row[4*x+2]=255;
+                    row[4*x+3]=AimReticle::alpha[y*AimReticle::Size+x];
+                }
+            }
         }
         if (add_cursor) for(unsigned y=0;y<ItemCursorArt::Height;++y)
             std::copy_n(ItemCursorArt::rgba.data()+4*y*ItemCursorArt::Width,4*ItemCursorArt::Width,
@@ -994,6 +1083,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if(state.UploadFonts()) {
             if (add_native) state.uploaded_keyboard = native;
             state.cursor_uploaded|=add_cursor;
+            state.reticle_uploaded|=add_reticle;
+            if (add_clock) {
+                state.settings.player_hud.use_n64_clock = true;
+                if (!state.settings.Save(state.directory + "presentation.json"))
+                    state.clock_status = "Clock imported, but the setting could not be saved.";
+            }
+        } else if (add_clock) {
+            state.clock_art.Invalidate();
+            state.clock_status = "Clock saved. Restart the game to load the textures.";
         }
     }
     ImGui_ImplVulkan_NewFrame();
@@ -1013,16 +1111,72 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     }
     NameKeyboard::ready=keyboard_font && top.GetWidth() && top.GetHeight() &&
                         state.settings.file_select.enabled;
-    if(NameKeyboard::ready && keyboard.fade>0) {
+    const auto sight_frame=AimReticle::visible_frame.load();
+    const bool show_sight=state.settings.show_aim_reticle && ThirdPersonAim::enabled.load() &&
+        sight_frame!=AimReticle::Hidden &&
+        guest_frames.load()-sight_frame<=1 && top.GetWidth() && top.GetHeight() &&
+        NativeMenuRate::scene.load()==NativeMenuRate::Scene::Other;
+    const auto sight_alpha=state.reticle_fade.Update(show_sight,io.DeltaTime);
+    if (sight_alpha && top.GetWidth() && top.GetHeight()) {
+        const float cx=(top.left+top.right)*.5f, cy=(top.top+top.bottom)*.5f;
+        const float radius=top.GetHeight()*(6.f/240.f)*state.settings.reticle_size;
+        // Hookshot red is pure sRGB red (appears as #EA3323 in Display P3).
+        const ImU32 tint=IM_COL32(255,0,0,sight_alpha);
+        auto* draw=ImGui::GetBackgroundDrawList();
+        if (AimReticle::bubble_sight.load()) {
+            // The bubble sight is a translucent open ring. Leave its center clear.
+            draw->AddCircle({cx,cy},radius*1.25f,IM_COL32(255,0,0,sight_alpha/2),0,radius*.4f);
+        } else if (state.reticle_uploaded) {
+            ImVec2 uv0,uv1;
+            io.Fonts->CalcCustomRectUV(reticle,&uv0,&uv1);
+            // Only the outer quarters rock about the sight center. The
+            // dot and ring keep their original screen position and UVs.
+            const auto arcs=AimReticle::brackets.load();
+            const float c=std::cos(arcs.angle), s=std::sin(arcs.angle);
+            const auto tex=[&](float u) { return uv0.x+(uv1.x-uv0.x)*u; };
+            const auto arc=[&](float left, float right, float shift) {
+                const auto corner=[&](float u, float y) {
+                    const float x=2.f*u-1.f+shift;
+                    return ImVec2{cx+radius*(c*x-s*y),cy+radius*(s*x+c*y)};
+                };
+                draw->AddImageQuad(io.Fonts->TexID,corner(left,-1),corner(right,-1),
+                                   corner(right,1),corner(left,1),
+                                   {tex(left),uv0.y},{tex(right),uv0.y},
+                                   {tex(right),uv1.y},{tex(left),uv1.y},tint);
+            };
+            arc(0.f,.25f,-arcs.offset);
+            arc(.75f,1.f,arcs.offset);
+            draw->AddImage(io.Fonts->TexID,{cx-radius*.5f,cy-radius},{cx+radius*.5f,cy+radius},
+                           {tex(.25f),uv0.y},{tex(.75f),uv1.y},tint);
+        } else {
+            // Starting in Zora form can precede the first human archive load.
+            draw->AddCircleFilled({cx,cy},radius*.16f,tint);
+            draw->AddCircle({cx,cy},radius*.35f,tint,0,radius*.1f);
+            const auto arcs=AimReticle::brackets.load();
+            for (float side : {0.f, 3.14159265f}) {
+                const float angle=side+arcs.angle;
+                const float shift=radius*arcs.offset;
+                draw->PathArcTo({cx+shift*std::cos(angle),cy+shift*std::sin(angle)},
+                                radius*.9f,angle-.65f,angle+.65f);
+                draw->PathStroke(tint,0,radius*.1f);
+            }
+        }
+    }
+    const auto* clock_tiles=state.clock_art.Select(::Settings::values.custom_textures.GetValue());
+    const bool draw_clock=clock_tiles && N64Clock::enabled.load() && top.GetWidth() && top.GetHeight();
+    if(draw_clock || (NameKeyboard::ready && keyboard.fade>0)) {
         const auto filtering=HudSampling::active.load(std::memory_order_relaxed);
         const bool nearest=filtering==HudSampling::Mode::Nearest || (filtering==HudSampling::Mode::GameDefault &&
             ::Settings::values.texture_sampling.GetValue()==::Settings::TextureSampling::NearestNeighbor);
         const ImTextureID font_texture=nearest && state.nearest_font_set ?
             (ImTextureID)state.nearest_font_set : io.Fonts->TexID;
-        NameKeyboard::Draw(keyboard,state.settings.file_select.keyboard,
-                           state.settings.file_select.keyboard_caret_color,
-                           state.settings.file_select.keyboard_line_color,top,*keyboard_font,
-                           font_texture,state.cursor_uploaded?cursor:nullptr);
+        if(draw_clock && NativeMenuRate::scene.load()==NativeMenuRate::Scene::Other)
+            N64Clock::Art::Draw(*clock_tiles,N64Clock::Snapshot(),top,font_texture);
+        if(NameKeyboard::ready && keyboard.fade>0)
+            NameKeyboard::Draw(keyboard,state.settings.file_select.keyboard,
+                               state.settings.file_select.keyboard_caret_color,
+                               state.settings.file_select.keyboard_line_color,top,*keyboard_font,
+                               font_texture,state.cursor_uploaded?cursor:nullptr);
     }
 #ifndef __ANDROID__
     if(PlayerSettings::startup_hint_requested.exchange(false) && !state.startup_hint_shown) {
@@ -1656,6 +1810,45 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                 changed|=ImGui::Checkbox("Mirror item button backgrounds",&hud.mirror_item_buttons);
                                 hover_help("Mirrors the lower half of the X/Y/I/II backgrounds to hide the original B lettering. A and B stay unchanged.\n\nNOTE: May not look good with texture packs since button textures may not be vertically symmetrical.");
                             }
+#ifndef __ANDROID__
+                            if (i == HudAdjustments::Clock && !authoring) {
+                                if (!state.clock_art.originals_ready) {
+                                    ImGui::BeginDisabled(bool(state.hud_dialog) || state.clock_import.valid());
+                                    if (ImGui::Button("Import N64 clock...")) {
+                                        state.clock_status.clear();
+                                        state.hud_dialog = HudPreset::RequestDialog(HudPreset::Action::ImportClock);
+                                    }
+                                    ImGui::EndDisabled();
+                                    ImGui::TextWrapped("Choose your US Majora's Mask N64 ROM or ZIP once. "
+                                                       "DekUI keeps only the clock textures.");
+                                }
+                                if (!state.clock_status.isEmpty())
+                                    ImGui::TextWrapped("%s", state.clock_status.toUtf8().constData());
+                                if (ImGui::Button("Open clock texture folder"))
+                                    N64Clock::open_texture_folder = true;
+                                hover_help("Put replacement clock PNGs here and restart the game. Enable Use custom textures to display them.");
+                            }
+#endif
+                            if(i==HudAdjustments::Clock && (clock_tiles || hud.use_n64_clock || authoring)) {
+                                changed|=ImGui::Checkbox("N64 clock",&hud.use_n64_clock);
+                                hover_help("Uses the imported N64 clock. Turn on Use custom textures to display replacement clock artwork.");
+                                if(hud.use_n64_clock) {
+                                    auto& dial=layout.n64_clock;
+                                    const auto& base=initial.n64_clock;
+                                    ImGui::Indent();
+                                    if(!clock_tiles && !authoring)
+                                        ImGui::TextWrapped("Showing the MM3D clock until N64 clock textures are available.");
+                                    scale_control("N64 clock scale",dial.scale,base.scale);
+                                    changed|=RelativeValue("N64 X offset",dial.x,base.x);
+                                    changed|=RelativeValue("N64 Y offset",dial.y,base.y);
+                                    if(ImGui::Button("Reset N64 offsets")) {
+                                        dial.x=base.x;
+                                        dial.y=base.y;
+                                        changed=true;
+                                    }
+                                    ImGui::Unindent();
+                                }
+                            }
                             if(i==HudAdjustments::Clock && player_menu) {
                                 changed|=ImGui::Checkbox("Animate sun and moon",&hud.animate_clock);
                                 hover_help("Rotates the sun clockwise and gently rocks the moon.");
@@ -1676,7 +1869,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                 if(ImGui::Button("Reset sun pivot")){hud.sun_pivot={};changed=true;}
                             }
                             if(i==HudAdjustments::Minimap) changed |= parchment_controls();
-                            scale_control("Scale",pose.scale,initial_pose.scale);
+                            scale_control(i==HudAdjustments::Clock ? "MM3D clock scale" : "Scale",
+                                          pose.scale,initial_pose.scale);
                             if(i==HudAdjustments::Rupees) {
                                 changed|=ImGui::Checkbox("Bounce rupee digits",&hud.bounce_rupees);
                                 hover_help("Each digit hops when it rolls forward. Rapid gains keep the ones digit bouncing.");
@@ -1766,6 +1960,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                 if(i==HudAdjustments::Carrots && !player_menu)
                                     menu.carrots_final_hours_y=origin.carrots_final_hours_y;
                                 if(i==HudAdjustments::Clock) {
+                                    layout.n64_clock=initial.n64_clock;
+                                    hud.use_n64_clock=origin.player_hud.use_n64_clock;
                                     if(player_menu)hud.animate_clock=MM3D_PLAYER_ANIMATE_CLOCK;
                                     else hud.sun_pivot={};
                                 }
@@ -1876,6 +2072,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::SameLine();
             if(ImGui::Button("Reset all HUD settings")){
                 HudAdjustments::Reset(hud,player_menu);layout=initial;
+                hud.use_n64_clock=origin.player_hud.use_n64_clock;
                 if (player_menu) {
                     hud.filtering=HudSampling::FromSetting(MM3D_PLAYER_HUD_FILTER);
                     hud.animate_clock=MM3D_PLAYER_ANIMATE_CLOCK;
@@ -1904,15 +2101,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             hover_help("Restores the latest default HUD layout, including size, spacing and positions. Map and Notebook layouts are unchanged.");
 #ifndef __ANDROID__
             if (player_menu && !authoring) {
-                const auto request_preset = [&](bool importing) {
+                const auto request_preset = [&](HudPreset::Action action) {
                     state.hud_preset_status.clear();
-                    state.hud_dialog = HudPreset::RequestDialog(importing);
+                    state.hud_dialog = HudPreset::RequestDialog(action);
                 };
                 ImGui::BeginDisabled(bool(state.hud_dialog));
-                if (ImGui::Button("Import HUD settings...")) request_preset(true);
+                if (ImGui::Button("Import HUD settings...")) request_preset(HudPreset::Action::ImportHud);
                 hover_help("Replace your player HUD layout and HD text settings with a DekUI HUD preset.");
                 ImGui::SameLine();
-                if (ImGui::Button("Export HUD settings...")) request_preset(false);
+                if (ImGui::Button("Export HUD settings...")) request_preset(HudPreset::Action::ExportHud);
                 hover_help("Save your player HUD layout and HD text settings as a shareable JSON file.");
                 ImGui::EndDisabled();
                 if (!state.hud_preset_status.isEmpty())
@@ -1960,6 +2157,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 }
                 menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
             }
+            if (ImGui::Checkbox("Use controller deadzones only", &menu.controller_deadzones_only)) {
+                if (!authoring) StickControls::controller_deadzones_only = menu.controller_deadzones_only;
+                menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+            }
+            hover_help("Removes the game's extra deadzone from both sticks. Set each deadzone in Configure controller / keyboard. Increase it slightly if the stick drifts.");
             if(ImGui::Checkbox("Use stick-click controls",&menu.stick_click_controls)) {
                 if (!authoring) StickControls::Configure(menu.stick_click_controls);
                 menu_status=save_settings()?"Controls saved":"Controls save FAILED";
@@ -1972,6 +2174,24 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
             }
             hover_help("Hold the firing shoulder to draw the equipped bow or Hookshot and release to fire. Press it to take a pictograph. The other right shoulder keeps its item shortcuts while aiming.");
+            if (ImGui::Checkbox("Free third-person aiming", &menu.free_aim)) {
+                if (!authoring) ThirdPersonAim::enabled = menu.free_aim;
+                menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+            }
+            hover_help("Hold target without locking on. Move with the left stick and aim with the right stick using the bow, Hookshot, Deku bubbles or Zora fins. Uses third-person camera sensitivity, acceleration and deceleration.");
+            if (menu.free_aim) {
+                ImGui::Indent();
+                if (ImGui::Checkbox("Show reticle", &menu.show_aim_reticle))
+                    menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+                hover_help("Show the aiming marker for the bow, Deku bubbles and Zora fins. The Hookshot keeps its own laser.");
+                if (menu.show_aim_reticle) {
+                    if (ImGui::SliderFloat("Reticle size", &menu.reticle_size, .5f, 2.f, "%.2fx",
+                                           ImGuiSliderFlags_AlwaysClamp))
+                        menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
+                    hover_help("Scales the marker while keeping its center fixed.");
+                }
+                ImGui::Unindent();
+            }
             if(ImGui::Checkbox("Switch pause tabs with right stick",&menu.right_stick_tabs)) {
                 if (!authoring) MenuPageSwitch::right_stick_tabs = menu.right_stick_tabs;
                 menu_status=save_settings()?"Controls saved":"Controls save FAILED";
@@ -2151,27 +2371,45 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (!authoring) TatlReminders::disabled.store(menu.disable_tatl_reminders);
                 menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
             }
-            hover_help("Disables regular Tatl reminders on the D-pad. Alarms you set in the notebook still appear.");
+            hover_help("Hide regular D-pad reminders. Forced dialogue and notebook alarms still appear. See Classic Tatl for extra 3DS hints.");
         };
         const auto difficulty_controls=[&]() {
+            ImGui::SeparatorText("Damage");
             int multiplier=menu.damage_multiplier;
-            bool changed=ImGui::SliderInt("Damage taken",&multiplier,1,16,"%dx",ImGuiSliderFlags_AlwaysClamp);
+            bool changed=ImGui::SliderInt("General damage taken",&multiplier,1,16,"%dx",ImGuiSliderFlags_AlwaysClamp);
+            const auto inherited = "Same as general (" + std::to_string(multiplier) + "x)";
+            changed |= ImGui::SliderInt("Boss damage taken", &menu.boss_damage_multiplier, 0, 16,
+                                        menu.boss_damage_multiplier ? "%dx" : inherited.c_str(),
+                                        ImGuiSliderFlags_AlwaysClamp);
+            help_text("Direct boss hits use this value alone. For example, 2x general and 3x boss damage "
+                      "means bosses deal 3x damage. Move fully left to use the general multiplier.");
+            changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
+            hover_help("Once earned, enhanced defense reduces incoming damage by 25% instead of 50%. Damage rounds to the nearest health unit before the general or boss multiplier applies.");
+
+            ImGui::SeparatorText("Healing");
             changed|=ImGui::SliderInt("Red potion healing",&menu.red_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
             help_text("Hearts restored, up to your maximum health.");
             changed|=ImGui::SliderInt("Blue potion healing",&menu.blue_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
             help_text("Hearts restored, up to your maximum health. Blue potions still refill magic.");
             changed|=ImGui::SliderInt("Bottled fairy healing",&menu.bottled_fairy_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
             help_text("Hearts restored, up to your maximum health, when a bottled fairy is released or revives you.");
-            changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
-            hover_help("Once earned, enhanced defense reduces incoming damage by one-third instead of one-half (about 1.5x effective health). Hits round consistently to the nearest health unit. Combines with Damage taken.");
-            changed|=ImGui::Checkbox("Disable heart drops",&menu.disable_heart_drops);
-            changed|=ImGui::Checkbox("Disable rupee drops",&menu.disable_rupee_drops);
+
+            ImGui::SeparatorText("Drops");
+            constexpr auto drop_help =
+                "100% keeps normal drops, 50% gives each loose pickup a one-in-two chance to appear, and 0% disables it. "
+                "Ammo includes arrows, bombs, Deku sticks and Deku nuts. Chests and direct rewards are unchanged.";
+            const auto drop_slider = [&](const char* label, int& rate) {
+                // Rates are tenths. Zero precision hides the leading zero at 0%.
+                changed |= ImGui::SliderInt(label, &rate, 0, 10, "%.0d0%%", ImGuiSliderFlags_NoInput);
+                if (player_menu) hover_help(drop_help);
+            };
+            drop_slider("Ammo drop %", menu.ammo_drop_rate);
+            drop_slider("Heart drop %", menu.heart_drop_rate);
+            drop_slider("Magic drop %", menu.magic_drop_rate);
+            if (!player_menu) ImGui::TextWrapped("%s", drop_help);
             changed|=ImGui::Checkbox("Disable fairy drops",&menu.disable_fairy_drops);
-            changed|=ImGui::Checkbox("Disable magic drops",&menu.disable_magic_drops);
-            changed|=ImGui::Checkbox("Disable ammo pickups",&menu.disable_ammo_pickups);
-            help_text("Removes loose arrows, bombs, Deku sticks and Deku nuts.");
-            changed|=ImGui::Checkbox("Lose rupees on death",&menu.lose_rupees_on_death);
-            help_text("Lose all carried rupees when you die. Bank savings are unaffected.");
+
+            ImGui::SeparatorText("Time and death");
             changed|=ImGui::Checkbox("Dying moves time forward 6 hours",&menu.advance_six_hours_on_death);
             help_text("Advances time by six hours when you continue after dying. Reaching or passing the end of the final day ends the world. Fairy revivals, pit falls and deaths on the Moon are unaffected. World ends on death takes priority if both are enabled.");
             changed|=ImGui::Checkbox("Fast time",&menu.fast_time);
@@ -2179,26 +2417,74 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             changed|=ImGui::Checkbox("Stop time in dungeons",&menu.stop_time_in_dungeons);
             hover_help("Pauses the three-day clock inside the four main temples and their boss rooms. Time resumes when you leave.");
             changed|=ImGui::Checkbox("World ends on death",&menu.world_ends_on_death);
+
+            ImGui::SeparatorText("Economy");
+            drop_slider("Rupee drop %", menu.rupee_drop_rate);
+            changed |= ImGui::Checkbox("Cap repeat chest rewards at 5 rupees", &menu.limit_repeat_chest_rupees);
+            help_text("Collect the full amount the first time. After a time reset, the same chest gives at most "
+                      "5 rupees. Only chests opened with this option on are recorded.");
+            changed |= ImGui::Checkbox("Limit high-value enemy rewards to once per cycle", &menu.limit_enemy_rewards);
+            help_text("Each Takkuri and Dodongo in Termina Field and each ReDead in Ikana Castle gets one "
+                      "chance per cycle. The rupee drop rate still applies. A missed roll counts as the first defeat.");
+            changed |= ImGui::Checkbox("Reduce Light Arrow rewards", &menu.reduce_light_arrow_rewards);
+            help_text("When a Light Arrow kill would turn an enemy's drop into a purple rupee (50), "
+                      "it drops a blue rupee (5) instead. The rupee drop rate still applies.");
+            changed|=ImGui::Checkbox("Lose rupees on death",&menu.lose_rupees_on_death);
+            help_text("Lose all carried rupees when you die. Bank savings are unaffected.");
             changed|=ImGui::Checkbox("Increase purchase prices and fees",&menu.double_prices);
             restart_help("Multiplies purchase prices and fees by the selected amount.");
             ImGui::BeginDisabled(!menu.double_prices);
             changed|=ImGui::SliderInt("Price multiplier",&menu.price_multiplier,2,3,"%dx",ImGuiSliderFlags_AlwaysClamp);
             restart_help("All-Night Mask, Biggest Bomb Bag upgrade and Chateau Romani cost at most 500 rupees.");
             ImGui::EndDisabled();
-            if(ImGui::Button("Reset difficulty")){multiplier=1;menu.weaker_enhanced_defense=false;menu.red_potion_hearts=20;menu.blue_potion_hearts=20;menu.bottled_fairy_hearts=10;menu.disable_heart_drops=false;menu.disable_rupee_drops=false;menu.disable_fairy_drops=false;menu.disable_magic_drops=false;menu.disable_ammo_pickups=false;menu.double_prices=false;menu.price_multiplier=2;menu.lose_rupees_on_death=false;menu.world_ends_on_death=false;menu.advance_six_hours_on_death=false;menu.fast_time=false;menu.stop_time_in_dungeons=false;changed=true;}
+
+            if (ImGui::TreeNode("Harder minigames")) {
+                changed |= ImGui::Checkbox("Deku Playground", &menu.harder_deku_playground);
+                help_text("Finish in under 45 seconds on all three days. Platforms move 25% faster.");
+                changed |= ImGui::Checkbox("Honey & Darling", &menu.harder_honey_darling);
+                help_text("Starting next round, you get 30 seconds for Bombchu Gallery (Day 1), 25 for Basket Bomb (Day 2), and 17 for Target Shooting (Day 3).");
+                changed |= ImGui::Checkbox("Town Shooting Gallery", &menu.harder_town_shooting_gallery);
+                help_text("Each game shuffles the 15 waves and keeps their original Octorok positions. "
+                      "Octoroks dive one second sooner, giving you 60 seconds before penalties.");
+                changed |= ImGui::Checkbox("Swamp Shooting Gallery", &menu.harder_swamp_shooting_gallery);
+                help_text("Starting next round, you get 72 seconds instead of 100. Scoring and prize requirements stay the same.");
+                changed |= ImGui::Checkbox("Swordsman's School", &menu.harder_swordsman_school);
+                help_text("On the expert course, each pair of logs stays up for 4 seconds instead of 6. Applies from the next pair.");
+                ImGui::BeginDisabled();
+                bool unavailable = false;
+                ImGui::Checkbox("Beaver Races", &unavailable);
+                ImGui::EndDisabled();
+                ImGui::TreePop();
+            }
+            if (ImGui::Button("Reset difficulty")) {
+                multiplier = 1;
+                menu.boss_damage_multiplier = 0;
+                menu.limit_repeat_chest_rupees = false;
+                menu.limit_enemy_rewards = false;
+                menu.reduce_light_arrow_rewards = false;
+                menu.harder_deku_playground = false;
+                menu.harder_honey_darling = false;
+                menu.harder_town_shooting_gallery = false;
+                menu.harder_swamp_shooting_gallery = false;
+                menu.harder_swordsman_school = false;
+                menu.weaker_enhanced_defense = false;
+                menu.red_potion_hearts = menu.blue_potion_hearts = 20;
+                menu.bottled_fairy_hearts = 10;
+                menu.heart_drop_rate = menu.rupee_drop_rate = menu.magic_drop_rate = menu.ammo_drop_rate = 10;
+                menu.disable_fairy_drops = false;
+                menu.double_prices = false;
+                menu.price_multiplier = 2;
+                menu.lose_rupees_on_death = menu.world_ends_on_death = menu.advance_six_hours_on_death = false;
+                menu.fast_time = menu.stop_time_in_dungeons = false;
+                changed = true;
+            }
             if(changed){
                 menu.damage_multiplier=multiplier;
                 if (!authoring) {
-                    Difficulty::damage_multiplier.store(multiplier);
-                    Difficulty::weaker_enhanced_defense.store(menu.weaker_enhanced_defense);
                     BottleHealing::red_hearts.store(menu.red_potion_hearts);
                     BottleHealing::blue_hearts.store(menu.blue_potion_hearts);
                     BottleHealing::fairy_hearts.store(menu.bottled_fairy_hearts);
-                    Difficulty::disable_heart_drops.store(menu.disable_heart_drops);
-                    Difficulty::disable_rupee_drops.store(menu.disable_rupee_drops);
-                    Difficulty::disable_fairy_drops.store(menu.disable_fairy_drops);
-                    Difficulty::disable_magic_drops.store(menu.disable_magic_drops);
-                    Difficulty::disable_ammo_pickups.store(menu.disable_ammo_pickups);
+                    ApplyDifficultyModifiers(menu);
                     DeathPenalties::lose_rupees.store(menu.lose_rupees_on_death);
                     DeathPenalties::world_ends.store(menu.world_ends_on_death);
                     DeathPenalties::advance_six_hours.store(menu.advance_six_hours_on_death);
@@ -2219,12 +2505,16 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if(!available)ImGui::TextWrapped("Load a save in the supported Restoration build to use cheats.");
             ImGui::BeginDisabled(!available);
             for(unsigned i=0;i<Count;++i) {
+                if (player_menu && i == ForgetLullaby)
+                    continue;
                 if(i==0)ImGui::SeparatorText("Health, magic and rupees");
                 if(i==Masks)ImGui::SeparatorText("Inventory and gear");
                 if(i==DungeonKeys)ImGui::SeparatorText("Dungeon inventory");
                 const bool current_dungeon=i==RemoveDungeonMap||i==RemoveDungeonCompass;
                 const bool needs_bombers = i == ResetBomberMembership &&
                                            ClassicBombers::status != ClassicBombers::Status::On;
+                if (i == CleanSwamp)
+                    ImGui::SeparatorText("Koume and graveyard rewards");
                 if (i == ResetBomberMembership) {
                     ImGui::SeparatorText("Bombers");
                     bool one_catch = one_bomber.load();
@@ -2240,6 +2530,39 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::EndDisabled();
                 hover_help(Help[i]);
             }
+            ImGui::EndDisabled();
+            bool cruise = one_koume_hit.load();
+            ImGui::BeginDisabled(!available && !cruise);
+            if (ImGui::Checkbox("Win Koume's boat game with one hit", &cruise))
+                one_koume_hit = cruise;
+            hover_help("Hit the hanging target once to finish the cruise with a winning score. "
+                       "Session only. Saving keeps your score and prize.");
+            ImGui::EndDisabled();
+            bool chest = reveal_grave_chest.load();
+            ImGui::BeginDisabled(!available && !chest);
+            if (ImGui::Checkbox("Reveal Dampe's Big Poe chest", &chest))
+                reveal_grave_chest = chest;
+            hover_help("Enable before entering the grave on the Final Night. Open the chest without "
+                       "digging or fighting the Big Poe. Session only. Saving keeps the prize.");
+            ImGui::EndDisabled();
+            if (cruise || chest)
+                ImGui::TextWrapped("To test the swap, enable Classic Koume and graveyard rewards "
+                                   "on a file where neither prize has been collected.");
+            ImGui::SeparatorText("Town Shooting Gallery");
+            bool one_hit = one_town_hit.load();
+            ImGui::BeginDisabled(!available && !one_hit);
+            if (ImGui::Checkbox("Hit one red Octorok to win", &one_hit))
+                one_town_hit = one_hit;
+            hover_help("The next red hit ends the game with a perfect score of 50. Blue hits still cost time. "
+                       "Session only. Saving keeps your score and any rewards.");
+            ImGui::EndDisabled();
+            ImGui::SeparatorText("Spider Houses");
+            bool one_token = one_skulltula.load();
+            ImGui::BeginDisabled(!available && !one_token);
+            if (ImGui::Checkbox("One Gold Skulltula token gives all 30", &one_token))
+                one_skulltula = one_token;
+            hover_help("Pick up a token in the Swamp or Oceanside Spider House to reach 30 in that house. "
+                       "Talk to the owner for the normal reward. Session only. Saving keeps the count.");
             ImGui::EndDisabled();
             ImGui::SeparatorText("Movement");
             bool moon=moon_jump.load();
@@ -2268,40 +2591,178 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             else if(result.load()==-2)ImGui::TextUnformatted("Not applied: enter a temple first.");
         };
         const auto restoration_controls=[&] {
+            namespace PR = ProjectRestoration;
+            namespace Presets = RestorationPresets;
+            using Style = Presets::Style;
+            const bool unsupported =
+                !authoring && ClassicBombers::status == ClassicBombers::Status::Unsupported;
+            const auto pack = Translation::active.load();
+            const bool supported_title = authoring || Region::Supported(Region::active_title);
+            const bool original_dialogue = supported_title && !pack;
+            const bool popup_support = supported_title && (!pack || pack->SupportsNotebook());
+            const auto fairy_status = ClassicFairies::status.load();
+            const bool unavailable = !authoring && fairy_status == ClassicFairies::Status::Unsupported;
+            const Presets::Availability support{original_dialogue, !unsupported, !unavailable, popup_support};
+            const auto apply_preset = [&](Style style) {
+                Presets::Apply(menu, style, support);
+                if (!authoring)
+                    ApplyLiveRestorations(menu);
+                menu_status = save_settings() ? "Restoration settings saved" : "Restoration save FAILED";
+            };
+            const auto current = Presets::Current(menu, support);
+            constexpr const char* labels[] = {"MM3D style", "Project Restoration", "Classic", "Custom"};
+            ImGui::TextWrapped("Thank you to leoetlino, creator of Project Restoration, "
+                               "whose hard work this project builds upon.");
+            if (ImGui::BeginCombo("Preset *", labels[static_cast<unsigned>(current)])) {
+                for (auto style : {Style::MM3D, Style::Project, Style::Classic}) {
+                    if (ImGui::Selectable(labels[static_cast<unsigned>(style)], current == style))
+                        apply_preset(style);
+                    if (current == style)
+                        ImGui::SetItemDefaultFocus();
+                    if (style == Style::Classic)
+                        hover_help("Enables all available N64 restorations.");
+                    else if (style == Style::Project)
+                        hover_help("Enables Project Restoration and turns off all Classic options. "
+                                   "Recommended for first-time players.");
+                    else
+                        hover_help("Restores vanilla MM3D gameplay while keeping some quality-of-life features "
+                                   "from Project Restoration, such as D-pad shortcuts for masks and the ocarina.");
+                }
+                ImGui::EndCombo();
+            }
+            hover_help("Sets the checkboxes below. You can still adjust them individually. Restart the game to apply starred changes.");
+            if (!authoring && PR::incompatible)
+                ImGui::TextWrapped("Project Restoration settings could not be applied to this game version.");
+            if (ImGui::CollapsingHeader("Project Restoration")) {
+                const auto toggle = [&](PR::Feature feature, const char* label, const char* help) {
+                    if (ImGui::Checkbox(label, &menu.project_restoration[feature]))
+                        save_settings();
+                    hover_help(help);
+                };
+                ImGui::Indent();
+
+                ImGui::SeparatorText("Time and saving");
+                ImGui::BeginDisabled(menu.classic_saving);
+                if (ImGui::Checkbox("Save prompt after the rewind", &menu.restoration_save_prompt)) {
+                    if (!authoring)
+                        ClassicSaving::restoration_save_prompt = menu.restoration_save_prompt;
+                    save_settings();
+                }
+                ImGui::EndDisabled();
+                if (menu.classic_saving)
+                    ImGui::TextDisabled("Classic saving automatically saves after the rewind.");
+                hover_help("You still confirm whether to return to the First Day. This adds a second question "
+                           "after Link falls, asking whether to save. Turn it off to continue to dawn without "
+                           "saving. Classic saving overrides this choice and saves automatically.");
+                if (ImGui::Checkbox("Activate owl statues with a sword or stick", &menu.sword_activate_owls)) {
+                    if (!authoring)
+                        ApplyLiveRestorations(menu);
+                    save_settings();
+                }
+                hover_help("Strike each owl once with a sword or Deku Stick to activate it. "
+                           "Then use Talk to save, including on your first visit. Turn this off to use Talk "
+                           "for both activation and saving. Quill statues ignore strikes.");
+
+                ImGui::SeparatorText("Movement and transformations");
+                toggle(PR::Deku, "Deku hopping *",
+                       "Deku Link reaches running speed more quickly. You need less of a running start "
+                       "to carry speed into your first hop across water.");
+                toggle(PR::Goron, "Goron rolling *",
+                       "Hold A and move to roll, then release A to stop. You can still tap A to start "
+                       "rolling and tap it again to stop.");
+                const auto swim_help = std::string("Hold A to swim fast without using magic. While swimming, "
+                                                   "press D-pad Up or Down to switch speeds. ") +
+                    (menu.stick_click_controls ? "Clicking the right stick also switches speeds."
+                                               : std::string("You can also tap ") + zl + " to switch speeds or hold " +
+                                                     zr + " to swim slowly.");
+                toggle(PR::Zora, "Zora swimming *", swim_help.c_str());
+
+                ImGui::SeparatorText("Songs");
+                toggle(PR::Inverted, "Inverted Song of Time *",
+                       "The song slows the clock to one-third of normal speed. MM3D uses half speed. "
+                       "A few timed events keep half speed so characters stay on schedule.");
+                toggle(PR::Elegy, "Faster Elegy of Emptiness *",
+                       "After the first performance each session, the game skips the song replay. "
+                       "Statues appear faster, and Stone Tower blocks start moving sooner and travel faster.");
+                toggle(PR::Soaring, "Faster Song of Soaring *",
+                       "The first performance each session plays in full. After that, the warp map opens "
+                       "as soon as you finish the notes. You still choose your destination.");
+
+                ImGui::SeparatorText("Gameplay");
+                toggle(PR::Platforms, "Moving platforms *",
+                       "Platforms in Deku Palace and Woodfall Temple start moving before you land on "
+                       "them. Watch their paths to time your flight.");
+                toggle(PR::Ice, "Ice Arrows *",
+                       "Freeze more water surfaces throughout Great Bay Temple and in some outdoor areas. "
+                       "The sparkling targets disappear. Turn this off to bring back the sparkles and MM3D's freezing rules.");
+                toggle(PR::Glitches, "Classic glitches *",
+                       "Brings back two optional tricks. The Infinite Sword Glitch keeps the sword's hitbox "
+                       "active between swings. Ocarina diving lets you sink underwater by pulling out the ocarina.");
+
+                ImGui::SeparatorText("Notebook and hints");
+                const bool classic_popups = menu.classic_notebook_popups && popup_support;
+                ImGui::BeginDisabled(classic_popups);
+                toggle(PR::Notebook, "Faster Notebook transitions *",
+                       "Shortens the pauses when the Bomber's Notebook opens to show an update.");
+                ImGui::EndDisabled();
+                if (classic_popups)
+                    ImGui::TextDisabled("Classic pop-ups skip the Notebook animation.");
+                toggle(PR::Hints, "Fewer distractions *",
+                       "Pauses Bomber hints while you're near the Rosa Sisters and keeps the Hint Stone "
+                       "from glowing early in the Clock Tower. Bombers can still approach you elsewhere.");
+
+                ImGui::SeparatorText("Audio");
+                toggle(PR::HeartSound, "Heart Piece sound *",
+                       "Plays the Heart Container sound when a fourth Piece of Heart completes a new heart. "
+                       "You gain the same amount of health either way.");
+
+                ImGui::SeparatorText("Bosses");
+                toggle(PR::Odolwa, "Odolwa *",
+                       "Removes the giant eye and makes Odolwa attack more often. He spends less time "
+                       "blocking, and hits can land during more of his attacks.");
+                toggle(PR::Goht, "Goht *",
+                       "Removes the giant eye and its cutscene. When Goht falls, you can keep attacking "
+                       "his body without stopping to aim at a separate target.");
+                toggle(PR::Gyorg, "Gyorg *",
+                       "Removes the giant eye and the first stun cutscene. The camera stops turning "
+                       "automatically during the fight. Also fixes cases where Link could get stuck after an attack.");
+                toggle(PR::Twinmold, "Twinmold *",
+                       "Hits toward stunning Red Twinmold carry over when it burrows. Throws deal more "
+                       "damage, and Giant Link moves faster, so the fight takes fewer repetitions.");
+                toggle(PR::Keeta, "Captain Keeta *",
+                       "Captain Keeta moves 50% faster during the chase, leaving you less time to catch up.");
+                ImGui::Unindent();
+            }
+
             ImGui::SeparatorText("Bomber's Notebook");
             if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
                 if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
                 menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
             }
             hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
-            const bool unsupported =
-                !authoring && ClassicBombers::status == ClassicBombers::Status::Unsupported;
             ImGui::BeginDisabled(unsupported && !menu.classic_bombers);
-            if (ImGui::Checkbox("Classic Bombers", &menu.classic_bombers))
+            if (ImGui::Checkbox("Classic Bombers *", &menu.classic_bombers))
                 save_settings();
             ImGui::EndDisabled();
-            restart_help("Restores the original way to obtain the Bombers' Notebook.");
+            hover_help("Restores the original way to obtain the Bombers' Notebook.");
             if (unsupported)
                 ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
-            const bool popup_unsupported = Translation::active.load() != nullptr ||
-                (!authoring && !Region::Supported(Region::active_title));
-            ImGui::BeginGroup();
-            ImGui::BeginDisabled(popup_unsupported && !menu.classic_notebook_popups);
-            if (ImGui::Checkbox("Classic Bomber's Notebook pop-ups", &menu.classic_notebook_popups))
+            if (ImGui::Checkbox("Classic Bomber locations *", &menu.classic_bomber_locations))
+                save_settings();
+            hover_help("Restores the Bombers' original hiding places.");
+            if (!authoring && menu.classic_bomber_locations && ClassicBomberLocations::requested &&
+                !ClassicBomberLocations::enabled)
+                ImGui::TextWrapped("This setting requires compatible Clock Town scenes.");
+            ImGui::BeginDisabled(!popup_support && !menu.classic_notebook_popups);
+            if (ImGui::Checkbox("Classic Bomber's Notebook pop-ups *", &menu.classic_notebook_popups))
                 save_settings();
             ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::TextColored(ImVec4(1.f, 1.f, 1.f, 1.f), "(Experimental)");
-            ImGui::EndGroup();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip()) {
                 ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.f);
-                ImGui::TextUnformatted("Restores original Bomber's Notebook textboxes that appear. "
-                                       "Used for rumors, events, and new people you meet.");
-                ImGui::TextColored(ImVec4(1.f, .3f, .3f, 1.f), "Note:");
-                ImGui::SameLine(0.f, ImGui::CalcTextSize(" ").x);
-                ImGui::TextUnformatted("This feature has not been thoroughly tested and can potentially "
-                                       "cause soft locks or crashes. Use at your own risk.");
-                ImGui::TextUnformatted("Unavailable with imported translations. Restart to apply changes.");
+                ImGui::TextUnformatted("Shows rumors, events, and people you meet in a textbox "
+                                       "without opening the Notebook.");
+                if (pack && !popup_support)
+                    ImGui::TextUnformatted("This translation uses incompatible Notebook messages.");
                 ImGui::PopTextWrapPos();
                 ImGui::EndTooltip();
             }
@@ -2311,26 +2772,104 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (!authoring) ClassicSaving::enabled=menu.classic_saving;
                 save_settings();
             }
-            hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. You cannot save at feather statues. Disable to use Restoration saving.");
+            hover_help("Automatically saves when Song of Time starts a new cycle. Owl statues create a temporary save; resuming consumes it while your permanent cycle save remains. Saving at an owl statue only returns you to the title screen if a save from a Song of Time reset already exists. Feather statues disappear when the area reloads. When disabled, you can choose whether to see a save question after the rewind.");
             const auto saving_status=ClassicSaving::Status();
             if(!saving_status.empty())ImGui::TextWrapped("%s",saving_status.c_str());
-            if(ImGui::Checkbox("Activate owl statues with a sword or stick",&menu.sword_activate_owls)) {
-                if (!authoring) {
-                    OwlSword::enabled.store(menu.sword_activate_owls);
-                    OwlIntro::disabled.store(menu.sword_activate_owls);
-                }
-                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
-            }
-            hover_help("Stops automatic activation when you approach and skips Tatl's statue hint. Strike an inactive owl statue with a sword or Deku Stick to activate it, then press A to talk. Striking it does not open dialogue.");
+            if (ImGui::Checkbox("Classic Song of Soaring *", &menu.classic_soaring))
+                save_settings();
+            hover_help("Restores where and how you learn the Song of Soaring.");
+            if (!authoring && menu.classic_soaring && ClassicSoaring::requested && !ClassicSoaring::enabled)
+                ImGui::TextWrapped("Classic Song of Soaring requires compatible game scenes.");
             if(ImGui::Checkbox("Classic Song of Double Time",&menu.classic_double_time)) {
                 if (!authoring) ClassicDoubleTime::enabled=menu.classic_double_time;
                 save_settings();
             }
             hover_help("Replace the time selector with a Yes/No question to advance to the next dawn (6 AM) or night (6 PM). On the final night, time cannot advance further.");
 
+            if (ImGui::Checkbox("Classic Tatl *", &menu.classic_tatl))
+                save_settings();
+            hover_help("Removes Tatl's extra hints and tutorials from the 3DS remake. Requires original dialogue.");
+            if (!authoring && menu.classic_tatl && ClassicTatl::requested && !ClassicTatl::enabled)
+                ImGui::TextWrapped("Classic Tatl requires the original game dialogue.");
+
+            ImGui::SeparatorText("Dungeons");
+            if (ImGui::Checkbox("Classic Boss Warps", &menu.classic_boss_warps)) {
+                if (!authoring)
+                    ClassicBossWarps::enabled = menu.classic_boss_warps;
+                save_settings();
+            }
+            hover_help("Each temple's entrance warp unlocks once you collect its boss's remains "
+                       "and stays unlocked across cycles. Re-enter the entrance room after changing this setting.");
+            if (ImGui::Checkbox("Classic Stray Fairies *", &menu.classic_stray_fairies))
+                save_settings();
+            hover_help("Restores the original hiding places of certain Stray Fairies.");
+            if (!authoring && menu.classic_stray_fairies && ClassicStrayFairies::requested &&
+                !ClassicStrayFairies::enabled)
+                ImGui::TextWrapped("Classic Stray Fairies requires compatible temple scenes.");
+
+
+            if (ImGui::Checkbox("Classic Deku Palace *", &menu.classic_deku_palace))
+                save_settings();
+            hover_help("Restores the original route through Deku Palace.");
+            if (!authoring && menu.classic_deku_palace && ClassicDekuPalace::requested &&
+                !ClassicDekuPalace::enabled)
+                ImGui::TextWrapped("Classic Deku Palace requires compatible game scenes.");
+
+            if (ImGui::Checkbox("Classic Bottom of the Well *", &menu.classic_well))
+                save_settings();
+            hover_help("Restores the original trade requirements.");
+            if (!authoring && menu.classic_well && ClassicWell::requested && !ClassicWell::enabled)
+                ImGui::TextWrapped("Classic Bottom of the Well requires a compatible game version.");
+
+            if (ImGui::Checkbox("Classic Octoroks", &menu.classic_octoroks)) {
+                if (!authoring)
+                    ClassicOctoroks::enabled = menu.classic_octoroks;
+                save_settings();
+            }
+            hover_help("Removes the blue coloring and sparkles that reveal which Octoroks to freeze "
+                       "with Ice Arrows. Reload the room to apply.");
+
             ImGui::SeparatorText("Rewards");
-            const auto fairy_status = ClassicFairies::status.load();
-            const bool unavailable = !authoring && fairy_status == ClassicFairies::Status::Unsupported;
+            if (ImGui::Checkbox("Classic Goron Elder *", &menu.classic_goron_elder))
+                save_settings();
+            hover_help("The Goron Elder is trapped inside a snowball each day. He moves through "
+                       "Twin Islands on the first two days and reaches Mountain Village on the Final Day.");
+            if (!authoring && menu.classic_goron_elder && ClassicGoronElder::requested &&
+                !ClassicGoronElder::enabled)
+                ImGui::TextWrapped("Classic Goron Elder requires compatible winter scenes.");
+
+            if (ImGui::Checkbox("Classic Anju and Kafei *", &menu.classic_anju_kafei))
+                save_settings();
+            hover_help("Claim the room key as human Link before the Goron guest arrives on Day 1. "
+                       "On the Final Day, the Laundry Pool door opens at 1 PM for the Keaton Mask "
+                       "and Special Delivery to Mama. Give the letter to Madame Aroma or the Postman "
+                       "from 6 PM. The Notebook shows all three times.");
+            if (!authoring && menu.classic_anju_kafei && ClassicAnjuKafei::requested) {
+                if (!ClassicAnjuKafei::room_key)
+                    ImGui::TextWrapped("The room key change requires compatible game scripts and dialogue.");
+                if (!ClassicAnjuKafei::handoff)
+                    ImGui::TextWrapped("The Final Day change requires compatible game scripts and Notebook data.");
+            }
+            if (ImGui::Checkbox("Classic Oceanside Spider House *", &menu.classic_spider_house))
+                save_settings();
+            hover_help("Restores the original reward conditions.");
+            ImGui::BeginDisabled(!original_dialogue && !menu.classic_stone_mask);
+            if (ImGui::Checkbox("Classic Stone Mask *", &menu.classic_stone_mask))
+                save_settings();
+            ImGui::EndDisabled();
+            hover_help("Restores Shiro's original location. Unavailable with imported translations.");
+            if (!authoring && menu.classic_stone_mask && ClassicStoneMask::requested &&
+                !ClassicStoneMask::enabled && original_dialogue)
+                ImGui::TextWrapped("Classic Stone Mask requires compatible game scenes and dialogue.");
+
+            if (ImGui::Checkbox("Classic Koume and graveyard rewards", &menu.classic_koume_rewards)) {
+                if (!authoring)
+                    ClassicKoume::enabled = menu.classic_koume_rewards;
+                save_settings();
+            }
+            hover_help("Restores the original rewards. "
+                       "Each save keeps its reward order after the first prize.");
+
             // Always let the player clear a preference saved with a different language.
             ImGui::BeginDisabled(unavailable && !menu.classic_fairy_rewards);
             if (ImGui::Checkbox("Classic Great Fairy rewards", &menu.classic_fairy_rewards)) {
@@ -2339,9 +2878,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 save_settings();
             }
             ImGui::EndDisabled();
-            hover_help("Woodfall grants the upgraded Spin Attack and Snowhead grants Double Magic. "
-                       "Existing upgrades and Notebook entries update during normal play outside a fountain. "
-                       "With only Snowhead completed, saves store up to 48 magic.");
+            hover_help("Restores the original Great Fairy rewards. Changes apply outside the fountain. "
+                       "An upgraded meter may be partially filled after reloading.");
             if (unavailable) {
                 ImGui::TextWrapped("Classic Great Fairy rewards are unavailable for this game or language.");
             } else if (!authoring && fairy_status == ClassicFairies::Status::Pending) {
@@ -2349,25 +2887,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
 
             ImGui::Separator();
-            if(ImGui::Button("Reset to defaults")) {
-                menu.classic_saving=false;
-                menu.classic_double_time=false;
-                menu.classic_fairy_rewards = false;
-                menu.classic_bombers = false;
-                menu.classic_notebook_popups = false;
-                menu.sword_activate_owls=false;
-                menu.disable_bomber_approach=false;
-                if (!authoring) {
-                    ClassicSaving::enabled=false;
-                    ClassicDoubleTime::enabled=false;
-                    ClassicFairies::enabled = false;
-                    OwlSword::enabled=false;
-                    OwlIntro::disabled=false;
-                    BomberApproach::disabled=false;
-                }
-                menu_status=save_settings()?"Restoration reset":"Restoration reset save FAILED";
-            }
-            hover_help("Turns off every option in this tab.");
+            if (ImGui::Button("Reset to defaults"))
+                apply_preset(Style::Project);
+            hover_help("Enables all Project Restoration features and turns off the optional Classic settings.");
+            ImGui::TextUnformatted("* = Restart required");
         };
         const auto actor_distance_control=[&] {
             if(ImGui::SliderFloat("Enemy / NPC draw distance",&menu.actor_draw_distance,1.f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp)) {
@@ -2379,7 +2902,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (!authoring) PropDrawDistance::multiplier.store(ActorDrawDistance::Clamp(menu.prop_draw_distance));
                 save_settings();
             }
-            hover_help("Extends palm trees, bushes, grouped vegetation, Deku flowers, wooden signs, Gossip Stones, liftable rocks and bombable boulders, including their native fades. 1x is original; up to 3x. Does not load other rooms or extend every prop. May reduce performance; dense patches still have native model limits.");
+            hover_help("Extends draw distance for Stray Fairies and their bubbles, chests, owl and feather statues, lily pads, palms, bushes, grouped vegetation, Deku flowers, wooden signs, Gossip Stones, liftable rocks and bombable boulders. 1x is original. Higher values may reduce performance. Room and dense vegetation limits still apply.");
         };
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         const auto keyboard_controls=[&]() {
@@ -4475,6 +4998,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         if (inspection_paused.load()) step_requested.store(true);
     }
 #endif
+    // Publish after the controls, before requesting a paused inspection step.
+    const bool use_clock=state.settings.player_hud.use_n64_clock && clock_tiles && top.GetWidth() && top.GetHeight();
+    if(use_clock!=N64Clock::enabled.load()) {
+        N64Clock::Publish({});
+        N64Clock::enabled=use_clock;
+        if(inspection_paused.load())step_requested.store(true);
+    }
     ImGui::Render();
     text_input_active.store(overlay_visible.load() && io.WantTextInput);
     const vk::RenderPassBeginInfo begin{.renderPass = state.renderpass, .framebuffer = framebuffer,

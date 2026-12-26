@@ -8,9 +8,13 @@
 #include <vector>
 #include "common/string_util.h"
 #include "mm3d/classic_bomber_locales.h"
+#include "mm3d/resource_bytes.h"
 
 namespace MM3D::ClassicBombers {
-using Bytes = std::vector<std::uint8_t>;
+using ResourceBytes::Bytes;
+using ResourceBytes::Read;
+using ResourceBytes::Put;
+using ResourceBytes::Hash;
 using U32 = std::uint32_t;
 inline constexpr U32 JimRules = 0x716, NotebookRules = 0x737;
 namespace Dialogue {
@@ -65,7 +69,9 @@ inline constexpr Line Lines[]{
     {0x759, "What? Whaddya mean?! Don't you\nwant to join the [Bombers]?"},
 };
 
-inline Bytes Encode(const Line& line, bool japanese = false) {
+enum class Style { Standard, Tatl };
+
+inline Bytes Encode(const Line& line, bool japanese = false, Style style = Style::Standard) {
     Bytes out;
     auto command = [&](std::uint8_t id, std::initializer_list<std::uint16_t> args = {}) {
         out.push_back(0x7f);
@@ -81,7 +87,10 @@ inline Bytes Encode(const Line& line, bool japanese = false) {
             out.push_back(value >> 8);
         }
     };
-    constexpr std::uint16_t red = 1, normal = 11;
+    constexpr std::uint16_t red = 1;
+    const std::uint16_t normal = style == Style::Tatl ? 5 : 11;
+    if (style == Style::Tatl)
+        command(0x3a, {normal});
     auto text = line.text;
     while (!text.empty()) {
         const char c = text.front();
@@ -127,28 +136,16 @@ inline Bytes Encode(const Line& line, bool japanese = false) {
             out.push_back(c);
         }
     }
-    command(0x2b, {static_cast<std::uint16_t>(!line.last)});
+    if (style == Style::Tatl) {
+        command(0x3a, {11});
+        command(0x31, {0});
+    } else {
+        command(0x2b, {static_cast<std::uint16_t>(!line.last)});
+    }
     command(0);
     return out;
 }
 } // namespace Dialogue
-
-inline U32 Read(const Bytes& data, size_t off, unsigned width = 4) {
-    U32 value = 0;
-    for (unsigned i = 0; i < width; ++i)
-        value |= U32(data[off + i]) << (8 * i);
-    return value;
-}
-inline void Put(Bytes& data, size_t off, U32 value, unsigned width = 4) {
-    for (unsigned i = 0; i < width; ++i)
-        data[off + i] = value >> (8 * i);
-}
-inline std::uint64_t Hash(const Bytes& data, size_t begin, size_t end) {
-    std::uint64_t result = 14695981039346656037ULL;
-    for (size_t i = begin; i < end; ++i)
-        result = (result ^ data[i]) * 1099511628211ULL;
-    return result;
-}
 
 inline constexpr U32 OriginalCount = 6152;
 inline constexpr U32 Count = OriginalCount + std::size(Dialogue::Lines);

@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "classic_anju_kafei.h"
+#include "classic_deku_palace.h"
+#include "classic_goron_elder.h"
+#include "classic_spider_house.h"
+#include "classic_well.h"
+#include "project_restoration_patch.h"
 #include "classic_saving.h"
 #include "region.h"
 #include "notebook_popups.h"
@@ -29,6 +35,64 @@ int main() {
     namespace P = MM3D::NotebookPopups;
     const auto directory = (temp.path() + "/").toStdString();
     auto profile = temp.filePath("presentation.json");
+    namespace PR = MM3D::ProjectRestoration;
+    Require(PR::DisabledMask(PR::Defaults) == 0, "default options keep all optional features");
+    for (const auto& range : PR::Ranges) {
+        if (range.address == 0x1eb660 || range.address == 0x589c4c || range.address == 0x1404e8)
+            Require(range.feature == PR::VerifyOnly,
+                    "presets preserve transformation skips, the unlocked training door and system audio");
+        Require(range.address != 0x1db744 && range.address != 0x116900,
+                "presets preserve D-pad and ocarina input hooks");
+    }
+    for (const auto& edit : PR::Edits)
+        Require(edit.address != 0x7d455c, "presets preserve mask visibility");
+    PR::Bytes invalid(0x779000, 0xab);
+    const auto unchanged = invalid;
+    for (unsigned i = 0; i < PR::Count; ++i) {
+        auto options = PR::Defaults;
+        options[i] = false;
+        Require(PR::DisabledMask(options) == (1u << i), "switches are independent");
+        bool present = false;
+        for (const auto& range : PR::Ranges)
+            present |= range.feature == i;
+        for (const auto& edit : PR::Edits)
+            present |= edit.feature == i;
+        Require(present, "each switch has a patch");
+    }
+    Require(PR::Snapshot(0, {}, 1).Apply(invalid) &&
+            !PR::Snapshot(MM3D::Region::USA, {}, 0).Apply(invalid), "validate shared controls only on supported titles");
+    Require(!PR::Snapshot(MM3D::Region::USA, {}, 1).Apply(invalid) &&
+            !PR::Snapshot(MM3D::Region::Japan, invalid, 1).Apply(invalid) &&
+            invalid == unchanged, "reject unknown code without partial changes");
+    Write(profile, R"({"project_restoration":{"gyorg":false,"ice_arrows":false,"fast_transformations":false,"swordsman_school":false,"console_audio":false,"goht":"bad","arrow_cycling":true,"ocarina_shoulders":false}})");
+    for (auto title : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
+        PR::incompatible = true;
+        StartSession(title, directory);
+        Require(!PR::incompatible && PR::requested_disabled == ((1u << PR::Gyorg) | (1u << PR::Ice)),
+                "only explicit false settings opt out on a supported launch");
+    }
+    StartSession(0, directory);
+    Require(PR::requested_disabled == 0, "other titles ignore Project Restoration settings");
+    Write(profile, R"({"classic_deku_palace":true,"classic_goron_elder":true,"classic_spider_house":true,"classic_well":true,"classic_anju_kafei":true})");
+    for (auto title : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
+        StartSession(title, directory);
+        namespace AK = MM3D::ClassicAnjuKafei;
+        Require(AK::requested && !AK::compatible && !AK::room_key && !AK::handoff,
+                "Anju and Kafei requires fresh script and resource checks each boot");
+        AK::compatible = AK::room_key = AK::handoff = true;
+        Require(PR::requested_disabled == 0, "legacy profiles keep all optional features");
+        Require(MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled,
+                "Elder restoration waits for both winter rooms");
+        MM3D::ClassicGoronElder::enabled = true;
+        Require(MM3D::ClassicDekuPalace::requested && !MM3D::ClassicDekuPalace::enabled &&
+                MM3D::ClassicSpiderHouse::enabled && MM3D::ClassicWell::requested &&
+                !MM3D::ClassicWell::enabled, "restorations start independently of classic saving");
+    }
+    StartSession(0, directory);
+    Require(!MM3D::ClassicAnjuKafei::requested && !MM3D::ClassicAnjuKafei::compatible &&
+            !MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled &&
+            !MM3D::ClassicDekuPalace::requested && !MM3D::ClassicSpiderHouse::enabled && !MM3D::ClassicWell::requested,
+            "unsupported games skip restorations");
     Write(profile, R"({"classic_bombers":true})");
     StartSession(MM3D::Region::USA, directory);
     Require(!P::requested && !P::enabled, "Classic Bombers does not enable pop-ups");
@@ -67,14 +131,64 @@ int main() {
         Require(QDir().mkpath(dir),"directory");const QString file=dir+"/save0.bin";
         const auto cycle=Snapshot(false,'C'),owl=Snapshot(true,'O');
         Write(file,cycle);RegisterPath(file.toStdString());
+        MM3D::RewardHistory history;
+        history.slot = 0;
+        history.enemy_defeats = 0x8001;
+        Require(SaveRewards(history) && LoadRewards(0).enemy_defeats == 0x8001,
+                "enemy limits persist independently of the chest option");
+        history.NextCycle();
+        Require(SaveRewards(history) && LoadRewards(0).Empty(), "reset clears enemy-only history");
+        for (unsigned day : {2u, 3u}) {
+            history.spider_house_day = day;
+            history.enemy_defeats = 9;
+            Require(SaveRewards(history) && LoadRewards(0).enemy_defeats == 9 &&
+                    LoadRewards(0).spider_house_day == day, "late reward coexists with enemy limits");
+            history.NextCycle();
+            Require(SaveRewards(history) && LoadRewards(0).spider_house_day == day &&
+                    !LoadRewards(0).enemy_defeats && LoadRewards(1).Empty(),
+                    "only the late reward survives the reset in the same slot");
+        }
+        history.koume_swapped = true;
+        history.NextCycle();
+        Require(SaveRewards(history) && LoadRewards(0).koume_swapped &&
+                LoadRewards(0).spider_house_day == 3 && LoadRewards(1).Empty(),
+                "Koume order survives resets alongside a late reward");
+        history.spider_house_day = 0;
+        Require(SaveRewards(history) && LoadRewards(0).koume_swapped && Read(file) == cycle,
+                "Koume order alone persists without modifying the native save");
+        history.koume_swapped = false;
+        Require(SaveRewards(history) && LoadRewards(0).Empty(), "wallet clears the last late reward");
+        history.current[20] = 8;
+        enabled = false;
+        Require(SaveRewards(history) && LoadRewards(0).current[20] == 8 && Read(file) == cycle,
+                "ordinary save keeps current chest history without changing native data");
+        Require(LoadRewards(1).Empty() && LoadRewards(3).Empty(), "chest history is slot specific");
+        StartSession(title);
+        RegisterPath(file.toStdString());
+        history = LoadRewards(0);
+        Require(history.slot == 0 && history.current[20] == 8 && !history.previous[20] && !history.enemy_defeats,
+                "quitting and reloading during the same cycle keeps openings pending");
+        history.NextCycle();
+        Require(SaveRewards(history) && LoadRewards(0).previous[20] == 8, "cycle keeps prior chest flags");
+        StartSession(title);
+        RegisterPath(file.toStdString());
+        history = LoadRewards(0);
+        Require(history.previous[20] == 8 && !history.current[20], "repeat cap survives a new session");
+        enabled = true;
         Require(!BeginWrite(0,Kind::Owl),"must first cycle save");
         Require(BeginWrite(0,Kind::Cycle)&&FinishWrite(0,Kind::Cycle),"cycle checkpoint");
         Require(BeginWrite(0,Kind::Owl),"armed owl");Write(file,owl);
         Require(FinishWrite(0,Kind::Owl),"suspend committed");
+        history.enemy_defeats = 0x8421;
+        history.current[18] = 16;
+        Require(SaveRewards(history) && LoadRewards(0).current[18] == 16 && LoadRewards(0).enemy_defeats == 0x8421,
+                "owl history includes current openings");
         Require(PendingMask()==1,"pending owl marker");
         enabled=false;Require(PendingMask()==0,"disabled classic hides marker");enabled=true;
         auto span=[](const QByteArray& b){return std::span(reinterpret_cast<const std::uint8_t*>(b.data()),size_t(b.size()));};
         Require(Resume(0,span(owl)),"consume actual resume");Require(Read(file)==cycle,"native cycle restored");
+        Require(LoadRewards(0).previous[20] == 8 && !LoadRewards(0).current[18] && !LoadRewards(0).enemy_defeats,
+                "restored permanent save has its own history");
         Require(PendingMask()==0,"consumed owl marker cleared");
         Require(resume_notice,"verified owl resume arms notice");
         Require(Resume(0,span(owl))&&Read(file)==cycle,"second resume cannot recreate suspend");
@@ -82,11 +196,14 @@ int main() {
         Require(BeginWrite(0,Kind::Owl),"next suspend");Write(file,owl);Require(FinishWrite(0,Kind::Owl),"next owl");
         const auto replacement=Snapshot(false,'N');Write(file,replacement);
         RegisterPath(file.toStdString());Require(PendingMask()==0,"replacement does not inherit stale marker");
+        Require(LoadRewards(0).Empty(), "replacement does not inherit chest flags");
+        Require(SaveRewards(history), "bind history to replacement");
         Require(Resume(0,span(replacement))&&Read(file)==replacement,"replaced slot not resurrected");
         Require(!BeginWrite(0,Kind::Owl),"copied slot requires new cycle checkpoint");
         Require(FinishWrite(0,Kind::Cycle),"replacement cycle activates safely");
         auto corrupt=replacement;corrupt[99]^=1;Write(file,corrupt);
         Require(!FinishWrite(0,Kind::Cycle),"reject invalid native CRC");
+        Require(!SaveRewards(history) && LoadRewards(0).Empty(), "invalid native save cannot carry history");
         Store store(dir+"/dekui-classic");Store::State state;QString error;
         Require(store.Read(0,state,error)&&state.permanent==replacement,"corrupt save does not replace permanent");
         Write(file,replacement);Require(BeginWrite(0,Kind::Owl),"failure fixture armed");
@@ -99,14 +216,21 @@ int main() {
         RegisterPath(second.toStdString()); RegisterPath(third.toStdString());
         Write(second,copiedOwl); // A native copy may serialize different padding and CRC.
         Require(CopySlot(0,1),"copy pending owl");
+        Require(LoadRewards(1).slot == 1 && LoadRewards(1).current[18] == 16 &&
+                LoadRewards(1).enemy_defeats == 0x8421,
+                "copy rebinds owl flags to destination");
         Store::State source,copy;
         Require(store.Read(0,source,error)&&store.Read(1,copy,error)&&source.receipt!=copy.receipt &&
                 copy.suspend==copiedOwl && copy.permanent==replacement,"independent copied checkpoints");
         Require(PendingMask()==3,"both stones show pending owl");
         Require(Resume(1,span(copiedOwl))&&Read(second)==replacement&&Read(file)==owl,"consume only copy");
         Require(PendingMask()==1&&BeginWrite(1,Kind::Owl),"copy retains its cycle");
+        Require(LoadRewards(1).previous[20] == 8, "copied permanent history survives owl consumption");
         Write(third,cycle);
         Require(CopySlot(1,2)&&BeginWrite(2,Kind::Owl),"copy cycle without pending owl");
+        Require(LoadRewards(2).previous[20] == 8, "copied cycle retains its own flags");
+        Write(dir + "/dekui-classic/save2-cycle.chests", "invalid");
+        Require(LoadRewards(2).Empty() && Read(third) == cycle, "bad metadata leaves native data untouched");
         Require(store.Read(2,copy,error)&&copy.permanent==cycle&&copy.suspend.isEmpty(),"cycle-only copy");
         Require(Resume(0,span(owl))&&Read(file)==replacement,"source owl independently resumes");
         Write(second,Snapshot(false,'V'));Write(third,Read(second));

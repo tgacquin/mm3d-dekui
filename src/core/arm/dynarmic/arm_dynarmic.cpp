@@ -10,7 +10,11 @@
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/classic_double_time.h"
 #include "mm3d/classic_fairy_save.h"
+#include "mm3d/classic_koume_text.h"
+#include "mm3d/classic_bomber_glide.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/classic_soaring.h"
+#include "mm3d/classic_stone_mask.h"
 #include "mm3d/notebook_popup_bridge.h"
 #include "mm3d/notebook_popup_plate.h"
 #include "mm3d/notebook_inspector.h"
@@ -19,6 +23,7 @@
 #include "mm3d/camera_distance.h"
 #include "mm3d/camera_response.h"
 #include "mm3d/first_person_aim.h"
+#include "mm3d/third_person_aim.h"
 #include "mm3d/target_recenter.h"
 #include "mm3d/submenu_header.h"
 #include "mm3d/shop_cursor.h"
@@ -34,6 +39,15 @@
 #include "mm3d/native_inventory.h"
 #include "mm3d/dungeon_map.h"
 #include "mm3d/effect_capture.h"
+#include "mm3d/deku_playground.h"
+#include "mm3d/honey_darling.h"
+#include "mm3d/town_shooting_gallery.h"
+#include "mm3d/swamp_shooting_gallery.h"
+#include "mm3d/swordsman_school.h"
+#include "mm3d/classic_tatl.h"
+#include "mm3d/classic_spider_house.h"
+#include "mm3d/classic_boss_warps.h"
+#include "mm3d/classic_octoroks.h"
 #include "mm3d/difficulty.h"
 #include "mm3d/actor_draw_distance.h"
 #include "mm3d/prop_draw_distance.h"
@@ -322,10 +336,13 @@ public:
     MM3D::PauseIconFocus::Hook pause_icon_focus;
     MM3D::MinigameHud::Hook minigame_hook;
     MM3D::PlayerHud::Hook player_hud_hook;
+    MM3D::ThirdPersonAim::Motion aim_motion;
     MM3D::SongList::Hook song_hook;
     MM3D::DoubleTime::Hook double_time_hook;
     MM3D::ClassicDoubleTime::Hook classic_double_time_hook;
     MM3D::ClassicFairies::Hook classic_fairy_hook;
+    MM3D::ClassicKoume::Hook classic_koume_hook;
+    MM3D::ClassicKoume::Text classic_koume_text;
     MM3D::SongReset::Hook song_reset_hook;
     MM3D::HudButtons::Hook hud_buttons_hook;
     MM3D::HudItemBackground::Hook hud_item_background_hook;
@@ -337,6 +354,7 @@ public:
     MM3D::NativeStartup::LoadingIconHook loading_icon_hook;
     MM3D::ItemPreview::Hook item_preview_hook;
     MM3D::StickControls::Hook stick_controls_hook;
+    MM3D::TownShootingGallery::Hook town_gallery_hook;
     MM3D::ClassicSaving::Hook classic_save_hook;
     MM3D::DeathPenalties::RespawnSound death_respawn_sound;
     MM3D::ClassicSaving::OwlDraw classic_owl_draw;
@@ -440,6 +458,125 @@ public:
             const auto process=parent.system.Kernel().GetCurrentProcess();
             if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::DeathPenalties::CodeMatches(code))
                 return MM3D::DeathPenalties::Instruction(vaddr,*instruction);
+        }
+        if (instruction && MM3D::DekuPlayground::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::DekuPlayground::CodeMatches(code))
+                return MM3D::DekuPlayground::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::HoneyDarling::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::HoneyDarling::CodeMatches(code))
+                return MM3D::HoneyDarling::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::TownShootingGallery::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::TownShootingGallery::CodeMatches(code))
+                return MM3D::TownShootingGallery::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::ClassicSpiderHouse::enabled &&
+            MM3D::ClassicSpiderHouse::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicSpiderHouse::CodeMatches(code))
+                return MM3D::ClassicSpiderHouse::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::ClassicTatl::enabled &&
+            MM3D::ClassicTatl::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicTatl::CodeMatches(code))
+                return MM3D::ClassicTatl::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::ClassicBossWarps::IsLoad(vaddr, *instruction)) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicBossWarps::CodeMatches(memory))
+                return 0xef000000u | MM3D::ClassicBossWarps::SVC;
+        }
+        if (instruction && MM3D::ClassicOctoroks::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicOctoroks::CodeMatches(code))
+                return MM3D::ClassicOctoroks::Instruction(vaddr, *instruction);
+        }
+        if (vaddr == MM3D::SwordsmanSchool::PC && instruction == MM3D::SwordsmanSchool::Word) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::SwordsmanSchool::CodeMatches(code))
+                return 0xef000000 | MM3D::SwordsmanSchool::SVC;
+        }
+        if (instruction && MM3D::SwampShootingGallery::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::SwampShootingGallery::CodeMatches(code))
+                return MM3D::SwampShootingGallery::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::EnemyRewards::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::EnemyRewards::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code))
+                return MM3D::EnemyRewards::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicBomberGlide::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code))
+                return MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::ClassicKoume::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ClassicKoume::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code))
+                return MM3D::ClassicKoume::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::RepeatChests::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::RepeatChests::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code))
+                return MM3D::RepeatChests::Instruction(vaddr, *instruction);
         }
         if(instruction&&MM3D::Difficulty::SpawnInstruction(vaddr,*instruction)!=*instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
@@ -581,6 +718,29 @@ public:
             if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::MenuClose::CodeMatches(code))
                 return MM3D::MenuClose::Instruction(vaddr,*instruction);
         }
+        namespace Rewards = MM3D::SimpleCheats::RewardTests;
+        if ((vaddr == Rewards::BoatPC && instruction == Rewards::BoatWord) ||
+            (vaddr == Rewards::ChestPC && instruction == Rewards::ChestWord)) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                Rewards::Matches(code))
+                return 0xef000000 | (vaddr == Rewards::BoatPC ? Rewards::BoatSVC : Rewards::ChestSVC);
+        }
+        if (vaddr == MM3D::SimpleCheats::SpiderToken::PC &&
+            instruction == MM3D::SimpleCheats::SpiderToken::Word) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::SimpleCheats::SpiderToken::Matches(code))
+                return 0xef000000 | MM3D::SimpleCheats::SpiderToken::SVC;
+        }
         if (vaddr == MM3D::SimpleCheats::BomberCatch::PC &&
             instruction == MM3D::SimpleCheats::BomberCatch::Word) {
             const auto process = parent.system.Kernel().GetCurrentProcess();
@@ -607,7 +767,7 @@ public:
         if(instruction&&MM3D::OwlSword::Instruction(vaddr,*instruction)!=*instruction) {
             const auto process=parent.system.Kernel().GetCurrentProcess();
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
-            if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::OwlSword::CodeMatches(code))
+            if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::OwlSword::CodeMatches(code,vaddr))
                 return MM3D::OwlSword::Instruction(vaddr,*instruction);
         }
         if(instruction&&MM3D::TatlReminders::Instruction(vaddr,*instruction)!=*instruction) {
@@ -637,6 +797,22 @@ public:
                 if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                     MM3D::NotebookPopups::CodeMatches(memory))
                     return hook;
+            }
+        }
+        if (instruction && MM3D::ClassicSoaring::enabled) {
+            const auto patched = MM3D::ClassicSoaring::Instruction(memory, vaddr, *instruction);
+            if (patched != *instruction) {
+                const auto process = parent.system.Kernel().GetCurrentProcess();
+                if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id))
+                    return patched;
+            }
+        }
+        if (instruction && MM3D::ClassicStoneMask::enabled) {
+            const auto patched = MM3D::ClassicStoneMask::Instruction(memory, vaddr, *instruction);
+            if (patched != *instruction) {
+                const auto process = parent.system.Kernel().GetCurrentProcess();
+                if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id))
+                    return patched;
             }
         }
         if (instruction && MM3D::ClassicBombers::requested &&
@@ -797,6 +973,19 @@ public:
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                 MM3D::TargetRecenter::Matches(code, vaddr))
                 return 0xef000000u | MM3D::TargetRecenter::SVC;
+        }
+        if (vaddr == MM3D::AimReticle::ReleasePC && instruction) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            auto read = [&](u32 at) { return memory.Read32OrNullopt(at); };
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ThirdPersonAim::Matches(read) && MM3D::AimReticle::Matches(read))
+                return 0xef000000u | MM3D::AimReticle::ReleaseSVC;
+        }
+        if (const auto svc = MM3D::ThirdPersonAim::ServiceFor(vaddr); instruction && svc) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::ThirdPersonAim::Matches([&](u32 at) { return memory.Read32OrNullopt(at); }))
+                return 0xef000000u | svc;
         }
         if (instruction) {
             const auto aim_hook = MM3D::FirstPersonAim::Hook(
@@ -1053,6 +1242,13 @@ public:
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
             struct Service {
                 GuestMemory& guest;
+                MM3D::RewardHistory LoadRewards(unsigned slot) {
+                    return MM3D::ClassicSaving::LoadRewards(slot);
+                }
+                void SaveRewards(const MM3D::RewardHistory& history) {
+                    if (!MM3D::ClassicSaving::SaveRewards(history))
+                        LOG_WARNING(Core_ARM11, "Could not store reward history for slot {}", history.slot);
+                }
                 void PrefetchPictograph(u32 save){MM3D::PhotoCapture::PreloadSavedPhoto(guest,save);}
                 bool Begin(unsigned slot,MM3D::ClassicSaving::Kind kind){return MM3D::ClassicSaving::BeginWrite(slot,kind);}
                 bool Finish(unsigned slot,MM3D::ClassicSaving::Kind kind){return MM3D::ClassicSaving::FinishWrite(slot,kind);}
@@ -1062,16 +1258,8 @@ public:
                 }
                 void Load(unsigned slot,std::span<const std::uint8_t> bytes){MM3D::ClassicSaving::Resume(slot,bytes);}
             } service{guest};
-            const bool trace_owl=swi==MM3D::ClassicSaving::FirstSVC+15&&
-                MM3D::OwlSword::QuietCompletion(guest,parent.jit->Regs()[4]);
-            if(trace_owl) {
-                owl_trace_actor=parent.jit->Regs()[4];owl_trace_play=parent.jit->Regs()[6];owl_trace_ticks=0;
-                TraceOwlState("completion-before-release");
-            }
             const bool trace_return=swi==MM3D::ClassicSaving::FirstSVC+17&&MM3D::ClassicSaving::ResumeNoticeArmed();
             const bool trace_return_finish=swi==MM3D::ClassicSaving::FirstSVC+16&&classic_save_hook.returning.player&&parent.jit->Regs()[0]==2;
-            const bool trace_finish=swi==MM3D::ClassicSaving::FirstSVC+16&&classic_save_hook.quiet_player!=0;
-            const u32 native_message_state=trace_finish?parent.jit->Regs()[0]:0;
             if(swi==MM3D::ClassicSaving::FirstSVC+19&&
                (MM3D::ClassicSaving::ResumeNoticeArmed()||classic_save_hook.returning.player)) {
                 const auto& r=parent.jit->Regs();
@@ -1092,11 +1280,6 @@ public:
             if(trace_return&&!MM3D::ClassicSaving::ResumeNoticeArmed())
                 LOG_INFO(Core_ARM11,"Classic owl return: {}",classic_save_hook.returning.player?"native conversation started before idle input":"unsupported message resource; notice skipped");
             if(trace_return_finish)LOG_INFO(Core_ARM11,"Classic owl return: native conversation finished; movement released");
-            if(trace_finish)LOG_INFO(Core_ARM11,"Owl activation trace: conversation state native={} effective={}",native_message_state,parent.jit->Regs()[0]);
-            if(trace_owl) {
-                const auto& r=parent.jit->Regs();
-                LOG_INFO(Core_ARM11,"Owl activation trace: quiet completion r0={:08x} r1={:08x} r2={} lr={:08x} pc={:08x}",r[0],r[1],r[2],r[14],r[15]);
-            }
             if(MM3D::ClassicSaving::enabled && swi<=MM3D::ClassicSaving::FirstSVC+1) {
                 const auto& regs=parent.jit->Regs();
                 const u32 ctx=regs[swi==MM3D::ClassicSaving::FirstSVC?0:4];
@@ -1137,7 +1320,8 @@ public:
             }
             return;
         }
-        if(swi==MM3D::StickControls::PadSVC||swi==MM3D::StickControls::MapSVC||swi==MM3D::StickControls::FireSVC) {
+        if(swi==MM3D::StickControls::PadSVC || swi==MM3D::StickControls::MapSVC ||
+           swi==MM3D::StickControls::FireSVC || swi==MM3D::StickControls::DeadzoneSVC) {
             struct GuestMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
@@ -1147,6 +1331,7 @@ public:
                 MM3D::SimpleCheats::MoonJump(guest);
             }
             else if(swi==MM3D::StickControls::FireSVC) stick_controls_hook.Fire(guest,r);
+            else if(swi==MM3D::StickControls::DeadzoneSVC) MM3D::StickControls::ApplyDeadzones(guest,r);
             else stick_controls_hook.Map(guest,r);
             return;
         }
@@ -1185,15 +1370,95 @@ public:
                                    MM3D::FastTime::stop_in_dungeons.load());
             return;
         }
+        if (swi == MM3D::TownShootingGallery::StartSVC || swi == MM3D::TownShootingGallery::WaveSVC ||
+            swi == MM3D::TownShootingGallery::LayoutSVC) {
+            struct Guest {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+                void Write16(u32 at, u16 value) { memory.Write16(at, value); }
+            } guest{memory};
+            town_gallery_hook.Handle(guest, parent.jit->Regs(), swi, MM3D::SimpleCheats::one_town_hit);
+            return;
+        }
+        if (swi >= MM3D::ClassicSpiderHouse::SelectSVC && swi <= MM3D::ClassicSpiderHouse::DetailIconSVC &&
+            MM3D::ClassicSpiderHouse::enabled) {
+            MM3D::ClassicSpiderHouse::Handle(memory, parent.jit->Regs(), swi, classic_save_hook.rewards);
+            return;
+        }
+        if ((swi == MM3D::ClassicTatl::PromptSVC || swi == MM3D::ClassicTatl::QueueSVC) &&
+            MM3D::ClassicTatl::enabled) {
+            MM3D::ClassicTatl::Handle(memory, parent.jit->Regs(), swi);
+            return;
+        }
+        if (swi == MM3D::ClassicBossWarps::SVC) {
+            MM3D::ClassicBossWarps::Handle(memory, parent.jit->Regs());
+            return;
+        }
+        if (swi == MM3D::ClassicOctoroks::ModelSVC || swi == MM3D::ClassicOctoroks::SparklesSVC) {
+            MM3D::ClassicOctoroks::Handle(memory, parent.jit->Regs(), swi);
+            return;
+        }
+        if (swi == MM3D::SwordsmanSchool::SVC) {
+            MM3D::SwordsmanSchool::Handle(memory, parent.jit->Regs());
+            return;
+        }
+        if (swi == MM3D::SwampShootingGallery::SVC) {
+            MM3D::SwampShootingGallery::Handle(parent.jit->Regs());
+            return;
+        }
+        if (swi >= MM3D::HoneyDarling::FirstSVC &&
+            swi < MM3D::HoneyDarling::FirstSVC + MM3D::HoneyDarling::Sites.size()) {
+            MM3D::HoneyDarling::Handle(parent.jit->Regs(), swi - MM3D::HoneyDarling::FirstSVC);
+            return;
+        }
+        if (swi >= MM3D::DekuPlayground::FirstSVC &&
+            swi < MM3D::DekuPlayground::FirstSVC + MM3D::DekuPlayground::Sites.size()) {
+            struct GuestMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+            } guest{memory};
+            MM3D::DekuPlayground::Handle(guest, parent.jit->Regs(), parent.jit->ExtRegs(),
+                                         swi - MM3D::DekuPlayground::FirstSVC);
+            return;
+        }
+        if (swi >= MM3D::EnemyRewards::FirstSVC &&
+            swi < MM3D::EnemyRewards::FirstSVC + MM3D::EnemyRewards::Sites.size()) {
+            struct GuestMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } guest{memory};
+            MM3D::EnemyRewards::Handle(guest, parent.jit->Regs(), swi - MM3D::EnemyRewards::FirstSVC,
+                                       classic_save_hook.rewards);
+            return;
+        }
+        if (swi >= MM3D::ClassicBomberGlide::FirstSVC &&
+            swi < MM3D::ClassicBomberGlide::FirstSVC + std::size(MM3D::ClassicBomberGlide::Sites)) {
+            MM3D::ClassicBomberGlide::Handle(memory, parent.jit->Regs(), parent.jit->ExtRegs(),
+                                             swi - MM3D::ClassicBomberGlide::FirstSVC);
+            return;
+        }
+        if (swi >= MM3D::ClassicKoume::FirstSVC &&
+            swi < MM3D::ClassicKoume::FirstSVC + std::size(MM3D::ClassicKoume::Sites)) {
+            classic_koume_hook.Handle(memory, parent.jit->Regs(), swi - MM3D::ClassicKoume::FirstSVC,
+                                      classic_save_hook.rewards);
+            return;
+        }
+        if (swi == MM3D::RepeatChests::OfferSVC || swi == MM3D::RepeatChests::OpenSVC) {
+            struct GuestMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
+            MM3D::RepeatChests::Handle(guest, parent.jit->Regs(), swi, classic_save_hook.rewards);
+            return;
+        }
+        if (swi == MM3D::Difficulty::LightArrowSVC) {
+            parent.jit->Regs()[4] = MM3D::Difficulty::LightArrowDrop();
+            return;
+        }
         if(swi==MM3D::Difficulty::SpawnSVC) {
             struct GuestMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
-            MM3D::Difficulty::Spawn(guest,parent.jit->Regs(),MM3D::Difficulty::disable_heart_drops.load(),
-                                    MM3D::Difficulty::disable_rupee_drops.load(),
-                                    MM3D::Difficulty::disable_fairy_drops.load(),
-                                    MM3D::Difficulty::disable_magic_drops.load(),
-                                    MM3D::Difficulty::disable_ammo_pickups.load());
+            MM3D::Difficulty::Spawn(guest,parent.jit->Regs());
             return;
         }
         if(swi>=MM3D::VegetationDrawDistance::FirstSVC&&swi<MM3D::VegetationDrawDistance::FirstSVC+MM3D::VegetationDrawDistance::Hooks.size()) {
@@ -1224,7 +1489,9 @@ public:
         }
         if(swi==MM3D::Difficulty::SVC) {
             auto& regs=parent.jit->Regs();
-            regs[2]=MM3D::Difficulty::ApplyDamage(regs[2],regs[4],MM3D::Difficulty::damage_multiplier.load());
+            struct GuestMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
+            const int multiplier = MM3D::Difficulty::DamageMultiplier(guest, regs[13], regs[4]);
+            regs[2] = MM3D::Difficulty::ApplyDamage(regs[2], regs[4], multiplier);
             return; // displaced ADD does not alter CPSR or the other registers
         }
         if(swi==MM3D::NativeStartup::FirstSVC||swi==MM3D::NativeStartup::FirstSVC+1) {
@@ -1364,6 +1631,15 @@ public:
             const u32 flags=(d&0x80000000u)|(d==0?0x40000000u:0)|(a>=b?0x20000000u:0)|(((a^b)&(a^d)&0x80000000u)>>3);
             parent.jit->SetCpsr((parent.jit->Cpsr()&0x0fffffffu)|flags);return;
         }
+        if (swi == MM3D::SimpleCheats::RewardTests::BoatSVC ||
+            swi == MM3D::SimpleCheats::RewardTests::ChestSVC) {
+            MM3D::SimpleCheats::RewardTests::Handle(memory, parent.jit->Regs(), swi);
+            return;
+        }
+        if (swi == MM3D::SimpleCheats::SpiderToken::SVC) {
+            MM3D::SimpleCheats::SpiderToken::Handle(memory, parent.jit->Regs());
+            return;
+        }
         if (swi == MM3D::SimpleCheats::BomberCatch::SVC) {
             namespace Catch = MM3D::SimpleCheats::BomberCatch;
             auto& r = parent.jit->Regs();
@@ -1398,23 +1674,29 @@ public:
                 struct Guest {Memory::MemorySystem& memory;
                     auto Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
                 MM3D::OwlIntro::Enter(r,MM3D::OwlSword::FeatherBlocked(guest,r[0],MM3D::ClassicSaving::enabled.load()));
-            } else r[0]=MM3D::OwlIntro::TatlFlags(memory.Read8(r[0]+0x2d3));
+            } else {
+                r[0] = MM3D::OwlIntro::TatlFlags(memory.Read8(r[0] + 0x2d3),
+                                                 MM3D::ClassicTatl::enabled.load());
+            }
             return;
         }
         if(swi==MM3D::OwlSword::FirstSVC||swi==MM3D::OwlSword::FirstSVC+1||
-           swi==MM3D::OwlSword::TriggerSVC) {
+           swi==MM3D::OwlSword::TriggerSVC||swi==MM3D::OwlSword::SpawnSVC) {
             struct Guest {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
             auto& r=parent.jit->Regs();
-            if(swi==MM3D::OwlSword::TriggerSVC) {
+            if(swi==MM3D::OwlSword::SpawnSVC) {
+                MM3D::OwlSword::Spawn(guest,r,MM3D::ClassicSaving::enabled.load());
+            }
+            else if(swi==MM3D::OwlSword::TriggerSVC) {
                 MM3D::OwlSword::StrikeTrigger(guest,r,MM3D::ClassicSaving::enabled.load());
             }
             else if(swi==MM3D::OwlSword::FirstSVC) {
                 r[4]=r[0];
-                const auto before=guest.Read(r[4]+0x268);
+                const auto before=guest.Read(r[4]+0x28c);
                 MM3D::OwlSword::Update(guest,r[4]);
-                if(before!=guest.Read(r[4]+0x268)&&guest.Read(r[4]+0x268)==MM3D::OwlSword::Activate) {
+                if(before!=guest.Read(r[4]+0x28c)) {
                     owl_trace_actor=r[4];owl_trace_play=r[1];owl_trace_ticks=0;
                     TraceOwlState("sword-hit");
                 }
@@ -1527,6 +1809,7 @@ public:
             }
 #endif
             classic_fairy_hook.Message(guest, r[0]);
+            classic_koume_text.Message(guest, r[0], r[1], classic_save_hook.rewards);
             classic_double_time_hook.Message(guest,r[0],r[1]);
             MM3D::ClassicSaving::ObserveMessage(r[1]);
             r[1] = MM3D::ClassicBombers::LookupId(guest, r[0], r[1]);
@@ -2186,6 +2469,27 @@ public:
             const auto& regs = parent.jit->Regs();
             const auto ticks = MM3D::TargetRecenter::EntryTicks(guest, regs[4], regs[0]);
             memory.Write16(regs[5]+0x22, static_cast<u16>(ticks)); // displaced STRH
+            return;
+        }
+        if (swi == MM3D::AimReticle::ReleaseSVC || swi == MM3D::ThirdPersonAim::MoveSVC ||
+            swi == MM3D::ThirdPersonAim::RecenterSVC) {
+            struct AimMemory {
+                Memory::MemorySystem& memory;
+                auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+            } guest{memory};
+            auto& regs = parent.jit->Regs();
+            if (swi == MM3D::AimReticle::ReleaseSVC) {
+                regs[1] = memory.Read32(regs[4] + MM3D::ThirdPersonAim::HeldActor); // displaced LDR
+                if (player_hud_hook.aim_sight.projectile) {
+                    const auto game = MM3D::PlayerHud::CurrentGameplay(guest);
+                    player_hud_hook.aim_sight.Release(guest, game, regs[4], regs[1],
+                                                      MM3D::guest_frames.load());
+                }
+                aim_motion = {};
+            } else {
+                MM3D::ThirdPersonAim::Handle(guest, regs, swi, aim_motion);
+            }
             return;
         }
         if (swi >= MM3D::FirstPersonAim::FirstSVC &&

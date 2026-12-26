@@ -14,8 +14,21 @@
 #include "core/file_sys/layered_fs.h"
 #include "core/file_sys/patch.h"
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/classic_anju_dialogue.h"
+#include "mm3d/classic_deku_palace.h"
+#include "mm3d/classic_goron_elder.h"
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_bomber_scene.h"
+#include "mm3d/classic_soaring_dialogue.h"
+#include "mm3d/classic_well.h"
+#include "mm3d/classic_well_dialogue.h"
+#include "mm3d/classic_soaring_resources.h"
+#include "mm3d/classic_spider_house_dialogue.h"
+#include "mm3d/classic_stone_mask_resources.h"
+#include "mm3d/classic_tatl.h"
+#include "mm3d/classic_tatl_dialogue.h"
+#include "mm3d/classic_bomber_locations.h"
+#include "mm3d/classic_stray_fairies.h"
 #include "mm3d/translation.h"
 #include "mm3d/notebook_popup_dialogue.h"
 #endif
@@ -88,20 +101,57 @@ void LayeredFS::Load() {
         const bool usa = patch_path.ends_with("/0004000000125500/romfs/");
         const bool europe = patch_path.ends_with("/0004000000125600/romfs/");
         const bool japan = patch_path.ends_with("/00040000000D6E00/romfs/");
+        const auto read = [](const FileRelocationInfo& file) -> std::vector<u8> {
+            if (file.type != 1 || file.size > 2 * 1024 * 1024)
+                return {};
+            FileUtil::IOFile input(file.replace_file_path, "rb");
+            std::vector<u8> bytes(file.size);
+            if (!input.IsOpen() || input.ReadBytes(bytes.data(), bytes.size()) != bytes.size())
+                return {};
+            return bytes;
+        };
+        // Commit each feature's resources together, including every language
+        // that can be selected without rebooting.
+        struct Pending {
+            FileRelocationInfo* file;
+            std::vector<u8> bytes;
+        };
+        std::vector<Pending> pending;
+        const auto commit = [&] {
+            for (auto& entry : pending) {
+                entry.file->type = 2;
+                entry.file->size = entry.bytes.size();
+                entry.file->patched_file = std::move(entry.bytes);
+            }
+            pending.clear();
+        };
+        const auto load = [&](const char* path, bool include_patched = false) -> Pending {
+            const auto found = file_path_map.find(path);
+            if (found == file_path_map.end())
+                return {};
+            auto& file = found->second->relocation;
+            if (file.type == 1)
+                return {&file, read(file)};
+            if (include_patched && file.type == 2)
+                return {&file, file.patched_file};
+            if (file.type != 0 || file.size > 2 * 1024 * 1024)
+                return {};
+            std::vector<u8> bytes(file.size);
+            if (romfs->ReadFile(file.original_offset, bytes.size(), bytes.data()) != bytes.size())
+                return {};
+            return {&file, std::move(bytes)};
+        };
         if ((usa || europe || japan) &&
-            (MM3D::ClassicBombers::requested || MM3D::NotebookPopups::requested)) {
+            (MM3D::ClassicBombers::requested || MM3D::ClassicBomberLocations::requested ||
+             MM3D::NotebookPopups::requested ||
+             MM3D::ClassicStoneMask::requested || MM3D::ClassicStrayFairies::requested ||
+             MM3D::ClassicDekuPalace::requested || MM3D::ClassicSpiderHouse::enabled ||
+             MM3D::ClassicSoaring::requested || MM3D::ClassicTatl::requested ||
+             MM3D::ClassicGoronElder::requested ||
+             MM3D::ClassicWell::enabled)) {
             const auto pack = MM3D::Translation::active.load();
             const auto messages = usa ? "/message/us/" : europe ? "/message/eu/" : "/message/jp/";
             const auto tower = file_path_map.find("/scenes/z2_insidetower_info.zsi");
-            const auto read = [](const FileRelocationInfo& file) -> std::vector<u8> {
-                if (file.type != 1 || file.size > 2 * 1024 * 1024)
-                    return {};
-                FileUtil::IOFile input(file.replace_file_path, "rb");
-                std::vector<u8> bytes(file.size);
-                if (!input.IsOpen() || input.ReadBytes(bytes.data(), bytes.size()) != bytes.size())
-                    return {};
-                return bytes;
-            };
             std::vector<u8> scene;
             if (MM3D::ClassicBombers::requested && tower != file_path_map.end())
                 scene = MM3D::ClassicBombers::SkipSalesmanGift(read(tower->second->relocation));
@@ -131,33 +181,192 @@ void LayeredFS::Load() {
             const auto title = usa ? MM3D::Region::USA
                                    : europe ? MM3D::Region::Europe : MM3D::Region::Japan;
             const auto files = MM3D::NotebookPopups::DialogueFiles(title, pack != nullptr);
-            if (MM3D::NotebookPopups::requested && !files.empty()) {
-                // Prepare all languages before enabling hooks so switching languages is safe.
-                struct Pending {
-                    FileRelocationInfo* file;
-                    std::vector<u8> bytes;
-                };
-                std::vector<Pending> pending;
-                pending.reserve(files.size());
-                const auto prepare = [&](const MM3D::NotebookPopups::DialogueFile& entry) {
+            bool well_ready = false;
+            const auto prepare_messages = [&](auto prepare, bool english_only = false) {
+                for (const auto& entry : files) {
+                    if (english_only && MM3D::Region::TextLanguage(entry.language) != 2)
+                        continue;
                     const auto found = file_path_map.find(entry.path);
                     if (found == file_path_map.end())
                         return false;
                     auto& file = found->second->relocation;
-                    const bool expanded = file.type == 2 && MM3D::ClassicBombers::resources_ready;
-                    auto bytes = expanded ? file.patched_file : read(file);
-                    if (!MM3D::NotebookPopups::PrepareDialogue(bytes, entry.language, expanded))
+                    const bool verified = file.type == 2 && (MM3D::ClassicBombers::resources_ready ||
+                                                              MM3D::NotebookPopups::enabled ||
+                                                              MM3D::ClassicStoneMask::enabled ||
+                                                              MM3D::ClassicTatl::enabled ||
+                                                              MM3D::ClassicSpiderHouse::dialogue_ready ||
+                                                              well_ready);
+                    auto bytes = verified ? file.patched_file : read(file);
+                    if (!prepare(bytes, entry.language, verified))
                         return false;
                     pending.push_back({&file, std::move(bytes)});
+                }
+                return true;
+            };
+            if (MM3D::NotebookPopups::requested && !files.empty() &&
+                prepare_messages(MM3D::NotebookPopups::PrepareDialogue)) {
+                commit();
+                MM3D::NotebookPopups::enabled = true;
+            }
+            if (MM3D::ClassicSoaring::requested) {
+                const auto prepare_swamp = [&](bool clear) {
+                    const std::string base = clear ? "/scenes/z2_20sichitai2" : "/scenes/z2_20sichitai";
+                    auto scene = load((base + "_info.zsi").c_str());
+                    auto entrance = load((base + "_0_info.zsi").c_str());
+                    auto ledge = load((base + "_1_info.zsi").c_str());
+                    if (!MM3D::ClassicSoaring::Prepare(scene.bytes, entrance.bytes, ledge.bytes, clear))
+                        return false;
+                    pending.push_back(std::move(scene));
+                    pending.push_back(std::move(entrance));
+                    pending.push_back(std::move(ledge));
                     return true;
                 };
-                if (std::all_of(files.begin(), files.end(), prepare)) {
-                    for (auto& entry : pending) {
-                        entry.file->type = 2;
-                        entry.file->size = entry.bytes.size();
-                        entry.file->patched_file = std::move(entry.bytes);
+                pending.clear();
+                if (prepare_swamp(false) && prepare_swamp(true)) {
+                    commit();
+                    MM3D::ClassicSoaring::enabled = true;
+                }
+                pending.clear();
+            }
+            if (MM3D::ClassicGoronElder::requested) {
+                auto islands = load("/scenes/z2_17setugen_0_info.zsi");
+                auto village = load("/scenes/z2_10yukiyamanomura_0_info.zsi");
+                auto island_scene = load("/scenes/z2_17setugen_info.zsi");
+                auto village_scene = load("/scenes/z2_10yukiyamanomura_info.zsi");
+                if (MM3D::ClassicGoronElder::Prepare(islands.bytes, village.bytes,
+                                                     island_scene.bytes, village_scene.bytes)) {
+                    pending.clear();
+                    pending.push_back(std::move(islands));
+                    pending.push_back(std::move(village));
+                    commit();
+                    MM3D::ClassicGoronElder::enabled = true;
+                }
+            }
+            if (MM3D::ClassicDekuPalace::requested) {
+                auto scene = load("/scenes/kakusiana_info.zsi");
+                auto cave = load("/scenes/kakusiana_12_info.zsi");
+                auto palace = load("/scenes/z2_22dekucity_0_info.zsi");
+                if (MM3D::ClassicDekuPalace::Prepare(scene.bytes, cave.bytes, palace.bytes)) {
+                    pending.clear();
+                    pending.push_back(std::move(scene));
+                    pending.push_back(std::move(cave));
+                    pending.push_back(std::move(palace));
+                    commit();
+                    MM3D::ClassicDekuPalace::enabled = true;
+                }
+            }
+            if (MM3D::ClassicBomberLocations::requested) {
+                auto north = load("/scenes/z2_backtown_0_info.zsi");
+                auto east = load("/scenes/z2_town_0_info.zsi");
+                auto south = load("/scenes/z2_clocktower_0_info.zsi");
+                auto pool = load("/scenes/z2_alley_0_info.zsi");
+                if (MM3D::ClassicBomberLocations::Prepare(north.bytes, east.bytes, south.bytes,
+                                                        pool.bytes)) {
+                    pending.clear();
+                    pending.push_back(std::move(north));
+                    pending.push_back(std::move(east));
+                    pending.push_back(std::move(south));
+                    pending.push_back(std::move(pool));
+                    commit();
+                    MM3D::ClassicBomberLocations::enabled = true;
+                }
+            }
+            if (MM3D::ClassicStrayFairies::requested) {
+                auto bridge = load("/scenes/z2_miturin_3_info.zsi");
+                auto key = load("/scenes/z2_miturin_5_info.zsi");
+                auto dragonflies = load("/scenes/z2_miturin_10_info.zsi");
+                auto ramp = load("/scenes/z2_hakugin_2_info.zsi");
+                if (MM3D::ClassicStrayFairies::Prepare(
+                        load("/scenes/z2_miturin_info.zsi").bytes,
+                        load("/scenes/z2_hakugin_info.zsi").bytes, bridge.bytes, key.bytes,
+                        dragonflies.bytes, ramp.bytes)) {
+                    pending.clear();
+                    pending.push_back(std::move(bridge));
+                    pending.push_back(std::move(key));
+                    pending.push_back(std::move(dragonflies));
+                    pending.push_back(std::move(ramp));
+                    commit();
+                    MM3D::ClassicStrayFairies::enabled = true;
+                }
+            }
+            if (MM3D::ClassicStoneMask::requested && !files.empty()) {
+                pending.clear();
+                auto room = load("/scenes/z2_ikanamae_0_info.zsi");
+                auto schedule = load("/layout/schedule/schedule.scd");
+                if (MM3D::ClassicStoneMask::PrepareSchedule(schedule.bytes) &&
+                    MM3D::ClassicStoneMask::PrepareRoad(load("/scenes/z2_ikanamae_info.zsi").bytes,
+                                                       room.bytes) &&
+                    prepare_messages(MM3D::ClassicStoneMask::PrepareDialogue)) {
+                    pending.push_back(std::move(room));
+                    pending.push_back(std::move(schedule));
+                    commit();
+                    MM3D::ClassicStoneMask::enabled = true;
+                }
+            }
+            if (MM3D::ClassicTatl::requested && !files.empty()) {
+                pending.clear();
+                if (prepare_messages(MM3D::ClassicTatl::PrepareDialogue)) {
+                    commit();
+                    MM3D::ClassicTatl::enabled = true;
+                }
+            }
+            if (MM3D::ClassicSpiderHouse::enabled && !files.empty()) {
+                pending.clear();
+                if (prepare_messages(MM3D::ClassicSpiderHouse::PrepareDialogue)) {
+                    commit();
+                    MM3D::ClassicSpiderHouse::dialogue_ready = true;
+                }
+            }
+            if (MM3D::ClassicWell::enabled && !files.empty()) {
+                pending.clear();
+                if (prepare_messages([](auto& data, u32 language, bool verified) {
+                        return MM3D::ClassicWell::PrepareClues(data, language, verified, false);
+                    })) {
+                    commit();
+                    well_ready = true;
+                }
+            }
+            if (MM3D::ClassicSoaring::enabled && !files.empty()) {
+                pending.clear();
+                if (prepare_messages(MM3D::ClassicSoaring::PrepareDialogue, true))
+                    commit();
+            }
+        }
+        if (MM3D::ClassicAnjuKafei::compatible) {
+            // Use the outermost layer so the translated text and any earlier
+            // edits to Shiro's event are already present.
+            const auto pack = MM3D::Translation::active.load();
+            if (pack ? patch_path == pack->romfs : (usa || europe || japan)) {
+                namespace AK = MM3D::ClassicAnjuKafei;
+                pending.clear();
+                // Both base and update archives can mount in a single boot.
+                // A sparse update may omit resources supplied by the base.
+                auto schedule = load("/layout/schedule/schedule.scd", true);
+                auto upper = load("/layout/Joker.Main.Play.SubMenu.ScheCharUp.gar", true);
+                auto lower = load("/layout/Joker.Main.Play.SubMenu.ScheCharBottom.gar", true);
+                if (AK::PrepareSchedule(schedule.bytes) && AK::PrepareBars(upper.bytes, lower.bytes)) {
+                    pending.push_back(std::move(schedule));
+                    pending.push_back(std::move(upper));
+                    pending.push_back(std::move(lower));
+                    commit();
+                    AK::handoff = true;
+                }
+                const auto title = pack || usa ? MM3D::Region::USA
+                                               : europe ? MM3D::Region::Europe : MM3D::Region::Japan;
+                bool ready = true;
+                for (const auto& entry : MM3D::NotebookPopups::DialogueFiles(title, false)) {
+                    if (pack && !pack->archives.contains(entry.language))
+                        continue;
+                    auto archive = load(entry.path, true);
+                    if (!AK::PrepareDialogue(archive.bytes, entry.language, pack != nullptr)) {
+                        ready = false;
+                        break;
                     }
-                    MM3D::NotebookPopups::enabled = true;
+                    pending.push_back(std::move(archive));
+                }
+                if (ready && !pending.empty()) {
+                    commit();
+                    AK::room_key = true;
                 }
             }
         }

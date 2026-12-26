@@ -19,18 +19,42 @@ A custom fork of Azahar is used as the backing engine.
 - Song menu, song of double time, and give item menus accessible on one screen
 - File select and options on one screen
 - Start opens the item menu. Click the left stick to show or hide the minimap with the default controls.
-- Project Restoration features (https://restoration.zora.re/)
+- **F1 → Restoration → Preset** sets individual checkboxes. **MM3D style** turns optional restorations off. **[Project Restoration](https://restoration.zora.re/)** is the default for new profiles. **Classic** adds the available Classic options, including Notebook pop-ups where supported. Manual changes can show **Custom**. The single-screen HUD, controls and camera remain available in every preset. Restart the game for starred changes.
+  - All presets keep the D-pad mask shortcuts and ZL/ZR ocarina controls. **Use stick-click controls** assigns Items I and II directly to ZL and ZR. Turn it off to use ZR + X and ZR + Y instead. These mappings assume the default shoulder layout.
+  - **Save prompt after the rewind** adds a save question after Link falls and before dawn. Turn it off to continue without saving. **Classic saving** saves automatically at that point. All three presets keep the original question asking whether to return to the First Day.
+  - **Activate owl statues with a sword or stick** requires one strike per owl to open its wings. Use Talk to save on the first visit and every visit after that. Turn this off to use Talk for both activation and saving. Quill statues ignore strikes.
 - Optional **Restoration** settings
+  - **Classic Song of Soaring** restores where and how you learn the song. Restart after changing this setting.
+  - **Classic Anju and Kafei** lets human Link claim the room key before the Goron guest arrives. On the Final Day, meet the Curiosity Shop owner in the back room from 1 PM and deliver the letter to Madame Aroma or the Postman from 6 PM. The Notebook reflects all three times. Restart after changing this setting.
+  - **Classic Boss Warps** requires each boss's remains to unlock its temple entrance warp. The warp stays unlocked across cycles. Re-enter the entrance room to apply changes.
+  - **Classic Stray Fairies** restores the original hiding places of certain Stray Fairies. Restart after changing this setting.
+  - **Classic Tatl** removes Tatl's extra hints and tutorials from the 3DS remake. Requires the original regional dialogue. Restart after changing this setting.
+  - **Classic Octoroks** removes the blue coloring and sparkles that reveal which Octoroks to freeze with Ice Arrows. Reload the room to apply.
+  - **Classic Deku Palace** restores the original route through Deku Palace. Restart after changing this setting.
+  - **Classic Bottom of the Well** restores the original trade requirements. Restart after changing this setting.
+  - **Classic Oceanside Spider House** restores the original reward conditions. Restart after changing this setting.
+  - **Classic Stone Mask** restores Shiro's original location. Unavailable with imported translations. Restart after changing this setting.
+  - **Classic Bomber locations** restores the Bombers' original hiding places. Restart after changing this setting.
   - **Classic Bombers** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
-  - **Classic Bomber's Notebook pop-ups (Experimental)** shows textboxes for rumors, events, and people you meet. This separate option defaults to off and requires a restart. It works with the original dialogue in the USA, European, and Japanese versions. Enabling an imported translation disables these pop-ups. It may cause soft locks or crashes. Use at your own risk.
+  - **Classic Bomber's Notebook pop-ups** show textboxes for rumors, events, and people you meet. This separate option defaults to off and requires a restart. It works with the original dialogue in all three regions and with compatible imported translations. If any language slot in the pack has incompatible Notebook messages, the game keeps the usual Notebook updates.
   - **Bombers don't approach automatically** lets you start conversations yourself. You can still hear rumors when you talk to the Bombers.
-  - **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes apply during normal play outside the fountain and update completed Notebook entries. Saves keep the original 3DS rewards, so if you've completed only Snowhead, you can reload with at most 48 magic. If DekUI can't recognize the reward dialogue or Notebook entries, it keeps the standard rewards.
-  - **Classic saving** lets you save at owl statues and disables feather statues. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.
-  - **Activate owl statues with a sword or stick** lets you activate statues by striking them. **Classic Song of Double Time** advances to the next dawn or nightfall.
+  - **Classic Koume and graveyard rewards** restores the original rewards. Each save keeps its reward order after the first prize. Keep DekUI's reward history with your save when transferring it.
+  - **Classic Great Fairy rewards** restores the original reward order. Changes apply outside the fountain. An upgraded meter may be partially filled after reloading.
+  - **Classic saving** lets you save at owl statues and removes feather statues when an area loads. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.
+  - **Classic Song of Double Time** advances to the next dawn or nightfall.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
 - HD text for dialogue, menus, counters, the clock, day titles, and boss introductions. Choose a resolution from 1× to 4× and whether custom textures take priority.
-- Difficulty options (damage multiplier, adjustable red potion, blue potion, and bottled fairy healing, no heart, rupee, fairy, or magic drops, disabled ammo pickups, rupee loss or moon crash on death, and 2×/3× purchase prices)
+- **F1 → HUD → Elements → Clock** on desktop offers an optional N64 clock preview. Choose **Import N64 clock** once with your unmodified US Majora’s Mask N64 ROM (Z64, V64, N64 or ZIP). DekUI saves only the clock PNGs. Enable the preview each session.
+  - **Open clock texture folder** opens the separate `dekui-clock` folder. For MM Reloaded, copy the PNGs from `Nerrel/UI/HUD/Clock`, `Nerrel/UI/Numerals/Clock` and `Nerrel/UI/Numerals/Final Hours` directly into it and restart the game. DekUI uses replacements automatically and falls back to the original PNGs for missing pieces. A complete set works on its own.
+- Optional once-per-cycle rewards for the Takkuri and Dodongos in Termina Field and the ReDeads in Ikana Castle. Each enemy’s first defeat counts even if the rupee drop slider prevents the reward.
+- **Difficulty → Economy → Reduce Light Arrow rewards** changes the 50-rupee bonus drop to a 5-rupee blue rupee. The rupee drop rate still applies. This option defaults to off and takes effect immediately.
+- Optional harder Deku Playground with a 45-second target on all three days and 25% faster platforms.
+- Optional shorter time limits at Honey & Darling's Shop. You get 30 seconds for Bombchu Gallery (Day 1), 25 for Basket Bomb (Day 2), and 17 for Target Shooting (Day 3).
+- Optional harder Town Shooting Gallery. Each game shuffles the 15 waves and keeps their original Octorok positions. Octoroks dive one second sooner, with the usual one-second gap between waves. You get 60 seconds before penalties.
+- Optional harder Swamp Shooting Gallery. The timer drops from 100 to 72 seconds. Scoring and prize requirements stay the same.
+- Optional harder Swordsman's School. On the expert course, each pair of logs stays up for 4 seconds instead of 6. The one-second gap between pairs stays the same.
+- Difficulty options (damage multiplier with an optional override for direct boss hits, a 5-rupee cap on repeat chest rewards after a time reset, adjustable red potion, blue potion, and bottled fairy healing, independent 0–100% drop rates for rupees, ammo, hearts, and magic (100% is normal), optional fairy drop removal, rupee loss or moon crash on death, and 2×/3× purchase prices)
 - Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience
 - Correct rupee sounds for HLE audio (for the first time through a 3DS emulator!)

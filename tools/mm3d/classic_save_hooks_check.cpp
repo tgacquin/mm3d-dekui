@@ -18,6 +18,9 @@ struct Service {
     unsigned copies=0,source=3,destination=3;
     void Copy(unsigned from,unsigned to){++copies;source=from;destination=to;}
     unsigned prefetches=0;
+    int reward_saves = 0;
+    void SaveRewards(const MM3D::RewardHistory&) { ++reward_saves; }
+    MM3D::RewardHistory LoadRewards(unsigned) { return {}; }
     void PrefetchPictograph(U32 save){Check(save==0x7751d8,"preload active save only");++prefetches;}
     void Load(unsigned,std::span<const std::uint8_t>){++load;}
 };
@@ -27,7 +30,7 @@ int main(int argc,char** argv) {
     Memory code;
     for(auto s:Signatures)for(U32 n=0;n<s[1];n+=4){const U32 off=s[0]+n-0x100000;Check(off+4<=b.size(),"binary size");code.words[s[0]+n]=U32(b[off])|U32(b[off+1])<<8|U32(b[off+2])<<16|U32(b[off+3])<<24;}
     Check(CodeMatches(code),"supported binary guard");
-    for(unsigned i=0;i<Sites.size();++i){Check(code.Read(Sites[i][0])==Sites[i][1],"site word");Check(Instruction(Sites[i][0],Sites[i][1])==(i==5?Sites[i][1]:(0xef000000|FirstSVC+i)),"translation");}
+    for(unsigned i=0;i<Sites.size();++i){Check(code.Read(Sites[i][0])==Sites[i][1],"site word");Check(Instruction(Sites[i][0],Sites[i][1])==(0xef000000|(FirstSVC+i)),"translation");}
     // Once one site has been translated, the full guard must still recognize
     // the supported binary so the remaining save sites can be installed.
     code.words[Sites[0][0]]=Instruction(Sites[0][0],Sites[0][1]);
@@ -35,15 +38,66 @@ int main(int argc,char** argv) {
     code.words[Sites[0][0]]=Sites[0][1];
     for(auto& [at,w]:code.words){w^=1;Check(!CodeMatches(code),"guard rejects mutated code");w^=1;}
     constexpr U32 ctx=0x20000000,play=0x21000000,job=0x22000000;
+    for (bool classic : {false,true}) for (bool prompt : {false,true}) for (bool rewind : {false,true}) {
+        enabled = classic;
+        restoration_save_prompt = prompt;
+        Memory mem;
+        Hook day;
+        Service writes;
+        day.rewards.current[3] = 2;
+        mem.words = {{play+0x10c,0},{play+0x110,0},{0x7f65ac,rewind?0x55aa0101u:0x55aa0001u}};
+        std::array<U32,16> regs{};
+        regs[4] = play; regs[3] = play+0x10c; regs[1] = 0x15d82c; regs[15] = Sites[5][0]+4;
+        day.Handle(mem,regs,5,writes);
+        if (!classic && !prompt) {
+            Check(regs[15]==0x3a8ef8 && regs[2]==0x390 && mem.words[play+0x10c]==0x15d82c &&
+                  mem.words[play+0x110]==0x390, "normal MM3D dispatch goes directly to dawn");
+            Check(day.rewards.previous[3]==(rewind?2:0) && mem.words[0x7f65ac]==0x55aa0001,
+                  "only actual rewinds promote history, unrelated flags preserved");
+        } else {
+            Check(regs[1]==10 && regs[15]==0x3a8ef4 && !mem.words[play+0x10c],
+                  "Restoration prompt and Classic autosave retain save state dispatch");
+        }
+        Check(!writes.begin && !writes.finish,"day timer cannot initiate a save directly");
+    }
+    restoration_save_prompt=true;
     Memory m;m.words={{ctx+0x13c,0xa02},{ctx+0x180,4},{ctx+0x188,123},{0x7887f0,1},
       {play+0x13c,0x402},{play+0x10c,123},{ctx+0x148,job},{ctx+0x158,0},{job+8,0}};
     std::array<U32,16> r{};Hook hook;Service service;
+    {
+        Hook ordinary;
+        Service history;
+        enabled = false;
+        ordinary.rewards.slot = 1;
+        ordinary.rewards.enemy_defeats = 0xffff;
+        ordinary.rewards.current[5] = 2;
+        r[0] = ctx;
+        ordinary.Handle(m,r,0,history);
+        Check(!ordinary.rewards.enemy_defeats && ordinary.rewards.previous[5] == 2 && ordinary.rewards.current[5] == 0 &&
+              r[3] == 4 && m.words[ctx+0x180] == 4, "ordinary reset promotes flags without touching prompt");
+        for (bool success : {false,true}) {
+            r[0] = ctx + 0x148;
+            ordinary.Handle(m,r,2,history);
+            m.words[job+8] = success ? 0 : 0x80000001;
+            r[0] = job;
+            ordinary.Handle(m,r,3,history);
+            ordinary.Handle(m,r,4,history);
+            ordinary.Handle(m,r,4,history);
+            Check(history.reward_saves == int(success) && !history.begin && !history.finish,
+                  "ordinary chest history commits once on successful saves only");
+        }
+        r = {};
+    }
     for(bool classic:{false,true})for(bool success:{false,true}) {
         enabled=classic;r[5]=job;m.words[job+8]=success?0:0x80000001;
         m.words[0x346d0c]=0x7751d8;
+        for(U32 i=0;i<24;i+=4)m.words[0x77536c+i]=0x35343332u+0x01010101u*i;
         const auto count=service.prefetches;
         hook.Handle(m,r,8,service);hook.Handle(m,r,7,service);hook.Handle(m,r,7,service);
         Check(service.prefetches==count+unsigned(success),"preload once per successful file load in either saving mode");
+        Check(((m.words[0x775370]>>8)&255)==(success?0x32:0x37),
+              "repair the old All masks order only on a successful load");
+
     }
     m.words[job+8]=0;
     // Replay the native poll frame for Copy, another dialog, and a failed job.
@@ -69,18 +123,16 @@ int main(int argc,char** argv) {
         hook.Handle(m,r,15,service);
         Check(r==expected&&m.words==unchanged,"activation prompt remap only when classic saving is enabled");
     }
-    // Completion skips only the automatic conversation, retaining native
-    // activation-bit/cutscene work before the hook and model cleanup after it.
+    // An unmarked activation uses the normal prompt, even if strikes are now on.
     constexpr U32 owl=0x23000000;
     m.words[owl]=0x1b2;m.words[owl+0x1c]=0;
     for(bool classic:{false,true})for(bool sword:{false,true})for(bool feather:{false,true}) {
         enabled=classic;MM3D::OwlSword::enabled=sword;m.words[owl+0x1c]=feather?0x200:0;
         r={};r[4]=owl;r[5]=1;r[6]=play;r[15]=0x577acc;
         auto expected=r;
-        if(sword&&!feather){expected[0]=MM3D::OwlSword::Idle;expected[5]=0;expected[15]=0x577adc;}
-        else expected[1]=classic?0xc01:0x62e;
+        expected[1]=classic?0xc01:0x62e;
         const auto unchanged=m.words;hook.Handle(m,r,15,service);
-        Check(r==expected&&m.words==unchanged,"sword completion calls native player release then resumes cleanup; feather/disabled preserved");
+        Check(r==expected&&m.words==unchanged,"keep the native activation prompt");
     }
     // Live debugger found the normal conversation handler waiting forever
     // for state 2 with no textbox. Exercise completion then its real next query.
@@ -89,18 +141,28 @@ int main(int argc,char** argv) {
     m.words[player+0x11dd0]=owl;m.words[owl+0x268]=MM3D::OwlSword::Idle;
     m.words[player+0x11db0]=0x20010040;m.words[player+0x92c]=7;
     for(bool classic:{false,true})for(bool sword:{false,true})for(bool feather:{false,true})
-    for(unsigned variant=0;variant<4;++variant) {
+    for(bool strike:{false,true})for(unsigned variant=0;variant<5;++variant) {
         enabled=classic;MM3D::OwlSword::enabled=sword;m.words[owl+0x1c]=feather?0x200:0;
+        m.words[owl+0x28c]=strike?0xabcdff01u:0xabcd0001u;
+        m.words[owl+0x268]=MM3D::OwlSword::Opening;
         m.words[player+0x11dd0]=owl;
-        r={};r[4]=owl;r[5]=1;r[6]=play;hook.Handle(m,r,15,service);
+        r={};r[4]=owl;r[5]=1;r[6]=play;r[15]=0x577acc;
+        auto activation=r;
+        const bool quiet=strike&&!feather;
+        if(quiet) {
+            activation[0]=MM3D::OwlSword::Idle;activation[5]=0;activation[15]=0x577adc;
+        } else activation[1]=classic?0xc01:0x62e;
+        hook.Handle(m,r,15,service);
+        Check(r==activation,"only a strike skips the immediate save prompt");
+        m.words[owl+0x268]=variant==4?MM3D::OwlSword::Opening:MM3D::OwlSword::Idle;
         if(variant==1)m.words[player+0x11dd0]=owl+0x1000;
         r={};r[4]=player;r[6]=variant==2?play+0x1000:play;r[0]=variant==3?4:0;
         auto expected=r;expected[7]=player+0x10000;
-        if(sword&&!feather&&variant==0)expected[0]=2;
+        if(quiet&&variant==0)expected[0]=2;
         const auto unchanged=m.words;hook.Handle(m,r,16,service);
-        Check(r==expected&&m.words==unchanged,"only omitted owl dialogue follows native finished path without memory writes");
+        Check(r==expected&&m.words==unchanged,"finish only the matching strike conversation");
         r[0]=0;hook.Handle(m,r,16,service);
-        Check(r[0]==0&&!hook.quiet_player,"subsequent A conversation is not overridden");
+        Check(r[0]==0,"subsequent A conversation is not overridden");
     }
     MM3D::OwlSword::enabled=false;
     r={};
@@ -224,7 +286,7 @@ int main(int argc,char** argv) {
     r[4]=play+0x3bec;r[0]=job;hook.Handle(m,r,3,service);hook.Handle(m,r,4,service);
     Check(exit_fade==ExitFade::Idle&&!hook.presentation.window,
           "failed commit cancels fade and returns normal presentation");
-    r[0]=1;r[5]=play;hook.Handle(m,r,5,service);Check(m.words[play+0x13c]==0x402,"commit failure stays in game");
+    Check(m.words[play+0x13c]==0x402,"commit failure stays in game");
     service.allow=false;r[0]=play+0x3bec;hook.Handle(m,r,2,service);Check(hook.kind==Kind::None,"unarmed remains native");
     r[0]=play;r[15]=Sites[12][0]+4;hook.Handle(m,r,12,service);
     Check(r[15]==0x1cee24,"unarmed save retains ordinary message call");

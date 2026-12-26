@@ -47,9 +47,9 @@ template<class R> void Enter(R& r,bool feather_blocked) {
         r[15] = Idle;
     }
 }
-inline U32 TatlFlags(U32 flags) {
+inline U32 TatlFlags(U32 flags, bool classic_tatl) {
     // Register-only override of this reminder's gate, not all Tatl prompts.
-    return disabled ? flags | 0x10u : flags;
+    return (disabled || classic_tatl) ? flags | 0x10u : flags;
 }
 inline bool AllowsSword(U32 state) { return disabled && state == Intro; }
 }

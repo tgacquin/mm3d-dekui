@@ -2,6 +2,10 @@
 #pragma once
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/hud_appearance.h"
+#include "mm3d/n64_clock.h"
+#include "mm3d/aim_reticle.h"
+#include "mm3d/diagnostics.h"
+#include "mm3d/fast_time.h"
 #include "mm3d/death_penalties.h"
 #include "mm3d/stick_controls.h"
 #include "mm3d/native_inventory.h"
@@ -144,21 +148,12 @@ template<class M> bool FadeStepCodeMatches(M& m) {
         m.Read(0x7d41e4)==0x1ef07a46u && m.Read(0x7d4270)==std::bit_cast<U32>(-.125f) &&
         m.Read(0x7d4274)==std::bit_cast<U32>(.125f);
 }
-template<class M> U32 ActiveHudMessage(M& m,std::optional<U32> game=std::nullopt) {
-    const U32 window=m.Read(0x6b3724).value_or(0);
-    if(!Pointer(window,0x448) || !m.Read(window+0x3dc).value_or(0))return 0;
-    const U32 owner=m.Read(window+0x444).value_or(0);
-    if(!owner || (game && *game!=owner) || !LayoutNamed(m,window,"MessageWindow"))return 0;
-    return m.Read(window+0x3f4).value_or(0);
-}
-// The Great Fairy Fountain's healing sequence fades the heart group in while
-// the item buttons stay hidden. The magic meter inherits that heart fade.
-template<class M> bool InGreatFairyFountain(M& m) {
+template<class M> U32 CurrentGameplay(M& m) {
     const U32 context=m.Read(0x72f5c0).value_or(0);
-    if(!Pointer(context,0x170))return false;
+    if(!Pointer(context,0x170))return 0;
     const U32 game=m.Read(context+0x16c).value_or(0);
-    if(!Pointer(game,0x14c) || ((m.Read(game+0x13c).value_or(0)>>8)&255)!=4)return false;
-    return (m.Read(game+0x148).value_or(~0u)&0xffff)==0x26; // Z2_YOUSEI_IZUMI
+    if(!Pointer(game,0x14c) || ((m.Read(game+0x13c).value_or(0)>>8)&255)!=4)return 0;
+    return game;
 }
 constexpr U32 GossipStoneTimeMessage=0x20d2; // "Only [time] remaining!"
 constexpr U32 SwordCurseMessage=0x00f7; // "You've been cursed! You can't draw your sword!"
@@ -184,26 +179,6 @@ constexpr bool KnownGameplayNotice(U32 message) {
         return false;
     }
 }
-template<class M> bool HideGameplayHearts(M& m,U32 message) {
-    const U32 context=m.Read(0x72f5c0).value_or(0);
-    if(!Pointer(context,0x170))return false;
-    const U32 game=m.Read(context+0x16c).value_or(0);
-    if(!Pointer(game,0x20e0) || ((m.Read(game+0x13c).value_or(0)>>8)&255)!=4)return false;
-    const U32 scene=m.Read(game+0x148).value_or(~0u)&0xffff;
-    // Z2_POSTHOUSE: the Postman's "I'll have to train more!" after the prize.
-    if(scene==0x2e && message==0x2794 && ActiveHudMessage(m,game)==message)return true;
-    // Z2_ICHIBA chains cutscenes 11 and 12 for the Rosa Sisters' dance and bow.
-    // Cover the silent frames as well as the dialogue during the camera handoff.
-    if(scene==0x6d) {
-        constexpr U32 manager=0x687c14;
-        const U32 shot=m.Read(manager).value_or(~0u)&0xffff;
-        if((shot==11 || shot==12) && m.Read(manager+0x10)==game)return true;
-        if(message>=0x2927 && message<=0x2929 && ActiveHudMessage(m,game)==message)return true;
-    }
-    const U32 player=m.Read(game+0x20dc).value_or(0);
-    // The bottle dispatcher at 0x1e3990 installs this action for every drink.
-    return Pointer(player,0xe18) && m.Read(player+0xe14)==0x1e6d6c;
-}
 template<class M> bool SlidingDoorTraversal(M& m,U32 game) {
     if(!Pointer(game,0x20e0))return false;
     const U32 index=m.Read(game+0xa78).value_or(~0u)>>16;
@@ -227,9 +202,9 @@ template<class M> bool GameplayHudTransition(M& m,U32 game) {
     return (m.Read(camera+0x154).value_or(0)>>16)==0x1b; // Active TRANSFORM camera.
 }
 template<class M> bool MinigameResultActive(M& m,U32 game) {
-    // The playground and Honey & Darling both end the round by stopping timer
-    // slot 4 and locking Link (0x39dd70, 0x24333c). The timer update changes
-    // the stop request (6) to the held result (7) before the playground speaks.
+    // The playground locks Link and stops timer 4 (6), then holds the result (7).
+    // Honey & Darling clears the timer (5 -> 0) during the result dialogue,
+    // so the hearts there must follow the actual HUD fade independently.
     const U32 timer=m.Read(PhotoCapture::ActiveSave+0x3544).value_or(0)&0xff;
     if((timer!=6 && timer!=7) || !Pointer(game,0x20e0))return false;
     const U32 player=m.Read(game+0x20dc).value_or(0);
@@ -268,11 +243,9 @@ template<class M> bool EndsWithTimedDismissal(M& m,U32 message) {
     }
     return false;
 }
-template<class M> bool KeepHudVisibleDuringMessage(M& m,U32 message) {
+template<class M> bool IsGameplayNotice(M& m,U32 game,U32 message) {
     if(KnownGameplayNotice(message))return true;
     if(!message)return false;
-    const U32 window=m.Read(0x6b3724).value_or(0);
-    const U32 game=m.Read(window+0x444).value_or(0);
     if(!Pointer(game,0xc85c) || m.Read(game+0x837c)!=0u)return false; // Native talk actor.
     if(!GameplayHudTransition(m,game) && !SlidingDoorTraversal(m,game)) {
         const U32 player=m.Read(game+0x20dc).value_or(0);
@@ -283,6 +256,18 @@ template<class M> bool KeepHudVisibleDuringMessage(M& m,U32 message) {
            (m.Read(0x687c24)==game && !(m.Read(0x687c14).value_or(~0u)&0x8000)))return false;
     }
     return EndsWithTimedDismissal(m,message);
+}
+struct HudMessage {
+    U32 id{},owner{};
+    bool notice{};
+};
+template<class M> HudMessage ActiveHudMessage(M& m,std::optional<U32> game=std::nullopt) {
+    const U32 window=m.Read(0x6b3724).value_or(0);
+    if(!Pointer(window,0x448) || !m.Read(window+0x3dc).value_or(0))return {};
+    const U32 owner=m.Read(window+0x444).value_or(0);
+    if(!owner || (game && *game!=owner) || !LayoutNamed(m,window,"MessageWindow"))return {};
+    const U32 id=m.Read(window+0x3f4).value_or(0);
+    return {id,owner,IsGameplayNotice(m,owner,id)};
 }
 // The A and B icon updates each select a local opacity target after reading
 // HudState. Both execute VMOVNE s1,s0 when GlobalContext::hide_hud is set.
@@ -295,16 +280,6 @@ template<class M> bool ActionOpacityCodeMatches(M& m,U32 pc) {
                m.Read(pc-0x10)==0xe35e0000u && m.Read(0x5fa06c)==0x825eu;
     return pc==ActionOpacityB && m.Read(pc-0x30)==0xe2883c86u && m.Read(pc-0x28)==0xe1d337f4u &&
            m.Read(pc-0x0c)==0xe35c0000u && m.Read(0x5fa750)==0x825eu;
-}
-template<class M,class R,class F> void ApplyActionOpacity(M& m,bool button_a,const R& regs,F& fp) {
-    const U32 game=regs[button_a?1:8];
-    const U32 message=ActiveHudMessage(m,game);
-    if(SlidingDoorTraversal(m,game) || MinigameResultActive(m,game))
-        fp[1]=std::bit_cast<U32>(0.f);
-    else if(KeepHudVisibleDuringMessage(m,message))
-        fp[1]=std::bit_cast<U32>(GameplayHudTransition(m,game)?0.f:1.f);
-    else if(regs[button_a?14:12]!=0) // The native CMP tested lr for A and ip for B.
-        fp[1]=fp[0];
 }
 template<class M> bool HideCruiseHud(M& m,U32 message,bool hud_hidden) {
     // The boat sets eventInf byte 0x2f bit 1 on departure and clears it on arrival.
@@ -349,36 +324,105 @@ template<class M> bool HoneyDarlingPlatformRising(M& m,U32 game) {
     }
     return false;
 }
-template<class M,class F> float ApplyFadeSteps(M& m,U32 game,bool hud_hidden,F& fp) {
-    const U32 message=ActiveHudMessage(m,game);
-    const bool notice=KeepHudVisibleDuringMessage(m,message);
-    // Take the minimap's step before overriding the direction for the other HUD groups.
-    const float map_step=std::bit_cast<float>(notice?fp[12]:fp[11]);
+constexpr bool MinigameDialogue(U32 message) {
+    if(message>=0x03fd && message<=0x0408)return true; // Town gallery rules, records, results and retries.
+    switch(message) {
+    case 0x03f6: // Town Shooting Gallery entry fee confirmation
+    case 0x0a2a: // Swamp Shooting Gallery entry fee confirmation
+    case 0x0a2b: // Swamp Shooting Gallery rules
+    case 0x0a2c: // Repeat rules
+    case 0x0a32: // Round result
+    case 0x0a33: // Play again
+    case 0x0a34: // Perfect score
+    case 0x0a35: // Consolation prize
+    case 0x272d: // Swordsman's School expert course, perfect score
+    case 0x272e: // Expert course, below the required score
+        return true;
+    default:
+        return false;
+    }
+}
+// The group update and the separate A/B updates must agree on overrides.
+// Leave Restoration in control of the direction on ordinary frames.
+enum class HudFade { Native, Hide, Show };
+template<class M> HudFade ResolveHudFade(M& m,U32 game,HudMessage message,bool hud_hidden=false) {
     if(SlidingDoorTraversal(m,game) || MinigameResultActive(m,game) ||
        WaterValveSequenceActive(m,game) || HoneyDarlingPlatformRising(m,game) ||
-       (message>=0x03fd && message<=0x0408) || // Town Shooting Gallery rules, records, results and retries.
-       HideCruiseHud(m,message,hud_hidden))fp[11]=fp[12];
-    else if(notice) {
-        if(GameplayHudTransition(m,game))fp[11]=fp[12];
-        else fp[12]=fp[11];
-    }
-    else {
-        switch(message) {
-        case 0x03f6: // Town Shooting Gallery entry fee confirmation
-        case 0x0a2a: // Swamp Shooting Gallery entry fee confirmation
-        case 0x0a2b: // Swamp Shooting Gallery rules
-        case 0x0a2c: // Repeat rules
-        case 0x0a32: // Round result
-        case 0x0a33: // Play again
-        case 0x0a34: // Perfect score
-        case 0x0a35: // Consolation prize
-        case 0x272d: // Swordsman's School expert course, perfect score
-        case 0x272e: // Expert course, below the required score
-            fp[11]=fp[12];
-            break;
-        }
-    }
+       MinigameDialogue(message.id) || HideCruiseHud(m,message.id,hud_hidden))return HudFade::Hide;
+    if(!message.notice)return HudFade::Native;
+    return GameplayHudTransition(m,game)?HudFade::Hide:HudFade::Show;
+}
+template<class M,class R,class F> void ApplyActionOpacity(M& m,bool button_a,const R& regs,F& fp) {
+    const U32 game=regs[button_a?1:8];
+    // Only the group update supplies the overall HUD hide flag. The A/B
+    // registers instead describe the native button-only hide condition.
+    const auto fade=ResolveHudFade(m,game,ActiveHudMessage(m,game));
+    if(fade!=HudFade::Native)fp[1]=std::bit_cast<U32>(fade==HudFade::Show?1.f:0.f);
+    else if(regs[button_a?14:12]!=0)fp[1]=fp[0]; // Displaced VMOVNE.
+}
+template<class M,class F> float ApplyFadeSteps(M& m,U32 game,bool hud_hidden,F& fp) {
+    const auto message=ActiveHudMessage(m,game);
+    // Take the minimap's step before overriding the direction for the other HUD groups.
+    const float map_step=std::bit_cast<float>(message.notice?fp[12]:fp[11]);
+    const auto fade=ResolveHudFade(m,game,message,hud_hidden);
+    if(fade==HudFade::Hide)fp[11]=fp[12];
+    if(fade==HudFade::Show)fp[12]=fp[11];
     return map_step;
+}
+// These sequences can start before the common HUD fade or outlast the textbox.
+// Suppress only the heart slots, leaving the nested magic meter alone.
+template<class M> bool HideHeartSlots(M& m,U32 game,U32 scene) {
+    if(NotebookPopups::displayed.OnScreen(m))return true;
+    if(!Pointer(game,0x20e0))return false;
+    if(scene==0x6d) { // West Clock Town, silent dance and bow.
+        constexpr U32 manager=0x687c14;
+        const U32 shot=m.Read(manager).value_or(~0u)&0xffff;
+        if((shot==11 || shot==12) && m.Read(manager+0x10)==game)return true;
+    }
+    const U32 player=m.Read(game+0x20dc).value_or(0);
+    // The bottle dispatcher at 0x1e3990 installs this action for every drink.
+    return Pointer(player,0xe18) && m.Read(player+0xe14)==0x1e6d6c;
+}
+struct HudOpacity {
+    std::array<float,Count> factor;
+    bool hide_heart_slots=false;
+
+    HudOpacity() { factor.fill(1.f); }
+};
+template<class M> float GroupOpacity(M& m,U32 node,float fallback) {
+    if(!node)return fallback;
+    const auto bits=m.Read(node+0x80);
+    if(!bits)return fallback;
+    const float value=std::bit_cast<float>(*bits);
+    return value>=0 && value<=1?value:fallback;
+}
+// Resolved widget alpha already includes the parent fade. Only supply the
+// missing portion, so a partially faded group never gets brighter or fades twice.
+constexpr float FadeFactor(float current,float limit) {
+    return current>limit?limit/current:1.f;
+}
+template<class M,class Find> HudOpacity ResolveHudOpacity(M& m,Find find,HudMessage message) {
+    // Restoration can independently hide buttons (0x7d41cc) and force hearts
+    // back on (0x7d4258). Read the parent fades, never an individual icon.
+    const float buttons=NativeMinimap::ButtonGroupOpacity(m);
+    const float counters=GroupOpacity(m,find("non_essential_g"),1.f);
+    const float common=std::min(buttons,counters);
+    HudOpacity result;
+    result.factor[Rupees]=FadeFactor(counters,common);
+
+    const U32 game=CurrentGameplay(m);
+    const U32 scene=game?(m.Read(game+0x148).value_or(~0u)&0xffff):~0u;
+    if(scene==0x26)return result; // Great Fairy healing owns both hearts and magic.
+    result.hide_heart_slots=HideHeartSlots(m,game,scene);
+    if(common==1.f)return result;
+
+    const float hearts=GroupOpacity(m,find("heart_g"),0.f);
+    result.factor[Magic]=FadeFactor(hearts,common);
+    // During dialogue use the same effective fade as the counters. Outside
+    // dialogue the game may hide just the buttons while Link is controllable.
+    if(game && !message.notice && (!message.id || message.owner==game))
+        result.factor[Hearts]=FadeFactor(hearts,message.id?common:counters);
+    return result;
 }
 inline NativeInventory::Hook::Affine Mapping(const Bounds& b,Anchor anchor,float scale,float padding){
     const float x=anchor==Anchor::TopRight?b.right:anchor==Anchor::Center?(b.left+b.right)*.5f:b.left;
@@ -386,6 +430,7 @@ inline NativeInventory::Hook::Affine Mapping(const Bounds& b,Anchor anchor,float
     return {scale,0,0,scale,x*(1-scale),y*(1-scale)+padding};
 }
 struct Hook {
+    AimReticle::Sight aim_sight;
     NativeInventory::Hook helper;
     using Write=NativeInventory::Hook::Write;
     std::vector<std::vector<Write>> frames;
@@ -706,12 +751,87 @@ struct Hook {
             }
         }
     }
+    struct Group {
+        std::vector<U32> roots;
+        Part part;
+        Anchor anchor;
+        bool bottom=false;
+        U32 anchor_node=0;
+    };
+    template<class M> void ApplyOpacity(M& m,std::span<const Group> groups,const HudOpacity& opacity,float alpha) {
+        std::vector<Write> fades;
+        std::vector<U32> faded;
+        const auto fade=[&](const Group& group) {
+            const float factor=alpha*opacity.factor[group.part];
+            if(factor==1)return true;
+            for(U32 root:group.roots) {
+                std::vector<Write> unused;std::vector<U32> children;
+                if(!helper.Transform(m,root,unused,children,{1,0,0,1,0,0}))return false;
+                for(U32 node:children) {
+                    if(std::find(faded.begin(),faded.end(),node)!=faded.end())continue;
+                    faded.push_back(node);
+                    const auto bits=m.Read(node+0x134);if(!bits)return false;
+                    const float native=std::bit_cast<float>(*bits);if(!std::isfinite(native))return false;
+                    fades.push_back({node+0x134,*bits,std::bit_cast<U32>(native*factor)});
+                }
+            }
+            return true;
+        };
+        // Magic is nested in heart_status and may have a stricter fade.
+        for(const auto& group:groups)if(group.part==Magic && !fade(group))return;
+        for(const auto& group:groups)if(group.part!=Magic && !fade(group))return;
+        for(auto w:fades)m.Write(w.address,w.after);
+        frames.back().insert(frames.back().end(),fades.begin(),fades.end());
+    }
+    template<class M> void HideClockPane(M& m,U32 node) {
+        if(!node)return;
+        const auto flags=m.Read(node+0xd4);
+        if(flags && (*flags&1)) {
+            frames.back().push_back({node+0xd4,*flags,*flags&~1u});
+            m.Write(node+0xd4,*flags&~1u);
+        }
+    }
+    template<class M,class Find> N64Clock::View ReadN64Clock(M& m,const Find& find) {
+        const auto day=m.Read(DeathPenalties::Day),time=m.Read(DeathPenalties::Time);
+        if(!day || *day<1 || *day>4 || !time)return {};
+        // NativeMoonCrash sets day 4 and time 0x400a before the HUD fades.
+        // Hold the dial at zero without treating ordinary day 3 dawn as expiry.
+        const bool expired=*day==4;
+        const auto regular=find("game_timer_g"),last=find("last_timer_g");
+        const auto visible=[&](U32 n){return n && (m.Read(n+0xd4).value_or(0)&1);};
+        if(!visible(regular) && !visible(last))return {};
+        for(const char* name:{"all","timer_g"})
+            if(const auto parent=find(name);parent && !visible(parent))return {};
+        // Read the resolved pane opacity after the HUD pass, including the
+        // player's opacity slider. Only hide the two native time displays.
+        const auto alpha=[&](U32 node,U32 detail){
+            if(!visible(node))return 0.f;
+            if(detail && !visible(detail))return 0.f;
+            return Unit(std::bit_cast<float>(m.Read((detail?detail:node)+0x134).value_or(0)),0.f);
+        };
+        const float opacity=std::max(alpha(regular,find("timer_decoration_g")),
+                                     alpha(last,find("last_counter_g")));
+        const bool drawable=opacity>0 && clock_bounds.Valid();
+        if(drawable || expired) {
+            HideClockPane(m,regular);
+            HideClockPane(m,last);
+        }
+        if(!drawable)return {};
+        // Both clocks use screen-pixel offsets. Grow the taller dial upward
+        // from the existing bottom edge so its day marker stays on screen.
+        const float center=(clock_bounds.left+clock_bounds.right)*.5f;
+        return {expired?3u:*day,expired?0x4000u:(*time&0xffffu),
+            m.Read(FastTime::ExtraTimeSpeed)==0xffffffffu,
+            center+X(Clock)+n64_clock_x.load(),
+            clock_bounds.bottom-Bottom()+Y(Clock)+n64_clock_y.load(),N64ClockScale(),
+            opacity*NativeStartup::TopVisibility(m,NativeStartup::CoverColors::BlackOrWhite),
+            guest_frames.load(),expired};
+    }
     template<class M> void Begin(M& m,U32 layout,std::int64_t now=0) {
         const bool nested=std::any_of(frames.begin(),frames.end(),[](const auto& f){return !f.empty();});
         frames.emplace_back();if(nested)return;
         if(layout==m.Read(0x6b3724).value_or(0) && layout) {
-            const U32 message=ActiveHudMessage(m);
-            if(!KeepHudVisibleDuringMessage(m,message))return;
+            if(!ActiveHudMessage(m).notice)return;
             const float visibility=std::min(NativeStartup::TopVisibility(m),NativeMinimap::ButtonGroupOpacity(m));
             if(visibility==1.f)return;
             std::vector<Write> unused,writes;
@@ -729,6 +849,9 @@ struct Hook {
         }
         const bool hud=LayoutNamed(m,layout,"Hud"),hud2=LayoutNamed(m,layout,"Hud2"),icons=LayoutNamed(m,layout,"HudItemIconSet");
         if(!hud&&!hud2&&!icons)return;
+        if (hud && (ThirdPersonAim::enabled.load() || aim_sight.projectile))
+            aim_sight.Observe(m,CurrentGameplay(m),guest_frames.load(),guest_frame_time_us.load());
+        const bool use_n64_clock=hud && N64Clock::enabled.load();
         std::vector<Write> unused;std::vector<U32> nodes;
         if(!helper.Transform(m,layout+8,unused,nodes,{1,0,0,1,0,0}))return;
         const auto find=[&](const char* name){for(auto n:nodes)if(Named(m,n,name))return n;return U32{0};};
@@ -769,7 +892,6 @@ struct Hook {
                 frames.back().insert(frames.back().end(),width_writes.begin(),width_writes.end());
             }
         }
-        struct Group {std::vector<U32> roots;Part part;Anchor anchor;bool bottom=false;U32 anchor_node=0;};
         std::vector<Group> groups;
         const auto add=[&](const char* name,Part part,Anchor anchor,bool bottom=false,const char* reference=nullptr){
             if(auto n=find(name))groups.push_back({{n},part,anchor,bottom,reference?find(reference):0});};
@@ -793,8 +915,7 @@ struct Hook {
             if(!roots.empty())groups.push_back({roots,Buttons,Anchor::TopRight});
         }
         if(icons)groups.push_back({{layout+8},Buttons,Anchor::TopRight});
-        const U32 message=ActiveHudMessage(m);
-        const bool keep_hud=KeepHudVisibleDuringMessage(m,message);
+        const auto message=ActiveHudMessage(m);
         if(hud){
             // Widget draw adds byte 0xdd to the inherited pixel-snap state.
             // LayoutShader floors each transformed corner when that state is
@@ -810,7 +931,7 @@ struct Hook {
             if(auto countdown=find("last_counter_g")) {
                 InsetCountdown(m,countdown);
                 const auto last=find("last_timer_g");
-                if(!keep_hud && last && (m.Read(last+0xd4).value_or(0)&1) &&
+                if(!message.notice && last && (m.Read(last+0xd4).value_or(0)&1) &&
                    (m.Read(countdown+0xd4).value_or(0)&1) &&
                    Measure(m,last,countdown_bounds,nullptr,0,false,true))
                     FadeCountdownMoon(m,find);
@@ -823,13 +944,7 @@ struct Hook {
             for(const char* name:{"game_timer_g","last_timer_g"})
                 if(auto n=find(name)) {
                     clock_roots.push_back(n);
-                    if(keep_hud) {
-                        const auto flags=m.Read(n+0xd4);
-                        if(flags && (*flags&1)) {
-                            frames.back().push_back({n+0xd4,*flags,*flags&~1u});
-                            m.Write(n+0xd4,*flags&~1u);
-                        }
-                    }
+                    if(message.notice)HideClockPane(m,n);
                 }
             auto clock_anchor=find("timer_decoration_g");
             if(!clock_anchor)clock_anchor=find("game_timer_g");
@@ -1017,12 +1132,12 @@ struct Hook {
         if(hud2 && (magic_one_row_y.load()!=0 || magic_two_row_y.load()!=0))
             OffsetMagicForHeartRows(m,find("magic_gauge_g"),find("heart10"));
         MoveButtons(m,nodes,hud);
-        if(hud)PlaceMinigameCounter(m,find("minigame_g"),message);
+        if(hud)PlaceMinigameCounter(m,find("minigame_g"),message.id);
+        const auto opacity=hud2?ResolveHudOpacity(m,find,message):HudOpacity{};
         if(hud2){
             PlaceCounterNumbers(m,layout,now);SpaceHearts(m,nodes);ExpandOutlineQuads(m,nodes);
             const U32 hearts=find("heart_status");
-            if(hearts && ((NotebookPopups::displayed.OnScreen(m) && !InGreatFairyFountain(m)) ||
-                          HideGameplayHearts(m,message))) {
+            if(hearts && opacity.hide_heart_slots) {
                 VisibleChildren(m,hearts,[&](U32 slot) {
                     if(!LayoutNamed(m,m.Read(slot+0x20).value_or(0),"Heart"))return;
                     const U32 flags=*m.Read(slot+0xd4);
@@ -1031,45 +1146,10 @@ struct Hook {
                 });
             } else BringBeatingHeartForward(m,hearts);
         }
-        // Multiply the resolved native alpha, retaining cutscene/transition
-        // fades. Restrict this to gameplay groups, not screen covers or menus.
-        // Scene loading can stop HUD updates at partial opacity. Follow the
-        // displayed screen cover through black even on a frozen gameplay frame.
-        const float alpha=Opacity()*(keep_hud?NativeStartup::TopVisibility(m):1.f);
-        const float buttons_alpha=hud2?NativeMinimap::ButtonGroupOpacity(m):1.f;
-        if(alpha==1 && buttons_alpha==1)return;
-        // The magic meter is nested inside heart_status. Visit it first so
-        // its own fade survives the shared player opacity pass over hearts.
-        std::vector<Write> fades;
-        std::vector<U32> faded;
-        const auto fade=[&](const Group& group,float factor) {
-            if(factor==1)return true;
-            for(U32 root:group.roots) {
-                std::vector<Write> unused;std::vector<U32> children;
-                if(!helper.Transform(m,root,unused,children,{1,0,0,1,0,0}))return false;
-                for(U32 node:children) {
-                    if(std::find(faded.begin(),faded.end(),node)!=faded.end())continue;
-                    faded.push_back(node);
-                    const auto bits=m.Read(node+0x134);if(!bits)return false;
-                    const float native=std::bit_cast<float>(*bits);if(!std::isfinite(native))return false;
-                    fades.push_back({node+0x134,*bits,std::bit_cast<U32>(native*factor)});
-                }
-            }
-            return true;
-        };
-        if(buttons_alpha<1)for(const auto& group:groups) {
-            if(group.part!=Magic && group.part!=Rupees)continue;
-            if(group.part==Magic && InGreatFairyFountain(m))continue;
-            const U32 parent=find(group.part==Magic?"heart_g":"non_essential_g");
-            if(!parent)continue;
-            const float own=std::bit_cast<float>(m.Read(parent+0x80).value_or(0));
-            // Only supply the missing portion if the game already faded
-            // this group. Its descendants keep their individual opacities.
-            if(own>buttons_alpha && own<=1 && !fade(group,alpha*buttons_alpha/own))return;
-        }
-        if(alpha!=1)for(const auto& group:groups)if(!fade(group,alpha))return;
-        for(auto w:fades)m.Write(w.address,w.after);
-        frames.back().insert(frames.back().end(),fades.begin(),fades.end());
+        // A scene load can freeze a gameplay notice mid-fade. Follow the screen cover through black.
+        const float alpha=Opacity()*(message.notice?NativeStartup::TopVisibility(m):1.f);
+        ApplyOpacity(m,groups,opacity,alpha);
+        if(use_n64_clock)N64Clock::Publish(message.notice ? N64Clock::View{} : ReadN64Clock(m,find));
     }
     template<class M> void End(M& m){if(frames.empty())return;
         for(auto i=frames.back().rbegin();i!=frames.back().rend();++i)m.Write(i->address,i->before);

@@ -27,7 +27,7 @@ struct Fixture {
         r[2]=native;r[3]=held;r[4]=State;r[5]=Scratch;r[15]=PadPC+4;
         m.words[State+8]=held;m.words[State+12]=pressed;m.words[State+16]=released;
         hook.Pad(m,r);
-        if (!enabled && shoulder_fire && (r[3]&ZR)) {
+        if (r[15]==PadPC+4 && (r[3]&ZR)) {
             // Restoration translates these chords before the FirePC load.
             for (unsigned edge=0;edge<2;++edge) {
                 auto& bits=m.words[State+8+edge*4];
@@ -44,7 +44,63 @@ struct Fixture {
     Fixture() {Configure(false);shoulder_fire=false;host_buttons=0;host_pressed=0;}
     void Enable() {Configure(true);Pad();}
 };
+static void CheckDeadzones() {
+    constexpr U32 reader=0x8000740;
+    const auto pair=[](int x,int y) {
+        return U32(std::uint16_t(x)) | (U32(std::uint16_t(y)) << 16);
+    };
+    Memory m;
+    m.words[State+0xd8]=reader;
+    // Captured circle and C-stick calibration. Left is radial, right per-axis.
+    for (U32 offset : {8u,44u}) {
+        m.words[reader+offset]=pair(offset==44 ? 46 : 40,36);
+        m.words[reader+offset+4]=pair(40,145);
+        m.words[reader+offset+8]=pair(145,145);
+        m.words[reader+offset+12]=offset==44 ? 0 : 1;
+    }
+    assert(Instruction(DeadzonePC,DeadzoneWord)==(0xef000000|DeadzoneSVC));
+    assert(Instruction(DeadzonePC,DeadzoneWord^1)==(DeadzoneWord^1));
+    std::array<U32,16> regs{};
+    regs[4]=State;
+    regs[5]=reader;
+    regs[15]=DeadzonePC+4;
+    m.words[State]=pair(16,-16);
+    m.words[State+4]=pair(-16,16);
+    const auto original=m.words;
+    assert(!controller_deadzones_only);
+    ApplyDeadzones(m,regs);
+    assert(regs[2]==State+6 && regs[15]==DeadzonePC+4 && m.words==original);
+
+    controller_deadzones_only=true;
+    ApplyDeadzones(m,regs);
+    assert(regs[15]==AfterFilters);
+    assert(m.words[State]==pair(11,-11) && m.words[State+4]==pair(-12,12));
+    for (int sign : {1,-1}) {
+        int previous=0;
+        for (int i=0;i<=156;++i) {
+            m.words[State]=pair(sign*i,0);
+            m.words[State+4]=pair(0,sign*i);
+            ApplyDeadzones(m,regs);
+            const int x=sign*std::int16_t(m.words[State]);
+            const int y=sign*std::int16_t(m.words[State+4]>>16);
+            assert(x>=previous && x<=99 && y>=0 && y<=109);
+            assert((x==0)==(i==0) && (y==0)==(i==0));
+            previous=x;
+        }
+        assert(m.words[State]==pair(99*sign,0) && m.words[State+4]==pair(0,109*sign));
+    }
+    assert(LinearStick(m,reader+44,pair(109,109))==pair(70,70));
+    // Missing calibration for just one stick must preserve both native calls.
+    m.words=original;
+    m.words.erase(reader+8+12);
+    regs[15]=DeadzonePC+4;
+    ApplyDeadzones(m,regs);
+    assert(regs[15]==DeadzonePC+4 && m.words[State]==original.at(State) &&
+           m.words[State+4]==original.at(State+4));
+    controller_deadzones_only=false;
+}
 int main(int argc,char** argv) {
+    CheckDeadzones();
     {
         namespace S=MM3D::ControlSwap;
         S::Reader hid,ir;
@@ -65,6 +121,16 @@ int main(int argc,char** argv) {
         assert(f.m.words[Scratch]==0xabcd0909&&f.r[15]==PadPC+4);
         assert(f.m.words[State+8]==(ZL|ZR)&&f.m.words[State+12]==ZR&&f.m.words[State+16]==ZL);
         f.hook.Map(f.m,f.r);assert(f.r[15]==0x7d06d4); // previous shortcut route
+    }
+    // Only the original layout interprets ZR+X/Y as item chords.
+    for(bool stick:{false,true})for(bool fire:{false,true})for(U32 button:{0x400u,0x800u}) {
+        Fixture f;if(stick)f.Enable();
+        shoulder_fire=fire;
+        f.Pad(ZR|button,ZR|button);
+        const U32 item=stick || button==0x800 ? 2 : 1;
+        assert((f.m.words[Scratch]&65535)==item*0x101);
+        assert(f.m.words[State+8]==(stick?button:ZR));
+        assert(f.m.words[State+12]==(stick?button:ZR));
     }
     for(const U32 trigger:{ZR,ZL}) {
         Fixture f;f.Enable();const U32 action=trigger==ZL?1:2;
@@ -274,6 +340,12 @@ int main(int argc,char** argv) {
         std::ifstream file(argv[1],std::ios::binary);assert(file);Memory code;
         U32 word=0,at=0x100000;
         while(file.read(reinterpret_cast<char*>(&word),4)){code.words[at]=word;at+=4;}
+        assert(CodeMatches(code,DeadzonePC));
+        for(U32 pc=DeadzonePC;pc<=AfterFilters;pc+=4) {
+            code.words[pc]^=1;
+            assert(!CodeMatches(code,DeadzonePC));
+            code.words[pc]^=1;
+        }
         assert(CodeMatches(code,PadPC)&&CodeMatches(code,MapPC));
         for(const auto range:std::array<std::array<U32,2>,3>{{{0x7cfba8,0x1dc},{0x878430,0x14},{0x7d1604,12}}})
             for(U32 off=0;off<range[1];off+=4) {

@@ -9,10 +9,16 @@ inline std::atomic<float> multiplier{1.f};
 // category6, En_Kanban (signs) 78, En_Ishi (rocks) 7C/category6,
 // Obj_Yasi (Great Bay palms) 1CB/category6 and Obj_Etcetera (Deku flowers) 11B/category1.
 // Obj_Bombiwa (bombable boulders) 67 and En_Gs (Gossip Stones) A1 are both category 6.
+// Woodfall also uses Obj_Lotus (background), Obj_Warpstone (item action)
+// and En_Box (chest). Each uses the shared visibility test.
 // Never extend every prop (bombs, puzzles, effects, etc.).
 inline bool Eligible(U32 header) {
     const unsigned id=header&0xffff,category=(header>>16)&255;
-    return (category==6&&(id==0x65||id==0x67||id==0xa1||id==0x10a||id==0x78||id==0x7c||id==0x1cb))||(category==1&&id==0x11b);
+    return (category==6&&(id==0x65||id==0x67||id==0xa1||id==0x10a||id==0x78||id==0x7c||id==0x1cb))||
+           (category==1&&(id==0x11b||id==0x14d))||
+           // En_Elforg and En_Elfbub are separate actors. Extend both together.
+           (category==7&&(id==0x145||id==0x1b2))||
+           (category==8&&id==0x146)||(category==11&&id==0x06);
 }
 template<class M> U32 Apply(M& m,U32 actor,U32 original,float factor) {
     if(ActorDrawDistance::Clamp(factor)==1.f||actor<0x100000||actor>0x3ffffe00)return original;

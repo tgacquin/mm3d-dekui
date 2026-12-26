@@ -2,6 +2,9 @@
 #pragma once
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_fairies.h"
+#include "mm3d/classic_koume.h"
+#include "mm3d/mask_inventory.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -13,16 +16,18 @@
 namespace MM3D::SimpleCheats {
 using U32=std::uint32_t;
 enum Action : unsigned { Rupees500, Rupees0, Heal, Hearts20, Magic, Masks, Items,
-    Defense, Gilded, Razor, Songs, Bags, DungeonKeys, RemoveDungeonMap, RemoveDungeonCompass,
-    WoodfallFairies, SnowheadFairies, ResetBomberMembership, Count };
+    Defense, Gilded, Razor, Songs, ForgetSoaring, ForgetLullaby, SoaringDestinations, Bags, SmallestQuiver, DungeonKeys,
+    RemoveDungeonMap, RemoveDungeonCompass,
+    WoodfallFairies, SnowheadFairies, ResetBomberMembership, CleanSwamp, Count };
 inline constexpr std::array<const char*,Count> Labels{
     "500 rupees", "0 rupees", "Refill hearts", "20 hearts + refill", "Refill magic",
     "All masks", "All items", "Enhanced defense",
     "Mirror Shield + Gilded Sword", "Mirror Shield + Razor Sword",
-    "All boss remains and songs", "Largest quiver and bomb bag",
+    "All boss remains and songs", "Forget Song of Soaring", "Forget Goron Lullaby", "Unlock all Song of Soaring destinations",
+    "Largest quiver and bomb bag", "Smallest quiver",
     "All dungeon small keys + boss keys", "Remove current dungeon map", "Remove current dungeon compass",
     "15 Woodfall Stray Fairies", "15 Snowhead Stray Fairies",
-    "Reset Bomber membership"};
+    "Reset Bomber membership", "Clean up Southern Swamp and rescue Koume"};
 inline constexpr std::array<const char*,Count> Help{
     "Sets carried rupees to 500.", "Clears carried rupees and pending rupee changes.",
     "Refills health to your current maximum.", "Sets maximum health to 20 hearts and refills it.",
@@ -31,14 +36,50 @@ inline constexpr std::array<const char*,Count> Help{
     "Enables enhanced defense.", "Sets sword and shield equipment; reopen the equipment screen to refresh it.",
     "Sets sword and shield equipment; reopen the equipment screen to refresh it.",
     "Grants the four remains and song flags; preserves heart pieces and notebook progress.",
+    "Forgets only the Song of Soaring. With Classic Song of Soaring enabled, check the stone "
+    "left of the waterfall to relearn it. Saving before you relearn it keeps the song forgotten.",
+    "Clears the intro, full lullaby and this cycle's Elder and son conversations. "
+    "Use outside their rooms in winter, then speak to the crying baby as Goron Link. "
+    "Saving keeps the change.",
+    "Activates all ten owl statues. You still need the Song of Soaring to warp. Save to keep the change.",
     "Upgrades quiver and bomb bag capacity; preserves wallet, stick and nut upgrades.",
+    "Sets quiver capacity to 30 and trims excess arrows. Keeps your bomb bag and Shooting Gallery progress.",
     "Gives 99 small keys and the boss key for each of the four temples. Preserves maps, compasses and stray fairies.",
     "Removes only this temple's map. Reopen the map screen to refresh it.",
     "Removes only this temple's compass. Reopen the map screen to refresh it.",
     "Sets Woodfall's count to 15. Enter the fountain to claim the reward.",
     "Sets Snowhead's count to 15. Enter the fountain to claim the reward.",
     "Earn the Notebook from Jim again. Keeps your code and other quest progress. "
-    "Re-enter Clock Town after using this. Saving will keep the change."};
+    "Re-enter Clock Town after using this. Saving will keep the change.",
+    "For this cycle, clears the poison and puts Koume at the boat counter. "
+    "Re-enter the swamp and speak to her as human Link. Saving keeps the change until time resets."};
+// The kiosk script checks the rescue before it checks Woodfall. The scene
+// loader also reads the latter bit to redirect the poisoned swamp (66) to 6.
+inline constexpr std::array<std::pair<U32, U32>, 2> SwampFlags{{
+    {ClassicKoume::Week + 12, 0x08}, {ClassicKoume::Week + 20, 0x02},
+}};
+inline constexpr std::array<std::pair<U32, U32>, 8> SwampGuards{{
+    {0x6737d0, 0x0c001016}, {0x6737d4, 0x0e080008}, {0x6737e4, 0x00100c67},
+    {0x6737e8, 0x7a000214}, {0x12a8f4, 0xe5d01264}, {0x12a8f8, 0xe3110002},
+    {0x12a900, 0xe3590042}, {0x12a904, 0x03a09006},
+}};
+inline constexpr U32 QuestFlags = 0x7753d0;
+inline constexpr U32 SoaringLearned = 0x8000u;
+// The Elder tests the two song bits at 0x244368 and the conversation flags
+// at 0x244328 and 0x266be8. Reset the son's sleeping state too (0x358a08).
+inline constexpr std::array<std::pair<U32,U32>,4> LullabyReset{{
+    {QuestFlags, 0x01000080}, {0x7761d8 + 0x266, 0x04},
+    {0x7761d8 + 0x268, 0xf0}, {0x7761d8 + 0x29d, 0x80}
+}};
+inline constexpr std::array<std::pair<U32,U32>,9> LullabyGuards{{
+    {0x244424,0x7761d8}, {0x244428,QuestFlags - 0x1f8}, {0x24442c,0x626c3c},
+    {0x626c58,0x80}, {0x626c9c,0x01000000}, {0x244328,0xe5d00268},
+    {0x266be8,0xe5d00268}, {0x266c38,0xe5d0029d}, {0x358a08,0xe5d00266}
+}};
+// Native owl activation at 0x348270 updates the flags and, if unset, the first owl.
+inline constexpr std::array<std::pair<U32,U32>,3> SoaringGuards{{
+    {0x3482a0,0x7752d8}, {0x348288,0xe1c234bc}, {0x348294,0x05c1014a}
+}};
 // The pickup routine and fairy counter both index this byte array.
 inline constexpr U32 FairyCounts = 0x7753e8;
 inline constexpr std::array<std::pair<U32,U32>,2> FairyGuards{{
@@ -60,9 +101,13 @@ inline std::atomic<U32> pending{0}, continuous{0};
 inline std::atomic<bool> ready{false};
 inline std::atomic<bool> dungeon_ready{false};
 inline std::atomic<bool> moon_jump{false};
+inline std::atomic<bool> one_skulltula{false};
 inline std::atomic<bool> one_bomber{false};
+inline std::atomic<bool> one_town_hit{false};
+inline std::atomic<bool> one_koume_hit{false};
+inline std::atomic<bool> reveal_grave_chest{false};
 inline std::atomic<int> result{0}; // 0 idle, 1 applied, -1 unsupported save, -2 no current temple.
-inline void Reset(){pending=0;continuous=0;ready=false;dungeon_ready=false;moon_jump=false;one_bomber=false;result=0;}
+inline void Reset(){pending=0;continuous=0;ready=false;dungeon_ready=false;moon_jump=false;one_bomber=false;one_skulltula=false;one_town_hit=false;one_koume_hit=false;reveal_grave_chest=false;result=0;}
 inline void Queue(Action a){if(a<Count)pending.fetch_or(1u<<a);}
 inline constexpr std::array<std::pair<U32,U32>,7> Guards{{
     {0x4bfab4,0xe92d4ff0},{0x4bfabc,0xe1a04000},{0x4bfdbc,0x7752d8},
@@ -78,6 +123,92 @@ template<class M> void Set(M& m,U32 at,U32 value,unsigned bytes) {
     const U32 shift=(at&3)*8,mask=(bytes==1?255u:65535u)<<shift;
     if(auto word=m.Read(at&~3u))m.Write(at&~3u,(*word&~mask)|((value<<shift)&mask));
 }
+namespace RewardTests {
+constexpr U32 BoatPC = 0x52daf8, BoatWord = 0xe5940214, BoatSVC = 0xfff976;
+constexpr U32 ChestPC = 0x31cd44, ChestWord = 0xe1a00005, ChestSVC = 0xfff977;
+constexpr U32 FinishCruise = 0x52dac0, VisibleChest = 0x31cd58;
+constexpr U32 Hits = ClassicKoume::Save + 0x3698, WrongHits = Hits + 2, Record = 0x776416;
+inline constexpr std::array<std::pair<U32, U32>, 16> Guards{{
+    {BoatPC, BoatWord}, {BoatPC - 4, 0x1a000061}, {0x52dd04, ClassicKoume::Save},
+    {FinishCruise, 0xe5db002e}, {0x52dad4, 0xe5cb002f}, {0x52dadc, 0xe584020c},
+    {0x52dd1c, 0x52d84c}, {0x52a1b0, 0xe1d119b8}, {0x52a1b4, 0xe590223c},
+    {0x52a478, 0x7761d8}, {ChestPC, ChestWord}, {ChestPC + 4, 0xebf9679d},
+    {0x31cd54, 0x0a000004}, {VisibleChest, 0xe5d403e9}, {0x31cdb8, 0xe58402a8},
+    {0x31d094, 0x587e90},
+}};
+
+template <class M>
+bool Matches(M& m) {
+    for (const auto& [address, value] : Guards)
+        if (m.Read(address) != value)
+            return false;
+    return true;
+}
+
+template <class M, class R>
+void Handle(M& m, R& r, U32 svc) {
+    if (svc == ChestSVC) {
+        r[0] = r[5]; // mov r0, r5 before the room switch lookup
+        // Only change this unopened chest's initial action. Leave the Big Poe
+        // switch, collectible flag and normal reward/Notebook sequence alone.
+        if (reveal_grave_chest && ClassicKoume::BigPoeChest(m, r[4], r[5]) &&
+            m.Read32(r[4] + 0x418) == ClassicKoume::Heart)
+            r[15] = VisibleChest;
+        return;
+    }
+
+    r[0] = m.Read32(r[4] + 0x214); // current boat path
+    constexpr U32 save = ClassicKoume::Save;
+    if (!one_koume_hit || !r[0] || r[11] != save || (m.Read8(save + 0x2e) & 0x60) != 0x20 ||
+        (m.Read8(save + 0x2f) & 1) || m.Read16(WrongHits) >= 10)
+        return;
+
+    // Wait for a scored target on an active shooting cruise. The native end
+    // action handles the return trip and Koume compares the score to the record.
+    const U32 hits = m.Read16(Hits);
+    if (!hits)
+        return;
+    const U32 best = m.Read16(Record);
+    if (best >= 99)
+        return;
+    m.Write16(Hits, std::max({hits, 21u, best + 1}));
+    r[15] = FinishCruise;
+}
+} // namespace RewardTests
+
+namespace SpiderToken {
+// Both contact and Hookshot pickups call this increment through Item_Give
+// before checking for 30. The upper half is Swamp, the lower is Oceanside.
+constexpr U32 PC = 0x239758, Word = 0xe59f1030, SVC = 0xfffac5;
+constexpr U32 Base = 0x7761d8, Counts = Base + 0x210;
+inline constexpr std::array<std::pair<U32, U32>, 12> Guards{{
+    {PC, Word}, {PC + 4, 0xe3500027}, {PC + 8, 0xe5912210}, {0x239774, 0xe5810210},
+    {0x239778, 0xe12fff1e}, {0x239790, Base}, {0x233cd8, 0xeb00169e},
+    {0x1dc120, Base}, {0x529f8c, 0xe3a0106e}, {0x529fa4, 0xe350001e},
+    {0x52a03c, 0xe3a0106e}, {0x52a054, 0xe350001e},
+}};
+
+template <class M>
+bool Matches(M& m) {
+    for (const auto& [address, value] : Guards)
+        if (m.Read(address) != value)
+            return false;
+    return true;
+}
+
+template <class M, class R>
+void Handle(M& m, R& r) {
+    r[1] = Base; // displaced literal load
+    if (!one_skulltula || r[14] != 0x233cdc || (r[0] != 0x27 && r[0] != 0x28))
+        return;
+    const U32 address = Counts + (r[0] == 0x27 ? 2 : 0);
+    if (m.Read16(address) < 30)
+        m.Write16(address, 29); // let the game count the real last token
+    else
+        r[15] = 0x239778; // another spider in this room must not give 31
+}
+} // namespace SpiderToken
+
 namespace BomberCatch {
 // Both hide-and-seek routes reach this load only after a valid catch.
 // The game uses the old count as the index into its five catch messages.
@@ -192,7 +323,7 @@ template<class M> void Apply(M& m,Action action) {
     case Hearts20:Set(m,0x775312,320,2);[[fallthrough]];
     case Heal:if(auto cap=Get(m,0x775312,2))Set(m,0x775314,*cap,2);break;
     case Magic:FillMagic(m);break;
-    case Masks:for(U32 i=0;i<24;++i)Set(m,0x77536c+i,0x32+i,1);break;
+    case Masks:MaskInventory::GrantAll(m);break;
     case Items:
         for(U32 i:{1u,2u,3u,4u,6u,7u,8u,9u,10u,12u,13u,14u,15u,16u})Set(m,0x775354+i,i,1);
         for(U32 i=0;i<7;++i)Set(m,0x775384+i,0x12,1);
@@ -201,10 +332,40 @@ template<class M> void Apply(M& m,Action action) {
     case Gilded:case Razor:Set(m,0x775352,action==Gilded?0x23:0x22,1);break;
     case Songs:
         // Four remains and actual MM songs, including the lullaby intro.
-        if(auto flags=m.Read(0x7753d0))m.Write(0x7753d0,*flags|0x0101f7cfu);
+        if (const auto flags = m.Read(QuestFlags))
+            m.Write(QuestFlags, *flags | 0x0101f7cfu);
+        break;
+    case ForgetSoaring:
+        if (const auto flags = m.Read(QuestFlags); flags && (*flags & SoaringLearned))
+            m.Write(QuestFlags, *flags & ~SoaringLearned);
+        break;
+    case CleanSwamp:
+        for (auto [address, mask] : SwampFlags)
+            if (const auto flags = Get(m, address, 1))
+                Set(m, address, *flags | mask, 1);
+        break;
+    case ForgetLullaby:
+        for (auto [address, mask] : LullabyReset) {
+            const auto word = address & ~3u;
+            if (const auto flags = m.Read(word))
+                m.Write(word, *flags & ~(mask << (8 * (address & 3))));
+        }
+        break;
+    case SoaringDestinations:
+        if (const auto flags = Get(m, 0x775324, 2)) {
+            Set(m, 0x775324, *flags | 0x03ffu, 2);
+            if (Get(m, 0x775322, 1) == 0xffu)
+                Set(m, 0x775322, 4, 1); // Clock Town
+        }
         break;
     case Bags:
         if(auto upgrades=m.Read(0x7753cc))m.Write(0x7753cc,(*upgrades&~63u)|27u);
+        break;
+    case SmallestQuiver:
+        if (auto upgrades = m.Read(0x7753cc))
+            m.Write(0x7753cc, (*upgrades & ~7u) | 1u);
+        if (Get(m, Ammunition[0].count, 1).value_or(0) > 30)
+            Set(m, Ammunition[0].count, 30, 1);
         break;
     case DungeonKeys:
         // Native item-grant code indexes these arrays at 0x233f30/0x233f4c.
@@ -238,8 +399,24 @@ template<class M> void Tick(M& m,bool supported_title) {
     const U32 requests=pending.exchange(0);
     bool supported=supported_title&&CodeMatches(m)&&InGame(m);
     // Preflight every save word used by these cheats before making any writes.
-    if(supported)for(U32 at=0x775300;at<=0x7753d0;at+=4)if(!m.Read(at)){supported=false;break;}
+    if(supported)for(U32 at=0x775300;at<=QuestFlags;at+=4)if(!m.Read(at)){supported=false;break;}
     if(supported&&!m.Read(0x7751fc))supported=false;
+    if (supported && (requests & (1u << CleanSwamp))) {
+        for (auto [address, word] : SwampGuards)
+            if (m.Read(address) != word) supported = false;
+        for (auto [address, mask] : SwampFlags)
+            if (!m.Read(address & ~3u)) supported = false;
+    }
+    if (supported && (requests & (1u << ForgetLullaby))) {
+        for (auto [address, word] : LullabyGuards)
+            if (m.Read(address) != word) supported = false;
+        for (auto [address, mask] : LullabyReset)
+            if (!m.Read(address & ~3u)) supported = false;
+    }
+    if (supported && (requests & (1u << SoaringDestinations))) {
+        for (auto [address, word] : SoaringGuards)
+            if (m.Read(address) != word) supported = false;
+    }
     if(supported && (requests&(1u<<DungeonKeys))) {
         if(m.Read(0x234b18)!=0x7753d4u || m.Read(0x234b1c)!=0x7753deu)supported=false;
         for(U32 at=0x7753d4;at<=0x7753e0;at+=4)if(!m.Read(at))supported=false;

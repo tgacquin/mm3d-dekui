@@ -33,6 +33,7 @@ void HudLayoutFields(Layout& l, Field field, bool player_preset=false) {
         field(key+"y",l.button_y[i],false);
     }
     field("overall_scale",l.overall,true);
+    pose("n64_clock",l.n64_clock);
     field("padding_top",l.top,false);
     field("padding_bottom",l.bottom,false);
     field("padding_left",l.left,false);
@@ -59,12 +60,17 @@ HudAdjustments::Layout ReadHudLayout(const QJsonObject& json) {
         if(std::isfinite(number) && std::abs(number)<=std::numeric_limits<float>::max())
             value=static_cast<float>(scale?std::max(number,double(HudAdjustments::MinScale)):number);
     });
+    // Older layouts used the native clock scale for both displays.
+    if (!json.contains("n64_clock_scale"))
+        result.n64_clock.scale=result.parts[HudAdjustments::Clock].scale;
     return result;
 }
 QJsonObject WriteHudLayout(const HudAdjustments::Layout& layout) {
     QJsonObject object;
     HudLayoutFields(layout,[&](const QString& key,float value,bool scale) {
-        if(value!=(scale?1.f:0.f))object.insert(key,value);
+        const float fallback=key=="n64_clock_scale" ? layout.parts[HudAdjustments::Clock].scale
+                                                    : (scale?1.f:0.f);
+        if(value!=fallback)object.insert(key,value);
     });
     return object;
 }
@@ -98,6 +104,7 @@ static void Fields(Profile& s, Field field) {
     field("magic_border_scale", hud.magic_border_scale, 0, MagicBorder::MaxThickness);
     field("banner_darkness", hud.banner_darkness, 0, 1);
     field("mirror_item_buttons", hud.mirror_item_buttons);
+    field("use_n64_clock", hud.use_n64_clock);
     field("animate_clock", hud.animate_clock);
     field("bounce_rupees", hud.bounce_rupees);
     field("minimap_opacity", s.minimap_opacity, 0, 1);
@@ -138,7 +145,13 @@ QString Import(Settings& settings, const QString& path, const QString& profile_p
     if (preset.value("format").toString() != "DekUI-HUD")
         return "Choose a DekUI preset exported from the HUD tab.";
     if (preset.value("version").toInt() != 1) return "Unsupported HUD preset version.";
-    const auto values = preset.value("settings").toObject();
+    auto values = preset.value("settings").toObject();
+    if (!values.contains("n64_clock_scale"))
+        values.insert("n64_clock_scale", values.value("clock_scale"));
+    // Older presets never had a choice of clock or per-clock offsets.
+    if (!values.contains("use_n64_clock")) values.insert("use_n64_clock", settings.player_hud.use_n64_clock);
+    if (!values.contains("n64_clock_x")) values.insert("n64_clock_x", 0);
+    if (!values.contains("n64_clock_y")) values.insert("n64_clock_y", 0);
     Settings candidate = settings;
     QString invalid;
     Fields(candidate, [&](const QString& key, auto& target, double low=0, double high=1) {
@@ -468,11 +481,27 @@ void Settings::ReadValues(const QJsonObject& object) {
     fast_target_recenter=object.value("fast_target_recenter").toBool(false);
     disable_tatl_reminders=object.value("disable_tatl_reminders").toBool(false);
     disable_bomber_approach=object.value("disable_bomber_approach").toBool(false);
-    sword_activate_owls=object.value("sword_activate_owls").toBool(false);
+    sword_activate_owls=object.value("sword_activate_owls").toBool(true);
     classic_saving=object.value("classic_saving").toBool(false);
     classic_double_time=object.value("classic_double_time").toBool(false);
     classic_fairy_rewards=object.value("classic_fairy_rewards").toBool(false);
+    classic_koume_rewards=object.value("classic_koume_rewards").toBool(false);
     classic_bombers=object.value("classic_bombers").toBool(false);
+    classic_stone_mask=object.value("classic_stone_mask").toBool(false);
+    classic_bomber_locations=object.value("classic_bomber_locations").toBool(false);
+    classic_stray_fairies=object.value("classic_stray_fairies").toBool(false);
+    classic_anju_kafei=object.value("classic_anju_kafei").toBool(false);
+    classic_boss_warps=object.value("classic_boss_warps").toBool(false);
+    classic_soaring=object.value("classic_soaring").toBool(false);
+    classic_tatl=object.value("classic_tatl").toBool(false);
+    classic_octoroks=object.value("classic_octoroks").toBool(false);
+    classic_deku_palace=object.value("classic_deku_palace").toBool(false);
+    classic_goron_elder=object.value("classic_goron_elder").toBool(false);
+    classic_spider_house=object.value("classic_spider_house").toBool(false);
+    const auto restoration = object.value("project_restoration").toObject();
+    project_restoration = ProjectRestoration::FromJson(restoration);
+    restoration_save_prompt = restoration.value("song_of_time_save_prompt").toBool(true);
+    classic_well=object.value("classic_well").toBool(false);
     classic_notebook_popups=object.value("classic_notebook_popups").toBool(false);
     startup.logo.x=value("startup_logo_x",0,-400,400);
     startup.logo.y=value("startup_logo_y",0,-240,240);
@@ -650,6 +679,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     player_hud.rupee_motion.duration_ms=std::clamp(object.value("rupee_bounce_duration_ms").toInt(Motion{}.duration_ms),Motion::MinMs,Motion::MaxMs);
     player_hud.rupee_motion.height_px=value("rupee_bounce_height_px",Motion{}.height_px,0.f,Motion::MaxHeight);
     player_hud.bounce_rupees=object.value("player_hud_bounce_rupees").toBool(false);
+    player_hud.use_n64_clock=object.value("player_hud_use_n64_clock").toBool(false);
     player_hud.animate_clock=object.value("player_hud_animate_clock").toBool(false);
     player_hud.filtering=HudSampling::FromSetting(object.value("player_hud_filtering").toInt(int(HudSampling::DefaultMode)));
     player_hud.opacity=value("player_hud_opacity",1.f,0.f,1.f);
@@ -666,11 +696,15 @@ void Settings::ReadValues(const QJsonObject& object) {
         requested_mode>=1 && requested_mode<=2?requested_mode:1;
     mute_music=object.value("mute_music").toBool(false);
     disable_low_health_beep=object.value("disable_low_health_beep").toBool(false);
-    disable_heart_drops=object.value("disable_heart_drops").toBool(false);
-    disable_rupee_drops=object.value("disable_rupee_drops").toBool(false);
+    const auto drop_rate = [&](const char* key, const char* legacy_key) {
+        const int fallback = object.value(legacy_key).toBool(false) ? 0 : 10;
+        return std::clamp(object.value(key).toInt(fallback), 0, 10);
+    };
+    heart_drop_rate = drop_rate("heart_drop_rate", "disable_heart_drops");
+    rupee_drop_rate = drop_rate("rupee_drop_rate", "disable_rupee_drops");
+    magic_drop_rate = drop_rate("magic_drop_rate", "disable_magic_drops");
+    ammo_drop_rate = drop_rate("ammo_drop_rate", "disable_ammo_pickups");
     disable_fairy_drops=object.value("disable_fairy_drops").toBool(false);
-    disable_magic_drops=object.value("disable_magic_drops").toBool(false);
-    disable_ammo_pickups=object.value("disable_ammo_pickups").toBool(false);
     lose_rupees_on_death=object.value("lose_rupees_on_death").toBool(false);
     world_ends_on_death=object.value("world_ends_on_death").toBool(false);
     advance_six_hours_on_death=object.value("advance_six_hours_on_death").toBool(false);
@@ -680,6 +714,15 @@ void Settings::ReadValues(const QJsonObject& object) {
     actor_draw_distance=ActorDrawDistance::Clamp(float(object.value("actor_draw_distance").toDouble(1.)));
     weaker_enhanced_defense=object.value("weaker_enhanced_defense").toBool(false);
     damage_multiplier=int(value("damage_multiplier",1.f,1.f,16.f));
+    boss_damage_multiplier = std::clamp(object.value("boss_damage_multiplier").toInt(), 0, 16);
+    harder_deku_playground = object.value("harder_deku_playground").toBool();
+    harder_honey_darling = object.value("harder_honey_darling").toBool();
+    harder_town_shooting_gallery = object.value("harder_town_shooting_gallery").toBool();
+    harder_swamp_shooting_gallery = object.value("harder_swamp_shooting_gallery").toBool();
+    harder_swordsman_school = object.value("harder_swordsman_school").toBool();
+    limit_enemy_rewards = object.value("limit_enemy_rewards").toBool();
+    reduce_light_arrow_rewards = object.value("reduce_light_arrow_rewards").toBool();
+    limit_repeat_chest_rupees = object.value("limit_repeat_chest_rupees").toBool();
     const TextboxIndicator::Options indicator_defaults;
     textbox_indicator.stable=object.value("dialogue_indicator_stable").toBool(indicator_defaults.stable);
     textbox_indicator.spring=object.value("dialogue_indicator_spring").toBool(indicator_defaults.spring);
@@ -708,6 +751,11 @@ void Settings::ReadValues(const QJsonObject& object) {
     swap_start_select = object.value("swap_start_select").toBool(false);
     swap_shoulders = object.value("swap_shoulders").toBool(false);
     shoulder_fire = object.value("shoulder_fire").toBool(false);
+    controller_deadzones_only = object.value("controller_deadzones_only").toBool(false);
+    // Keep the original bow-only keys for existing profiles.
+    free_aim = object.value("free_bow_aim").toBool(false);
+    show_aim_reticle = object.value("show_aim_reticle").toBool(true);
+    reticle_size = value("bow_reticle_size", 1.f, .5f, 2.f);
     right_stick_tabs = object.value("right_stick_tabs").toBool(false);
     stick_click_controls = object.value("stick_click_controls").toBool(false);
     single_screen_text = object.value("single_screen_text").toBool(true);
@@ -913,11 +961,27 @@ QJsonObject Settings::Values() const {
         {"dialogue_indicator_stable_y",textbox_indicator.stable_y},{"dialogue_indicator_scale",textbox_indicator.scale},
         {"dialogue_indicator_spring",textbox_indicator.spring},{"dialogue_indicator_small",textbox_indicator.small},
         {"dialogue_indicator_big",textbox_indicator.big},{"dialogue_indicator_speed",textbox_indicator.speed},
-        {"version", 1}, {"accurate_hle_audio",hle_audio_accuracy==2}, {"hle_audio_accuracy",hle_audio_accuracy}, {"hle_audio_mode_version",1}, {"damage_multiplier",damage_multiplier}, {"disable_heart_drops",disable_heart_drops}, {"disable_rupee_drops",disable_rupee_drops}, {"disable_fairy_drops",disable_fairy_drops}, {"disable_magic_drops",disable_magic_drops}, {"disable_ammo_pickups",disable_ammo_pickups}, {"lose_rupees_on_death",lose_rupees_on_death}, {"world_ends_on_death",world_ends_on_death}, {"advance_six_hours_on_death",advance_six_hours_on_death}, {"fast_time",fast_time}, {"stop_time_in_dungeons",stop_time_in_dungeons}, {"double_prices",double_prices}, {"price_multiplier",price_multiplier}, {"inventory_panel_x",inventory_menu.x}, {"inventory_panel_y",inventory_menu.y}, {"inventory_panel_scale",inventory_menu.scale}, {"dialogue_scale",dialogue_scale}, {"dialogue_y",dialogue_y}, {"dialogue_background_width",dialogue_background_width}, {"dialogue_indicator_x",dialogue_indicator_x}, {"dialogue_indicator_y",dialogue_indicator_y}, {"indicator", indicator}, {"show_performance", show_performance}, {"show_startup_settings_hint", show_startup_settings_hint},
+        {"version", 1}, {"accurate_hle_audio",hle_audio_accuracy==2}, {"hle_audio_accuracy",hle_audio_accuracy}, {"hle_audio_mode_version",1}, {"damage_multiplier",damage_multiplier},
+        {"limit_enemy_rewards",limit_enemy_rewards},
+        {"reduce_light_arrow_rewards",reduce_light_arrow_rewards},
+        {"harder_deku_playground",harder_deku_playground},
+        {"harder_honey_darling",harder_honey_darling},
+        {"harder_town_shooting_gallery",harder_town_shooting_gallery},
+        {"harder_swamp_shooting_gallery",harder_swamp_shooting_gallery},
+        {"harder_swordsman_school",harder_swordsman_school},
+        {"boss_damage_multiplier",boss_damage_multiplier}, {"limit_repeat_chest_rupees",limit_repeat_chest_rupees},
+        {"heart_drop_rate",heart_drop_rate}, {"rupee_drop_rate",rupee_drop_rate},
+        {"magic_drop_rate",magic_drop_rate}, {"ammo_drop_rate",ammo_drop_rate},
+        {"disable_fairy_drops",disable_fairy_drops},
+        {"lose_rupees_on_death",lose_rupees_on_death}, {"world_ends_on_death",world_ends_on_death}, {"advance_six_hours_on_death",advance_six_hours_on_death}, {"fast_time",fast_time}, {"stop_time_in_dungeons",stop_time_in_dungeons}, {"double_prices",double_prices}, {"price_multiplier",price_multiplier}, {"inventory_panel_x",inventory_menu.x}, {"inventory_panel_y",inventory_menu.y}, {"inventory_panel_scale",inventory_menu.scale}, {"dialogue_scale",dialogue_scale}, {"dialogue_y",dialogue_y}, {"dialogue_background_width",dialogue_background_width}, {"dialogue_indicator_x",dialogue_indicator_x}, {"dialogue_indicator_y",dialogue_indicator_y}, {"indicator", indicator}, {"show_performance", show_performance}, {"show_startup_settings_hint", show_startup_settings_hint},
         {"scale", scale}, {"opacity", opacity}, {"x", x}, {"y", y},
         {"controller_rumble", controller_rumble},
         {"rumble_strength", rumble_strength},
         {"swap_start_select", swap_start_select}, {"swap_shoulders", swap_shoulders}, {"shoulder_fire", shoulder_fire},
+        {"controller_deadzones_only", controller_deadzones_only},
+        {"free_bow_aim", free_aim},
+        {"show_aim_reticle", show_aim_reticle},
+        {"bow_reticle_size", reticle_size},
         {"right_stick_tabs", right_stick_tabs},
         {"single_screen_text", single_screen_text}, {"stick_click_controls", stick_click_controls}, {"fxaa", fxaa}, {"bloom", bloom}, {"bloom_sky_only", bloom_sky_only}, {"bloom_intensity", bloom_intensity}, {"hd_font", hd_font},
         {"hd_text_scale", hd_text_scale}, {"hd_file_name_outline", hd_file_name_outline}, {"disable_fog", disable_fog},
@@ -989,6 +1053,7 @@ QJsonObject Settings::Values() const {
     object.insert("rupee_bounce_duration_ms",player_hud.rupee_motion.duration_ms);
     object.insert("rupee_bounce_height_px",player_hud.rupee_motion.height_px);
     object.insert("player_hud_bounce_rupees",player_hud.bounce_rupees);
+    object.insert("player_hud_use_n64_clock",player_hud.use_n64_clock);
     object.insert("player_hud_animate_clock",player_hud.animate_clock);
     object.insert("hud_sun_pivot_x",player_hud.sun_pivot.x);
     object.insert("hud_sun_pivot_y",player_hud.sun_pivot.y);
@@ -1226,7 +1291,25 @@ QJsonObject Settings::Values() const {
     object.insert("classic_saving",classic_saving);
     object.insert("classic_double_time",classic_double_time);
     object.insert("classic_fairy_rewards",classic_fairy_rewards);
+    object.insert("classic_koume_rewards",classic_koume_rewards);
     object.insert("classic_bombers",classic_bombers);
+    object.insert("classic_stone_mask",classic_stone_mask);
+    object.insert("classic_bomber_locations",classic_bomber_locations);
+    object.insert("classic_stray_fairies",classic_stray_fairies);
+    object.insert("classic_anju_kafei",classic_anju_kafei);
+    object.insert("classic_boss_warps",classic_boss_warps);
+    object.insert("classic_soaring",classic_soaring);
+    object.insert("classic_tatl",classic_tatl);
+    object.insert("classic_octoroks",classic_octoroks);
+    object.insert("classic_deku_palace",classic_deku_palace);
+    object.insert("classic_goron_elder",classic_goron_elder);
+    object.insert("classic_spider_house",classic_spider_house);
+    QJsonObject restoration;
+    restoration.insert("song_of_time_save_prompt", restoration_save_prompt);
+    for (unsigned i = 0; i < ProjectRestoration::Count; ++i)
+        restoration.insert(ProjectRestoration::Keys[i], project_restoration[i]);
+    object.insert("project_restoration", restoration);
+    object.insert("classic_well",classic_well);
     object.insert("classic_notebook_popups",classic_notebook_popups);
     object.insert("sword_activate_owls",sword_activate_owls);
     object.insert("disable_bomber_approach",disable_bomber_approach);

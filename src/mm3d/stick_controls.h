@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
+#include <optional>
 #include <atomic>
 #include <cstdint>
 #include "mm3d/minimap_shortcut.h"
@@ -8,6 +11,7 @@
 namespace MM3D::StickControls {
 using U32=std::uint32_t;
 inline std::atomic<bool> enabled{false}, shoulder_fire{false};
+inline std::atomic<bool> controller_deadzones_only{false};
 inline std::atomic<U32> revision{},host_buttons{},host_pressed{};
 constexpr U32 Left=1,Right=2,RButton=0x100,ZL=0x4000,ZR=0x8000;
 inline void Configure(bool on) {
@@ -29,13 +33,29 @@ constexpr U32 PadPC=0x7cfbc0,PadWord=0xe1c520b0,PadSVC=0xfffc86;
 constexpr U32 MapPC=MinimapShortcut::RoutePC,MapWord=MinimapShortcut::RouteWord,MapSVC=0xfffc87;
 constexpr U32 FirePC=0x7cfbf0,FireWord=0xe1d530b0,FireSVC=0xfffc88;
 constexpr U32 State=0x72a000,Scratch=0x7f80fc;
+// The pad reader filters both analog pairs before the game normalizes them.
+// Intercept only this pair of calls, leaving the actual HID samples, digital
+// direction flags, and calibration data untouched.
+constexpr U32 DeadzonePC=0x121ef8, DeadzoneWord=0xe2842006, DeadzoneSVC=0xfffc89;
+constexpr U32 AfterFilters=0x121f2c;
 inline U32 Instruction(U32 pc,U32 word) {
+    if(pc==DeadzonePC && word==DeadzoneWord)return 0xef000000|DeadzoneSVC;
     if(pc==PadPC&&word==PadWord)return 0xef000000|PadSVC;
     if(pc==FirePC&&word==FireWord)return 0xef000000|FireSVC;
     if(pc==MapPC&&word==MapWord)return 0xef000000|MapSVC;
     return word;
 }
 template<class M> bool CodeMatches(M& m,U32 pc) {
+    if (pc == DeadzonePC) {
+        constexpr std::array<U32,14> filters{
+            DeadzoneWord,0xe2841004,0xe58d0000,0xe1d430f4,0xe2850008,0xeb006bea,
+            0xe1d400f2,0xe2842002,0xe1a01004,0xe58d0000,0xe1d430f0,0xe285002c,
+            0xeb006be3,0xe59d0024};
+        for (unsigned i=0; i<filters.size(); ++i)
+            if (m.Read(DeadzonePC+4*i) != filters[i]) return false;
+        return m.Read(0x116720)==0xeb006075 && m.Read(0x116748)==0xeb00606d &&
+               m.Read(0x12e904)==0xee001a10;
+    }
     for(auto [start,size,expected]:std::array<std::array<U32,3>,2>{{
         {0x7cfba8,0x1dc,0xc9103e56},{0x878430,0x14,0xdf590f7c}}}) {
         U32 hash=2166136261u;
@@ -49,6 +69,37 @@ template<class M> bool CodeMatches(M& m,U32 pc) {
        m.Read(0x7d160c)!=0x729000u)return false;
     return pc!=MapPC || MinimapShortcut::CodeMatches(m);
 }
+// The normalizer at 0x12e904 divides each axis by outer minus inner.
+// Scale the full input into that range instead of discarding its center.
+template<class M> std::optional<U32> LinearStick(M& m, U32 calibration, U32 axes) {
+    const auto mode = m.Read(calibration+12).value_or(~0u) & 255;
+    if (mode > 1) return {};
+    const auto inner = m.Read(calibration);
+    const auto outer = m.Read(calibration + (mode ? 8 : 4));
+    if (!inner || !outer) return {};
+    const int low = std::int16_t(*inner >> (mode ? 16 : 0));
+    const int high = std::int16_t(*outer >> (mode ? 0 : 16));
+    if (low < 0 || high <= low || high > 145) return {};
+    const float x = std::int16_t(axes), y = std::int16_t(axes >> 16);
+    const float scale = (high-low) / std::max(float(high),std::hypot(x,y));
+    const auto axis = [scale](float v) { return U32(std::uint16_t(std::lround(v*scale))); };
+    return axis(x) | (axis(y) << 16);
+}
+
+template<class M, class R> void ApplyDeadzones(M& m, R& r) {
+    r[2] = r[4]+6; // displaced ADD r2,r4,#6
+    if (!controller_deadzones_only || r[4] != State || !r[5] ||
+        m.Read(State+0xd8) != r[5]) return;
+    const auto left = m.Read(State), right = m.Read(State+4);
+    if (!left || !right) return;
+    const auto main = LinearStick(m,r[5]+44,*left);
+    const auto cstick = LinearStick(m,r[5]+8,*right);
+    if (!main || !cstick) return;
+    m.Write(State,*main);
+    m.Write(State+4,*cstick);
+    r[15] = AfterFilters;
+}
+
 // A firing input can be a physical item button or one of the two touchscreen slots.
 struct FireButton {
     U32 pad{}, touch{};
@@ -100,7 +151,7 @@ template<class M> FireButton AimButton(M& m, U32 game, bool finishing_shot) {
     if (slot < assigned.size() && assigned[slot] == weapon) return item_buttons[slot];
     for (unsigned i = 1; i < assigned.size(); ++i)
         if (assigned[i] == weapon) return item_buttons[i];
-    // Restoration can cycle arrows after the bow is drawn.
+    // Preserve the bow slot while the equipped arrow type changes.
     if (action != 13) {
         if (slot < assigned.size() && assigned[slot] >= 1 && assigned[slot] <= 4)
             return item_buttons[slot];
@@ -189,8 +240,8 @@ struct Hook {
         m.Write(Scratch,(native&0xffff0000u)|touch);
         // Consume the physical triggers so ZR cannot also modify A/D-pad or
         // suppress swimming, and ZL cannot also activate camera/arrow actions.
-        // Right click inherits the existing contextual ZL input (camera,
-        // arrow cycling, swimming) in addition to the native camera flag.
+        // Right click inherits the existing contextual ZL input for the camera
+        // and swimming in addition to the native camera flag.
         m.Write(State+8,(*held&~(ZL|ZR))|((effective&Right)?ZL:0));
         m.Write(State+12,(*fresh&~(ZL|ZR))|((new_clicks&Right)?ZL:0));
         m.Write(State+16,(*released&~(ZL|ZR))|((released_clicks&Right)?ZL:0));

@@ -53,6 +53,13 @@ The selected language supplies prompts and replacement text for these features.
   use the same existing price tables as standard DekUI, including the 500-rupee
   cap. Gameplay charge hooks are unchanged.
 
+**Classic Bomber's Notebook pop-ups** use the imported text, even without
+a language profile. At startup, DekUI checks the 192 notices and 62 rumors
+in every imported message slot. Extra zero padding after a message is fine.
+If any slot fails, the translation stays active and the game uses its usual
+Notebook updates. You can turn pop-ups on or off under **Restoration** and
+restart the game. Existing packs need no new import.
+
 Disabling an individual feature restores that message's imported text. Runtime
 writes recognize only the imported original and generated variants, validate all
 text and attributes, and preflight all destinations. Unrecognized data is left

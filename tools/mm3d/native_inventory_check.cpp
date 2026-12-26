@@ -1,4 +1,5 @@
 #include "mm3d/notebook_portrait.h"
+#include "mm3d/notebook_popups.h"
 #include "mm3d/cursor_interpolation.h"
 #include "mm3d/shop_cursor.h"
 // Focused guest-memory checks: clang++ -std=c++20 -Isrc tools/mm3d/native_inventory_check.cpp -o /tmp/inventory-check
@@ -215,6 +216,49 @@ void EquipFlashChecks() {
         }
     }
     Rate::scene=saved;
+}
+void EmptyButtonOpacityChecks() {
+    constexpr const char* groups[]{"icon_item_x_g","icon_item_y_g","icon_item_1_g","icon_item_2_g"};
+    constexpr const char* bases[]{"icon_x_base","icon_y_base","icon_1_base","icon_2_base"};
+    constexpr const char* items[]{"icon_x_btn","icon_y_btn","icon_c_btn01","icon_c_btn03"};
+    constexpr const char* labels[]{"disp_x_pane","disp_y_pane","disp_1_pane","disp_2_pane"};
+    constexpr float disabled=128.f/255.f;
+    Memory m;
+    MM3D::HudItemBackground::Hook hook;
+    const auto layout=m.Layout("HudItemIconSet"),all=m.Widget("all");
+    m.Children(layout+8,{all});
+    std::vector<U32> slots;
+    std::array<U32,4> circles{},glyphs{};
+    for(unsigned i=0;i<4;++i) {
+        const auto slot=m.Widget(groups[i]),base=m.Widget(bases[i]),embedded=m.Layout("ItemIconBase");
+        slots.push_back(slot);
+        circles[i]=m.Widget("bb00_ybtn");
+        glyphs[i]=m.Widget(labels[i]);
+        m.Children(slot,{m.Widget(items[i]),glyphs[i],base});
+        m.words[base+0x20]=embedded;
+        m.Children(embedded+8,{circles[i]});
+    }
+    m.Children(all,slots);
+    for(unsigned empty=0;empty<4;++empty)for(float fade:{0.f,.375f,1.f}) {
+        // Y, X, I, II. Zero is a real item ID.
+        m.words[0x775328]=empty==1?0xff000000u:0;
+        m.words[0x77532c]=empty==0?0xffu:empty==2?0xff00u:empty==3?0xff0000u:0;
+        const auto alpha=[&](U32 pane,float value){m.words[pane+0x134]=std::bit_cast<U32>(value);};
+        alpha(all,fade);
+        const unsigned blocked=(empty+1)%4;
+        for(unsigned i=0;i<4;++i) {
+            const float value=i==blocked?fade*disabled:fade;
+            alpha(slots[i],value);alpha(glyphs[i],value);alpha(circles[i],value);
+        }
+        const auto before=m.words;
+        hook.Root(m,layout,layout+8,0);
+        hook.Root(m,layout,layout+8,0); // nested layout should not compound the fade
+        for(unsigned i=0;i<4;++i)for(auto node:{slots[i],glyphs[i],circles[i]}) {
+            const float expected=(i==empty||i==blocked)?fade*disabled:fade;
+            assert(std::abs(std::bit_cast<float>(*m.Read(node+0x134))-expected)<.00001f);
+        }
+        hook.scratch.End(m);hook.scratch.End(m);assert(m.words==before);
+    }
 }
 void ItemLabelOrderChecks() {
     namespace H=MM3D::HudAdjustments;
@@ -6630,11 +6674,132 @@ static void MinimapParchmentChecks() {
     assert(!hook.map && m.words==previous);
 }
 
+void NotebookIntroductionChecks() {
+    namespace N = MM3D::NotebookPopups;
+    namespace C = N::NpcClose;
+    struct Guest : Memory {
+        std::optional<U32> Read32OrNullopt(U32 p) { return Read(p); }
+        U32 Read32(U32 p) { return words.at(p); }
+        U32 Read16(U32 p) { return Read32(p) & 0xffff; }
+        U32 Read8(U32 p) { return Read32(p) & 0xff; }
+        void Write32(U32 p, U32 value) { Write(p, value); }
+        void Write16(U32 p, std::uint16_t value) { Write(p, value); }
+    } m;
+    const U32 rows = m.Alloc(28 * 76), play = 0x900000, box = 0x920000;
+    m.words[C::Schedule + 0x10] = rows;
+    m.words[rows + 19 * 76] = 0x7b020000; // Swamp Shooting Gallery
+    m.words[rows + 20 * 76] = 0x7b040000; // Honey and Darling
+    m.words[box + 0x444] = play;
+    std::array<U32, 16> r{};
+    // A duplicate person must still bind an unowned quest update to its
+    // item textbox. Ordinary dialogue, existing owners and empty queues stay intact.
+    const auto receiptOwner = [&](U32 person, U32 receipt, U32 quest, U32 owner = 0xffff,
+                                  U32 flags = 1, U32 owned = N::owned) {
+        const U32 ctx = play + 0x8020;
+        m.words[play + 0x8402] = owner;
+        m.words[play + 0x83ed] = quest ? 2 : 0;
+        m.words[play + 0x83ee] = quest;
+        m.words[play + 0x83f0] = quest + 1;
+        r[0] = ctx;
+        r[1] = person;
+        r[2] = receipt;
+        r[3] = 0x7b01;
+        r[4] = owned;
+        r[12] = flags;
+        N::Handle(m, r, N::QueueEvent, 0);
+        assert(r[3] == (flags & 1) && m.Read16(play + 0x83ee) == quest);
+        return m.Read16(play + 0x8402);
+    };
+    for (U32 item : {5, 7, 12, 35, 36}) {
+        assert(receiptOwner(20, item, 106) == item);
+        assert(receiptOwner(20, item, 244) == item);
+        assert(receiptOwner(21, item, 108) == item);
+    }
+    assert(receiptOwner(20, 5, 106, 12) == 12);
+    assert(receiptOwner(20, 5, 106, 0xffff, 2) == 0xffff);
+    assert(receiptOwner(20, 5, 106, 0xffff, 1, 0) == 0xffff);
+    assert(receiptOwner(20, 5, 0) == 0xffff);
+    assert(receiptOwner(20, 5, 21) == 0xffff);
+    assert(receiptOwner(20, 0x407, 106) == 0xffff);
+    assert(receiptOwner(20, 0xffffffff, 106) == 0xffff);
+    assert(receiptOwner(106, 5, 106) == 0xffff);
+    r = {};
+    r[5] = 0x689270;
+    r[8] = play + 0x8020;
+    r[13] = 0xb00000;
+    m.words[r[13] + 0x54] = box;
+    m.words[r[13] + 0x74] = 0x1d7874;
+    // Replay the post-cycle-check hook. A known person must leave the native
+    // path intact, even when another introduction shares the same queue.
+    const auto record = [&](U32 id, U32 flag) {
+        r[0] = id;
+        r[1] = N::owned;
+        m.words[r[5] + 2 * id] = N::notices[id];
+        m.words[0x6894d4 + 2 * id] = flag;
+        N::Handle(m, r, N::Record, 0);
+        return r[1];
+    };
+    N::Reset();
+    m.words[C::People + 2 * 20] = 0x17;
+    m.words[C::People + 2 * 19] = 0x16;
+    assert(record(22, 0x7b04) == N::owned && !N::q.count);
+    assert(record(21, 0x7b02) == 0 && N::q.count == 1 && N::q.ids[0] == 0x2149);
+    assert(record(22, 0x7b04) == N::owned && N::q.count == 1);
+    N::Reset();
+    m.words[C::People + 2 * 19] = 0x17;
+    assert(record(21, 0x7b02) == N::owned && !N::q.count);
+    m.words[C::Schedule + 0x10] = 0;
+    assert(record(22, 0x7b04) == N::owned && !N::q.count);
+    assert(record(30, 0x4410) == 0 && N::q.count == 1);
+    // Bomb Shop Lady. A skipped failure leaves the native register, any other
+    // pending popup and the permanent record alone.
+    constexpr U32 failure = 263, flag = 0x7d04, state = C::Events + 15 * 2;
+    assert(record(failure, flag) == N::owned);
+    const U32 events = m.Alloc(122 * 92);
+    m.words[C::Schedule + 0xc] = events;
+    m.words[events + 15 * 92 + 76] = 0xff000000 | flag;
+    for (U32 completed : {0x40, 0x47, 0x10, 0x1f}) {
+        m.words[state] = completed;
+        assert(record(failure, flag) == N::owned && m.words[state] == completed);
+        assert(N::q.count == 1 && N::q.ids[0] == N::notices[30]);
+    }
+    N::Reset();
+    assert(record(failure, 0x7d08) == N::owned && !N::q.count);
+    for (U32 unfinished : {0, 3, 0x20, 0x30}) {
+        m.words[state] = unfinished;
+        assert(record(failure, flag) == 0 && N::q.count == 1);
+        assert(N::q.ids[0] == 0x4e4a && N::CueFor(N::q.ids[0]) == N::failureCue);
+        N::Reset();
+    }
+    // Her actor must see the pending event after its CloseTextbox call.
+    m.words[box + 0x3f4] = 0x2a32;
+    m.words[box + 0x3f8] = m.words[box + 0x3fc] = ~0u;
+    m.words[box + 0x42c] = m.words[box + 0x439] = 0;
+    m.words[play + 0x34] = m.words[play + 0x83ed] = 1;
+    m.words[play + 0x83ee] = failure;
+    m.words[play + 0x8402] = 0xffff;
+    m.words[0x7753d0] = N::owned;
+    m.words[0x7751d8 + 0x1250 + (flag >> 8)] = 0;
+    m.words[0x2b4b34] = 0xebfc73b7;
+    m.words[0x25ac80] = 0xeb000000 | (((0x1d1a18u - 0x25ac88u) >> 2) & 0xffffff);
+    r[0] = 7;
+    r[4] = box;
+    r[6] = 1;
+    const auto early = [&](U32 lr) {
+        r[14] = lr;
+        return C::Eligible(m, r, {play, box, 0x2a32, 100}, 100, N::notices);
+    };
+    assert(early(0x25ac84) && !early(0x2b4b38));
+    m.words[state] = 0x47;
+    assert(!early(0x25ac84));
+}
+
 int main(int argc,char** argv) {
     if(argc==2 && std::string_view(argv[1])=="--localized-prompts") {
         PromptLocalizationChecks<Memory>();
         return 0;
     }
+    NotebookIntroductionChecks();
     GearPhotoPoseChecks();
     CursorInterpolationChecks();
     SharedMessageChecks();
@@ -6732,6 +6897,7 @@ int main(int argc,char** argv) {
     PauseIconChecks();
     PauseTabSwitchFocusChecks();
     EquipFlashChecks();
+    EmptyButtonOpacityChecks();
     ItemLabelOrderChecks();
     ItemNumberChecks();
     OpeningCursorChecks();

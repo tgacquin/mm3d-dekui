@@ -4,9 +4,19 @@
 
 ### Restoration
 
+- **F1 → Restoration** adds **MM3D style**, **Project Restoration** and **Classic** presets. You can still adjust each checkbox. The single-screen HUD, controls and camera stay in place across presets.
+- **Project Restoration** has 22 switches. The 20 starred options apply after restarting the game. Owl strikes and **Save prompt after the rewind** apply immediately. Every preset keeps the initial rewind confirmation. Classic saving replaces the later save question with an automatic save.
+- With **Activate owl statues with a sword or stick** on, strike each owl once to activate it, then use Talk to save. With it off, use Talk for both.
+- All presets keep the three D-pad mask shortcuts and ZL/ZR ocarina controls. The extra buttons for skipping transformation animations remain optional.
 - **Classic Bombers** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
-- **Classic Bomber's Notebook pop-ups (Experimental)** shows rumors, events, and new people in a textbox without opening the Notebook. It works with the original dialogue in all three regions and is disabled with imported translations. This option is off by default, requires a restart, and may cause soft locks or crashes.
-- **Classic Great Fairy rewards** gives you the upgraded Spin Attack at Woodfall and Double Magic at Snowhead. Changes take effect outside the fountain. If you've only completed Snowhead, you can reload with up to 48 magic.
+- **Classic Bomber's Notebook pop-ups** show rumors, events, and new people in a textbox without opening the Notebook. Supported versions include all three original regions and compatible imported translations. This option is off by default and requires a restart.
+- **Classic Great Fairy rewards** restores the original reward order. Changes apply outside the fountain. An upgraded meter may be partially filled after reloading.
+
+### Difficulty
+
+- Damage, Healing and Economy now have their own headings. Drop rates display as percentages and keep your existing settings.
+- **Reduce Light Arrow rewards** in Economy replaces the 50-rupee Light Arrow drop with a 5-rupee drop. Fixed enemy rewards keep their usual value.
+- The harder **Town Shooting Gallery** now shuffles the 15 original waves. Octoroks dive one second sooner, and a perfect score is still 50.
 
 ### Languages and HUD
 
@@ -17,6 +27,7 @@
 
 ### Fixes
 
+- Classic Notebook pop-ups now wait for the prize textbox to close when the game skips an NPC already recorded that cycle.
 - Pause menu icons now follow the L/R and ZL/ZR swap when using custom textures.
 - Fixed the camera staying zoomed out after Deku flower flight or pushing a block.
 - Corrected Tatl’s glow in widescreen and improved the placement of Epona’s carrots during the final hours.

@@ -8,6 +8,27 @@ using namespace NativeInventory;
 struct Hook {
     DoubleTime::Hook helper;
     NotebookPrompt::Hook scratch;
+    // 0x59a8a4 reads the Y/X/I/II assignments, and 0x1ae704..0x1ae7c8
+    // selects alpha 128 for buttons disabled by the current form. Limit
+    // resolved opacity only during this draw, including embedded circles.
+    template<class M> void DimEmpty(M& m,NotebookPrompt::Hook::Frame& frame,U32 all,U32 group) {
+        constexpr float disabled=128.f/255.f;
+        const auto opacity=[&](U32 node) {
+            return std::bit_cast<float>(m.Read(node+0x134).value_or(0));
+        };
+        const float parent=opacity(all),current=opacity(group);
+        const float target=parent*disabled;
+        if(!(parent>0.f && parent<=1.f && current>target && current<=1.f))return;
+        const float factor=target/current;
+        std::vector<NativeInventory::Hook::Write> unused;
+        std::vector<U32> panes;
+        if(!helper.helper.helper.Transform(m,group,unused,panes,{1,0,0,1,0,0}))return;
+        for(U32 pane:panes) {
+            const float alpha=opacity(pane);
+            if(alpha>0.f && alpha<=1.f)
+                frame.writes.push_back({pane+0x134,std::bit_cast<U32>(alpha),std::bit_cast<U32>(alpha*factor)});
+        }
+    }
     // Replace only the four item-slot background instances. ItemIconBase can
     // also be used by the real B button, so matching that layout alone is unsafe.
     template<class M> U32 Root(M& m,U32 layout,U32 content,U32 sp) {
@@ -31,6 +52,8 @@ struct Hook {
             "icon_x_base","icon_y_base","icon_1_base","icon_2_base"};
         constexpr std::array<const char*,4> items{"icon_x_btn","icon_y_btn","icon_c_btn01","icon_c_btn03"};
         constexpr std::array<const char*,4> labels{"disp_x_pane","disp_y_pane","disp_1_pane","disp_2_pane"};
+        // Follow the assigned slot even when controls swap its screen position.
+        constexpr std::array<U32,4> offsets{0x154,0x153,0x155,0x156};
         // The guest visits children in reverse order. Submit circle, item, then
         // glyph; use the opposite side of the native item/glyph depth separation.
         for(unsigned i=0;i<groups.size();++i) {
@@ -40,6 +63,10 @@ struct Hook {
             const U32 item=m.Read(list).value_or(0),glyph=m.Read(list+4).value_or(0);
             if(!Named(m,item,items[i]) || !Named(m,glyph,labels[i]) ||
                !Named(m,m.Read(list+8).value_or(0),bases[i]))continue;
+            const U32 offset=offsets[i];
+            const auto assigned=m.Read(0x7751d8+(offset&~3u));
+            if(assigned && ((*assigned>>((offset&3)*8))&255)==0xff)
+                DimEmpty(m,frame,all,group);
             frame.writes.push_back({list,item,glyph});
             frame.writes.push_back({list+4,glyph,item});
             const auto a=m.Read(item+0x10c),b=m.Read(glyph+0x10c);

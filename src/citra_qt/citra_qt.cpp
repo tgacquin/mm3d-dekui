@@ -9,6 +9,7 @@
 #include "mm3d/interpolation_rate.h"
 #include "mm3d/player_settings.h"
 #include "mm3d/hud_preset.h"
+#include "mm3d/n64_clock.h"
 #include "mm3d/shader_cache_reset.h"
 #include "mm3d/qt_user_path.h"
 #include "mm3d/translation.h"
@@ -1469,10 +1470,20 @@ void GMainWindow::ConnectWidgetEvents() {
                      [&] { config->Save(); });
         if (auto dialog = MM3D::HudPreset::TakeDialog()) {
             const auto filter = tr("DekUI HUD presets (*.json)");
-            dialog->path = dialog->importing
-                ? QFileDialog::getOpenFileName(this, tr("Import HUD settings"), {}, filter)
-                : QFileDialog::getSaveFileName(this, tr("Export HUD settings"),
-                                               QStringLiteral("DekUI-HUD.json"), filter);
+            using Action = MM3D::HudPreset::Action;
+            switch (dialog->action) {
+            case Action::ImportClock:
+                dialog->path = QFileDialog::getOpenFileName(this, tr("Import N64 clock"), {},
+                    tr("Majora's Mask (USA) - N64 ROM or ZIP (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"));
+                break;
+            case Action::ImportHud:
+                dialog->path = QFileDialog::getOpenFileName(this, tr("Import HUD settings"), {}, filter);
+                break;
+            case Action::ExportHud:
+                dialog->path = QFileDialog::getSaveFileName(this, tr("Export HUD settings"),
+                                                            QStringLiteral("DekUI-HUD.json"), filter);
+                break;
+            }
             dialog->ready.store(true);
             render_window->setFocus();
         }
@@ -1494,9 +1505,12 @@ void GMainWindow::ConnectWidgetEvents() {
             }
             render_window->setFocus();
         }
-        if(open_textures.exchange(false)) {
-            const auto path=QString::fromStdString(FileUtil::GetUserPath(FileUtil::UserPath::LoadDir))+
+        const bool clock_folder = MM3D::N64Clock::open_texture_folder.exchange(false);
+        if(clock_folder || open_textures.exchange(false)) {
+            QString path = MM3D::QtUserPath(FileUtil::UserPath::LoadDir) +
                 QStringLiteral("textures/") + MM3D::TitleDirectory();
+            if (clock_folder)
+                path.append(u'/').append(QString::fromLatin1(MM3D::N64Clock::TextureFolder));
             if(!QDir().mkpath(path) || !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
                 QMessageBox::warning(this,tr("Texture folder"),
                     tr("Could not open the texture folder. You can find it at:\n%1").arg(path));

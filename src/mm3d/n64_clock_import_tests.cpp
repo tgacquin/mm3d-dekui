@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "n64_clock_draw.h"
+#include "n64_clock_import.h"
+#include <QDir>
+#include <QTemporaryDir>
+#include <iostream>
+#include <cstdlib>
+
+using namespace MM3D::N64Clock;
+static void Require(bool ok, const QString& reason) {
+    if (!ok) {
+        std::cerr << reason.toStdString() << '\n';
+        std::exit(1);
+    }
+}
+
+int main(int argc, char** argv) {
+    QTemporaryDir temp;
+    Require(temp.isValid(), "temp");
+    const auto dir = temp.filePath("n64-clock/");
+    const auto root = temp.path() + "/";
+    QFile bad(temp.filePath("bad.zip"));
+    Require(bad.open(QIODevice::WriteOnly), "bad fixture");
+    bad.write("PK\x03\x04truncated");
+    bad.close();
+    Require(!Import(bad.fileName(), dir).isEmpty() && !QDir(dir).exists(), "reject truncated ZIP");
+    Require(bad.resize(32 * 1024 * 1024) && !Import(bad.fileName(), dir).isEmpty() &&
+            !QDir(dir).exists(), "reject unrelated ROMs before writing files");
+
+    ImGui::CreateContext();
+    ImFontAtlas atlas;
+    atlas.AddFontDefault();
+    Art art;
+    art.Load(atlas, dir, root);
+    Require(!art.Select(false) && !art.Select(true), "keep native clock before import");
+    unsigned char* pixels;
+    int width, height;
+    atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
+    const auto count = atlas.CustomRects.Size;
+    // Optionally verify a local ROM against an independent set of PNGs.
+    if (argc >= 3) {
+        const auto error = Import(QString::fromUtf8(argv[1]), dir);
+        Require(error.isEmpty(), error);
+        Require(QDir(dir).entryList(QDir::Files).size() == Art::Count, "only clock PNGs");
+        for (int i = 0; i < Art::Count; ++i) {
+            const QString file = Art::Describe(i).name + ".png";
+            const QImage reference(QDir(QString::fromUtf8(argv[2])).filePath(file));
+            Require(!reference.isNull() && reference.convertToFormat(QImage::Format_RGBA8888) ==
+                    QImage(dir + file).convertToFormat(QImage::Format_RGBA8888), file);
+        }
+        Require(Import(QString::fromUtf8(argv[1]), dir).isEmpty(), "repeat import");
+        Require(QFile::remove(dir + "diamond.png"), "simulate missing sprite");
+        QFile custom(dir + "day_final.png");
+        Require(custom.rename(dir + "preserved.png"), "keep original sprite");
+        QFile occupied(dir + "day_final.png");
+        Require(occupied.open(QIODevice::WriteOnly) && occupied.write("custom") == 6, "occupied path");
+        occupied.close();
+        Require(!Import(QString::fromUtf8(argv[1]), dir).isEmpty() &&
+                !QFile::exists(dir + "diamond.png") && occupied.open(QIODevice::ReadOnly) &&
+                occupied.readAll() == "custom", "no partial writes or replacements on conflict");
+        occupied.close();
+        Require(occupied.remove() && custom.rename(dir + "day_final.png") &&
+                Import(QString::fromUtf8(argv[1]), dir).isEmpty(), "repair incomplete set");
+    } else {
+        Require(QDir().mkpath(dir), "make test directory");
+        for (int i = 0; i < Art::Count; ++i) {
+            const auto part = Art::Describe(i);
+            QImage texture(part.w, part.h, QImage::Format_ARGB32);
+            texture.fill(Qt::cyan);
+            Require(texture.save(dir + part.name + ".png"), part.name);
+        }
+    }
+    art.Load(atlas, dir, root);
+    Require(art.Select(false) && art.Select(true) && atlas.CustomRects.Size == count && atlas.TexPixelsRGBA32 == (void*)pixels,
+            "first import reuses existing atlas");
+    // Run the same loader used by the HUD with either a user pack or
+    // synthetic 8x replacements. No game assets are needed for CI.
+    const QString pack = argc >= 4 ? QString::fromUtf8(argv[3]) + "/" : root;
+    const QString folder = pack + TextureFolder + "/";
+    if (argc < 4) {
+        Require(QDir().mkpath(folder), "make texture directory");
+        for (int id = 0; id < Art::Count; ++id) {
+            const auto part = Art::Describe(id);
+            QImage image(part.w * 8, id == Art::Border ? 400 : part.h * 8, QImage::Format_RGBA8888);
+            image.fill(qRgb(id, 0, 0));
+            Require(image.save(folder + Art::RiceFile(id)), part.name);
+        }
+    }
+    ImFontAtlas hd;
+    hd.AddFontDefault();
+    Art loaded;
+    loaded.Load(hd, temp.filePath("no-originals/"), pack);
+    Require(!loaded.Select(false) && loaded.Select(true),
+            "HD-only install falls back to MM3D when custom textures are disabled");
+    const int slot_count = hd.CustomRects.Size;
+    loaded.Load(hd, dir, pack);
+    Require(loaded.Select(false) && loaded.Select(true) && hd.CustomRects.Size == slot_count,
+            "import adds the originals alongside the HD clock without repacking");
+    hd.GetTexDataAsRGBA32(&pixels, &width, &height);
+    for (int id = 0; id < Art::Count; ++id) {
+        const auto part = Art::Describe(id);
+        const auto* rect = hd.GetCustomRectByIndex(loaded.Select(true)->at(id).id);
+        const auto* original = hd.GetCustomRectByIndex(loaded.Select(false)->at(id).id);
+        Require(original != rect && original->Width == part.w + 2 && original->Height == part.h + 2,
+                "live switch to native resolution for " + part.name);
+        const auto base = QImage(dir + part.name + ".png").convertToFormat(QImage::Format_RGBA8888);
+        for (int row = 0; row < part.h; ++row)
+            Require(!std::memcmp(pixels + ((original->Y + 1 + row) * width + original->X + 1) * 4,
+                                 base.constScanLine(row), part.w * 4), "original pixels for " + part.name);
+        Require(rect->Width == part.w * 8 + 2 && rect->Height == part.h * 8 + 2,
+                "8x dimensions for " + part.name);
+        const auto image = QImage(folder + Art::RiceFile(id)).convertToFormat(QImage::Format_RGBA8888);
+        Require(image.width() == part.w * 8 && image.height() >= part.h * 8, part.name);
+        for (int row = 0; row < part.h * 8; ++row)
+            Require(!std::memcmp(pixels + ((rect->Y + 1 + row) * width + rect->X + 1) * 4,
+                                 image.constScanLine(row), image.width() * 4), "loaded pixels for " + part.name);
+    }
+    loaded.Invalidate();
+    Require(!loaded.Select(false) && !loaded.Select(true), "upload failure leaves MM3D clock visible");
+    ImGui::DestroyContext();
+}

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/translation.h"
+#include "mm3d/notebook_popups.h"
 #include "mm3d/boss_titles.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/classic_well.h"
 #include "mm3d/classic_bomber_fan.h"
 #include "common/hash.h"
 #include "mm3d/hud_sampling.h"
@@ -25,6 +27,7 @@
 
 namespace T = MM3D::Translation;
 namespace Bombers = MM3D::ClassicBombers;
+namespace Popups = MM3D::NotebookPopups;
 using T::U32;
 void Check(bool ok, const char* reason) {
     if (!ok) { std::cerr << reason << '\n'; std::exit(1); }
@@ -38,11 +41,20 @@ void Write(const QString& path, const QByteArray& bytes) {
 }
 U32 Word(const QByteArray& bytes, U32 offset) { return qFromLittleEndian<U32>(bytes.constData() + offset); }
 void Put(QByteArray& bytes, U32 offset, U32 value) { qToLittleEndian(value, bytes.data() + offset); }
-QByteArray Synthetic(const QByteArray& sample = "translated-", bool bombers = false) {
+QByteArray Synthetic(const QByteArray& sample = "translated-", bool bombers = false, bool notebook = false) {
     std::map<U32, std::pair<U32,U32>> ids{{0x0008,{0x3fffffff,0}}, {0xc01,{0x3fffffff,0xff0001}},
                                        {0x1b8a,{0x3fffffff,0}}};
     for (const auto& r : MM3D::SingleScreenText::Replacements) ids.emplace(r.id, std::pair{0x3fffffffu,0u});
     for (const auto& r : MM3D::Prices::Messages) ids.emplace(r.id, std::pair{r.metadata,0u});
+    if (notebook) {
+        for (const auto id : Popups::notices) {
+            if (!id) continue;
+            const auto style = id == 0x2169 ? 0x360u : (id == 0x2151 || id >= 0x4e47) ? 0u : 0x60u;
+            ids[id] = {0x3fffffff, 0xcc0000 | style};
+        }
+        for (U32 id = 0x52d1; id <= 0x530e; ++id)
+            ids[id] = {0x3fffffff, 0xff0060};
+    }
     if (bombers) {
         for (const U32 id : {0x70d, 0x70e, 0x737, 0x2053})
             ids[id] = {0x3fffffff, 0xff0000};
@@ -60,6 +72,13 @@ QByteArray Synthetic(const QByteArray& sample = "translated-", bool bombers = fa
         Put(bytes,row,id); Put(bytes,row+4,attrs.first); Put(bytes,row+8,attrs.second);
         QByteArray text = id == 0x09e3 ? QByteArray("Foto: \x7f\0%\0 \0!\x7f\0\0",16)
             : sample + QByteArray::number(id) + QByteArray("\x7f\0\0\0",4);
+        if (notebook && Popups::IsRumor(id)) {
+            text = QByteArray::fromHex("7f003200c1070001e9007f00310000007f000000");
+            text.append((id % 7) * 2, '\0');
+        } else if (notebook && id && std::find(std::begin(Popups::notices), std::end(Popups::notices),
+                                               id) != std::end(Popups::notices)) {
+            text = QByteArray::fromHex("e9007f0000000000");
+        }
         if (id == Bombers::NotebookRules) {
             const auto rules = Bombers::Dialogue::Encode({id, "1. Open\f2. Share\f3. Explore"});
             text = QByteArray(reinterpret_cast<const char*>(rules.data()), rules.size());
@@ -182,6 +201,13 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
             return m.bytes.mid(Word(m.bytes, row + 12), Word(m.bytes, row + 16));
         };
         const auto rules = payload(original, Bombers::NotebookRules);
+        if (MM3D::ClassicWell::requested) {
+            Check(payload(current, 0x138c).startsWith(QByteArray("\x7f\0:\0\3\0", 6)) &&
+                  payload(current, 0x138d).contains(" (5)") &&
+                  payload(current, 0x1391).contains(" (10)") &&
+                  payload(current, 0x1392).contains(" (10)"), "translated Well clues");
+            Check(payload(current, 0x1395) == payload(original, 0x1395), "keep translated cow clue");
+        }
         Check(rules.count(QByteArray("\x7f\0\x02\0", 4)) == 2, "original three-page explanation");
         Check(payload(current, Bombers::NotebookRules) == rules, "localized Notebook reminder");
         for (const auto& english : Bombers::Dialogue::Lines) {
@@ -235,6 +261,77 @@ void BomberTranslations(const QString& root) {
     const auto& archive = T::active.load()->archives.at(4);
     Check(!archive.bomber_compatible && archive.count == Bombers::OriginalCount, "preserve conflicting pack");
     Bombers::requested = false;
+    T::active.store(nullptr);
+}
+void NotebookTranslations(const QString& root) {
+    const auto input = root + "/notebook-input";
+    const auto directory = (root + "/notebook-config").toStdString();
+    const auto fixture = Synthetic("translated-", true, true);
+    const auto french = input + "/message/us/usf.gmsg";
+    Write(input + "/message/us/use.gmsg", fixture);
+    const auto mount = [&](bool selected, bool compatible) {
+        Popups::StartSession(MM3D::Region::USA, selected);
+        const auto path = T::Mount(directory);
+        Check(!path.empty() && T::active.load()->SupportsNotebook() == compatible,
+              "translation remains mounted with correct Notebook availability");
+        Check(Popups::enabled == (selected && compatible), "Notebook runtime matches pack");
+        return QString::fromStdString(path) + "message/us/";
+    };
+    Write(french, fixture);
+    Check(T::Import(input.toStdString(), directory).empty(), "import Notebook pack");
+    for (const auto language : {MM3D::FanText::Off, MM3D::FanText::Polish}) {
+        Check(T::SetLanguage(directory, language), "set Notebook pack language");
+        Bombers::requested = language != MM3D::FanText::Off;
+        const auto original = mount(false, true);
+        const auto english = Read(original + "use.gmsg");
+        const auto other = Read(original + "usf.gmsg");
+        const auto session = mount(true, true);
+        for (bool first : {false, true}) {
+            Memory expected(first ? english : other);
+            Check(Word(expected.bytes, 8) == (Bombers::requested ? Bombers::Count : Bombers::OriginalCount),
+                  "Notebook supports both original and expanded Bomber tables");
+            for (auto id : Popups::notices) {
+                if (id) Put(expected.bytes, expected.Row(id) + 8, 0xcc0000);
+            }
+            for (U32 id = 0x52d1; id <= 0x530e; ++id) {
+                const auto row = expected.Row(id), start = Word(expected.bytes, row + 12);
+                Put(expected.bytes, row + 8, 0xff0000);
+                Put(expected.bytes, row + 12, start + 8);
+                Put(expected.bytes, row + 16, 12 + (id % 7) * 2);
+                expected.bytes[start + 12] = 0x2b;
+            }
+            Check(Read(session + (first ? "use.gmsg" : "usf.gmsg")) == expected.bytes,
+                  "only style, sound and closing command change, including padded rumors");
+        }
+        const auto restored = mount(false, true);
+        Check(Read(restored + "use.gmsg") == english && Read(restored + "usf.gmsg") == other &&
+              Read(french) == fixture, "restart restores both slots and preserves input");
+    }
+    Bombers::requested = false;
+    const auto row = Memory(fixture).Row(0x530e);
+    const auto start = Word(fixture, row + 12);
+    for (unsigned fault = 0; fault < 5; ++fault) {
+        auto bad = fixture;
+        switch (fault) {
+        case 0: bad[start + 12] = 0x2b; break; // unexpected command
+        case 1: bad[start + Word(bad, row + 16) - 1] = 1; break; // invalid trailing byte
+        case 2: Put(bad, row, 0x530f); break; // missing rumor
+        case 3: Put(bad, Memory(bad).Row(0x2163) + 8, 0xff0001); break; // incompatible notice
+        case 4: // A shared payload must never be edited through a second message.
+            const auto alias = Memory(bad).Row(8);
+            Put(bad, alias + 12, start);
+            Put(bad, alias + 16, Word(bad, row + 16));
+            break;
+        }
+        Write(french, bad);
+        Check(T::Import(input.toStdString(), directory).empty(), "import pack with unsupported notices");
+        const auto before = mount(false, false);
+        const auto english = Read(before + "use.gmsg"), other = Read(before + "usf.gmsg");
+        const auto after = mount(true, false);
+        Check(Read(after + "use.gmsg") == english && Read(after + "usf.gmsg") == other,
+              "one incompatible slot leaves all slots unchanged");
+    }
+    Popups::StartSession(0, false);
     T::active.store(nullptr);
 }
 // The same place can appear in a centered banner and an edge-aligned map label.
@@ -624,6 +721,7 @@ int main(int argc,char** argv) {
     CustomMenuArtwork();
     RegionalBossTitles();
     BomberTranslations(temp.path());
+    NotebookTranslations(temp.path());
     Detection(temp.path());
     GameLanguageSlots(temp.path());
     const auto input=temp.path()+"/input", config=temp.path()+"/config";
@@ -689,7 +787,9 @@ int main(int argc,char** argv) {
         }
         Exercise(real);
         if (argc == 3) {
+            MM3D::ClassicWell::requested = true;
             CheckBomberLayer(real, static_cast<Fan::Language>(std::stoi(argv[2])));
+            MM3D::ClassicWell::requested = false;
             MM3D::PlayerSettings::boot_text_language =
                 MM3D::PlayerSettings::BootTextLanguage(T::active.GameLanguage(5));
             Check(Fan::Current() == static_cast<Fan::Language>(std::stoi(argv[2])),

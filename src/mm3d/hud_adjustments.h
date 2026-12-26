@@ -24,6 +24,7 @@ struct Layout {
     float heart_spacing=1, rupee_key_spacing=0, magic_width=1, magic_height=1;
     float magic_one_row_y=0, magic_two_row_y=0;
     float textbox_y=0, textbox_scale=1;
+    Pose n64_clock;
     Pose counter, ammo;
     float digit_spacing=0, ammo_spacing=0;
     bool operator==(const Layout&) const = default;
@@ -65,6 +66,7 @@ inline Layout Compose(Layout base,const Layout& offset) {
         base.button_y[i]+=offset.button_y[i];
     }
     base.overall*=offset.overall;
+    base.n64_clock=Compose(base.n64_clock,offset.n64_clock);
     base.top+=offset.top;
     base.bottom+=offset.bottom;
     base.left+=offset.left;
@@ -100,7 +102,7 @@ struct Options {
     float opacity=1,banner_darkness=0;
     float magic_border_scale=1;
     bool hide_minimap=false,hide_menu_prompts=false,mirror_item_buttons=true;
-    bool animate_clock=false, bounce_rupees=false;
+    bool use_n64_clock=false, animate_clock=false, bounce_rupees=false;
     RupeeBounceMotion rupee_motion;
     SunPivot sun_pivot;
     HudSampling::Mode filtering=HudSampling::DefaultMode;
@@ -143,11 +145,13 @@ inline void ToggleMinimap(){
 inline std::array<std::atomic<float>,6> button_x{},button_y{};
 inline std::atomic<float> overall{1},top{0},bottom{0},left{0},right{0},heart_spacing{1};
 inline std::atomic<float> reference_overall{1};
+inline std::atomic<float> n64_clock_x{0}, n64_clock_y{0}, n64_clock_scale{1};
 inline std::atomic<float> magic_height_factor{1},magic_width{1},rupee_key_spacing{0};
 inline std::atomic<float> magic_border_scale{1};
 inline std::array<std::atomic<float>,Count> elements{1,1,1,1,1,1,1,1,1,1},x{},y{};
 inline std::atomic<float> magic_one_row_y{0},magic_two_row_y{0};
 inline float OverallScale(){return overall.load();}
+inline float N64ClockScale(){return OverallScale()*n64_clock_scale.load();}
 inline float LayoutZoom(){return OverallScale()/reference_overall.load();}
 inline float LocalScale(Part part){return elements[part].load();}
 inline float Scale(Part part){return OverallScale()*LocalScale(part);}
@@ -179,6 +183,7 @@ inline void ApplyResolved(const Options& o,const Layout& l,float reference_scale
     textbox_y=l.textbox_y; textbox_scale=l.textbox_scale;
     for(unsigned i=0;i<ButtonKeys.size();++i){button_x[i]=l.button_x[i];button_y[i]=l.button_y[i];}
     reference_overall=reference_scale;
+    n64_clock_x=l.n64_clock.x; n64_clock_y=l.n64_clock.y; n64_clock_scale=l.n64_clock.scale;
     overall=l.overall;top=l.top;bottom=l.bottom;left=l.left;right=l.right;
     magic_one_row_y=l.magic_one_row_y;magic_two_row_y=l.magic_two_row_y;
     magic_height_factor=l.magic_height;magic_width=l.magic_width;

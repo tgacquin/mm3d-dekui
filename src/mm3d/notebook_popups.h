@@ -4,7 +4,12 @@
 #include <atomic>
 #include <cstdint>
 #include "mm3d/region.h"
-namespace MM3D::NotebookPopups::NpcClose {
+namespace MM3D::NotebookPopups {
+constexpr bool IsFailure(std::uint32_t message) {
+    return message >= 0x4e47 && message <= 0x4e73;
+}
+
+namespace NpcClose {
 using Word = std::uint32_t;
 constexpr Word Start = 0x1d1a48, AfterLoad = Start + 4, Dispatch = 0x1d7870;
 // The ordinary dispatch path always sets r5 to 17. This marker survives
@@ -49,6 +54,48 @@ bool Supported(M& m) {
     return true;
 }
 
+// MM3D checks the cycle flag first, then looks up the permanent person record
+// at 1d2960. Schedule rows are not in event ID order. Leave unknown rows to MM3D.
+constexpr Word Schedule = 0x72f060, People = 0x7751d8 + 0x19cc, Events = 0x7751d8 + 0x18ac;
+// Match MM3D's failure flag lookup (1bb3c4) and saved status checks (1d28b4).
+// Leave skipped records on the native path, which still updates the cycle flag.
+template <class M>
+bool CanReportFailure(M& m, Word flag) {
+    constexpr Word count = 122, stride = 92;
+    const Word rows = m.Read32OrNullopt(Schedule + 0xc).value_or(0);
+    if (!flag || !rows || (rows & 3) || rows > 0xffffffffu - count * stride)
+        return false;
+    for (Word i = 0; i < count; ++i) {
+        const auto row = m.Read32OrNullopt(rows + stride * i + 76);
+        if (!row)
+            return false;
+        if ((*row & 0xffff) == flag) {
+            const Word state = m.Read8(Events + 2 * i);
+            return !(state & 0x40) && (state & 0x30) != 0x10;
+        }
+    }
+    return false;
+}
+
+template <class M>
+bool CanNotify(M& m, Word event, Word flag, Word message) {
+    if (IsFailure(message))
+        return CanReportFailure(m, flag);
+    if (event > 29) // Quest updates have their own notification rules.
+        return true;
+    const Word rows = m.Read32OrNullopt(Schedule + 0x10).value_or(0);
+    if (!rows || (rows & 3) || rows > 0xffffffffu - 28 * 76)
+        return false;
+    for (Word i = 0; i < 28; ++i) {
+        const auto row = m.Read32OrNullopt(rows + 76 * i);
+        if (!row)
+            return false;
+        if ((*row >> 16) == flag)
+            return !(m.Read8(People + 2 * i) & 1);
+    }
+    return false;
+}
+
 template <class M, class R, class Table>
 bool Eligible(M& m, const R& r, Press press, std::int64_t now, const Table& messages) {
     if (r[6] != 1 || (r[0] != 7 && r[0] != 8 && r[0] != 12))
@@ -62,6 +109,10 @@ bool Eligible(M& m, const R& r, Press press, std::int64_t now, const Table& mess
     // Only a direct native call to CloseTextbox or its wrapper. Leave forced
     // cleanup, timed text, nested chains and receipt processing to MM3D.
     const Word lr = r[14];
+    // The Bomb Shop Lady tests the queue at 2b4b58 immediately after closing.
+    // Let the normal close drain it so she waits for the popup before the iris wipe.
+    if (lr == 0x2b4b38)
+        return false;
     if (lr < 0x100004 || lr > 0x620000 || (lr & 3))
         return false;
     const Word call = m.Read32OrNullopt(lr - 4).value_or(0);
@@ -77,10 +128,11 @@ bool Eligible(M& m, const R& r, Press press, std::int64_t now, const Table& mess
         !messages[event] || m.Read16(0x689270 + event * 2) != messages[event])
         return false;
     const Word flag = m.Read16(0x6894d4 + event * 2);
-    return (flag & 255) && !(m.Read8(0x7751d8 + 0x1250 + (flag >> 8)) & flag);
+    return (flag & 255) && !(m.Read8(0x7751d8 + 0x1250 + (flag >> 8)) & flag) &&
+           CanNotify(m, event, flag, messages[event]);
 }
-} // namespace MM3D::NotebookPopups::NpcClose
-namespace MM3D::NotebookPopups {
+} // namespace NpcClose
+
 using U = std::uint32_t;
 using T = std::int64_t;
 constexpr U SVC = 0xfff180, cue = 0x010007c1, failureCue = 0x010007dc, owned = 0x40000;
@@ -102,6 +154,7 @@ enum Hook : U {
     SoundPriority,
     ActorClose,
     ActorAdvance,
+    QueueEvent,
     HookCount
 };
 constexpr std::array<Point, HookCount> sites{{
@@ -115,7 +168,8 @@ constexpr std::array<Point, HookCount> sites{{
     {0x5683c8, 0xe1a00009},         // Bomber advances the final rumor line
     {0x5d2168, 0xe59d006c},         // default player priority for a single sound request
     {NpcClose::Start, 0xe5940314},  // before an actor starts closing its textbox
-    {NpcClose::Advance, 0xe2000003} // actor advance, excluding choices
+    {NpcClose::Advance, 0xe2000003}, // actor advance, excluding choices
+    {0x220528, 0xe003300c} // event flag check before the duplicate return
 }};
 constexpr U notices[] = {
     // Indexed by MM3D schedule event, zero for events with no notification.
@@ -152,10 +206,18 @@ bool CodeMatches(M& m) {
     for (const auto& p : sites)
         if (m.Read32OrNullopt(p.pc) != p.word)
             return false;
-    constexpr U checks[][2]{{0x5683cc, 0xebf21b95}, {0x5686e4, 0x309fec},   {0x5684ac, 0xebf19a5c},
+    constexpr U checks[][2]{{0x1bb3ec, 0xe596500c}, {0x1bb3e4, 0xe3a0904c}, {0x1bb438, 0xe35c007a},
+                            {0x1d28c4, 0xe3100040}, {0x1d28dc, 0xe2000030}, {0x1d28e0, 0xe3500010},
+                            {0x1c12e4, 0x7751d8},
+                            {0x5683cc, 0xebf21b95}, {0x5686e4, 0x309fec},   {0x5684ac, 0xebf19a5c},
                             {0x5d1f5c, 0xe92d4fff}, {0x5d1f60, 0xe24dd0a4}, {0x5d2174, 0xe58d0078},
                             {0x5d2290, 0xebfffb29}, {0x1d2c9c, 0x6894d4},   {0x1d78ec, 0x83ed},
-                            {0x1d83a8, 0x83ed},     {0x1cee44, 0xe3a00008}};
+                            {0x1d83a8, 0x83ed},     {0x1cee44, 0xe3a00008}, {0x18f134, NpcClose::Schedule},
+                            {0x1bb394, 0xe5922010}, {0x1bb3a4, 0xe1d330b2}, {0x1bb3b4, 0xe350001c},
+                            {0x1b41d0, 0xe2800b06}, {0x1b41d4, 0xe2800f73}, {0x1b41dc, 0x7751d8},
+                            {0x1d2988, 0xe3100001},    {0x220508, 0xe2800020},   {0x220518, 0xe1140005},
+                            {0x220524, 0xe5dcc250},    {0x220530, 0xe3530000},   {0x220534, 0x0a000003},
+                            {0x220548, 0xe5d033cd},    {0x22054c, 0xe3720001},   {0x22056c, 0x11c02eb2}};
     for (const auto& p : checks)
         if (m.Read32OrNullopt(p[0]) != p[1])
             return false;
@@ -165,7 +227,7 @@ inline U Site(U pc, U word) {
     if (!enabled)
         return 0;
     if ((pc < 0x1cd08c || pc > 0x1d86b4) && pc != NpcClose::Advance && pc != 0x5683c8 &&
-        pc != 0x5d2168)
+        pc != 0x5d2168 && pc != sites[QueueEvent].pc)
         return 0;
     for (U i = 0; i < sites.size(); ++i)
         if (sites[i].pc == pc && sites[i].word == word)
@@ -250,7 +312,7 @@ inline void Reset() {
 inline std::atomic<T> gate{}, started{};
 // All 45 failure rows share these message IDs across the supported regions.
 constexpr U CueFor(U id) {
-    return id >= 0x4e47 && id <= 0x4e73 ? failureCue : cue;
+    return IsFailure(id) ? failureCue : cue;
 }
 inline std::atomic<U> handle{}, expectedCue{cue};
 inline bool heard{};
@@ -321,6 +383,26 @@ void Input(M& m, U& pad, T now) {
 }
 template <class M, class R>
 void Handle(M& m, R& r, U site, T now) {
+    if (site == QueueEvent) {
+        r[3] &= r[12]; // displaced AND, preserving the native ownership test's flags
+        // Some rewards queue quest updates without a message ID, then attach
+        // the receipt to the NPC record. A duplicate NPC skips the native
+        // owner store. Keep its receipt so MM3D waits for that textbox to close.
+        const U ctx = r[0], event = r[1], receipt = r[2];
+        if (!r[3] || !(r[4] & owned) || !event || event > 29 || !receipt || receipt > 0xff ||
+            !ctx || m.Read16(ctx + 0x3e2) != 0xffff)
+            return;
+        const U count = m.Read8(ctx + 0x3cd);
+        if (!count || count > 10) return;
+        for (U i = 0; i < count; ++i) {
+            const U pending = m.Read16(ctx + 0x3ce + 2 * i);
+            if (pending > 29 && pending < std::size(notices) && notices[pending]) {
+                m.Write16(ctx + 0x3e2, receipt);
+                break;
+            }
+        }
+        return;
+    }
     if (site == ActorAdvance) {
         NpcClose::Observe(m, r, now);
         return;
@@ -413,7 +495,8 @@ void Handle(M& m, R& r, U site, T now) {
             (caller != 0x1d7874 && caller != 0x1d7e6c && caller != 0x1cd040))
             return;
         const U play = r[8] - 0x8020, box = m.Read32(sp + 0x54);
-        if (!box || m.Read32(box + 0x444) != play || m.Read16(r[5] + 2 * id) != notices[id])
+        if (!box || m.Read32(box + 0x444) != play || m.Read16(r[5] + 2 * id) != notices[id] ||
+            !NpcClose::CanNotify(m, id, m.Read16(0x6894d4 + 2 * id), notices[id]))
             return;
         if (q.play != play || q.box != box)
             q = Queue{play, box};

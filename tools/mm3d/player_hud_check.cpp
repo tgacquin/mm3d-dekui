@@ -369,16 +369,24 @@ void MenuIsolationChecks() {
     }
     ApplyNativeLayout({});
 }
+void CheckHudFade(Memory& m,U32 game,bool hidden) {
+    std::array<float,16> steps{};
+    steps[11]=.125f;steps[12]=-.125f;
+    P::ApplyFadeSteps(m,game,false,steps);
+    assert(steps[11]==(hidden?-.125f:.125f) && steps[12]==-.125f);
+    for(bool a:{false,true}) {
+        std::array<U32,16> regs{},fp{};
+        regs[a?1:8]=game;fp[1]=std::bit_cast<U32>(.5f);
+        P::ApplyActionOpacity(m,a,regs,fp);
+        assert(std::bit_cast<float>(fp[1])==(hidden?0.f:.5f));
+    }
+}
 void WaterValveFadeChecks() {
     Memory m;
     const U32 game=m.Alloc(0x2100),other=m.Alloc(0x150),valve=m.Alloc(0x46c);
     m.words[game+0x148]=0x49;m.words[game+0x20d0]=other;m.words[other+0x134]=valve;
     m.words[valve]=0x0901010c;m.words[valve+0x140]=0x4d49d8;
-    const auto expect=[&](bool hiding) {
-        std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
-        P::ApplyFadeSteps(m,game,false,steps);
-        assert(steps[11]==(hiding?-.125f:.125f) && steps[12]==-.125f);
-    };
+    const auto expect=[&](bool hiding){CheckHudFade(m,game,hiding);};
     for(U32 action:{0x305650u,0x37f104u,0x305578u,0x305650u,
                     0x2c84e0u,0x33bc74u,0x2a8ca4u}) {
         m.words[valve+0x20c]=action;
@@ -398,11 +406,7 @@ void HoneyDarlingLiftFadeChecks() {
     const U32 game=m.Alloc(0x2100),other=m.Alloc(0x308),host=m.Alloc(0x1078);
     m.words[game+0x148]=0x11;m.words[game+0x20f4]=other;m.words[other+0x134]=host;
     m.words[host]=0xff040080;m.words[host+0x140]=0x356c6c;
-    const auto expect=[&](bool hiding) {
-        std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
-        P::ApplyFadeSteps(m,game,false,steps);
-        assert(steps[11]==(hiding?-.125f:.125f) && steps[12]==-.125f);
-    };
+    const auto expect=[&](bool hiding){CheckHudFade(m,game,hiding);};
     for(U32 lift:{0x425dc0u,0x425c2cu,0x49ca58u}) {
         m.words[host+0x304]=lift;expect(true);
         m.words[host+0x304]=0x243130;expect(false); // First playable frame.
@@ -418,11 +422,7 @@ void MinigameDialogueFadeChecks() {
         m.words[window+0x3f4]=message;
         for(U32 owner:{game,other})for(U32 open:{0u,1u,4u,13u}) {
             m.words[window+0x444]=owner;m.words[window+0x3dc]=open;
-            std::array<float,16> steps{};
-            steps[11]=.125f;steps[12]=-.125f;
-            P::ApplyFadeSteps(m,game,false,steps);
-            const bool hide=full_fade && open && owner==game;
-            assert(steps[11]==(hide?-.125f:.125f) && steps[12]==-.125f);
+            CheckHudFade(m,game,full_fade && open && owner==game);
         }
     };
     expect(0x3f6,true); // "One game is 20 Rupees." Both choices share the textbox.
@@ -443,16 +443,7 @@ void MinigameResultFadeChecks() {
         m.words[player+0x11db0]=flags;
         m.words[window+0x3dc]=message?1:0;
         m.words[window+0x3f4]=message;
-        std::array<float,16> steps{};
-        steps[11]=.125f;steps[12]=-.125f;
-        P::ApplyFadeSteps(m,game,false,steps);
-        assert(steps[11]==(hiding?-.125f:.125f) && steps[12]==-.125f);
-        for(bool a:{false,true}) {
-            std::array<U32,16> regs{},fp{};
-            regs[a?1:8]=game;fp[1]=std::bit_cast<U32>(1.f);
-            P::ApplyActionOpacity(m,a,regs,fp);
-            assert(std::bit_cast<float>(fp[1])==(hiding?0.f:1.f));
-        }
+        CheckHudFade(m,game,hiding);
     };
     check(4,0,0,false); // Playing.
     check(6,0x20,0,true); // Player locked before the host speaks.
@@ -501,7 +492,7 @@ void TimedGameplayNoticeChecks() {
     const auto check=[&](U32 id,bool show,bool fading=false) {
         m.words[window+0x3f4]=id;
         const auto message=P::ActiveHudMessage(m,game);
-        assert(P::KeepHudVisibleDuringMessage(m,message)==(show || fading));
+        assert(message.notice==(show || fading));
         std::array<float,16> steps{};steps[11]=.125f;steps[12]=-.125f;
         P::ApplyFadeSteps(m,game,true,steps);
         assert(steps[11]==(fading?-.125f:.125f) && steps[12]==(show?.125f:-.125f));
@@ -597,7 +588,73 @@ void GameplayMessageTransitionChecks() {
         }
     }
 }
+void DialogueHeartFadeChecks() {
+    Memory m;P::Hook hook;
+    const U32 hud=m.Layout("Hud2"),group=m.Widget("heart_g"),hearts=m.Widget("heart_status");
+    const U32 slot=m.Widget("heart00"),heart=m.Layout("Heart"),buttons=m.Widget("item_button_g");
+    const U32 meter=m.Widget("magic_gauge_g"),window=m.Layout("MessageWindow",0,0,0x448);
+    const U32 outer=m.Widget("non_essential_g"),rupees=m.Widget("rupee_g");
+    m.Children(hud+8,{group,buttons,outer});m.Children(outer,{rupees});
+    m.Children(group,{hearts});m.Children(hearts,{slot,meter});
+    m.words[slot+0x20]=heart;
+    const U32 context=m.Alloc(0x170),game=m.Alloc(0xccbc);
+    m.words[0x72f5c0]=context;m.words[context+0x16c]=game;m.words[game+0x13c]=0x402;
+    m.words[0x6b3724]=window;m.words[window+0x444]=game;
+    m.words[0x7cff70]=0x7f8100;m.words[0x7d3e38]=0xe58501f0;m.words[0x7f82f4]=buttons;
+    m.words[buttons+0x84]=1;
+    const auto bits=[](float x){return std::bit_cast<U32>(x);};
+    enum class Mode { Dialogue, Gameplay, Native };
+    const auto check=[&](U32 scene,U32 message,Mode mode,U32 phase=7) {
+        m.words[game+0x148]=scene;m.words[window+0x3f4]=message;m.words[window+0x3dc]=phase;
+        for(float button:{0.f,.25f,1.f})for(float own:{0.f,.5f,1.f})for(float counter:{0.f,.5f,1.f}) {
+            m.words[outer+0x80]=bits(counter);m.words[rupees+0x134]=bits(.5f*counter);
+            m.words[buttons+0x80]=bits(button);m.words[group+0x80]=bits(own);
+            m.words[heart+8+0x134]=bits(.5f*own);
+            m.words[meter+0x134]=bits(own);
+            const auto before=m.words;
+            hook.Begin(m,hud);
+            const float common=std::min(button,counter);
+            const float limit=mode==Mode::Dialogue?common:mode==Mode::Gameplay?counter:1.f;
+            assert(m.words.at(heart+8+0x134)==bits(.5f*std::min(own,limit)));
+            assert(m.words.at(meter+0x134)==bits(scene==0x26?own:std::min(own,common)));
+            assert(m.words.at(rupees+0x134)==bits(.5f*common));
+            hook.End(m);assert(m.words==before);
+        }
+    };
+    for(U32 timer:{5u,0u}) {
+        m.words[MM3D::PhotoCapture::ActiveSave+0x3544]=timer;
+        check(0x11,0x2888,Mode::Dialogue); // Honey & Darling, fell off the platform.
+    }
+    for(U32 phase:{1u,7u,13u}) {
+        check(0x2e,0x2794,Mode::Dialogue,phase); // Postman after the prize.
+        for(U32 id:{0x2927u,0x2928u,0x2929u})check(0x6d,id,Mode::Dialogue,phase);
+    }
+    check(0x2e,0x1234,Mode::Dialogue); // No message ID exception needed.
+    check(0x26,0x2199,Mode::Native); // Great Fairy.
+    check(0x11,0x52,Mode::Native); // Gameplay notice.
+    check(0x11,0,Mode::Gameplay,0); // A button-only fade must not hide health.
+    check(0x2e,0x2794,Mode::Gameplay,0); // Closed, with the previous ID still present.
+    m.words[window+0x444]=game+4;check(0x11,0x2888,Mode::Native);
+    m.words[window+0x444]=game;
+    // Half opacity on top of a partial dialogue fade. The meter is inside
+    // heart_status, so traversing both groups must scale it just once.
+    H::Options options;options.opacity=.5f;ApplyNativeLayout(options);
+    m.words[group+0x80]=m.words[meter+0x134]=bits(1.f);
+    m.words[outer+0x80]=m.words[rupees+0x134]=bits(.5f);
+    m.words[buttons+0x80]=bits(.25f);m.words[heart+8+0x134]=bits(.5f);
+    const auto before=m.words;
+    hook.Begin(m,hud);
+    assert(m.words.at(heart+8+0x134)==bits(.0625f));
+    assert(m.words.at(meter+0x134)==bits(.125f));
+    assert(m.words.at(rupees+0x134)==bits(.125f));
+    hook.End(m);assert(m.words==before);
+    ApplyNativeLayout({});
+
+    m.words[meter+0xd4]=14;m.words[rupees+0xd4]=14;
+    check(0x6d,0x2927,Mode::Dialogue); // Neither individual widget needs to be visible.
+}
 void OpacityChecks() {
+    DialogueHeartFadeChecks();
     TimedGameplayNoticeChecks();
     GameplayMessageTransitionChecks();
     {
@@ -613,8 +670,8 @@ void OpacityChecks() {
                          0x721u,0x722u,0x723u,0x724u,0x725u,0x72bu,0x72cu,0x72du,0x1b93u,0x1b95u,
                          0x59d8u,0x5a00u,0x5a04u,0x5a05u,0x5a06u})for(U32 phase:{1u,4u,13u,0u}) {
             m.words[window+0x3f4]=message;m.words[window+0x3dc]=phase;
-            assert(P::ActiveHudMessage(m,game)==(phase?message:0));
-            assert(!P::ActiveHudMessage(m,game+4));
+            assert(P::ActiveHudMessage(m,game).id==(phase?message:0));
+            assert(!P::ActiveHudMessage(m,game+4).id);
             std::array<float,16> steps{};
             steps[11]=.125f;steps[12]=-.125f;
             const float map_step=P::ApplyFadeSteps(m,game,true,steps);
@@ -775,6 +832,68 @@ void TimerAnchorChecks() {
         auto adjusted=m.words;hook.Begin(m,embedded);hook.End(m);assert(m.words==adjusted);
         hook.End(m);assert(m.words==before);
     }
+    // The N64 clock replaces only the clock roots. Its position and
+    // scale come from the same player/editor settings as the regular clock.
+    namespace N=MM3D::N64Clock;
+    m.words=original;
+    m.words[MM3D::DeathPenalties::Day]=3;
+    m.words[MM3D::DeathPenalties::Time]=0x12340800;
+    m.words[MM3D::FastTime::ExtraTimeSpeed]=0xffffffffu;
+    H::Options preview;
+    preview.player.parts[H::Clock]={7,-4,1.25f};
+    preview.authored.parts[H::Clock]={-1,1,.8f};
+    preview.player.overall=1.5f;preview.player.bottom=2;preview.opacity=.5f;
+    H::ApplyResolved(preview,H::Compose(preview.authored,preview.player),1.f);
+    const auto initial=m.words;
+    N::enabled=true;
+    hook.Begin(m,hud);
+    auto view=N::Snapshot();
+    assert(view.day==3 && view.ticks==0x800 && view.inverted);
+    assert(view.x==206 && view.bottom==225 && view.scale==1.5f);
+    assert(std::abs(view.opacity-.3f)<.0001f);
+    for(auto pane:{clock,countdown})assert(!(m.words.at(pane+0xd4)&1));
+    assert(m.words.at(timer+0xd4)&1);
+    hook.End(m);assert(m.words==initial);
+    MM3D::OnGuestFrame();MM3D::OnGuestFrame();assert(!N::Snapshot().opacity);
+    // Moon crash writes day 4 and 06:00 + 10 ticks before the screen fades.
+    // Neither native clock should peek through, even if the counter fades first.
+    namespace Fade=MM3D::NativeStartup;
+    for(auto [address,word]:Fade::FadeGuards)m.words[address]=word;
+    const auto cover=m.Alloc(0x248);
+    m.words[cover+0xc]=std::bit_cast<U32>(400.f);
+    m.words[cover+0x10]=std::bit_cast<U32>(240.f);
+    m.words[Fade::FadeManager+8]=1;m.words[Fade::FadeManager+0x338]=cover;
+    for(U32 q=0;q<6;++q)m.words[Fade::FadeManager+0x14+4*q]=q==2;
+    m.words[Fade::FadeManager+0x578+2*0x600]=cover;
+    m.words[MM3D::DeathPenalties::Day]=4;
+    m.words[MM3D::DeathPenalties::Time]=0x1234400a;
+    for(float fade:{0.f,.5f,1.f}) {
+        m.words[cover+0x16c]=std::bit_cast<U32>(fade);
+        const auto before=m.words;
+        hook.Begin(m,hud);
+        for(auto pane:{clock,countdown})assert(!(m.words.at(pane+0xd4)&1));
+        assert(m.words.at(timer+0xd4)&1);
+        const auto end=N::Snapshot();
+        assert(end.FinalHours() && end.ticks==0x4000 && end.day==3);
+        assert(std::abs(end.opacity-.3f*(1-fade))<.0001f);
+        hook.End(m);assert(m.words==before);
+    }
+    m.words[clock+0xd4]=0;m.words[counter+0xd4]=0;
+    hook.Begin(m,hud);assert(!(m.words.at(countdown+0xd4)&1));hook.End(m);
+    N::enabled=false;
+    hook.Begin(m,hud);assert(m.words.at(countdown+0xd4)&1);hook.End(m);
+    N::enabled=true;
+    m.words=initial;
+    m.words[MM3D::DeathPenalties::Time]=0x4000;
+    hook.Begin(m,hud);assert(N::Snapshot().day==3 && !N::Snapshot().FinalHours());hook.End(m);
+    m.words[MM3D::DeathPenalties::Day]=0;
+    hook.Begin(m,hud);assert(m.words.at(clock+0xd4)&1);hook.End(m);
+    m.words=initial;
+    m.words[clock+0xd4]=m.words[countdown+0xd4]=0;
+    hook.Begin(m,hud);assert(!N::Snapshot().opacity);hook.End(m);
+    m.words=initial;N::enabled=false;
+    hook.Begin(m,hud);assert(m.words.at(clock+0xd4)&1);hook.End(m);
+    assert(m.words==initial);
     m.words=original;
     const auto stopwatch=quad("icon_timer_pane",148,7,12,18);
     m.Children(embedded+8,{stopwatch,digits,alternate});
@@ -1360,28 +1479,6 @@ void HeartSpacingChecks() {
     m.words[game+0x148]=0x6d;m.words[0x687c14]=0xffff;
     const U32 window=m.Layout("MessageWindow",0,0,0x448);
     m.words[0x6b3724]=window;m.words[window+0x444]=game;m.words[window+0x3dc]=7;
-    for(U32 id:{0x291cu,0x2925u,0x2926u,0x2927u,0x2928u,0x2929u}) {
-        m.words[window+0x3f4]=id;
-        check_hearts(id>=0x2927);
-    }
-    m.words[window+0x444]=game+4;check_hearts(false);
-    m.words[window+0x444]=game;m.words[window+0x3dc]=0;check_hearts(false);
-
-    // Only the Postman's follow-up after the prize, while its textbox is active.
-    m.words[game+0x148]=0x2e;m.words[window+0x3f4]=0x2794;
-    for(U32 phase:{1u,7u,13u,0u}) {
-        m.words[window+0x3dc]=phase;
-        check_hearts(phase!=0);
-    }
-    m.words[window+0x3dc]=7;
-    m.words[window+0x444]=game+4;check_hearts(false);
-    m.words[window+0x444]=game;m.words[game+0x148]=0x6d;check_hearts(false);
-    m.words[game+0x148]=0x2e;
-    for(U32 id:{0x2790u,0x2791u,0x2793u,0x2795u,0x279au}) {
-        m.words[window+0x3f4]=id;
-        check_hearts(false);
-    }
-
     // Keep the fountain's native heart visibility through the notice and its closing fade.
     namespace N=MM3D::NotebookPopups;
     constexpr U32 wisdom=0x2199;

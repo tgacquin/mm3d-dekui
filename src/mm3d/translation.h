@@ -33,11 +33,18 @@ struct Archive {
     std::map<U32, Entry> entries;
     U32 archive_size{}, count{};
     bool bomber_compatible = false;
+    bool notebook_compatible = false;
 };
 struct Pack {
     std::map<U32, Archive> archives;
     std::string romfs;
     std::shared_ptr<void> session_files;
+    bool SupportsNotebook() const {
+        for (const auto& [slot, archive] : archives)
+            if (!archive.notebook_compatible)
+                return false;
+        return !archives.empty();
+    }
 };
 // Published only when mounting the game, never while a dialogue is open.
 class SessionPack {

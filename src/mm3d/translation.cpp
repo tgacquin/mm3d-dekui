@@ -17,6 +17,9 @@
 #include "common/logging/log.h"
 #include "mm3d/single_screen_text_data.h"
 #include "mm3d/classic_bombers.h"
+#include "mm3d/notebook_popups.h"
+#include "mm3d/classic_well.h"
+#include "mm3d/classic_well_dialogue.h"
 #include "mm3d/classic_bomber_fan.h"
 #include "mm3d/classic_owl_text_data.h"
 #include "mm3d/classic_owl_return_text.h"
@@ -131,12 +134,75 @@ bool BomberCompatible(const std::map<U32, Message>& messages) {
     }
     return true;
 }
+// Imported messages have already passed Parse, including the overlap check.
+// A rumor's closing command is edited in place, so reject even exact aliases
+// of its payload. Ordinary notices only need their own table flags changed.
+bool PrepareNotebook(QByteArray& bytes, const std::map<U32, Message>& messages, bool apply) {
+    using namespace NotebookPopups;
+    constexpr std::string_view end("\x7f\0\0\0", 4);
+    constexpr std::string_view rumorEnd("\x7f\0\x31\0\0\0\x7f\0\0\0", 10);
+    struct RumorEdit { U32 row, start, command; };
+    std::vector<RumorEdit> edits;
+    QSet<U32> starts;
+    const auto unpadded = [end](std::string_view text) {
+        // Some packs reserve extra UTF-16 cells after the end marker.
+        while (text.size() > end.size() && !text.ends_with(end) &&
+               text.back() == 0 && text[text.size() - 2] == 0)
+            text.remove_suffix(2);
+        return text;
+    };
+    for (const auto id : notices) {
+        if (!id) continue;
+        const auto it = messages.find(id);
+        if (it == messages.end() || it->second.metadata != 0x3fffffff)
+            return false;
+        const auto& msg = it->second;
+        const auto style = (id == 0x2151 || (id >= 0x4e47 && id <= 0x4e73)) ? 0u :
+                           id == 0x2169 ? 0x360u : 0x60u;
+        const auto text = unpadded(msg.text);
+        if ((msg.flags & 0xffff) != style || text.size() <= end.size() || !text.ends_with(end))
+            return false;
+    }
+    for (const auto& [id, msg] : messages) {
+        if (!IsRumor(id)) continue;
+        const auto text = unpadded(msg.text);
+        const U32 start = Word(bytes, msg.row + 12);
+        if (msg.metadata != 0x3fffffff || msg.flags != 0xff0060 ||
+            text.size() <= 8 + rumorEnd.size() || !text.ends_with(rumorEnd) ||
+            Word(bytes, start) != 0x32007f || Word(bytes, start + 4) != cue ||
+            starts.contains(start))
+            return false;
+        starts.insert(start);
+        edits.push_back({msg.row, start, start + U32(text.size()) - 8});
+    }
+    if (edits.size() != 62) return false;
+    for (const auto& [id, msg] : messages)
+        if (!IsRumor(id) && starts.contains(Word(bytes, msg.row + 12)))
+            return false;
+
+    if (apply) {
+        for (const auto id : notices) {
+            if (!id) continue;
+            const auto& msg = messages.at(id);
+            Put(bytes, msg.row + 8, msg.flags & 0xffff0000);
+        }
+        for (const auto& [row, start, command] : edits) {
+            // Skip the scripted jingle and return the last advance to the Bomber.
+            Put(bytes, row + 8, 0xff0000);
+            Put(bytes, row + 12, start + 8);
+            Put(bytes, row + 16, Word(bytes, row + 16) - 8);
+            qToLittleEndian<quint16>(0x2b, bytes.data() + command);
+        }
+    }
+    return true;
+}
+
 // Build local runtime variants from existing, tested DekUI messages. Imported game
 // archives stay local. All untouched entries keep
 // their original bytes, attributes and IDs. Extra capacity is allocated in the
 // imported archive, not borrowed from another message or the guest stack.
 Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {},
-                FanText::Language profile = FanText::Off) {
+                FanText::Language profile = FanText::Off, bool popups = false) {
     auto messages = Parse(bytes);
     Archive archive;
     Put(bytes, 12, language);
@@ -155,6 +221,9 @@ Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {
             messages = Parse(bytes);
         }
     }
+    archive.notebook_compatible = PrepareNotebook(bytes, messages, popups);
+    if (popups && archive.notebook_compatible)
+        messages = Parse(bytes); // Control variants must use the new flags and offsets.
     archive.count = Word(bytes, 8);
     const auto add = [&](U32 id, Kind kind, const std::vector<Variant>& replacements) {
         const auto found = messages.find(id);
@@ -479,14 +548,17 @@ bool SetLanguage(const std::string& directory, std::optional<FanText::Language> 
 
 // Regenerate the selected pack in a session-private layer. Neither a preference
 // change nor a failed conversion may overwrite a mounted archive or an import.
-static void Localize(Pack& pack, const QString& root, FanText::Language language) {
+static void Localize(Pack& pack, const QString& root, FanText::Language language, bool popups) {
 #ifndef ANDROID
     static const bool ready = (InitFanText(), true);
     (void)ready;
 #endif
-    const auto path = QString(":/mm3d/fan/%1/dialogue.json").arg(FanText::Codes[language]);
-    const auto dialogue = QJsonDocument::fromJson(Read(path)).object();
-    Require(!dialogue.isEmpty(), "Missing fan translation data.");
+    QJsonObject dialogue;
+    if (language != FanText::Off) {
+        const auto path = QString(":/mm3d/fan/%1/dialogue.json").arg(FanText::Codes[language]);
+        dialogue = QJsonDocument::fromJson(Read(path)).object();
+        Require(!dialogue.isEmpty(), "Missing fan translation data.");
+    }
     auto session = std::make_shared<QTemporaryDir>(root + "/.session-XXXXXX");
     Require(session->isValid(), "Cannot stage translated text.");
     unsigned mask = 0;
@@ -498,8 +570,17 @@ static void Localize(Pack& pack, const QString& root, FanText::Language language
         Require(Hash(bytes) == it.value().toString(), "Translation source changed.");
         if (relative.startsWith("message/us/") && Slots.contains(relative.mid(11))) {
             const auto slot = Slots.at(relative.mid(11));
-            pack.archives.at(slot) = Prepare(bytes, slot, dialogue, language);
-            mask |= slot;
+            auto& archive = pack.archives.at(slot);
+            archive = Prepare(bytes, slot, dialogue, language, popups);
+            if (ClassicWell::requested) {
+                ResourceBytes::Bytes copy(bytes.begin(), bytes.end());
+                if (ClassicWell::PrepareClues(copy, slot, true, true) && copy.size() <= MaxFile) {
+                    bytes = QByteArray(reinterpret_cast<const char*>(copy.data()), copy.size());
+                    archive.archive_size = U32(bytes.size());
+                }
+            }
+            if (language != FanText::Off)
+                mask |= slot;
         }
         Write(session->path() + "/" + relative, bytes);
     }
@@ -565,8 +646,18 @@ std::string Mount(const std::string& profile) {
         const auto root = Root(directory) + "/" + PackName(selection);
         const auto pack = LoadPack(root);
         const auto language = LanguageFrom(selection).resolved;
-        if (language != FanText::Off) Localize(*pack, root, language);
+        // Check every selectable slot before changing any of the session files.
+        const bool popups = NotebookPopups::requested && pack->SupportsNotebook();
+        if (language != FanText::Off || ClassicWell::requested || popups)
+            Localize(*pack, root, language, popups);
+        const bool prepared = popups && pack->SupportsNotebook();
+        if (popups && !prepared) {
+            // If another restoration changed compatibility, discard the whole
+            // temporary layer and rebuild every slot without pop-up edits.
+            Localize(*pack, root, language, false);
+        }
         active.store(pack);
+        NotebookPopups::enabled = prepared;
         LOG_INFO(Frontend, "Imported translation enabled with guarded DekUI message fallbacks");
         return pack->romfs;
     } catch (const std::exception& e) {

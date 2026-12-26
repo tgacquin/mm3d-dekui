@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/classic_saving.h"
+#include "mm3d/mask_inventory.h"
+#include "mm3d/repeat_chests.h"
 #include "mm3d/owl_sword.h"
 #include "mm3d/classic_owl_presentation.h"
 #include "mm3d/classic_owl_return.h"
@@ -13,7 +15,7 @@ constexpr U32 FirstSVC=0xfffa60;
 constexpr std::array<std::array<U32,2>,20> Sites{{
     {0x7d1b14,0xe5903180}, {0x7d1b2c,0xe5943180},
     {0x18da54,0xe1a04000}, {0x18ad74,0xe5900008},
-    {0x18adc0,0xe1d401b0}, {0x4bfcc8,0xe320f000},
+    {0x18adc0,0xe1d401b0}, {0x3a8ef0,0xe3a0100a},
     {0x48e9f4,0xe59f1014}, {0x346b48,0xe59f41bc}, {0x346b28,0xe1a00005},
     {0x4bfd74,0xe2841f83},
     {0x1d85bc,0xe1a04000}, {0x607504,0xe5c02058},
@@ -25,7 +27,12 @@ constexpr std::array<std::array<U32,2>,20> Sites{{
     {0x18b5e4,0xeb01d43e}, // Camera attention-urgency cue on resume.
     {0x173af4,0xe1d040d1}, // Letterbox draw: signed top/bottom bar height.
 }};
-constexpr std::array<std::array<U32,3>,18> Signatures{{
+static_assert(FirstSVC + Sites.size() <= RepeatChests::OfferSVC);
+constexpr std::array<std::array<U32,3>,22> Signatures{{
+    {0x3a8ee0,0x38,0x0d1a3966}, // Day timer dispatch and native state pointer.
+    {0x3a9170,0x04,0x2e2d0b5c},
+    {0x7d0cd8,0x0c,0xcb99ff72}, // Restoration context and going_back_in_time byte.
+    {0x7d3574,0x10,0xce414502},
     {0x7d1a74,0x158,0x4fa326fc}, {0x18da50,0xc0,0x86013a03},
     {0x18ad44,0x9c,0x4c40bdbb}, {0x346ab0,0xa0,0x6bdfc5d2},
     {0x4bfcbc,0xbc,0x04fde24f}, {0x48e9d4,0x3c,0x85437f9b},
@@ -43,7 +50,7 @@ constexpr std::array<std::array<U32,3>,18> Signatures{{
 }};
 inline U32 Instruction(U32 pc,U32 word) {
     for(unsigned i=0;i<Sites.size();++i)
-        if(i!=5 && pc==Sites[i][0]&&word==Sites[i][1])return 0xef000000| (FirstSVC+i);
+        if(pc==Sites[i][0]&&word==Sites[i][1])return 0xef000000| (FirstSVC+i);
     return word;
 }
 // The JIT patches sites lazily, so later signature checks must see the
@@ -71,6 +78,7 @@ template<class M> bool CodeMatches(M& m) {
 }
 struct Hook {
     OwlPresentation presentation;
+    RewardHistory rewards;
     U32 cycle=0,writer=0,quit=0,pending_quit=0;
     U32 pending_actor=0;
     U32 quiet_owl=0,quiet_play=0,quiet_player=0;
@@ -123,6 +131,8 @@ struct Hook {
             // prompt.  Do not require the state object's packed type/status
             // word here: JIT execution can observe the transition between
             // those fields being initialized while this instruction runs.
+            // The world has reset even if the player declines the save prompt.
+            if (r[3] == 4) rewards.NextCycle();
             if(enabled&&r[3]==4) {
                 cycle=r[0];cycle_committed=false;
                 // MessageWindow and ending layouts were initialized by Restoration.
@@ -155,7 +165,7 @@ struct Hook {
             // Capture the result BEFORE the native error handler can touch it.
             const auto result=m.Read(r[0]+8);r[0]=result.value_or(0);
             const bool success = result && (*result & 0x80000000u) == 0;
-            if(r[4]==writer&&kind!=Kind::None) native_success=success;
+            if(r[4]==writer) native_success=success;
             // The copy dialog polls this writer at 0x5b7fc4. The poller's
             // PUSH {r4,r5,r6,lr} preserves the file-select owner and caller.
             if (success && m.Read(r[13]+12)==0x5b7fc8u && m.Read(0x5b7fc4)==0xebef4b5eu) {
@@ -170,7 +180,16 @@ struct Hook {
         }
         case 4:
             r[0]=m.Read(r[4]+0x10).value_or(0)&0xffff;
-            if(r[0]==0&&r[4]==writer&&kind!=Kind::None) {
+            if (r[0] == 0 && r[4] == writer && writer != 0) {
+                // Normal saves also carry reward history. A metadata failure
+                // must never cancel a native save or change classic behavior.
+                if (native_success && slot < 3 && slot == rewards.slot)
+                    service.SaveRewards(rewards);
+                if (kind == Kind::None) {
+                    writer = 0;
+                    native_success = false;
+                    break;
+                }
                 if(enabled&&native_success&&service.Finish(slot,kind)) {
                     if(kind==Kind::Cycle)cycle_committed=true;
                     else {
@@ -184,15 +203,28 @@ struct Hook {
                 kind=Kind::None;writer=0;native_success=false;
             }
             break;
-        case 5: // Preserve native owl message and location-closing transition.
-            if(enabled && r[0]!=0 && quit==r[5]) {
-                // Native code starts its location-closing transition after the
-                // message is dismissed. Keep the checkpoint armed while that
-                // native sequence runs; the safe post-update hook below waits
-                // before returning to file select.
-                pending_quit=quit; pending_frames=20; quit=0;
+        case 5: {
+            // DayTimer also runs on ordinary day transitions. Only promote
+            // reward history on an actual rewind, just like the save state.
+            if (!enabled && !restoration_save_prompt && r[3] == r[4] + 0x10c &&
+                r[1] == 0x15d82c && m.Read(r[3]) && m.Read(r[3] + 4)) {
+                constexpr U32 context_flags = 0x7f65ac;
+                const auto flags = m.Read(context_flags);
+                if (flags && (*flags & 0x100)) {
+                    rewards.NextCycle();
+                    m.Write(context_flags, *flags & ~0x100u);
+                }
+                // Replay MM3D's native DayTelop dispatch. Skip Restoration's
+                // following STR so no save state or writer is ever started.
+                r[2] = 0x390;
+                m.Write(r[3], r[1]);
+                m.Write(r[3] + 4, r[2]);
+                r[15] = Sites[5][0] + 8;
+            } else {
+                r[1] = 10; // Displaced MOV for the prompt or Classic autosave.
             }
             break;
+        }
         case 6: // Alternate statue completion retains its native behavior.
             r[1]=m.Read(0x48ea10).value_or(0);
             break;
@@ -202,14 +234,19 @@ struct Hook {
             if(load_success) {
                 load_success=false;
                 if(r[4]!=0x7751d8)break;
+                // Read before a classic owl resume restores the permanent file.
+                rewards = service.LoadRewards(Slot(m));
                 service.PrefetchPictograph(r[4]);
-                if(!enabled)break;
-                std::vector<std::uint8_t> bytes;bytes.reserve(0x13618);
-                for(U32 n=0;n<0x13618;n+=4) {
-                    auto w=m.Read(r[4]+n);if(!w){bytes.clear();break;}
-                    for(unsigned b=0;b<4;++b)bytes.push_back((*w>>(b*8))&255);
+                if(enabled) {
+                    std::vector<std::uint8_t> bytes;bytes.reserve(0x13618);
+                    for(U32 n=0;n<0x13618;n+=4) {
+                        auto w=m.Read(r[4]+n);if(!w){bytes.clear();break;}
+                        for(unsigned b=0;b<4;++b)bytes.push_back((*w>>(b*8))&255);
+                    }
+                    if(bytes.size()==0x13618)service.Load(Slot(m),bytes);
                 }
-                if(bytes.size()==0x13618)service.Load(Slot(m),bytes);
+                // Classic resume must compare the original bytes before any repair.
+                MaskInventory::RepairLegacyOrder(m);
             }
             break;
         }

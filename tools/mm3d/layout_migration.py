@@ -14,10 +14,15 @@ PRESERVE = frozenset("""
     interpolation_60fps interpolation_cpu_vertices actor_draw_distance prop_draw_distance
     game_camera_fov cutscene_camera_fov disable_fog
     stick_click_controls single_screen_text
-    damage_multiplier red_potion_hearts blue_potion_hearts bottled_fairy_hearts weaker_enhanced_defense
+    damage_multiplier boss_damage_multiplier limit_repeat_chest_rupees limit_enemy_rewards
+    reduce_light_arrow_rewards
+    harder_deku_playground harder_honey_darling harder_town_shooting_gallery harder_swamp_shooting_gallery
+    harder_swordsman_school
+    red_potion_hearts blue_potion_hearts bottled_fairy_hearts weaker_enhanced_defense
+    heart_drop_rate rupee_drop_rate magic_drop_rate ammo_drop_rate
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
     lose_rupees_on_death advance_six_hours_on_death world_ends_on_death fast_time
-    double_prices price_multiplier disable_bomber_approach sword_activate_owls classic_double_time classic_fairy_rewards classic_bombers classic_notebook_popups classic_saving
+    double_prices price_multiplier disable_bomber_approach sword_activate_owls classic_double_time classic_fairy_rewards classic_koume_rewards classic_bombers classic_bomber_locations classic_stone_mask classic_stray_fairies classic_anju_kafei classic_boss_warps classic_soaring classic_tatl classic_octoroks classic_deku_palace classic_goron_elder project_restoration classic_well classic_spider_house classic_notebook_popups classic_saving
 """.split())
 
 

@@ -31,6 +31,9 @@
 #include "core/system_titles.h"
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/restoration_startup.h"
+#include "mm3d/classic_anju_kafei.h"
+#include "mm3d/classic_well.h"
+#include "mm3d/project_restoration_patch.h"
 #endif
 #include "network/network.h"
 
@@ -167,12 +170,24 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
             bss_page_size;
 
         // Apply patches now that the entire codeset (including .bss) has been allocated
+#ifdef ENABLE_MM3D_PRESENTATION
+        const MM3D::ProjectRestoration::Snapshot restoration{
+            program_id, code, MM3D::ProjectRestoration::requested_disabled.load()};
+#endif
         const ResultStatus patch_result = overlay_ncch->ApplyCodePatch(code);
         if (patch_result != ResultStatus::Success && patch_result != ResultStatus::ErrorNotUsed)
             return patch_result;
 
 #ifdef ENABLE_MM3D_PRESENTATION
+        if (!restoration.Apply(code)) {
+            MM3D::ProjectRestoration::incompatible = true;
+            LOG_WARNING(Loader, "Unrecognized MM3D code layout. Skipping Project Restoration overrides.");
+        }
         MM3D::SilenceRestorationStartupChime(program_id, code);
+        if (MM3D::ClassicAnjuKafei::requested && MM3D::Region::Supported(program_id))
+            MM3D::ClassicAnjuKafei::compatible = MM3D::ClassicAnjuKafei::Matches(code);
+        if (MM3D::ClassicWell::requested && MM3D::Region::Supported(program_id))
+            MM3D::ClassicWell::enabled = MM3D::ClassicWell::Apply(program_id, code);
 #endif
         codeset->entrypoint = codeset->CodeSegment().addr;
         codeset->memory = std::move(code);
@@ -331,6 +346,13 @@ ResultStatus AppLoader_NCCH::Load(std::shared_ptr<Kernel::Process>& process) {
         return result;
 
     system.ArchiveManager().RegisterSelfNCCH(*this);
+#ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::Region::Supported(ncch_program_id) && MM3D::ClassicAnjuKafei::requested) {
+        MM3D::ClassicAnjuKafei::Apply([&](u32 address, u8 value) {
+            system.Memory().WriteBlock(*process, address, &value, 1);
+        });
+    }
+#endif
 
     ParseRegionLockoutInfo(ncch_program_id);
 
