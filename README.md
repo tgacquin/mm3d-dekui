@@ -1,5 +1,7 @@
 # DekUI
 
+<b>Note:</b> This project is no longer being maintained.
+
 This is a mod to make Majora's Mask 3D fully functional on one screen. In fact, the bottom screen isn't even accessible.
 
 Every element that could only be interacted with through the bottom screen has now been brought to the top. Previously large HUD elements have also been adapted
