@@ -40,25 +40,23 @@ bool Matches(Read read) {
            read(0x23c5e8) == 0xe3a00000u && read(0x23c5ec) == 0xe28dd008u && read(0x23c5f4) == 0xe8bd87f0u;
 }
 
-enum class AimState { None, Bow, Hookshot, Bubble, RaisingFins, HoldingFins, ThrowingFins };
+enum class AimState { None, Bow, Hookshot, Bubble, RaisingFins, HoldingFins, ThrowingFins, ReturningFins };
 constexpr U32 HeldActor = 0x8e4;
 constexpr U32 RaiseFins = 0x23dcfc, HoldFins = 0x240c24, ThrowFins = 0x241020;
+constexpr U32 FinsInFlight = 0x231410, CatchFins = 0x23dc24;
 
 template <class M>
-AimState Current(M& m, U32 game, U32 player) {
+AimState EligibleAction(M& m, U32 game, U32 player) {
     const U32 cam = game + 0x408;
     if (!game || !player || (m.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
         m.Read(game + 0x20dc) != player || (m.Read(game + 0xa78).value_or(~0u) >> 16) ||
-        m.Read(cam + 0xa0) != game || m.Read(cam + 0xa4) != player ||
-        (m.Read(cam + 0x158).value_or(0) & 0xffff) != 4 || m.Read(player + 0xdfc) != 0u)
+        m.Read(cam + 0xa0) != game || m.Read(cam + 0xa4) != player)
         return AimState::None;
 
     const U32 flags = m.Read(player + 0x11db0).value_or(0);
     const U32 item = m.Read(player + 0x1f8).value_or(0);
     const U32 slot = (item >> 16) & 255, action = item >> 24;
-    // Parallel aim also sets 0x8000. Only the focus actor above indicates lock-on.
-    if ((m.Read(player).value_or(0) & 0xffffff) != 0x020000 ||
-        (flags & 0x820000) != 0x20000)
+    if ((m.Read(player).value_or(0) & 0xffffff) != 0x020000 || (flags & 0x800000))
         return AimState::None;
     const U32 form = m.Read(player + 0x1fc).value_or(0) >> 24;
     const auto scene = m.Read(game + 0x148);
@@ -87,9 +85,22 @@ AimState Current(M& m, U32 game, U32 player) {
         case RaiseFins: return AimState::RaisingFins;
         case HoldFins: return AimState::HoldingFins;
         case ThrowFins: return AimState::ThrowingFins;
+        case FinsInFlight:
+        case CatchFins: return AimState::ReturningFins;
         }
     }
     return AimState::None;
+}
+
+// Parallel aim also sets 0x8000. Only the focus actor indicates lock-on.
+// Fin input can begin before the camera switches to parallel mode.
+template <class M>
+AimState Current(M& m, U32 game, U32 player) {
+    if (!game || !player || (m.Read(game + 0x560).value_or(0) & 0xffff) != 4 ||
+        m.Read(player + 0xdfc) != 0u || !(m.Read(player + 0x11db0).value_or(0) & 0x20000))
+        return AimState::None;
+    const auto action = EligibleAction(m, game, player);
+    return action == AimState::ReturningFins ? AimState::None : action;
 }
 
 template <class M>
@@ -106,9 +117,39 @@ constexpr U32 FollowStick(U32 current, U32 desired) {
     return std::uint16_t(current + (3 * delta) / 4);
 }
 
+// The game's motion manager unwraps pitch and yaw before subtracting the
+// first-person recenter reference. Use the same angles and native gains,
+// taking differences so a stick turn never changes our gyro reference.
+constexpr U32 GyroManager = 0x6b1df4;
+struct GyroSample {
+    float pitch{}, yaw{};
+    std::int64_t time_us = -1;
+};
+
+template <class M>
+GyroSample ReadGyro(M& m, std::int64_t now) {
+    if ((m.Read(0x7781d8 + 0x520).value_or(1) & 0xff) != 0 || // Motion Controls off
+        !m.Read(GyroManager).value_or(0))
+        return {};
+    const auto pitch = m.Read(GyroManager + 0x1c), yaw = m.Read(GyroManager + 0x20);
+    if (!pitch || !yaw) return {};
+    const float x = std::bit_cast<float>(*pitch), y = std::bit_cast<float>(*yaw);
+    if (!std::isfinite(x) || !std::isfinite(y)) return {};
+    return {x, y, now};
+}
+
+inline int GyroStep(float delta, float gain) {
+    // A native recenter can wrap the accumulated angle by whole turns.
+    if (!std::isfinite(delta) || !std::isfinite(gain) || gain <= 0 || gain > 10) return 0;
+    constexpr float units_per_degree = 32767.f / 180.f;
+    const float step = std::remainder(delta, 360.f) * gain * units_per_degree;
+    return int(std::lround(std::clamp(step, -4096.f, 4096.f)));
+}
+
 struct Motion {
     U32 player{}, held{};
     AimState aim{};
+    GyroSample gyro{};
     int yaw{}, pitch{};
     static int Step(int target, int current) {
         // Use the same response and signed rounding as the third-person camera.
@@ -122,7 +163,7 @@ struct Motion {
 };
 
 template <class M, class Registers>
-void Handle(M& m, Registers& r, U32 svc, Motion& motion) {
+void Handle(M& m, Registers& r, U32 svc, Motion& motion, std::int64_t now_us = 0) {
     if (svc == RecenterSVC) {
         // Forward walk calls the normal look-ahead routine *after* aiming.
         // Keep the aim pitch that the native pose call just applied. Other
@@ -169,12 +210,22 @@ void Handle(M& m, Registers& r, U32 svc, Motion& motion) {
     motion.aim = aim;
     // The fins spawn several ticks after release. Keep the last aimed pose
     // through that windup, even if the stick is still tilted.
+    int gyro_yaw = 0, gyro_pitch = 0;
     if (aim != AimState::ThrowingFins) {
         motion.yaw = Motion::Step(axis(sx) * ((*invert & 2) ? 12 : -12), resume ? prev.yaw : 0);
         motion.pitch = Motion::Step(axis(sy) * ((*invert & 1) ? 6 : -6), resume ? prev.pitch : 0);
+        motion.gyro = ReadGyro(m, now_us);
+        if (resume && prev.gyro.time_us >= 0 && motion.gyro.time_us >= prev.gyro.time_us &&
+            now_us - prev.gyro.time_us < 65000) {
+            const auto gain = [&](U32 offset) {
+                return std::bit_cast<float>(m.Read(GyroManager + offset).value_or(0));
+            };
+            gyro_yaw = GyroStep(motion.gyro.yaw - prev.gyro.yaw, gain(0x40));
+            gyro_pitch = GyroStep(motion.gyro.pitch - prev.gyro.pitch, gain(0x44));
+        }
     }
-    const int step = motion.yaw;
-    const int pitch = std::clamp(int(std::int16_t(*focus)) + motion.pitch, -14400, 14400);
+    const int step = motion.yaw + gyro_yaw;
+    const int pitch = std::clamp(int(std::int16_t(*focus)) + motion.pitch + gyro_pitch, -14400, 14400);
     if (std::abs(pitch) == 14400) motion.pitch = 0;
     const U32 yaw = std::uint16_t((*shape >> 16) + step);
     const bool idle = movement == 0;

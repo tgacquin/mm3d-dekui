@@ -33,7 +33,7 @@ class LayoutMigrationTests(unittest.TestCase):
                    'harder_deku_playground': True, 'harder_honey_darling': True,
                    'harder_town_shooting_gallery': True, 'harder_swamp_shooting_gallery': True,
                    'harder_swordsman_school': True,
-                   'limit_enemy_rewards': True, 'reduce_light_arrow_rewards': True,
+                   'special_rupee_drop_rate': 3, 'reduce_curiosity_payouts': True, 'reduce_light_arrow_rewards': True,
                    'heart_drop_rate': 0, 'rupee_drop_rate': 4, 'magic_drop_rate': 7, 'ammo_drop_rate': 10,
                    'stick_click_controls': False, 'disable_fog': True,
                    'single_screen_text': False, 'game_camera_fov': 68, 'prop_draw_distance': 2.5,

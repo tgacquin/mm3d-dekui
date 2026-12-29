@@ -99,8 +99,149 @@ static void CheckDeadzones() {
            m.words[State+4]==original.at(State+4));
     controller_deadzones_only=false;
 }
+static void CheckFinAim() {
+    namespace Aim = MM3D::ThirdPersonAim;
+    constexpr U32 game=0x10000000, ui=game+0x20000, main=game+0x30000, player=game+0x40000;
+    constexpr U32 B=2, L=0x200, R=0x100, action=player+0x11e20;
+    assert(Instruction(FinCatchPC,FinCatchWord)==(0xef000000|FinCatchSVC));
+    assert(Instruction(FinCatchPC,0)==0);
+    assert(Instruction(FinTargetPC,FinTargetWord)==(0xef000000|FinTargetSVC));
+    for (bool clicks : {false,true}) for (U32 button : {B,R}) {
+        Fixture f;
+        if (clicks) f.Enable();
+        auto& w=f.m.words;
+        w.insert({{0x72f5c0,ui},{ui+0x16c,game},{0x656b04,main},{0x72f5c4,main},{0x72f5c8,0},
+                  {game+0x13c,0x402},{game+0x148,0x6c},{game+0xa78,0},{game+0x20dc,player},
+                  {game+0x4a8,game},{game+0x4ac,player},{game+0x560,13},{player,0xff020000},
+                  {player+0x1f8,0x08000401},{player+0x1fc,0x0208044d},{player+0xdfc,0},
+                  {player+0x11db0,0x1100000},{action,Aim::RaiseFins}});
+        for (auto [at,word] : FinCode) w[at]=word;
+        auto nativeRelease=[&] {
+            f.Pad(B,B);
+            f.Pad(0,0,B);
+            assert(!w[State+8] && w[State+16]==B && !f.hook.fins.player);
+        };
+        Aim::enabled=false;
+        nativeRelease();
+        Aim::enabled=true;
+        w[action]=0;
+        nativeRelease(); // punch
+        w[action]=Aim::HoldFins;
+        w[player+0xdfc]=player+0x20000;
+        nativeRelease(); // lock-on
+        w[player+0xdfc]=0;
+        w[FinTargetPC]^=1;
+        nativeRelease();
+        w[FinTargetPC]^=1;
+        shoulder_fire=button==R;
+        if (clicks) {
+            w[game+0x560]=4;
+            w[player+0x11db0]=0x1028000;
+        } else w[action]=Aim::RaiseFins;
+        f.Pad(B,B);
+        assert(w[State+8]==B && w[State+12]==B);
+        f.Pad(0,0,B);
+        assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
+        std::array<U32,16> regs{};
+        regs[4]=player;
+        regs[2]=w[player+0x11db0];
+        regs[8]=player+0x12000;
+        w[regs[8]+0x9cc]=State;
+        regs[15]=FinTargetPC+4;
+        f.hook.fins.TargetInput(f.m,regs);
+        if (clicks) assert(regs[0]==State && regs[15]==FinTargetPC+4);
+        else assert(!regs[0] && regs[15]==0x204bd8);
+        w[game+0x560]=4;
+        w[player+0x11db0]=0x1028000;
+        w[action]=Aim::HoldFins;
+        for (int i=0;i<30;++i) {
+            f.Pad();
+            assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
+        }
+        f.Pad(button,button);
+        assert(w[State+8]==L && !w[State+12] && w[State+16]==B);
+        w[action]=Aim::ThrowFins;
+        f.Pad(button);
+        assert(w[State+8]==L && !w[State+12] && !w[State+16]);
+        w[action]=Aim::FinsInFlight;
+        f.Pad(0,0,button);
+        assert(!w[State+8] && !w[State+16] && !f.hook.fins.player);
+        regs[15]=FinTargetPC+4;
+        f.hook.fins.TargetInput(f.m,regs);
+        assert(regs[0]==State && regs[15]==FinTargetPC+4);
+        // Synthetic targeting alone cannot rearm. A real L hold through
+        // both fins returning should allow repeated throws without a B tap.
+        auto checkCatch = [&](U32 expected, U32 caller = CatchReadyCall+4) {
+            regs[0]=0x68d59c;
+            w[regs[0]+0x258]=0;
+            regs[5]=game;
+            regs[14]=caller;
+            f.hook.fins.CatchInput(f.m,regs);
+            assert(regs[0]==expected && !w[0x68d59c+0x258]);
+        };
+        w[action]=Aim::CatchFins;
+        f.Pad(L,L);
+        checkCatch(0);
+        w[action]=Aim::HoldFins;
+        f.Pad(B|L,B);
+        f.Pad(L,0,B);
+        auto throwFins = [&] {
+            f.Pad(button|L,button);
+            assert(w[State+8]==L && w[State+16]==B && !w[State+12]);
+            w[action]=Aim::ThrowFins;
+            f.Pad(button|L);
+            w[action]=Aim::FinsInFlight;
+            f.Pad(button|L);
+            assert(w[State+8]==L && !w[State+16] && !w[State+12]);
+            checkCatch(0);
+        };
+        for (int i=0;i<2;++i) {
+            throwFins();
+            w[action]=Aim::CatchFins;
+            f.Pad(button|L);
+            checkCatch(0,CatchReadyCall+8);
+            checkCatch(1);
+            checkCatch(0);
+            w[action]=Aim::RaiseFins;
+            f.Pad(button|L);
+            assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
+            w[action]=Aim::HoldFins;
+            f.Pad(L,0,button);
+            assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
+        }
+        throwFins();
+        f.Pad(0,0,L|button);
+        assert(!f.hook.fins.player && w[State+16]==L);
+        w[action]=Aim::CatchFins;
+        f.Pad(L,L);
+        checkCatch(0);
+        w[action]=Aim::HoldFins;
+        f.Pad(L,0,B);
+        throwFins();
+        w[player+0xdfc]=player+0x20000;
+        w[action]=Aim::CatchFins;
+        f.Pad(L,0,button);
+        checkCatch(0);
+        assert(!f.hook.fins.player);
+        w[player+0xdfc]=0;
+        w[action]=Aim::HoldFins;
+        f.Pad(0,0,B);
+        w[player+0xdfc]=player+0x20000;
+        f.Pad(L,L);
+        assert(w[State+8]==(B|L) && w[State+12]==L && !w[State+16]);
+        w[player+0xdfc]=0;
+        w[action]=Aim::HoldFins;
+        f.Pad(0,0,B);
+        w[0x72f5c8]=1;
+        f.Pad();
+        assert(!w[State+8] && !f.hook.fins.player);
+    }
+    Aim::enabled=false;
+    shoulder_fire=false;
+}
 int main(int argc,char** argv) {
     CheckDeadzones();
+    CheckFinAim();
     {
         namespace S=MM3D::ControlSwap;
         S::Reader hid,ir;
@@ -340,6 +481,12 @@ int main(int argc,char** argv) {
         std::ifstream file(argv[1],std::ios::binary);assert(file);Memory code;
         U32 word=0,at=0x100000;
         while(file.read(reinterpret_cast<char*>(&word),4)){code.words[at]=word;at+=4;}
+        assert(CodeMatches(code,FinTargetPC) && CodeMatches(code,FinCatchPC));
+        for (auto [pc,word] : FinCode) {
+            code.words[pc]^=1;
+            assert(!CodeMatches(code,FinCatchPC) && !CodeMatches(code,FinTargetPC));
+            code.words[pc]=word;
+        }
         assert(CodeMatches(code,DeadzonePC));
         for(U32 pc=DeadzonePC;pc<=AfterFilters;pc+=4) {
             code.words[pc]^=1;

@@ -1637,8 +1637,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // native HUD draw and before its midpoint replay. Never blur menu geometry.
     const int bloom_strength=MM3D::Bloom::effective_intensity.load(std::memory_order_relaxed);
     const ScenePostProcess::Options post_options{MM3D::Fxaa::enabled.load(std::memory_order_relaxed),
-                                                bloom_strength / 100.f};
-    const bool post_enabled = post_options.fxaa || bloom_strength > 0;
+                                                bloom_strength / 100.f,
+                                                MM3D::ColorGrading::current.load(std::memory_order_relaxed)};
+    const bool post_enabled = post_options.Enabled();
     const bool capture_world=pause_world_frame && !pause_world_queued &&
         *pause_world_frame==MM3D::guest_frames.load(std::memory_order_relaxed);
     const bool post_target=(post_enabled || capture_world) && using_color_fb && !shadow_rendering &&
@@ -1768,7 +1769,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             }
         }
         if(overlay_boundary && post_enabled && post_target && !effects_scene.post_processed &&
-           (!sky_only || post_options.fxaa || effects_scene.sky_depth)) {
+           (!sky_only || post_options.NeedsSceneCopy() || effects_scene.sky_depth)) {
             effects_scene.post_processed = true;
             visit_world_targets(effects_scene.region, [&](unsigned slot, auto image, auto view, auto size,
                                                           auto region, auto depth, MM3D::PromptLayer* layer) {
@@ -1777,7 +1778,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 const bool have_sky = sky_only && ref.view && ref.color == image && ref.size == size &&
                                       ref.region == region && depth.view && ref.depth == depth.image;
                 if (sky_only && !have_sky) options.bloom = 0;
-                if (!options.fxaa && options.bloom <= 0) return;
+                if (!options.Enabled()) return;
                 if (!scene_post_process->Prepare(image, view, size, region, options,
                                                  have_sky ? &ref : nullptr, &depth)) return;
                 if (layer) {

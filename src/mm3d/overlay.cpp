@@ -221,7 +221,8 @@ static void ApplyDifficultyModifiers(const Settings& settings) {
     Difficulty::boss_damage_multiplier.store(settings.boss_damage_multiplier);
     Difficulty::weaker_enhanced_defense.store(settings.weaker_enhanced_defense);
     RepeatChests::enabled.store(settings.limit_repeat_chest_rupees);
-    EnemyRewards::enabled.store(settings.limit_enemy_rewards);
+    Difficulty::special_rupee_drop_rate.store(settings.special_rupee_drop_rate);
+    CuriosityShop::reduced.store(settings.reduce_curiosity_payouts);
     Difficulty::reduce_light_arrow_rewards.store(settings.reduce_light_arrow_rewards);
     DekuPlayground::enabled.store(settings.harder_deku_playground);
     HoneyDarling::enabled.store(settings.harder_honey_darling);
@@ -277,6 +278,7 @@ void ApplyPresentationSettings(const Settings& settings) {
     MenuPageSwitch::right_stick_tabs = settings.right_stick_tabs;
     StickControls::Configure(settings.stick_click_controls);
     Fxaa::enabled = settings.fxaa;
+    ColorGrading::current.store(settings.color_grading);
 #if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
     Bloom::sky_only = true;
 #else
@@ -1112,21 +1114,17 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     NameKeyboard::ready=keyboard_font && top.GetWidth() && top.GetHeight() &&
                         state.settings.file_select.enabled;
     const auto sight_frame=AimReticle::visible_frame.load();
-    const bool show_sight=state.settings.show_aim_reticle && ThirdPersonAim::enabled.load() &&
-        sight_frame!=AimReticle::Hidden &&
+    const bool show_sight=ThirdPersonAim::enabled.load() && sight_frame!=AimReticle::Hidden &&
         guest_frames.load()-sight_frame<=1 && top.GetWidth() && top.GetHeight() &&
         NativeMenuRate::scene.load()==NativeMenuRate::Scene::Other;
     const auto sight_alpha=state.reticle_fade.Update(show_sight,io.DeltaTime);
     if (sight_alpha && top.GetWidth() && top.GetHeight()) {
         const float cx=(top.left+top.right)*.5f, cy=(top.top+top.bottom)*.5f;
-        const float radius=top.GetHeight()*(6.f/240.f)*state.settings.reticle_size;
+        const float radius=top.GetHeight()*(6.f/240.f);
         // Hookshot red is pure sRGB red (appears as #EA3323 in Display P3).
         const ImU32 tint=IM_COL32(255,0,0,sight_alpha);
         auto* draw=ImGui::GetBackgroundDrawList();
-        if (AimReticle::bubble_sight.load()) {
-            // The bubble sight is a translucent open ring. Leave its center clear.
-            draw->AddCircle({cx,cy},radius*1.25f,IM_COL32(255,0,0,sight_alpha/2),0,radius*.4f);
-        } else if (state.reticle_uploaded) {
+        if (state.reticle_uploaded) {
             ImVec2 uv0,uv1;
             io.Fonts->CalcCustomRectUV(reticle,&uv0,&uv1);
             // Only the outer quarters rock about the sight center. The
@@ -1149,7 +1147,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             draw->AddImage(io.Fonts->TexID,{cx-radius*.5f,cy-radius},{cx+radius*.5f,cy+radius},
                            {tex(.25f),uv0.y},{tex(.75f),uv1.y},tint);
         } else {
-            // Starting in Zora form can precede the first human archive load.
+            // Starting in Deku or Zora form can precede the first human archive load.
             draw->AddCircleFilled({cx,cy},radius*.16f,tint);
             draw->AddCircle({cx,cy},radius*.35f,tint,0,radius*.1f);
             const auto arcs=AimReticle::brackets.load();
@@ -1534,8 +1532,31 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     changed |= ImGui::SliderInt("Bloom intensity", &settings.bloom_intensity, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 }
             }
+            if (ImGui::CollapsingHeader("Color grading")) {
+                ImGui::TextWrapped("Applies to the 3D world throughout the game. Requires Vulkan.");
+                auto& grade = settings.color_grading;
+                const auto slider = [&](const char* label, std::int8_t& value, const char* hint,
+                                        int limit = ColorGrading::ToneLimit) {
+                    int percent = value;
+                    if (ImGui::SliderInt(label, &percent, -limit, limit, "%+d%%", ImGuiSliderFlags_AlwaysClamp)) {
+                        value = ColorGrading::Bounded(percent, limit);
+                        changed = true;
+                    }
+                    hover_help(hint);
+                };
+                slider("Shadows", grade.shadows, "Adjust the brightness of dark areas.");
+                slider("Midtones", grade.midtones, "Adjust medium brightness while preserving deep shadows and bright highlights.");
+                slider("Highlights", grade.highlights, "Adjust bright areas such as clouds and reflections.");
+                slider("Temperature", grade.temperature, "Move left for cooler blue-green tones or right for warmer tones.",
+                       ColorGrading::TemperatureLimit);
+                if (ImGui::Button("Reset color grading")) {
+                    grade = {};
+                    changed = true;
+                }
+            }
             if(changed) {
                 if (!authoring) {
+                    ColorGrading::current.store(settings.color_grading);
                     Fxaa::enabled = settings.fxaa;
                     Bloom::sky_only = player_menu || settings.bloom_sky_only;
                     Bloom::effective_intensity=settings.bloom?settings.bloom_intensity:0;
@@ -2173,25 +2194,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (!authoring) StickControls::shoulder_fire = menu.shoulder_fire;
                 menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
             }
-            hover_help("Hold the firing shoulder to draw the equipped bow or Hookshot and release to fire. Press it to take a pictograph. The other right shoulder keeps its item shortcuts while aiming.");
-            if (ImGui::Checkbox("Free third-person aiming", &menu.free_aim)) {
-                if (!authoring) ThirdPersonAim::enabled = menu.free_aim;
-                menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
-            }
-            hover_help("Hold target without locking on. Move with the left stick and aim with the right stick using the bow, Hookshot, Deku bubbles or Zora fins. Uses third-person camera sensitivity, acceleration and deceleration.");
-            if (menu.free_aim) {
-                ImGui::Indent();
-                if (ImGui::Checkbox("Show reticle", &menu.show_aim_reticle))
-                    menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
-                hover_help("Show the aiming marker for the bow, Deku bubbles and Zora fins. The Hookshot keeps its own laser.");
-                if (menu.show_aim_reticle) {
-                    if (ImGui::SliderFloat("Reticle size", &menu.reticle_size, .5f, 2.f, "%.2fx",
-                                           ImGuiSliderFlags_AlwaysClamp))
-                        menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
-                    hover_help("Scales the marker while keeping its center fixed.");
-                }
-                ImGui::Unindent();
-            }
+            hover_help("Hold the firing shoulder to draw the equipped bow or Hookshot and release to fire. Press it to take a pictograph or throw readied Zora fins with Better 3rd person. The other right shoulder keeps its item shortcuts while aiming.");
             if(ImGui::Checkbox("Switch pause tabs with right stick",&menu.right_stick_tabs)) {
                 if (!authoring) MenuPageSwitch::right_stick_tabs = menu.right_stick_tabs;
                 menu_status=save_settings()?"Controls saved":"Controls save FAILED";
@@ -2357,12 +2360,45 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::SameLine();
             if(ImGui::Button("Quit game")) PlayerSettings::quit.store(true);
         };
+        namespace PR = ProjectRestoration;
+        const auto pack = Translation::active.load();
+        const bool supported_title = authoring || Region::Supported(Region::active_title);
+        const bool original_dialogue = supported_title && !pack;
+        const bool popup_support = supported_title && (!pack || pack->SupportsNotebook());
+        const auto project_toggle = [&](PR::Feature feature, const char* label, const char* help) {
+            if (ImGui::Checkbox(label, &menu.project_restoration[feature]))
+                save_settings();
+            restart_help(help);
+        };
         const auto qol_controls=[&]() {
+            ImGui::SeparatorText("Controls");
+            if (ImGui::Checkbox("Better 3rd person", &menu.free_aim)) {
+                if (!authoring) ThirdPersonAim::enabled = menu.free_aim;
+                menu_status = save_settings() ? "QOL setting saved" : "QOL save FAILED";
+            }
+            hover_help("Hold target without locking on to aim the bow, Hookshot or Deku bubbles. Move with the left stick and aim with the right stick or gyro. Third-person camera settings apply. As Zora Link, hold B to raise the fins, then release to stay in third person. Press B again or use the firing shoulder if enabled to throw. Keep holding target through the catch to ready the fins again.");
             if(ImGui::Checkbox("Faster Z-target recenter",&menu.fast_target_recenter)) {
                 if (!authoring) TargetRecenter::enabled.store(menu.fast_target_recenter);
                 menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
             }
             hover_help("Press Z-target with no target to swing the camera behind Link at OoT3D speed.");
+
+            ImGui::SeparatorText("Time savers");
+            project_toggle(PR::Elegy, "Faster Elegy of Emptiness *",
+                           "After the first performance each session, the game skips the song replay. "
+                           "Statues appear faster, and Stone Tower blocks start moving sooner and travel faster.");
+            project_toggle(PR::Soaring, "Faster Song of Soaring *",
+                           "The first performance each session plays in full. After that, the warp map opens "
+                           "as soon as you finish the notes. You still choose your destination.");
+            const bool classic_popups = menu.classic_notebook_popups && popup_support;
+            ImGui::BeginDisabled(classic_popups);
+            project_toggle(PR::Notebook, "Faster Notebook transitions *",
+                           "Shortens the pauses when the Bomber's Notebook opens to show an update.");
+            ImGui::EndDisabled();
+            if (classic_popups)
+                ImGui::TextDisabled("Classic pop-ups skip the Notebook animation.");
+
+            ImGui::SeparatorText("Reminders and interruptions");
             if(ImGui::Checkbox("Disable low-heart beeping",&menu.disable_low_health_beep)) {
                 if (!authoring) Music::disable_low_health_beep.store(menu.disable_low_health_beep);
                 menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
@@ -2372,6 +2408,18 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
             }
             hover_help("Hide regular D-pad reminders. Forced dialogue and notebook alarms still appear. See Classic Tatl for extra 3DS hints.");
+            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
+                if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
+                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
+            }
+            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
+            project_toggle(PR::Hints, "Fewer distractions *",
+                           "Pauses Bomber hints while you're near the Rosa Sisters and keeps the Hint Stone "
+                           "from glowing early in the Clock Tower. Bombers can still approach you elsewhere.");
+
+            ImGui::Separator();
+            ImGui::TextWrapped("* Project Restoration by leoetlino. Restart the game to apply starred changes.");
+            ImGui::TextWrapped("Restoration presets also set the starred options and whether Bombers approach you.");
         };
         const auto difficulty_controls=[&]() {
             ImGui::SeparatorText("Damage");
@@ -2381,8 +2429,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             changed |= ImGui::SliderInt("Boss damage taken", &menu.boss_damage_multiplier, 0, 16,
                                         menu.boss_damage_multiplier ? "%dx" : inherited.c_str(),
                                         ImGuiSliderFlags_AlwaysClamp);
-            help_text("Direct boss hits use this value alone. For example, 2x general and 3x boss damage "
-                      "means bosses deal 3x damage. Move fully left to use the general multiplier.");
+            help_text("Boss attacks use this value alone, including Goht's rocks and lightning and "
+                      "Odolwa's fire ring and bugs. Regular enemies still use general damage. "
+                      "Move fully left to use the general multiplier.");
             changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
             hover_help("Once earned, enhanced defense reduces incoming damage by 25% instead of 50%. Damage rounds to the nearest health unit before the general or boss multiplier applies.");
 
@@ -2398,10 +2447,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             constexpr auto drop_help =
                 "100% keeps normal drops, 50% gives each loose pickup a one-in-two chance to appear, and 0% disables it. "
                 "Ammo includes arrows, bombs, Deku sticks and Deku nuts. Chests and direct rewards are unchanged.";
-            const auto drop_slider = [&](const char* label, int& rate) {
+            const auto drop_slider = [&](const char* label, int& rate, const char* description = nullptr) {
                 // Rates are tenths. Zero precision hides the leading zero at 0%.
                 changed |= ImGui::SliderInt(label, &rate, 0, 10, "%.0d0%%", ImGuiSliderFlags_NoInput);
-                if (player_menu) hover_help(drop_help);
+                if (description) help_text(description);
+                else if (player_menu) hover_help(drop_help);
             };
             drop_slider("Ammo drop %", menu.ammo_drop_rate);
             drop_slider("Heart drop %", menu.heart_drop_rate);
@@ -2420,12 +2470,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 
             ImGui::SeparatorText("Economy");
             drop_slider("Rupee drop %", menu.rupee_drop_rate);
+            drop_slider("Special rupee drop %", menu.special_rupee_drop_rate,
+                        "Independent chance for each rupee dropped by the Takkuri and Dodongos in Termina Field "
+                        "and ReDeads in Ikana Castle. Stolen pickups are always returned.");
             changed |= ImGui::Checkbox("Cap repeat chest rewards at 5 rupees", &menu.limit_repeat_chest_rupees);
             help_text("Collect the full amount the first time. After a time reset, the same chest gives at most "
                       "5 rupees. Only chests opened with this option on are recorded.");
-            changed |= ImGui::Checkbox("Limit high-value enemy rewards to once per cycle", &menu.limit_enemy_rewards);
-            help_text("Each Takkuri and Dodongo in Termina Field and each ReDead in Ikana Castle gets one "
-                      "chance per cycle. The rupee drop rate still applies. A missed roll counts as the first defeat.");
+            changed |= ImGui::Checkbox("Reduce Curiosity Shop payouts", &menu.reduce_curiosity_payouts);
+            help_text("Water, bugs and fish sell for 5 rupees, potions, milk and fairies for 10, and Poes for 25. "
+                      "Other offers stay the same.");
             changed |= ImGui::Checkbox("Reduce Light Arrow rewards", &menu.reduce_light_arrow_rewards);
             help_text("When a Light Arrow kill would turn an enemy's drop into a purple rupee (50), "
                       "it drops a blue rupee (5) instead. The rupee drop rate still applies.");
@@ -2460,7 +2513,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 multiplier = 1;
                 menu.boss_damage_multiplier = 0;
                 menu.limit_repeat_chest_rupees = false;
-                menu.limit_enemy_rewards = false;
+                menu.special_rupee_drop_rate = 10;
+                menu.reduce_curiosity_payouts = false;
                 menu.reduce_light_arrow_rewards = false;
                 menu.harder_deku_playground = false;
                 menu.harder_honey_darling = false;
@@ -2591,15 +2645,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             else if(result.load()==-2)ImGui::TextUnformatted("Not applied: enter a temple first.");
         };
         const auto restoration_controls=[&] {
-            namespace PR = ProjectRestoration;
             namespace Presets = RestorationPresets;
             using Style = Presets::Style;
             const bool unsupported =
                 !authoring && ClassicBombers::status == ClassicBombers::Status::Unsupported;
-            const auto pack = Translation::active.load();
-            const bool supported_title = authoring || Region::Supported(Region::active_title);
-            const bool original_dialogue = supported_title && !pack;
-            const bool popup_support = supported_title && (!pack || pack->SupportsNotebook());
             const auto fairy_status = ClassicFairies::status.load();
             const bool unavailable = !authoring && fairy_status == ClassicFairies::Status::Unsupported;
             const Presets::Availability support{original_dialogue, !unsupported, !unavailable, popup_support};
@@ -2630,15 +2679,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 }
                 ImGui::EndCombo();
             }
-            hover_help("Sets the checkboxes below. You can still adjust them individually. Restart the game to apply starred changes.");
+            hover_help("Sets the options here, the starred QOL options and whether Bombers approach you. Restart the game to apply starred changes.");
             if (!authoring && PR::incompatible)
                 ImGui::TextWrapped("Project Restoration settings could not be applied to this game version.");
             if (ImGui::CollapsingHeader("Project Restoration")) {
-                const auto toggle = [&](PR::Feature feature, const char* label, const char* help) {
-                    if (ImGui::Checkbox(label, &menu.project_restoration[feature]))
-                        save_settings();
-                    hover_help(help);
-                };
                 ImGui::Indent();
 
                 ImGui::SeparatorText("Time and saving");
@@ -2664,82 +2708,59 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                            "for both activation and saving. Quill statues ignore strikes.");
 
                 ImGui::SeparatorText("Movement and transformations");
-                toggle(PR::Deku, "Deku hopping *",
-                       "Deku Link reaches running speed more quickly. You need less of a running start "
-                       "to carry speed into your first hop across water.");
-                toggle(PR::Goron, "Goron rolling *",
-                       "Hold A and move to roll, then release A to stop. You can still tap A to start "
-                       "rolling and tap it again to stop.");
+                project_toggle(PR::Deku, "Deku hopping *",
+                               "Deku Link reaches running speed more quickly. You need less of a running start "
+                               "to carry speed into your first hop across water.");
+                project_toggle(PR::Goron, "Goron rolling *",
+                               "Hold A and move to roll, then release A to stop. You can still tap A to start "
+                               "rolling and tap it again to stop.");
                 const auto swim_help = std::string("Hold A to swim fast without using magic. While swimming, "
                                                    "press D-pad Up or Down to switch speeds. ") +
                     (menu.stick_click_controls ? "Clicking the right stick also switches speeds."
                                                : std::string("You can also tap ") + zl + " to switch speeds or hold " +
                                                      zr + " to swim slowly.");
-                toggle(PR::Zora, "Zora swimming *", swim_help.c_str());
+                project_toggle(PR::Zora, "Zora swimming *", swim_help.c_str());
 
                 ImGui::SeparatorText("Songs");
-                toggle(PR::Inverted, "Inverted Song of Time *",
-                       "The song slows the clock to one-third of normal speed. MM3D uses half speed. "
-                       "A few timed events keep half speed so characters stay on schedule.");
-                toggle(PR::Elegy, "Faster Elegy of Emptiness *",
-                       "After the first performance each session, the game skips the song replay. "
-                       "Statues appear faster, and Stone Tower blocks start moving sooner and travel faster.");
-                toggle(PR::Soaring, "Faster Song of Soaring *",
-                       "The first performance each session plays in full. After that, the warp map opens "
-                       "as soon as you finish the notes. You still choose your destination.");
+                project_toggle(PR::Inverted, "Inverted Song of Time *",
+                               "The song slows the clock to one-third of normal speed. MM3D uses half speed. "
+                               "A few timed events keep half speed so characters stay on schedule.");
 
                 ImGui::SeparatorText("Gameplay");
-                toggle(PR::Platforms, "Moving platforms *",
-                       "Platforms in Deku Palace and Woodfall Temple start moving before you land on "
-                       "them. Watch their paths to time your flight.");
-                toggle(PR::Ice, "Ice Arrows *",
-                       "Freeze more water surfaces throughout Great Bay Temple and in some outdoor areas. "
-                       "The sparkling targets disappear. Turn this off to bring back the sparkles and MM3D's freezing rules.");
-                toggle(PR::Glitches, "Classic glitches *",
-                       "Brings back two optional tricks. The Infinite Sword Glitch keeps the sword's hitbox "
-                       "active between swings. Ocarina diving lets you sink underwater by pulling out the ocarina.");
-
-                ImGui::SeparatorText("Notebook and hints");
-                const bool classic_popups = menu.classic_notebook_popups && popup_support;
-                ImGui::BeginDisabled(classic_popups);
-                toggle(PR::Notebook, "Faster Notebook transitions *",
-                       "Shortens the pauses when the Bomber's Notebook opens to show an update.");
-                ImGui::EndDisabled();
-                if (classic_popups)
-                    ImGui::TextDisabled("Classic pop-ups skip the Notebook animation.");
-                toggle(PR::Hints, "Fewer distractions *",
-                       "Pauses Bomber hints while you're near the Rosa Sisters and keeps the Hint Stone "
-                       "from glowing early in the Clock Tower. Bombers can still approach you elsewhere.");
+                project_toggle(PR::Platforms, "Moving platforms *",
+                               "Platforms in Deku Palace and Woodfall Temple start moving before you land on "
+                               "them. Watch their paths to time your flight.");
+                project_toggle(PR::Ice, "Ice Arrows *",
+                               "Freeze more water surfaces throughout Great Bay Temple and in some outdoor areas. "
+                               "The sparkling targets disappear. Turn this off to bring back the sparkles and MM3D's freezing rules.");
+                project_toggle(PR::Glitches, "Classic glitches *",
+                               "Brings back two optional tricks. The Infinite Sword Glitch keeps the sword's hitbox "
+                               "active between swings. Ocarina diving lets you sink underwater by pulling out the ocarina.");
 
                 ImGui::SeparatorText("Audio");
-                toggle(PR::HeartSound, "Heart Piece sound *",
-                       "Plays the Heart Container sound when a fourth Piece of Heart completes a new heart. "
-                       "You gain the same amount of health either way.");
+                project_toggle(PR::HeartSound, "Heart Piece sound *",
+                               "Plays the Heart Container sound when a fourth Piece of Heart completes a new heart. "
+                               "You gain the same amount of health either way.");
 
                 ImGui::SeparatorText("Bosses");
-                toggle(PR::Odolwa, "Odolwa *",
-                       "Removes the giant eye and makes Odolwa attack more often. He spends less time "
-                       "blocking, and hits can land during more of his attacks.");
-                toggle(PR::Goht, "Goht *",
-                       "Removes the giant eye and its cutscene. When Goht falls, you can keep attacking "
-                       "his body without stopping to aim at a separate target.");
-                toggle(PR::Gyorg, "Gyorg *",
-                       "Removes the giant eye and the first stun cutscene. The camera stops turning "
-                       "automatically during the fight. Also fixes cases where Link could get stuck after an attack.");
-                toggle(PR::Twinmold, "Twinmold *",
-                       "Hits toward stunning Red Twinmold carry over when it burrows. Throws deal more "
-                       "damage, and Giant Link moves faster, so the fight takes fewer repetitions.");
-                toggle(PR::Keeta, "Captain Keeta *",
-                       "Captain Keeta moves 50% faster during the chase, leaving you less time to catch up.");
+                project_toggle(PR::Odolwa, "Odolwa *",
+                               "Removes the giant eye and makes Odolwa attack more often. He spends less time "
+                               "blocking, and hits can land during more of his attacks.");
+                project_toggle(PR::Goht, "Goht *",
+                               "Removes the giant eye and its cutscene. When Goht falls, you can keep attacking "
+                               "his body without stopping to aim at a separate target.");
+                project_toggle(PR::Gyorg, "Gyorg *",
+                               "Removes the giant eye and the first stun cutscene. The camera stops turning "
+                               "automatically during the fight. Also fixes cases where Link could get stuck after an attack.");
+                project_toggle(PR::Twinmold, "Twinmold *",
+                               "Hits toward stunning Red Twinmold carry over when it burrows. Throws deal more "
+                               "damage, and Giant Link moves faster, so the fight takes fewer repetitions.");
+                project_toggle(PR::Keeta, "Captain Keeta *",
+                               "Captain Keeta moves 50% faster during the chase, leaving you less time to catch up.");
                 ImGui::Unindent();
             }
 
             ImGui::SeparatorText("Bomber's Notebook");
-            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
-                if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
-                menu_status=save_settings()?"Restoration setting saved":"Restoration save FAILED";
-            }
-            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
             ImGui::BeginDisabled(unsupported && !menu.classic_bombers);
             if (ImGui::Checkbox("Classic Bombers *", &menu.classic_bombers))
                 save_settings();
@@ -2889,7 +2910,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::Separator();
             if (ImGui::Button("Reset to defaults"))
                 apply_preset(Style::Project);
-            hover_help("Enables all Project Restoration features and turns off the optional Classic settings.");
+            hover_help("Restores Project Restoration defaults here and in QOL. Turns off Classic options and lets Bombers approach you.");
             ImGui::TextUnformatted("* = Restart required");
         };
         const auto actor_distance_control=[&] {

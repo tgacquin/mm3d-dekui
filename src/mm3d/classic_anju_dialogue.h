@@ -34,6 +34,39 @@ inline void RemoveGoronHint(Bytes& data, U32 row, U32 language) {
     ResourceBytes::Put(data, row + 16, size - static_cast<U32>(next - first));
 }
 
+// These two Notebook entries and the Bomber rumor only exist in MM3D.
+// Preserve the name, check-in time, highlighting and message commands.
+inline void NeutralGuest(Bytes& data, U32 row, U32 language) {
+    using namespace std::string_view_literals;
+    std::string_view from = "Goron", to;
+    switch (Region::TextLanguage(language)) {
+    case 2: to = "guest"; break;
+    case 4: to = "hôte"; break;
+    case 8: from = "goron"; to = "chico"; break;
+    case 32: from = "Gorone"; to = "Gast"; break;
+    case 256: to = "tizio"; break;
+    case 1:
+        // UTF-16LE ゴロン, including the ruby annotation on 族 where present.
+        from = "\xb4\x30\xed\x30\xf3\x30\x7f\x00\x3b\x00\x5e\x30"
+               "\x4f\x30\x00\x00\xcf\x65\x7f\x00\x3c\x00"sv;
+        if (Read(data, row, 2) == 0x51b3) from = from.substr(0, 6);
+        to = "\x4a\x30\xa2\x5b\xd8\x69"sv; // お客様
+        break;
+    default: return;
+    }
+    const U32 offset = Read(data, row + 12), size = Read(data, row + 16);
+    const std::string_view line(reinterpret_cast<const char*>(data.data() + offset), size);
+    const auto pos = line.find(from);
+    if (pos == line.npos || to.size() > from.size() || (from.size() - to.size()) % 2)
+        return;
+    auto first = data.begin() + offset + pos;
+    std::copy(to.begin(), to.end(), first);
+    if (to.size() < from.size()) {
+        std::move(first + from.size(), data.begin() + offset + size, first + to.size());
+        ResourceBytes::Put(data, row + 16, size - (from.size() - to.size()));
+    }
+}
+
 inline bool PrepareDialogue(Bytes& data, U32 language, bool imported) {
     using namespace ClassicBombers;
     if (data.size() < Header || Read(data, 0) != 0x47534d47 || Read(data, 12) != language)
@@ -47,7 +80,7 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool imported) {
     const bool japanese = language == 1;
     const auto question = imported ? "{name}...?" : [&] {
         switch (Region::TextLanguage(language)) {
-        case 2: return "A reservation for {name},\nis that right?";
+        case 2: return "You do have a reservation?\nThat's good...";
         case 4: return "Une réservation au nom\nde {name}, c'est bien ça ?";
         case 8: return "¿Una reserva a nombre\nde {name}?";
         case 32: return "Eine Reservierung auf\nden Namen {name}?";
@@ -56,17 +89,30 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool imported) {
         }
     }();
     const auto greeting = Dialogue::Encode({0x28a9, question}, japanese);
-    U32 greeting_row = 0, room_row = 0, room_skip = 0;
+    const bool english = !imported && Region::TextLanguage(language) == 2;
+    const auto confirm = Dialogue::Encode({0x28aa, "Mr. {name}, is it?\nOne moment, please."});
+    auto arrival = Dialogue::Encode({0x28ab, "Mr. {name}, I have you down\nfor an afternoon arrival.\f"});
+    // Keep the page break but reuse the existing room/key page and its continuation.
+    constexpr auto continue_size = 10u; // 0x2b, argument and terminator
+    if (arrival.size() < continue_size) return false;
+    arrival.resize(arrival.size() - continue_size);
+    U32 greeting_row = 0, confirm_row = 0, room_row = 0, room_skip = 0;
+    std::array<U32, 3> hints{};
     U32 replies[2]{};
     for (U32 row = Header; row < Header + count * Stride; row += Stride) {
         const auto id = Read(data, row, 2);
         const bool booked = id == 0x28a3 || id == 0x28a4;
-        if (!booked && id != 0x28a9 && id != 0x28ab)
+        const bool hint = !imported && (id == 0x50dd || id == 0x51b3 || id == 0x5209);
+        if (!booked && !hint && id != 0x28a9 && id != 0x28ab && !(english && id == 0x28aa))
             continue;
         const auto offset = Read(data, row + 12), size = Read(data, row + 16);
         if (offset < Header + count * Stride || offset > data.size() || size > data.size() - offset ||
             size < 24 || size > 2048 || size % 2)
             return false;
+        if (hint) {
+            hints[id == 0x50dd ? 0 : id == 0x51b3 ? 1 : 2] = row;
+            continue;
+        }
         const auto first = data.cbegin() + offset;
         const auto end = first + size;
         // Some translated archives add two bytes of padding after the terminator.
@@ -84,9 +130,11 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool imported) {
                 Read(data, offset + 4) != 0x0100091d || greeting.empty() || greeting.size() + 8 > size)
                 return false;
             greeting_row = row;
+        } else if (id == 0x28aa) {
+            if (confirm_row || confirm.size() > size) return false;
+            confirm_row = row;
         } else {
-            // Drop only the first page addressing "Mr. Goron". The second page
-            // already gives the room and key in the selected translation.
+            // Keep the localized room and key page after the "Mr. Goron" page.
             constexpr std::uint8_t page[]{0x31, 0, 0, 0, 0x7f, 0, 2, 0, 0x7f, 0, 0x3a, 0, 11, 0};
             const auto split = std::search(first, end, std::begin(page), std::end(page));
             if (room_row || (split - first) % 2 || end - split < 24)
@@ -95,19 +143,28 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool imported) {
             room_skip = static_cast<U32>(split - first) + sizeof(page);
         }
     }
-    if (!greeting_row || !room_row)
+    if (!greeting_row || !room_row || (english && (!confirm_row || arrival.size() >= room_skip)))
         return false;
     const auto intro = Read(data, greeting_row + 12), room = Read(data, room_row + 12);
     const auto size = Read(data, room_row + 16);
     if (intro < room + size && room < intro + Read(data, greeting_row + 16))
         return false;
+    for (const auto row : hints)
+        if (row)
+            NeutralGuest(data, row, language);
     for (const auto row : replies)
         if (row)
             RemoveGoronHint(data, row, language);
     std::copy(greeting.begin(), greeting.end(), data.begin() + intro + 8);
     Put(data, greeting_row + 16, 8 + greeting.size());
-    std::copy(data.begin() + room + room_skip, data.begin() + room + size, data.begin() + room);
-    Put(data, room_row + 16, size - room_skip);
+    if (english) {
+        std::copy(confirm.begin(), confirm.end(), data.begin() + Read(data, confirm_row + 12));
+        Put(data, confirm_row + 16, confirm.size());
+        std::copy(arrival.begin(), arrival.end(), data.begin() + room);
+    }
+    const U32 prefix = english ? static_cast<U32>(arrival.size()) : 0;
+    std::move(data.begin() + room + room_skip, data.begin() + room + size, data.begin() + room + prefix);
+    Put(data, room_row + 16, size - room_skip + prefix);
     return true;
 }
 } // namespace MM3D::ClassicAnjuKafei

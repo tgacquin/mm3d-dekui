@@ -21,7 +21,7 @@ bool ValidRegion(vk::Extent2D size, vk::Rect2D region) {
            u64(region.offset.x) + region.extent.width <= size.width &&
            u64(region.offset.y) + region.extent.height <= size.height;
 }
-std::array<float, 7> SkyParameters(vk::Rect2D region, float mode) {
+std::array<float, 8> SkyParameters(vk::Rect2D region, float mode) {
     return {float(region.extent.width), float(region.extent.height), float(region.offset.x),
             float(region.offset.y), mode, float(sky_grid.width), float(sky_grid.height)};
 }
@@ -30,6 +30,27 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 3> bindings{{
     {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
     {2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}}};
 constexpr auto stages = vk::ShaderStageFlagBits::eVertex | vk::ShaderStageFlagBits::eFragment;
+constexpr auto grade_source = R"(#version 450
+layout(location=0) in vec2 uv;
+layout(location=0) out vec4 color;
+layout(set=0,binding=0) uniform sampler2D scene;
+layout(push_constant) uniform Params { vec2 scale; vec2 offset; vec4 grade; };
+void main() {
+    vec3 rgb = texture(scene, uv).rgb;
+    float y = dot(rgb, vec3(0.2126, 0.7152, 0.0722));
+    // A piecewise linear luminance curve anchored at black, 20%, 50%, 80% and
+    // white. Even opposite slider extremes keep adjacent points in order.
+    vec3 delta = grade.xyz * vec3(0.16, 0.40, 0.16);
+    float shift = y < 0.2 ? delta.x * (y / 0.2) :
+                  y < 0.5 ? mix(delta.x, delta.y, (y - 0.2) / 0.3) :
+                  y < 0.8 ? mix(delta.y, delta.z, (y - 0.5) / 0.3) :
+                            delta.z * ((1.0 - y) / 0.2);
+    rgb *= 1.0 + shift / max(y, 0.0001);
+    // Taper the tint near white to keep bright glints neutral.
+    rgb *= 1.0 + grade.w * vec3(0.20, -0.035, -0.18) * (1.0 - smoothstep(0.6, 1.0, y));
+    color = vec4(rgb, 0.0);
+}
+)";
 constexpr auto composite_source = R"(#version 450
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
@@ -41,7 +62,7 @@ void main() { color = vec4(texture(glow, uv).rgb * intensity, 0.0); }
 ScenePostProcess::ScenePostProcess(const Instance& instance, Scheduler& s, RenderManager& m, DescriptorUpdateQueue& u)
     : instance(instance), scheduler(s), manager(m), updates(u), device(instance.GetDevice()),
       descriptors(instance, s.GetMasterSemaphore(), bindings, 32), highlights(instance, s, m), glow(instance, s, m), filtered(instance, s, m) {
-    const vk::PushConstantRange range{stages, 0, 7 * sizeof(float)};
+    const vk::PushConstantRange range{stages, 0, 8 * sizeof(float)};
     layout = device.createPipelineLayoutUnique({.setLayoutCount=1, .pSetLayouts=&descriptors.Layout(),
         .pushConstantRangeCount=1, .pPushConstantRanges=&range});
     vertex = vk::UniqueShaderModule(Compile(HostShaders::FULL_SCREEN_TRIANGLE_VERT, vk::ShaderStageFlagBits::eVertex, device), device);
@@ -74,6 +95,7 @@ vk::Pipeline ScenePostProcess::Pipeline(vk::RenderPass pass, Pass effect) {
     case Pass::Sky: fragment = &sky_shader; source = HostShaders::VULKAN_SKY_BLOOM_FRAG; break;
     case Pass::Blur: fragment = &blur; source = HostShaders::VULKAN_BLOOM_FRAG; break;
     case Pass::Fxaa: fragment = &fxaa; source = HostShaders::VULKAN_FXAA_FRAG; break;
+    case Pass::Grade: fragment = &grade_shader; source = grade_source; break;
     case Pass::Copy:
     case Pass::Composite: break;
     }
@@ -91,7 +113,7 @@ vk::Pipeline ScenePostProcess::Pipeline(vk::RenderPass pass, Pass effect) {
     return *cached;
 }
 void ScenePostProcess::Draw(vk::Pipeline pipeline, vk::ImageView input, vk::Rect2D region,
-                      const std::array<float,7>& parameters, vk::ImageView depth, vk::ImageView sky) {
+                      const std::array<float,8>& parameters, vk::ImageView depth, vk::ImageView sky) {
     const auto set = descriptors.Commit();
     updates.AddImageSampler(set, 0, 0, input, *sampler);
     if (depth) updates.AddImageSampler(set, 1, 0, depth, *nearest);
@@ -154,10 +176,10 @@ bool ScenePostProcess::Prepare(vk::Image image, vk::ImageView view, vk::Extent2D
                 !depth || !depth->view || depth->image != sky->depth))
         return false;
     BeginSampling(image, sky ? depth : nullptr);
-    const std::array<float,7> source_rect{float(region.extent.width)/size.width,
-        float(region.extent.height)/size.height,float(region.offset.x)/size.width,float(region.offset.y)/size.height,0};
-    if (options.fxaa) {
-        const auto pipeline = Pipeline(pass, Pass::Fxaa);
+    const std::array<float,8> source_rect{float(region.extent.width)/size.width,
+        float(region.extent.height)/size.height,float(region.offset.x)/size.width,float(region.offset.y)/size.height,1};
+    if (options.NeedsSceneCopy()) {
+        const auto pipeline = Pipeline(pass, options.fxaa ? Pass::Fxaa : Pass::Copy);
         if (!filtered.CanBatch(region.extent.width, region.extent.height)) filtered.NextFrame();
         if (!pipeline || !filtered.Begin(region.extent.width, region.extent.height)) return false;
         Draw(pipeline, view, {{0,0},region.extent}, source_rect);
@@ -187,7 +209,12 @@ bool ScenePostProcess::Prepare(vk::Image image, vk::ImageView view, vk::Extent2D
 }
 void ScenePostProcess::Composite(vk::RenderPass pass, vk::Rect2D region, Options options) {
     // RGB-only writes retain the game's destination alpha for subsequent draws.
-    if (options.fxaa) {
+    const auto grade = options.grade;
+    if (grade.Active()) {
+        if (const auto pipe = Pipeline(pass, Pass::Grade))
+            Draw(pipe, filtered.View(), region, {1,1,0,0,grade.shadows / 100.f,grade.midtones / 100.f,
+                                               grade.highlights / 100.f,grade.temperature / 100.f});
+    } else if (options.fxaa) {
         if (const auto pipe = Pipeline(pass, Pass::Copy)) Draw(pipe,filtered.View(),region,{1,1,0,0,1});
     }
     if (options.bloom > 0) {

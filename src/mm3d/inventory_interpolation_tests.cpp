@@ -5,6 +5,7 @@
 #include "mm3d/cpu_interpolation_capture.h"
 #include "mm3d/lens_interpolation.h"
 #include "mm3d/letterbox_interpolation.h"
+#include "mm3d/perfect_interpolation.h"
 
 namespace I=MM3D::InventoryInterpolation;
 void Check(bool condition,const char* message) {
@@ -54,6 +55,31 @@ int main() {
         }
         h.Reset();u[21]={0,5,0,2.5f};
         Check(!h.Apply(9,{123,2},0,u),"explicit reset clears both bar histories");
+    }
+    {
+        // PERFECT exit, song-effect-1798567324503 frames 48360 and 48361.
+        MM3D::PerfectInterpolation::History h;
+        I::Key key{1,2,3,0};
+        I::Values v{};
+        I::Tev tev{};
+        for(unsigned i=0;i<6;++i)tev[i]={i==0?0x0ee00ee0u:i==1?0x0e3f0e3fu:0x0eef0eefu,
+            0,i<2?0x10001u:0u,0xffffffffu,0};
+        for(unsigned q=0;q<2;++q) {
+            const unsigned r=10+4*q,uv=94-2*q;
+            v[r]={0,3,float(uv),1};v[r+1]={q?-71.5f:203.25f,0,0,256};
+            v[r+2]={104,0,32,0};v[r+3]={0,1,0,0};
+            v[uv]={0,0,0,1};v[uv+1]={0,0,.5f,0};
+        }
+        tev[0][3]=0xc4ffffff;
+        Check(!h.Apply(1,key,v,12,tev),"PERFECT first pair stays native");
+        v[11][0]=222;v[15][0]=-92;
+        tev[0][3]=0xbbffffff;
+        const auto half=h.Apply(2,key,v,12,tev);
+        Check(half&&half->rows[11]&&half->rows[15]&&half->values[11][0]==212.625f&&
+              half->values[15][0]==-81.75f&&std::abs(half->alpha-191.5f/255)<1e-6f,
+              "PERFECT exit interpolates both copies and their shared fade");
+        v[11][0]+=32;v[15][0]-=32;
+        Check(!h.Apply(3,key,v,12,tev),"PERFECT discontinuities stay native");
     }
     {
         namespace H=MM3D::HeartInterpolation;

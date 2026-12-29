@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include "mm3d/minimap_shortcut.h"
+#include "mm3d/third_person_aim.h"
 
 namespace MM3D::StickControls {
 using U32=std::uint32_t;
@@ -32,6 +33,9 @@ inline void Publish(U32 buttons) {
 constexpr U32 PadPC=0x7cfbc0,PadWord=0xe1c520b0,PadSVC=0xfffc86;
 constexpr U32 MapPC=MinimapShortcut::RoutePC,MapWord=MinimapShortcut::RouteWord,MapSVC=0xfffc87;
 constexpr U32 FirePC=0x7cfbf0,FireWord=0xe1d530b0,FireSVC=0xfffc88;
+constexpr U32 FinTargetPC=0x204b98,FinTargetWord=0xe59809cc,FinTargetSVC=0xfffc8a;
+constexpr U32 FinCatchPC=0x22c26c,FinCatchWord=0xe5900258,FinCatchSVC=0xfffc8b;
+constexpr U32 CatchReadyCall=0x23dc70;
 constexpr U32 State=0x72a000,Scratch=0x7f80fc;
 // The pad reader filters both analog pairs before the game normalizes them.
 // Intercept only this pair of calls, leaving the actual HID samples, digital
@@ -41,11 +45,29 @@ constexpr U32 AfterFilters=0x121f2c;
 inline U32 Instruction(U32 pc,U32 word) {
     if(pc==DeadzonePC && word==DeadzoneWord)return 0xef000000|DeadzoneSVC;
     if(pc==PadPC&&word==PadWord)return 0xef000000|PadSVC;
+    if(pc==FinTargetPC&&word==FinTargetWord)return 0xef000000|FinTargetSVC;
+    if(pc==FinCatchPC&&word==FinCatchWord)return 0xef000000|FinCatchSVC;
     if(pc==FirePC&&word==FireWord)return 0xef000000|FireSVC;
     if(pc==MapPC&&word==MapWord)return 0xef000000|MapSVC;
     return word;
 }
+constexpr std::array<std::array<U32,2>,21> FinCode{{
+    {FinTargetPC,FinTargetWord}, {0x204b9c,0xe1d000bc}, {0x204ba0,0xe3100c02},
+    {0x204ba4,0x0a000054}, {0x204bd8,0xe3821902}, {0x204bdc,0xe3500000},
+    {0x204be0,0xe5851db0}, {0x204be4,0x0a000004}, {0x204c18,0xe3812802},
+    {0x204cf8,0xe1c703b6}, {0x240d78,0xe590025c}, {0x240d80,0x1a000007},
+    {0x240dcc,ThirdPersonAim::ThrowFins}, {0x241308,ThirdPersonAim::FinsInFlight},
+    {0x2314d0,ThirdPersonAim::CatchFins}, {CatchReadyCall,0xebffb96f},
+    {0x22c268,0xe59f0148}, {FinCatchPC,FinCatchWord}, {0x22c274,0x1a000008},
+    {0x22c3b8,0x68d59c}, {0x22c3c8,ThirdPersonAim::RaiseFins}
+}};
+template<class M> bool FinCodeMatches(M& m) {
+    for (auto [at,word] : FinCode)
+        if (m.Read(at) != word) return false;
+    return true;
+}
 template<class M> bool CodeMatches(M& m,U32 pc) {
+    if ((pc == FinTargetPC || pc == FinCatchPC) && !FinCodeMatches(m)) return false;
     if (pc == DeadzonePC) {
         constexpr std::array<U32,14> filters{
             DeadzoneWord,0xe2841004,0xe58d0000,0xe1d430f4,0xe2850008,0xeb006bea,
@@ -201,10 +223,96 @@ struct ShoulderInput {
         last_native_touch = target ? native_touch & 255 : 0;
     }
 };
+// The fin action checks whether B is held at 0x240d78. Hold it through
+// the first release, then send one release on the next physical fire press.
+struct FinInput {
+    static constexpr U32 B = 2, Target = 0x200;
+    U32 player{}, consumed{};
+    enum class Phase { Ready, Firing, Returning };
+    Phase phase = Phase::Ready;
+
+    template<class M, class R> void CatchInput(M& m, R& r) {
+        r[0] = m.Read(r[0]+0x258).value_or(0); // displaced LDR r0,[r0,#0x258]
+        // Only the catch calls this check after both fins have returned.
+        // Let the game raise them normally without sending a global B press.
+        if (phase != Phase::Returning || r[14] != CatchReadyCall+4 || r[4] != player ||
+            !ThirdPersonAim::enabled || m.Read(player+0xdfc) != 0u ||
+            m.Read(player+0x11e20) != ThirdPersonAim::CatchFins ||
+            ThirdPersonAim::EligibleAction(m,r[5],player) != ThirdPersonAim::AimState::ReturningFins)
+            return;
+        r[0] = 1;
+        phase = Phase::Ready;
+    }
+
+    template<class M, class R> void TargetInput(M& m, R& r) const {
+        r[0] = m.Read(r[8]+0x9cc).value_or(0); // displaced LDR r0,[r8,#0x9cc]
+        if (!player || phase == Phase::Returning || player != r[4] || !ThirdPersonAim::enabled ||
+            (r[2] & 0x20000) || m.Read(player+0xdfc) != 0u) return;
+        // Enter native parallel aim without a new L press that could grab
+        // an enemy. The first-person handler checks this stance at 0x1ee258
+        // and runs its own camera exit at 0x1ee32c.
+        r[0] = 0;
+        r[15] = 0x204bd8;
+    }
+
+    template<class M> bool Route(M& m, U32 game, U32& held, U32& fresh, U32& released) {
+        using ThirdPersonAim::AimState;
+        const U32 blocked = consumed;
+        consumed &= held;
+        held &= ~blocked;
+        fresh &= ~blocked;
+        released &= ~blocked;
+        if (!player && !(released & B)) return blocked != 0;
+
+        const U32 p = game ? m.Read(game+0x20dc).value_or(0) : 0;
+        const auto action = ThirdPersonAim::enabled && p ? ThirdPersonAim::EligibleAction(m,game,p)
+                                                        : AimState::None;
+        const bool ready = action == AimState::RaisingFins || action == AimState::HoldingFins;
+        const bool locked = p && m.Read(p+0xdfc) != 0u;
+        // Sample the real target button before synthesizing parallel aim.
+        // During flight leave movement, targeting and the catch to the game.
+        if (player && player == p && action == AimState::ReturningFins &&
+            phase != Phase::Ready && !locked && (held & Target)) {
+            phase = Phase::Returning;
+            return blocked != 0;
+        }
+        if (player && (player != p || phase == Phase::Returning ||
+                       (!ready && action != AimState::ThrowingFins))) {
+            player = 0;
+            phase = Phase::Ready;
+        }
+        if (!player) {
+            if (!ready || locked || !(released & B) || !FinCodeMatches(m)) return blocked != 0;
+            player = p;
+        } else if (ready && phase == Phase::Ready) {
+            const U32 pressed = fresh & (B | (shoulder_fire ? RButton : 0u));
+            if (pressed) {
+                consumed |= pressed & held;
+                held &= ~pressed;
+                fresh &= ~pressed;
+                phase = Phase::Firing;
+                released |= B;
+            }
+        }
+        // A manual lock acquired after the first release must not throw
+        // the fins. Let the real target button control that lock.
+        if (!locked) {
+            held |= Target;
+            released &= ~Target;
+        }
+        if (phase == Phase::Ready && ready) {
+            held |= B;
+            released &= ~B;
+        }
+        return true;
+    }
+};
+
 struct Hook {
     U32 generation=~0u,blocked{},blocked_clicks{},previous_clicks{};
     bool map_pending{};
     ShoulderInput fire;
+    FinInput fins;
     template<class M,class R> void Pad(M& m,R& r) {
         // Displaced STRH r2,[r5]. Its neighbouring bytes belong to other data.
         const auto scratch=m.Read(r[5]);if(!scratch)return;
@@ -256,13 +364,19 @@ struct Hook {
         U32 touch=*scratch&0xffff;
         r[3]=touch; // displaced LDRH r3,[r5]
         if(r[4]!=State || r[5]!=Scratch)return;
-        if(!shoulder_fire && !fire.consumed && !fire.previous && !fire.last_native_touch)return;
+        const bool check_fins = fins.player || fins.consumed ||
+            (ThirdPersonAim::enabled && (m.Read(State+16).value_or(0) & FinInput::B));
+        const bool pending = fire.consumed || fire.previous || fire.last_native_touch;
+        if(!check_fins && !shoulder_fire && !pending)return;
+        const U32 game = Gameplay(m);
         // Both layouts have resolved physical item presses by now. In particular,
         // a synthesized X/Y here cannot be reinterpreted as a ZR+X/Y item chord.
-        const FireButton target=shoulder_fire ? AimButton(m,Gameplay(m),bool(fire.previous)) : FireButton{};
-        if(!target && !fire.consumed && !fire.previous && !fire.last_native_touch)return;
+        const FireButton target=shoulder_fire ? AimButton(m,game,bool(fire.previous)) : FireButton{};
+        if(!check_fins && !target && !pending)return;
         auto held=m.Read(State+8),fresh=m.Read(State+12),released=m.Read(State+16);
         if(!held||!fresh||!released)return;
+        const bool routed = check_fins && fins.Route(m,game,*held,*fresh,*released);
+        if(!routed && !target && !pending)return;
         // HID/IR have already applied the shoulder swap. Only logical R fires.
         const U32 captured=fire.consumed | (target ? *fresh & RButton : 0u);
         fire.Route(target,captured,*held,*fresh,*released,touch);

@@ -1288,9 +1288,28 @@ int main(int argc, char** argv) {
             const bool imported = std::string(argv[i]).find("/translations/") != std::string::npos;
             const auto original = data;
             Check(AK::PrepareDialogue(data, language, imported), "Anju's translated reservation");
-            unsigned replies = 0;
+            unsigned replies = 0, hints = 0;
             for (U32 row = Header; row < Header + Read(data, 8) * Stride; row += Stride) {
                 const auto id = Read(data, row, 2);
+                if (id == 0x50dd || id == 0x51b3 || id == 0x5209) {
+                    const auto start = Read(data, row + 12), n = Read(data, row + 16);
+                    const auto old = Read(original, row + 16);
+                    const bool changed = n != old || !std::equal(data.begin() + start, data.begin() + start + n,
+                                                                 original.begin() + start);
+                    Check(changed == !imported && n <= old && !(n % 2) &&
+                          std::equal(data.begin() + start + n - 4, data.begin() + start + n,
+                                     original.begin() + start + old - 4), "localized inn hint and terminator");
+                    ++hints;
+                }
+                if (!imported && MM3D::Region::TextLanguage(language) == 2 && id >= 0x28a9 && id <= 0x28ab) {
+                    const auto start = Read(data, row + 12), n = Read(data, row + 16);
+                    const std::string_view line(reinterpret_cast<const char*>(data.data() + start), n);
+                    const auto part = id == 0x28a9 ? "You do have a reservation?" :
+                                      id == 0x28aa ? "One moment, please." : "afternoon arrival.";
+                    Check(line.find(part) != line.npos && line.find("Goron") == line.npos &&
+                          (id != 0x28ab || line.find("Knife Chamber") != line.npos),
+                          "original check-in and room key instructions");
+                }
                 if (id != 0x28a3 && id != 0x28a4)
                     continue;
                 const auto offset = Read(data, row + 12), size = Read(data, row + 16);
@@ -1302,7 +1321,9 @@ int main(int argc, char** argv) {
                 ++replies;
             }
             Check(replies == 2, "both fully booked replies");
-            Check(!AK::PrepareDialogue(data, language, imported), "reject missing first page");
+            Check(imported || hints == 3, "three inn hints");
+            const auto patched = data;
+            Check(!AK::PrepareDialogue(data, language, imported) && data == patched, "reject repeat edits");
         }
         return 0;
     }

@@ -22,11 +22,10 @@ template<class M> float Float(M& m, U32 a) {
     return std::bit_cast<float>(m.Read(a).value_or(0x7fc00000u));
 }
 
-// The bow and fins share the native human pointer_marker LA8 mask.
+// The bow, bubbles and fins share the native human pointer_marker LA8 mask.
 constexpr unsigned Size = 64;
 inline std::array<unsigned char, Size * Size> alpha{};
 inline std::atomic<bool> ready{false};
-inline std::atomic<bool> bubble_sight{false};
 constexpr Frame Hidden = ~Frame{};
 inline std::atomic<Frame> visible_frame{Hidden};
 constexpr float RelaxedOffset = .35f;
@@ -61,10 +60,12 @@ struct Fade {
 
 // The bow draw counts down from 21 to 15 at 0x1e422c, then holds at 15.
 // Ease the arcs toward the center in sync with the draw, even when paused.
+constexpr float DrawOffset(float remaining) {
+    return RelaxedOffset * remaining * remaining * (3.f - 2.f * remaining);
+}
 constexpr float BracketOffset(U32 timer) {
     if (timer <= 15 || timer > 21) return 0.f;
-    const float t = float(timer - 15) / 6.f;
-    return RelaxedOffset * t * t * (3.f - 2.f * t);
+    return DrawOffset(float(timer - 15) / 6.f);
 }
 
 // The native strokes peak near 212, while the translucent fill is near 132.
@@ -238,14 +239,13 @@ struct Sight {
         frame = now;
         const bool visible = Sample(m,game,time_us);
         if (!visible) drawn_since_us = -1;
-        if (visible) bubble_sight.store(aim == AimState::Bubble);
         visible_frame.store(visible ? now : Hidden);
     }
     template<class M> bool Sample(M& m, U32 game, std::int64_t time_us) {
         if (!ThirdPersonAim::enabled.load() || !Pointer(game)) return false;
         const U32 player = m.Read(game+0x20dc).value_or(0);
         if (!Pointer(player)) return false;
-        // Cache the human sight while available. Zora has no pointer model.
+        // Cache the human pointer for use across forms.
         if (!ready.load() && (m.Read(player+0x1fc).value_or(0) >> 24) == 4)
             LoadArt(m,game);
         const auto current = ThirdPersonAim::Current(m,game,player);
@@ -281,7 +281,13 @@ struct Sight {
         lifetime = bubble ? 52 : (extended ? 48 : 24);
         ray = {eye,dir,std::max(0.f,start),start+(bubble ? 80.f : 150.f)*(lifetime-1)};
         ray.Receivers(m,game,player,m.Read(held+0x458).value_or(0));
-        if (!bubble) {
+        if (bubble) {
+            // The native release check at 0x258288 discards bubbles below 14.
+            constexpr float ready_charge = 14.f;
+            const float charge = Float(m, held+0x2ec);
+            const float progress = std::isfinite(charge) ? std::clamp(charge / ready_charge, 0.f, 1.f) : 0.f;
+            Animate(progress >= 1.f, DrawOffset(1.f - progress), time_us);
+        } else {
             const U32 timer = m.Read(player+0x11e2c).value_or(0) & 0xffff;
             Animate(timer == 15, BracketOffset(timer), time_us);
         }
@@ -292,7 +298,15 @@ struct Sight {
     void Animate(bool drawn, float offset, std::int64_t time_us) {
         if (drawn) {
             if (drawn_since_us < 0 || time_us < drawn_since_us) drawn_since_us = time_us;
-            brackets.store({0.f, FullDrawAngle(time_us - drawn_since_us)});
+            const auto elapsed = time_us - drawn_since_us;
+            // Fins have no draw timer. Ease in on each ready pose without
+            // delaying the throw, then start rocking from a level angle.
+            constexpr std::int64_t fin_slide_us = 120'000;
+            const auto slide = aim == AimState::HoldingFins ? fin_slide_us : 0;
+            if (elapsed < slide)
+                brackets.store({DrawOffset(1.f - float(elapsed) / float(slide))});
+            else
+                brackets.store({0.f, FullDrawAngle(elapsed - slide)});
         } else {
             drawn_since_us = -1;
             brackets.store({offset});

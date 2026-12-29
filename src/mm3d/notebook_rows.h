@@ -595,7 +595,6 @@ struct Hook {
         const float travel=388.f*std::bit_cast<float>(*root_x_basis);
         const unsigned visible_rows=unsigned(ordered.size())+unsigned(extended);
         auto transition=ReadRowTransition(m);
-        const bool closing=transition && !transition->opening;
         // Short lists retain their native entrance timing. On exit, every
         // visible rank needs motion, even one bound to an unanimated spare slot.
         if(transition && transition->opening && visible_rows<9)transition.reset();
@@ -613,7 +612,11 @@ struct Hook {
         }
 
         if(!transition && buffer_exit && (exit_frame>2.f || !partial_window))transition=RowTransition{false,exit_frame};
-        const bool exit_row=closing && !exit_art.words.empty() &&
+        // Changing event categories fades the list while the header lifts.
+        // Draw the same preceding row as on close, using the neighbor's fade
+        // without adding a horizontal slide to the update animation.
+        const bool closing=transition && !transition->opening;
+        const bool exit_row=(closing || (updating_events && !transition)) && !exit_art.words.empty() &&
             ordered.size()==9 && (full_nine || extended);
         const unsigned animated_rows=visible_rows+unsigned(exit_row);
         const auto slide=[&](unsigned i)->std::optional<float> {
@@ -653,7 +656,8 @@ struct Hook {
         if(exit_row) {
             const unsigned neighbor=1+unsigned(extended&&extra_first);
             exit_pitch=-float(neighbor)*spacing;
-            exit_slide=transition->Offset(0,animated_rows,travel)-transition->Offset(neighbor,animated_rows,travel);
+            exit_slide=closing ? transition->Offset(0,animated_rows,travel)-
+                                 transition->Offset(neighbor,animated_rows,travel) : 0.f;
         }
         extra_pitch=extra_first?-spacing:spacing;
         extra_slide=0;

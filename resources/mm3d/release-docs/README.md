@@ -34,17 +34,20 @@ A custom fork of Azahar is used as the backing engine.
   - **Classic Bomber locations** restores the Bombers' original hiding places. Restart after changing this setting.
   - **Classic Bombers** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
   - **Classic Bomber's Notebook pop-ups** show textboxes for rumors, events, and people you meet. This separate option defaults to off and requires a restart. It works with the original dialogue in all three regions and with compatible imported translations. If any language slot in the pack has incompatible Notebook messages, the game keeps the usual Notebook updates.
-  - **Bombers don't approach automatically** lets you start conversations yourself. You can still hear rumors when you talk to the Bombers.
   - **Classic Koume and graveyard rewards** restores the original rewards. Each save keeps its reward order after the first prize. Keep DekUI's reward history with your save when transferring it.
   - **Classic Great Fairy rewards** restores the original reward order. Changes apply outside the fountain. An upgraded meter may be partially filled after reloading.
   - **Classic saving** lets you save at owl statues and removes feather statues when an area loads. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.
   - **Classic Song of Double Time** advances to the next dawn or nightfall.
+- **F1 → QOL** groups controls, time savers, and reminders. The Project Restoration preset enables Faster Elegy of Emptiness, Faster Song of Soaring, Faster Notebook transitions, and Fewer distractions. Restart the game after changing these starred options.
+  - Classic Notebook pop-ups skip the Notebook animation, so Faster Notebook transitions is unavailable while those pop-ups are active.
+  - **Bombers don't approach automatically** is off by default. The Classic preset turns it on. You can still hear rumors by talking to the Bombers yourself.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
 - HD text for dialogue, menus, counters, the clock, day titles, and boss introductions. Choose a resolution from 1× to 4× and whether custom textures take priority.
 - **F1 → HUD → Elements → Clock** on desktop offers an optional N64 clock preview. Choose **Import N64 clock** once with your unmodified US Majora’s Mask N64 ROM (Z64, V64, N64 or ZIP). DekUI saves only the clock PNGs. Enable the preview each session.
   - **Open clock texture folder** opens the separate `dekui-clock` folder. For MM Reloaded, copy the PNGs from `Nerrel/UI/HUD/Clock`, `Nerrel/UI/Numerals/Clock` and `Nerrel/UI/Numerals/Final Hours` directly into it and restart the game. DekUI uses replacements automatically and falls back to the original PNGs for missing pieces. A complete set works on its own.
-- Optional once-per-cycle rewards for the Takkuri and Dodongos in Termina Field and the ReDeads in Ikana Castle. Each enemy’s first defeat counts even if the rupee drop slider prevents the reward.
+- **Difficulty → Economy → Special rupee drop %** sets a separate chance for each rupee dropped by the Takkuri and Dodongos in Termina Field and ReDeads in Ikana Castle. It defaults to 100% and leaves stolen items alone.
+- **Reduce Curiosity Shop payouts** sets offers for water, bugs and fish to 5 rupees, potions, milk and fairies to 10, and Poes to 25. Other offers stay the same.
 - **Difficulty → Economy → Reduce Light Arrow rewards** changes the 50-rupee bonus drop to a 5-rupee blue rupee. The rupee drop rate still applies. This option defaults to off and takes effect immediately.
 - Optional harder Deku Playground with a 45-second target on all three days and 25% faster platforms.
 - Optional shorter time limits at Honey & Darling's Shop. You get 30 seconds for Bombchu Gallery (Day 1), 25 for Basket Bomb (Day 2), and 17 for Target Shooting (Day 3).

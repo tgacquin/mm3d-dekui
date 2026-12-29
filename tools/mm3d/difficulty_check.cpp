@@ -119,9 +119,37 @@ void CheckKoume() {
     for (bool grave : {false, true}) {
         r[7] = grave ? Koume::Grave : Koume::Cruise;
         m.Write(row + 40, grave ? Koume::GraveText : Koume::CruiseText);
-        m.Write(row + 0x32, grave ? 0x60 : 0x0f);
+        const U32 original = grave ? 0x60 : 0x0f, swapped = grave ? 0x0f : 0x60;
+        m.Write(row + 0x32, original);
+        r[8] = 0;
         run(Koume::RewardIcon);
-        assert(r[1] == (grave ? 0x0f : 0x60));
+        assert(r[1] == swapped);
+        r[8] = 1;
+        r[0] = row + 1;
+        m.Write(row + 0x33, original);
+        run(Koume::RewardIcon);
+        assert(r[1] == original);
+        r[0] = row;
+
+        for (auto site : {Koume::ScheduleReward, Koume::ScheduleFlaggedReward}) {
+            auto schedule = [&](U32 icon) {
+                r[1] = 0;
+                r[2] = icon;
+                r[14] = r[15] = 0;
+                run(site);
+                assert(r[1] == 0 && r[14] == Koume::Sites[site].pc + 4 && r[15] == 0x601a08);
+                return r[2];
+            };
+            assert(schedule(original) == swapped);
+            assert(schedule(0xff) == 0xff);
+            assert(schedule(swapped) == swapped);
+            m.Write(Koume::Slot, 0);
+            assert(schedule(original) == original);
+            m.Write(Koume::Slot, 1);
+            m.Write(row + 40, 0);
+            assert(schedule(original) == original);
+            m.Write(row + 40, grave ? Koume::GraveText : Koume::CruiseText);
+        }
     }
 }
 
@@ -535,7 +563,82 @@ void CheckBossDamage() {
     assert(hit() == 1);
     m.words[attacker] = 0x120500cb;
     assert(hit() == 2); // A regular enemy in the same room
+    constexpr U32 goht=attacker+0x4000, game=0x30000000, player=game+0x40000;
+    m.words[goht] = 0xff09016e;
+    m.words[attacker+0x128] = goht;
+    assert(hit() == 2); // A regular enemy with a boss parent
+    m.words[attacker] = 0x1207017a;
+    assert(hit() == 1); // Goht's boulders and stalactites
+    m.words[attacker+0x128] = 0;
+    assert(hit() == 2);
+    m.words[attacker] = m.words[goht];
+    assert(hit() == 1); // Electricity uses Goht's own colliders
     m.words[attacker] = 0x120900cb;
+    m.words[attacker+28] = 10;
+    assert(hit() == 1); // Odolwa bug
+    constexpr U32 majora = attacker+0x9000;
+    m.words[sp+72] = majora;
+    m.words[majora] = 0x000500d1;
+    for (U32 type : {100,101}) {
+        m.words[majora+28] = 0xff230000 | type;
+        assert(hit()==1); // Remains and Incarnation fire
+    }
+    m.words[majora+28] = 102;
+    assert(hit()==2);
+    m.words[majora]=0x000900d1;
+    m.words[majora+28]=30;
+    assert(hit()==1);
+    m.words[sp+72]=attacker;
+    for (auto [pc,word] : KnockbackCode) m.words[pc]=word;
+    assert(Instruction(KnockbackPC,KnockbackWord)==(0xef000000|KnockbackSVC));
+    assert(Instruction(KnockbackPC,0)==0 && CodeMatches(m,KnockbackPC));
+    for (auto [pc,word] : KnockbackCode) {
+        m.words[pc]^=1;
+        assert(!CodeMatches(m,KnockbackPC));
+        m.words[pc]=word;
+    }
+    ScriptedHit pending;
+    m.words[game+0x20dc]=player;
+    m.words[sp+32]=game;
+    m.words[sp+36]=player;
+    m.words[sp+84]=0x20c600;
+    m.words[player+0x11ee0]=0x81230308;
+    const auto queue = [&](U32 source,U32 call,U32 owner=0) {
+        std::array<U32,16> r{game,source,0xffff8123,8};
+        r[14]=call+4;
+        if (call==WhipStrikeCall) r[10]=owner;
+        if (call==WhipThrowCall) r[4]=owner;
+        pending.Observe(m,r,12);
+        assert(r[0]==game+0x2000 && r[1]==source && r[2]==0xffff8123 && r[3]==8);
+    };
+    const auto scripted = [&](U32 frame=13) {
+        return DamageMultiplier(m,sp,U32(-8),&pending,frame);
+    };
+    assert(scripted()==2); // Ignore stale r10 from a boss collision
+    queue(attacker,0x3197c8);
+    assert(scripted()==1 && scripted()==2); // Fire ring, once
+    for (U32 call : {WhipStrikeCall, WhipThrowCall}) {
+        queue(0,call,majora);
+        assert(scripted()==1);
+        queue(0,call);
+        assert(scripted()==2);
+    }
+    queue(0,FallingBlocksCall);
+    assert(scripted()==1);
+    queue(goht,0x497694);
+    assert(scripted(12)==1);
+    queue(attacker,0x3197c8);
+    queue(0,0x24a984);
+    assert(scripted()==2); // Replaced by another actor's request
+    queue(attacker,0x3197c8);
+    assert(scripted(15)==2);
+    for (U32 at : {sp+32,sp+36,player+0x11ee0}) {
+        queue(attacker,0x3197c8);
+        m.words[at]^=1;
+        assert(scripted()==2);
+        m.words[at]^=1;
+    }
+    m.words[sp+84]=0x20cb48;
     for (U32 at : {sp+4, sp+84, sp+72}) {
         m.words[at] ^= 1;
         assert(hit() == 2);
@@ -552,81 +655,86 @@ void CheckBossDamage() {
 
 void CheckEnemyRewards() {
     namespace E = MM3D::EnemyRewards;
+    constexpr U32 actor = 0x20000000, play = 0x21000000, sp = 0x30000000;
     Memory m;
-    constexpr U32 actor = 0x20000000, play = 0x21000000, slot = 0x7887f0;
-    MM3D::RewardHistory history;
-    std::array<U32, 16> r{};
-    m.Write(slot, 1);
-    const auto defeat = [&](E::Spawn spawn, U32 base = 0x20000000) {
-        const auto& site = E::Sites[spawn.hook];
-        r = {};
-        r[4] = base;
-        r[spawn.hook == E::Takkuri ? 10 : 6] = play;
-        r[15] = site.pc + 4;
-        m.Write(play + 0x148, 0x80000000 | site.scene);
-        m.Write(base, 0x07050000 | site.actor);
-        m.Write(base + 8, std::bit_cast<U32>(float(spawn.x)));
-        m.Write(base + 16, std::bit_cast<U32>(float(spawn.z)));
-        E::Handle(m, r, spawn.hook, history);
-        assert(r[0] == play);
-        assert(r[15] == site.pc + 4 || r[15] == site.pc + 8);
-        return r[15] == site.pc + 4;
-    };
-    assert(!E::enabled);
-    for (auto spawn : E::Spawns) assert(defeat(spawn));
-    assert(history.Empty());
-    E::enabled = true;
-    m.Write(slot, 3);
-    assert(defeat(E::Spawns[0]) && history.Empty());
-    m.Write(slot, 1);
+    for (auto [at, word] : E::Guards) m.Write(at, word);
     for (auto spawn : E::Spawns) {
-        assert(defeat(spawn));
-        assert(!defeat(spawn, actor + 0x4000)); // Fresh actor after an area reload
-        ++spawn.x;
-        assert(defeat(spawn)); // Unknown spawn
+        const auto& site = E::Sites[spawn.hook];
+        const bool direct = spawn.hook == E::Takkuri || spawn.hook == E::LargeDodongo;
+        const U32 saved = sp + (direct ? 28 : 60);
+        const U32 lr = direct ? 0x23861c : 0x29a2f8;
+        m.Write(site.caller - 4, site.call);
+        m.Write(saved, actor);
+        m.Write(saved + 32, site.caller);
+        m.Write(saved + (spawn.hook == E::Takkuri ? 24 : 8), play);
+        m.Write(play + 0x148, 0x80000000 | site.scene);
+        m.Write(actor, 0x07050000 | site.actor);
+        m.Write(actor + 8, std::bit_cast<U32>(float(spawn.x)));
+        m.Write(actor + 16, std::bit_cast<U32>(float(spawn.z)));
+        assert(E::Classify(m, sp, lr) == E::Source::Special);
+        m.Write(sp + 8, 0x14);
+        for (int rate : {0, 10, 0, 10}) {
+            special_rupee_drop_rate = rate;
+            rupee_drop_rate = 10 - rate;
+            std::array<U32, 16> r{};
+            r[2] = 14;
+            r[13] = sp;
+            r[14] = lr;
+            Spawn(m, r);
+            assert((r[15] == lr) == (rate == 0));
+        }
+        m.Write(play + 0x148, 0x58);
+        assert(E::Classify(m, sp, lr) == E::Source::Normal);
+        m.Write(play + 0x148, site.scene);
+        m.Write(actor + 8, std::bit_cast<U32>(float(spawn.x + 1)));
+        assert(E::Classify(m, sp, lr) == E::Source::Normal);
     }
-    assert(history.enemy_defeats == 0xffff);
-    m.Write(play + 0x148, 0x58); // Stone Tower
-    r[15] = E::Sites[E::ReDead].pc + 4;
-    m.Write(actor + 8, std::bit_cast<U32>(float(E::Spawns.back().x)));
-    E::Handle(m, r, E::ReDead, history);
-    assert(r[15] == E::Sites[E::ReDead].pc + 4);
-    E::enabled = false;
-    assert(defeat(E::Spawns[0]));
-    E::enabled = true;
-    assert(!defeat(E::Spawns[0]));
-    history.current[45] = 8;
-    history.NextCycle();
-    assert(!history.enemy_defeats && history.previous[45] == 8);
-
-    // The first defeat counts even if the pickup filter rejects every roll.
-    const auto bird = E::Spawns[0];
-    rupee_drop_rate = 0;
-    assert(defeat(bird));
-    constexpr U32 sp = 0x30000000;
-    m.Write(sp + 8, 19);
-    r[2] = 14;
-    r[13] = sp;
-    r[14] = 0x23861c;
-    Spawn(m, r);
-    assert(r[0] == 0 && r[15] == r[14]);
-    rupee_drop_rate = 10;
-    assert(!defeat(bird));
-    m.Write(slot, 2);
-    assert(defeat(bird) && !history.previous[45]);
-    history.NextCycle();
-    assert(history.Empty());
-
-    // The loot loop returns stolen pickups even when the reward is suppressed.
+    special_rupee_drop_rate = 4;
+    for (int roll = 0; roll < 10; ++roll) {
+        const auto draw = [roll]{ return roll; };
+        assert(SuppressDrop(14, 19, draw, E::Source::Special) == (roll >= 4));
+        assert(SuppressDrop(14, 19, draw));
+        assert(!SuppressDrop(14, 3, draw, E::Source::Special));
+    }
     m.Write(0x5559ac, 0xebf38a6d);
-    m.Write(0x238368, 0xe92d4ff0);
-    m.Write(0x23836c, 0xe24dd01c);
-    m.Write(0x238618, 0xebffa04b);
     m.Write(sp + 60, 0x5559b0);
-    assert(E::ReturningLoot(m, sp, 0x23861c));
-    m.Write(sp + 60, 0x55597c);
-    assert(!E::ReturningLoot(m, sp, 0x23861c));
-    E::enabled = false;
+    const auto loot = E::Classify(m, sp, 0x23861c);
+    assert(loot == E::Source::ReturnedLoot && !SuppressDrop(14, 1, []{ return 9; }, loot));
+    rupee_drop_rate = special_rupee_drop_rate = 10;
+}
+
+void CheckPayouts() {
+    namespace C = MM3D::CuriosityShop;
+    Memory m;
+    for (auto [at, word] : C::Guards) m.Write(at, word);
+    assert(C::CodeMatches(m));
+    for (auto [at, word] : C::Guards) {
+        m.Write(at, word ^ 1);
+        assert(!C::CodeMatches(m));
+        m.Write(at, Instruction(at, word));
+        assert(C::CodeMatches(m));
+    }
+    assert(Instruction(C::Offer, 0x31d220b0) == (0x3f000000 | C::OfferSVC));
+    constexpr U32 original[]{20,20,20,20,0,20,5,20,20,50,50,200,20,20,20,200,5,0,200,0,0};
+    constexpr U32 changed[] {10,10,10,10,0,10,5, 5, 5,50,25,200, 5, 5,20,200,5,0,200,0,0};
+    std::array<U32, 16> r{};
+    r[5] = 0x20000000;
+    for (bool on : {false, true, false}) {
+        C::reduced = on;
+        for (U32 i = 0; i < std::size(original); ++i) {
+            const U32 addr = C::Prices + 2 * (19 + i);
+            m.Write(addr & ~3u, original[i] << (8 * (addr & 2)));
+            r[0] = r[2] = addr;
+            C::Handle(m, r, C::OfferSVC);
+            C::Handle(m, r, C::DialogueSVC);
+            assert(r[0] == r[2] && r[2] == (on ? changed[i] : original[i]));
+            m.Write(r[5] + 0x84, r[2]);
+            m.Write(C::PendingRupees, 0xabcffffe);
+            C::Handle(m, r, C::AcceptSVC);
+            assert(r[2] == (r[0] == 25 ? 20 : r[0]));
+            assert(m.Read(C::PendingRupees) == (r[0] == 25 ? 0xabcf0003 : 0xabcffffe));
+        }
+    }
 }
 
 void CheckChests() {
@@ -697,6 +805,7 @@ int main(int argc,char** argv) {
     CheckBossDamage();
     CheckChests();
     CheckEnemyRewards();
+    CheckPayouts();
     // Native enhanced-defense condition and exact disabled behavior.
     for(U32 flags:{0u,0x80000000u,0x10000000u,0x90000000u})for(int hit=1;hit<=320;++hit) {
         const U32 delta=U32(-hit);const bool lt=((flags>>31)&1)!=((flags>>28)&1);
@@ -845,6 +954,19 @@ int main(int argc,char** argv) {
                 read(pc);
                 assert(code.Read(pc) == word);
             }
+            for (const auto [pc, word] : KnockbackCode) read(pc);
+            assert(CodeMatches(code,KnockbackPC));
+            for (const auto [at,word] : std::array<std::array<U32,2>,6>{{
+                {0x6606ec,0x0900d1}, {0x34d62c,0xe3500064}, {0x34d634,0x13500065},
+                {0x34d884,0xe3a03005}, {0x34d894,0xebfb0fa6}, {0x38a414,0xebfa57f7}}}) {
+                read(at);
+                assert(code.Read(at)==word);
+            }
+            read(0x6786e4); // En_Hakurock profile
+            read(0x44f884); // ID passed to both child spawn calls
+            read(0x660b5c); // Goht profile
+            assert(code.Read(0x6786e4)==0x07017a && code.Read(0x44f884)==0x17a &&
+                   code.Read(0x660b5c)==0x09016e);
             for (auto s : Koume::Sites) read(s.pc);
             for (auto s : Koume::Guards) read(s.pc);
             assert(Koume::CodeMatches(code));
@@ -853,25 +975,19 @@ int main(int argc,char** argv) {
             for (const auto& entry : Chests::Checks) read(entry[0]);
             assert(Chests::CodeMatches(code));
             namespace E = MM3D::EnemyRewards;
-            for (const auto& site : E::Sites) {
-                read(site.pc);
-                read(site.pc + 4);
-                read(site.pc + 8);
+            for (auto [pc, word] : E::Guards) {
+                read(pc);
+                assert(code.Read(pc) == word);
             }
-            for (U32 at : {0x55596c, 0x554e20, 0x554e40, 0x3651ec, 0x5559ac, 0x238368, 0x23836c, 0x238618})
-                read(at);
-            assert(E::CodeMatches(code));
             for (const auto& site : E::Sites) {
-                code.words[site.pc + 4] ^= 1;
-                assert(!E::CodeMatches(code));
-                code.words[site.pc + 4] ^= 1;
-                code.words[site.pc] = E::Instruction(site.pc, site.mov);
-                assert(E::CodeMatches(code));
+                read(site.caller - 4);
+                assert(code.Read(site.caller - 4) == site.call);
             }
-            E::enabled = true;
+            read(0x5559ac);
             code.Write(0x30000000 + 60, 0x5559b0);
-            assert(E::ReturningLoot(code, 0x30000000, 0x23861c));
-            E::enabled = false;
+            assert(E::Classify(code, 0x30000000, 0x23861c) == E::Source::ReturnedLoot);
+            for (auto [pc, word] : MM3D::CuriosityShop::Guards) read(pc);
+            assert(MM3D::CuriosityShop::CodeMatches(code));
             for (auto [pc, word, next] : Playground::Sites) {
                 read(pc);
                 read(pc + 4);

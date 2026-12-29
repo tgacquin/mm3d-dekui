@@ -37,9 +37,7 @@ public:
             const unsigned r=10+4*q,uv=94-2*q;
             if(values[r]!=Row{0,3,float(uv),1})return {};
             Sample sample{values[r+1],values[r+2],values[r+3],values[uv],values[uv+1],*alpha};
-            // A single update in the capture moves a copy by at most a few
-            // pixels and changes its opacity by up to 28/255. Reject distant
-            // candidates, new layers, and ties between distinguishable poses.
+            // Reject distant candidates, new layers, and ties between distinguishable poses.
             Sample* best=nullptr;
             float best_score=std::numeric_limits<float>::infinity();
             bool tied=false;
@@ -48,7 +46,9 @@ public:
                 const float dx=std::abs(old.x[0]-sample.x[0]),dy=std::abs(old.y[0]-sample.y[0]);
                 const float dw=std::abs(old.x[3]-sample.x[3]),dh=std::abs(old.y[2]-sample.y[2]);
                 const float da=std::abs(old.alpha-sample.alpha);
-                if(dx>16||dy>16||dw>32||dh>8||da>.25f)continue;
+                // The exit copies slide +18.75 and -20.5 pixels per native frame.
+                const float max_dx = old.y==sample.y && dw==0 ? 21.f : 16.f;
+                if(dx>max_dx||dy>16||dw>32||dh>8||da>.25f)continue;
                 const float score=dx+dy+dw*.5f+dh+da*32.f;
                 if(score<best_score){best=&old;best_score=score;tied=false;}
                 else if(score==best_score&&best&&(best->x!=old.x||best->y!=old.y||best->alpha!=old.alpha))tied=true;

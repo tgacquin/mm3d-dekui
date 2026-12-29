@@ -77,7 +77,8 @@ struct Settings {
     int damage_multiplier = 1;
     int boss_damage_multiplier = 0;
     bool limit_repeat_chest_rupees = false;
-    bool limit_enemy_rewards = false;
+    int special_rupee_drop_rate = 10;
+    bool reduce_curiosity_payouts = false;
     bool reduce_light_arrow_rewards = false;
     bool harder_deku_playground = false;
     bool harder_honey_darling = false;
@@ -108,14 +109,13 @@ struct Settings {
     bool shoulder_fire = false;
     bool controller_deadzones_only = false;
     bool free_aim = false;
-    bool show_aim_reticle = true;
-    float reticle_size = 1.f;
     bool right_stick_tabs = false;
     bool stick_click_controls = true; // First launch only; legacy settings retain their controls.
     bool fxaa = false;
     bool bloom = false;
     bool bloom_sky_only = false;
     int bloom_intensity = Bloom::DefaultIntensity;
+    ColorGrading::Options color_grading{};
     bool hd_font = true;
     unsigned hd_text_types = HDFont::AllTypes;
     bool hd_custom_overrides = true;

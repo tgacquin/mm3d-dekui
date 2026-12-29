@@ -33,7 +33,8 @@ static void CheckBloom(const Vulkan::Instance& instance,Vulkan::Scheduler& sched
         Vulkan::Surface depth(runtime,params);
         for(bool with_depth:{false,true}) {
             Vulkan::Framebuffer target(runtime,{},&color,with_depth?&depth:nullptr);
-            const auto paint=[&](float intensity, int stripe_x = 0, bool fxaa = false, bool sky_only = false) {
+            const auto paint=[&](float intensity, int stripe_x = 0, bool fxaa = false, bool sky_only = false,
+                                 ColorGrading::Options grade = {}) {
                 const auto begin=[&]{manager.BeginRendering(&target,color.GetScaledRect());};
                 const auto rectangle=[&](vk::Rect2D rect,float luminance) {
                     scheduler.Record([rect,luminance](vk::CommandBuffer cmd) {
@@ -75,8 +76,10 @@ static void CheckBloom(const Vulkan::Instance& instance,Vulkan::Scheduler& sched
                 // A diagonal staircase makes edge smoothing visible in the readback.
                 for (int y = 0; y < 24; ++y)
                     rectangle({{140 + y / 2, 40 + y}, {24, 1}}, 0.75f);
-                const Vulkan::ScenePostProcess::Options options{fxaa, intensity};
-                if (fxaa || intensity > 0) {
+                rectangle({{55,50},{10,10}},0.5f);
+                rectangle({{75,50},{10,10}},0.8f);
+                const Vulkan::ScenePostProcess::Options options{fxaa, intensity, grade};
+                if (options.Enabled()) {
                     const auto tick=scheduler.CurrentTick();
                     Check(effects.Prepare(color.Image(),target.ImageView(VideoCore::SurfaceType::Color),
                         region.extent,region,options,sky_only ? &sky : nullptr, &sky_depth),"prepare scene color effects");
@@ -96,6 +99,15 @@ static void CheckBloom(const Vulkan::Instance& instance,Vulkan::Scheduler& sched
             const auto smoothed = paint(0, 0, true), combined = paint(1, 0, true);
             const auto sky = paint(1, 0, false, true);
             const auto red = [&](const auto& pixels, unsigned x, unsigned y) { return pixels[(y*width+x)*4]; };
+            const auto graded = paint(0, 0, false, false, {-25,-20,20,0});
+            Check(red(graded,0,0) < red(plain,0,0) && red(graded,60,55) < red(plain,60,55) &&
+                  red(graded,80,55) > red(plain,80,55), "shadows, midtones and highlights work without FXAA or bloom");
+            Check(red(graded,90,120) == 255 && red(graded,77,115) == red(plain,77,115) &&
+                  graded[3] == plain[3], "grading preserves white, HUD and alpha");
+            const auto cool = paint(1, 0, true, true, {0,0,0,-80});
+            const auto warm = paint(0, 0, false, false, {0,0,0,80});
+            Check(red(cool,60,55) < red(plain,60,55) && red(warm,60,55) > red(plain,60,55) &&
+                  red(cool,100,120) > red(cool,0,0), "temperature and combined sky bloom with FXAA");
             Check(red(sky, 100, 120) > red(plain, 100, 120), "visible sun must glow across the silhouette");
             Check(red(sky, 158, 376) == red(plain, 158, 376) && red(high, 158, 376) > red(plain, 158, 376),
                   "bright terrain contributed to sky-only bloom");
@@ -150,7 +162,7 @@ static void CheckBloom(const Vulkan::Instance& instance,Vulkan::Scheduler& sched
         scheduler.Finish();scheduler.WaitWorker();
     }
     scheduler.RegisterOnSubmit([]{});scheduler.RegisterOnDispatch([]{});
-    std::cout<<"PASS FXAA, sky-only and full-scene bloom at "<<scale<<"x: highlights, intensity, HUD and alpha on both render passes\n";
+    std::cout<<"PASS color grading, FXAA, sky-only and full-scene bloom at "<<scale<<"x: highlights, intensity, HUD and alpha on both render passes\n";
 }
 void RunBloomFixture(const Vulkan::Instance& instance,Vulkan::Scheduler& scheduler) {
     CheckBloom(instance,scheduler,1);

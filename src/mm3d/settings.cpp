@@ -720,7 +720,8 @@ void Settings::ReadValues(const QJsonObject& object) {
     harder_town_shooting_gallery = object.value("harder_town_shooting_gallery").toBool();
     harder_swamp_shooting_gallery = object.value("harder_swamp_shooting_gallery").toBool();
     harder_swordsman_school = object.value("harder_swordsman_school").toBool();
-    limit_enemy_rewards = object.value("limit_enemy_rewards").toBool();
+    special_rupee_drop_rate = std::clamp(object.value("special_rupee_drop_rate").toInt(10), 0, 10);
+    reduce_curiosity_payouts = object.value("reduce_curiosity_payouts").toBool();
     reduce_light_arrow_rewards = object.value("reduce_light_arrow_rewards").toBool();
     limit_repeat_chest_rupees = object.value("limit_repeat_chest_rupees").toBool();
     const TextboxIndicator::Options indicator_defaults;
@@ -754,8 +755,6 @@ void Settings::ReadValues(const QJsonObject& object) {
     controller_deadzones_only = object.value("controller_deadzones_only").toBool(false);
     // Keep the original bow-only keys for existing profiles.
     free_aim = object.value("free_bow_aim").toBool(false);
-    show_aim_reticle = object.value("show_aim_reticle").toBool(true);
-    reticle_size = value("bow_reticle_size", 1.f, .5f, 2.f);
     right_stick_tabs = object.value("right_stick_tabs").toBool(false);
     stick_click_controls = object.value("stick_click_controls").toBool(false);
     single_screen_text = object.value("single_screen_text").toBool(true);
@@ -763,6 +762,11 @@ void Settings::ReadValues(const QJsonObject& object) {
     bloom_sky_only = object.value("bloom_sky_only").toBool(false);
     bloom = object.value("bloom").toBool(false);
     bloom_intensity = std::clamp(object.value("bloom_intensity").toInt(Bloom::DefaultIntensity),0,100);
+    color_grading = {
+        ColorGrading::Bounded(object.value("scene_shadows").toInt()),
+        ColorGrading::Bounded(object.value("scene_midtones").toInt()),
+        ColorGrading::Bounded(object.value("scene_highlights").toInt()),
+        ColorGrading::Bounded(object.value("scene_temperature").toInt(), ColorGrading::TemperatureLimit)};
     hd_font = object.value("hd_font").toBool(true);
     hd_custom_overrides = object.value("hd_custom_overrides").toBool(true);
     const auto text_types = object.value("hd_text_types").toObject();
@@ -962,7 +966,8 @@ QJsonObject Settings::Values() const {
         {"dialogue_indicator_spring",textbox_indicator.spring},{"dialogue_indicator_small",textbox_indicator.small},
         {"dialogue_indicator_big",textbox_indicator.big},{"dialogue_indicator_speed",textbox_indicator.speed},
         {"version", 1}, {"accurate_hle_audio",hle_audio_accuracy==2}, {"hle_audio_accuracy",hle_audio_accuracy}, {"hle_audio_mode_version",1}, {"damage_multiplier",damage_multiplier},
-        {"limit_enemy_rewards",limit_enemy_rewards},
+        {"special_rupee_drop_rate",special_rupee_drop_rate},
+        {"reduce_curiosity_payouts",reduce_curiosity_payouts},
         {"reduce_light_arrow_rewards",reduce_light_arrow_rewards},
         {"harder_deku_playground",harder_deku_playground},
         {"harder_honey_darling",harder_honey_darling},
@@ -980,10 +985,10 @@ QJsonObject Settings::Values() const {
         {"swap_start_select", swap_start_select}, {"swap_shoulders", swap_shoulders}, {"shoulder_fire", shoulder_fire},
         {"controller_deadzones_only", controller_deadzones_only},
         {"free_bow_aim", free_aim},
-        {"show_aim_reticle", show_aim_reticle},
-        {"bow_reticle_size", reticle_size},
         {"right_stick_tabs", right_stick_tabs},
         {"single_screen_text", single_screen_text}, {"stick_click_controls", stick_click_controls}, {"fxaa", fxaa}, {"bloom", bloom}, {"bloom_sky_only", bloom_sky_only}, {"bloom_intensity", bloom_intensity}, {"hd_font", hd_font},
+        {"scene_shadows", color_grading.shadows}, {"scene_midtones", color_grading.midtones},
+        {"scene_highlights", color_grading.highlights}, {"scene_temperature", color_grading.temperature},
         {"hd_text_scale", hd_text_scale}, {"hd_file_name_outline", hd_file_name_outline}, {"disable_fog", disable_fog},
         {"hd_ammo_enabled", ammo_numbers.enabled}, {"hd_fishing_pass_enabled", ammo_numbers.fishing_pass_enabled},
         {"hd_ammo_spacing", ammo_numbers.spacing},

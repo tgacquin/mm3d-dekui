@@ -11,6 +11,8 @@
 #include "mm3d/classic_double_time.h"
 #include "mm3d/classic_fairy_save.h"
 #include "mm3d/classic_koume_text.h"
+#include "mm3d/defense_text.h"
+#include "mm3d/fan_text.h"
 #include "mm3d/classic_bomber_glide.h"
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_soaring.h"
@@ -161,6 +163,7 @@ public:
 #ifdef ENABLE_MM3D_PRESENTATION
     MM3D::FirstPersonAim::State first_person_aim;
     MM3D::CameraDistance::FormOffset form_offset;
+    MM3D::CameraDistance::DekuShoulder deku_shoulder;
     MM3D::CameraDistance::GameplayViewHandoff view_handoff;
     MM3D::CameraLive::ProjectionHandoff projection_handoff;
     MM3D::CameraDistance::WallRecovery orbit_wall, scaled_wall;
@@ -343,6 +346,7 @@ public:
     MM3D::ClassicFairies::Hook classic_fairy_hook;
     MM3D::ClassicKoume::Hook classic_koume_hook;
     MM3D::ClassicKoume::Text classic_koume_text;
+    MM3D::DefenseText::Hook defense_text;
     MM3D::SongReset::Hook song_reset_hook;
     MM3D::HudButtons::Hook hud_buttons_hook;
     MM3D::HudItemBackground::Hook hud_item_background_hook;
@@ -354,6 +358,7 @@ public:
     MM3D::NativeStartup::LoadingIconHook loading_icon_hook;
     MM3D::ItemPreview::Hook item_preview_hook;
     MM3D::StickControls::Hook stick_controls_hook;
+    MM3D::Difficulty::ScriptedHit scripted_hit;
     MM3D::TownShootingGallery::Hook town_gallery_hook;
     MM3D::ClassicSaving::Hook classic_save_hook;
     MM3D::DeathPenalties::RespawnSound death_respawn_sound;
@@ -546,16 +551,6 @@ public:
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                 MM3D::SwampShootingGallery::CodeMatches(code))
                 return MM3D::SwampShootingGallery::Instruction(vaddr, *instruction);
-        }
-        if (instruction && MM3D::EnemyRewards::Instruction(vaddr, *instruction) != *instruction) {
-            struct CodeMemory {
-                Memory::MemorySystem& memory;
-                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
-            } code{memory};
-            const auto process = parent.system.Kernel().GetCurrentProcess();
-            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
-                MM3D::EnemyRewards::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code))
-                return MM3D::EnemyRewards::Instruction(vaddr, *instruction);
         }
         if (instruction && MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
@@ -1321,7 +1316,8 @@ public:
             return;
         }
         if(swi==MM3D::StickControls::PadSVC || swi==MM3D::StickControls::MapSVC ||
-           swi==MM3D::StickControls::FireSVC || swi==MM3D::StickControls::DeadzoneSVC) {
+           swi==MM3D::StickControls::FireSVC || swi==MM3D::StickControls::DeadzoneSVC ||
+           swi==MM3D::StickControls::FinTargetSVC || swi==MM3D::StickControls::FinCatchSVC) {
             struct GuestMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
@@ -1330,6 +1326,8 @@ public:
                 stick_controls_hook.Pad(guest,r);
                 MM3D::SimpleCheats::MoonJump(guest);
             }
+            else if(swi==MM3D::StickControls::FinTargetSVC) stick_controls_hook.fins.TargetInput(guest,r);
+            else if(swi==MM3D::StickControls::FinCatchSVC) stick_controls_hook.fins.CatchInput(guest,r);
             else if(swi==MM3D::StickControls::FireSVC) stick_controls_hook.Fire(guest,r);
             else if(swi==MM3D::StickControls::DeadzoneSVC) MM3D::StickControls::ApplyDeadzones(guest,r);
             else stick_controls_hook.Map(guest,r);
@@ -1423,16 +1421,6 @@ public:
                                          swi - MM3D::DekuPlayground::FirstSVC);
             return;
         }
-        if (swi >= MM3D::EnemyRewards::FirstSVC &&
-            swi < MM3D::EnemyRewards::FirstSVC + MM3D::EnemyRewards::Sites.size()) {
-            struct GuestMemory {
-                Memory::MemorySystem& memory;
-                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
-            } guest{memory};
-            MM3D::EnemyRewards::Handle(guest, parent.jit->Regs(), swi - MM3D::EnemyRewards::FirstSVC,
-                                       classic_save_hook.rewards);
-            return;
-        }
         if (swi >= MM3D::ClassicBomberGlide::FirstSVC &&
             swi < MM3D::ClassicBomberGlide::FirstSVC + std::size(MM3D::ClassicBomberGlide::Sites)) {
             MM3D::ClassicBomberGlide::Handle(memory, parent.jit->Regs(), parent.jit->ExtRegs(),
@@ -1454,11 +1442,15 @@ public:
             parent.jit->Regs()[4] = MM3D::Difficulty::LightArrowDrop();
             return;
         }
-        if(swi==MM3D::Difficulty::SpawnSVC) {
+        if (swi == MM3D::Difficulty::SpawnSVC || swi == MM3D::CuriosityShop::OfferSVC ||
+            swi == MM3D::CuriosityShop::DialogueSVC || swi == MM3D::CuriosityShop::AcceptSVC) {
             struct GuestMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
-            MM3D::Difficulty::Spawn(guest,parent.jit->Regs());
+            if (swi == MM3D::Difficulty::SpawnSVC)
+                MM3D::Difficulty::Spawn(guest, parent.jit->Regs());
+            else
+                MM3D::CuriosityShop::Handle(guest, parent.jit->Regs(), swi);
             return;
         }
         if(swi>=MM3D::VegetationDrawDistance::FirstSVC&&swi<MM3D::VegetationDrawDistance::FirstSVC+MM3D::VegetationDrawDistance::Hooks.size()) {
@@ -1487,10 +1479,15 @@ public:
                 MM3D::Difficulty::weaker_enhanced_defense.load());
             return; // MOV without S: preserve CPSR and all other registers.
         }
-        if(swi==MM3D::Difficulty::SVC) {
+        if(swi==MM3D::Difficulty::KnockbackSVC || swi==MM3D::Difficulty::SVC) {
             auto& regs=parent.jit->Regs();
             struct GuestMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
-            const int multiplier = MM3D::Difficulty::DamageMultiplier(guest, regs[13], regs[4]);
+            const auto frame = MM3D::guest_frames.load();
+            if (swi == MM3D::Difficulty::KnockbackSVC) {
+                scripted_hit.Observe(guest,regs,frame);
+                return;
+            }
+            const int multiplier = MM3D::Difficulty::DamageMultiplier(guest, regs[13], regs[4], &scripted_hit, frame);
             regs[2] = MM3D::Difficulty::ApplyDamage(regs[2], regs[4], multiplier);
             return; // displaced ADD does not alter CPSR or the other registers
         }
@@ -1810,6 +1807,11 @@ public:
 #endif
             classic_fairy_hook.Message(guest, r[0]);
             classic_koume_text.Message(guest, r[0], r[1], classic_save_hook.rewards);
+            if (r[1] == MM3D::DefenseText::Reward || r[1] == MM3D::DefenseText::Note) {
+                const bool chinese = MM3D::FanText::mounted == MM3D::FanText::Chinese &&
+                                     MM3D::Translation::Owns(guest, r[0]);
+                defense_text.Message(guest, r[0], r[1], MM3D::Difficulty::weaker_enhanced_defense, chinese);
+            }
             classic_double_time_hook.Message(guest,r[0],r[1]);
             MM3D::ClassicSaving::ObserveMessage(r[1]);
             r[1] = MM3D::ClassicBombers::LookupId(guest, r[0], r[1]);
@@ -2488,7 +2490,8 @@ public:
                 }
                 aim_motion = {};
             } else {
-                MM3D::ThirdPersonAim::Handle(guest, regs, swi, aim_motion);
+                MM3D::ThirdPersonAim::Handle(guest, regs, swi, aim_motion,
+                    parent.system.CoreTiming().GetGlobalTimeUs().count());
             }
             return;
         }
@@ -2550,7 +2553,8 @@ public:
             }
             const auto& site=swi==FirstSVC?Retail:Restoration;
             auto& regs=parent.jit->Regs();
-            Publish(guest,regs,parent.jit->ExtRegs(),site,form_offset,view_handoff,smooth?&scaled_wall:nullptr,tick);
+            Publish(guest,regs,parent.jit->ExtRegs(),site,form_offset,view_handoff,smooth?&scaled_wall:nullptr,tick,
+                    &deku_shoulder,MM3D::guest_frame_time_us.load());
             // Publish may first call a second wall test for a scaled view.
             // Sample the final eye only when it is ready for View_LookAt.
             if(capture && gameplay_orbit_return.free_view && (*gameplay_orbit_return.owner)[0]==regs[4] && regs[15]==site.look_at) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "mm3d/form_camera.h"
+#include "mm3d/third_person_aim.h"
+#include "mm3d/widescreen.h"
 
 namespace MM3D::CameraDistance {
 using CameraLive::U32;
@@ -451,9 +453,123 @@ struct FormOffset {
     }
 };
 
-template<class M, class R, class F> void Publish(M& m, R& r, F& fp, const Site& site, FormOffset& form_offset, GameplayViewHandoff& view,
+// The native view has already positioned the camera. Translate its eye and
+// target together so the center ray observed by AimReticle stays parallel.
+struct DekuShoulder {
+    GameplayViewHandoff::Owner owner{};
+    Vec requested{};
+    std::int64_t last_us = -1, elapsed_us{};
+    static constexpr std::int64_t Duration = 150'000;
+
+    template<class M>
+    float Blend(M& m, U32 cam, U32 view, std::int64_t now) {
+        const U32 mode = m.Read(cam + 0x158).value_or(~0u) & 0xffff;
+        if (mode != 4 && last_us < 0) return 0;
+        const U32 game = m.Read(cam + 0xa0).value_or(0);
+        const U32 player = m.Read(game + 0x20dc).value_or(0);
+        const U32 setting = m.Read(cam + 0x154).value_or(0) >> 16;
+        const auto scene = m.Read(game + 0x148);
+        if (!game || !player || !scene || cam != game + 0x408 || view != game + 0x1f8 ||
+            m.Read(cam + 0xa4) != player || (m.Read(game + 0xa78).value_or(~0u) >> 16) ||
+            (m.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
+            (m.Read(player + 0x1fc).value_or(0) >> 24) != 3 || m.Read(player + 0xdfc) != 0u ||
+            (mode != 4 && mode != 0 && mode != 31 && mode != 9 && mode != 10) ||
+            setting == 8 || setting == 9 || setting == 10) {
+            *this = {};
+            return 0;
+        }
+        const GameplayViewHandoff::Owner next{cam, player, 3, *scene & 0xffff};
+        const bool aiming = ThirdPersonAim::Current(m, game, player) == ThirdPersonAim::AimState::Bubble;
+        if (owner != next || now < last_us || now - last_us > Duration) {
+            owner = next;
+            elapsed_us = 0;
+            last_us = now;
+        }
+        const auto dt = now - last_us;
+        last_us = now;
+        elapsed_us = std::clamp<std::int64_t>(elapsed_us + (aiming ? dt : -dt), 0, Duration);
+        if (!aiming && !elapsed_us) *this = {};
+        const float t = float(elapsed_us) / Duration;
+        return t * t * (3.f - 2.f * t);
+    }
+
+    template<class M>
+    bool FloorProbe(M& m, U32 result) const {
+        // After a clear lateral sweep, MM3D probes from five units above the
+        // endpoint. A floor hit returns that probe origin plus the polygon
+        // normal. A hit along the sweep returns the impact point plus normal.
+        Vec point, normal;
+        if (!ReadVec(m, result, point) || !ReadVec(m, result + 0xc, normal) || normal[1] <= 0.f)
+            return false;
+        const Vec probe{requested[0] + normal[0], requested[1] + 5.f + normal[1],
+                        requested[2] + normal[2]};
+        return Distance(point, probe) < .01f;
+    }
+
+    template<class M>
+    bool Request(M& m, U32 view, U32 eye_ptr, U32 at_ptr, U32 up_ptr) {
+        Vec eye, at, up, head;
+        if (!ReadVec(m, eye_ptr, eye) || !ReadVec(m, at_ptr, at) || !ReadVec(m, up_ptr, up) ||
+            !ReadVec(m, owner[1] + 0x3c, head)) return false;
+        const float length = Distance(at, eye);
+        if (length < .01f || length > 2000.f) return false;
+        Vec dir;
+        float depth = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            dir[i] = (at[i] - eye[i]) / length;
+            depth += (head[i] - eye[i]) * dir[i];
+        }
+        const Vec left{up[1]*dir[2] - up[2]*dir[1], up[2]*dir[0] - up[0]*dir[2],
+                       up[0]*dir[1] - up[1]*dir[0]};
+        const float norm = Distance(left, {});
+        // Projection [5] includes the gameplay FOV. Convert 6% of the
+        // displayed width at Deku's head depth to a world-space distance.
+        const float lens = std::bit_cast<float>(m.Read(view + 0xd0).value_or(0));
+        if (!(lens > .1f && lens < 20.f && norm > .01f && depth > 0.f && depth < 2000.f))
+            return false;
+        const float aspect = Widescreen::Active() ? Widescreen::Aspect : Widescreen::NativeAspect;
+        const float zoom = Widescreen::supported_layout.load() ?
+            std::clamp(Widescreen::camera_zoom_out.load(), 1.f, 1.5f) : 1.f;
+        const float shift = .06f * 2.f * depth * aspect * zoom / lens;
+        if (!std::isfinite(shift)) return false;
+        for (unsigned i = 0; i < 3; ++i) requested[i] = eye[i] + left[i] * (shift / norm);
+        return true;
+    }
+};
+
+constexpr U32 ViewScratch = 0x38, DistanceCookie = 0x44495354, ShoulderCookie = 0x44454b55;
+
+template<class M, class R, class F>
+void QueryWall(M& m, R& r, F& fp, const Site& site, U32 base, U32 cookie, U32 pivot, const Vec& eye) {
+    WriteVec(m, base, eye);
+    m.Write(base + 0x28, base ^ cookie);
+    m.Write(base + 0x2c, r[4]);
+    m.Write(base + 0x30, r[0]);
+    r[0] = r[4];
+    r[1] = pivot;
+    r[2] = base;
+    r[3] = 0;
+    fp[0] = std::bit_cast<U32>(14.8f);
+    r[13] = base;
+    r[14] = site.publish;
+    r[15] = site.collision;
+}
+
+template<class M, class R> void RestoreView(M& m, R& r, const Site& site, U32 sp) {
+    m.Write(sp + 0x28, 0);
+    const U32 parent = sp + ViewScratch;
+    r[13] = parent;
+    r[0] = m.Read(sp + 0x30).value();
+    r[1] = parent + 0x34;
+    r[2] = parent + 0x40;
+    r[3] = parent + 0x28;
+    r[14] = site.publish + 4;
+    r[15] = site.look_at;
+}
+
+template<class M, class R, class F> void PublishDistance(M& m, R& r, F& fp, const Site& site, FormOffset& form_offset, GameplayViewHandoff& view,
     WallRecovery* scaled_recovery=nullptr,std::uint64_t tick=0) {
-    constexpr U32 scratch = 0x38, cookie = 0x44495354;
+    constexpr U32 scratch = ViewScratch, cookie = DistanceCookie;
     const U32 sp = r[13], cam = r[4];
     const bool returning = m.Read(sp + 0x28) == (sp ^ cookie) && m.Read(sp + 0x2c) == cam;
     // Execute the displaced BL on every ordinary path. The collision query
@@ -473,12 +589,7 @@ template<class M, class R, class F> void Publish(M& m, R& r, F& fp, const Site& 
                 else if (form_offset.handoff) form_offset.handoff->radius=shown;
             }
         }
-        m.Write(sp + 0x28, 0);
-        r[13] = parent;
-        r[0] = m.Read(sp + 0x30).value(); // original view pointer, including subcamera calls
-        r[1] = parent + 0x34;
-        r[2] = parent + 0x40;
-        r[3] = parent + 0x28;
+        RestoreView(m, r, site, sp);
         return;
     }
     const float scale = multiplier.load(std::memory_order_relaxed);
@@ -533,17 +644,45 @@ template<class M, class R, class F> void Publish(M& m, R& r, F& fp, const Site& 
         view.owner=owner;view.frame=tick;view.native_eye=native_eye;view.native_at=at;
         view.gameplay_mode=mode;view.gameplay_setting=setting;
     }
-    WriteVec(m, base, eye);
-    m.Write(base + 0x28, base ^ cookie);
-    m.Write(base + 0x2c, cam);
-    m.Write(base + 0x30, r[0]);
-    r[0] = cam;
-    r[1] = r[2];
-    r[2] = base;
-    r[3] = 0;
-    fp[0] = std::bit_cast<U32>(14.8f);
-    r[13] = base;
-    r[14] = site.publish;
-    r[15] = site.collision;
+    QueryWall(m, r, fp, site, base, cookie, r[2], eye);
+}
+
+template<class M, class R, class F>
+void Publish(M& m, R& r, F& fp, const Site& site, FormOffset& form_offset, GameplayViewHandoff& view,
+             WallRecovery* scaled_recovery=nullptr, std::uint64_t tick=0,
+             DekuShoulder* shoulder=nullptr, std::int64_t now_us=0) {
+    const U32 sp = r[13];
+    if (shoulder && m.Read(sp + 0x28) == (sp ^ ShoulderCookie) && m.Read(sp + 0x2c) == r[4]) {
+        const bool blocked = r[0] != 0;
+        RestoreView(m, r, site, sp);
+        // Keep native camera height on floor contact. A real obstruction
+        // still cancels the lateral shift and restarts the blend when clear.
+        Vec eye, at;
+        if (!ThirdPersonAim::enabled.load() || (blocked && !shoulder->FloorProbe(m, sp)) ||
+            !ReadVec(m, r[1], eye) || !ReadVec(m, r[2], at)) {
+            shoulder->elapsed_us = 0;
+            return;
+        }
+        const float blend = std::bit_cast<float>(m.Read(sp + 0x34).value_or(0));
+        if (!(blend > 0.f && blend <= 1.f)) return;
+        for (unsigned i = 0; i < 3; ++i) {
+            const float delta = (shoulder->requested[i] - eye[i]) * blend;
+            eye[i] += delta;
+            at[i] += delta;
+        }
+        WriteVec(m, r[1], eye);
+        WriteVec(m, r[2], at);
+        return;
+    }
+    PublishDistance(m, r, fp, site, form_offset, view, scaled_recovery, tick);
+    if (!shoulder || r[15] != site.look_at) return;
+    if (!ThirdPersonAim::enabled.load()) { *shoulder = {}; return; }
+    const float blend = shoulder->Blend(m, r[4], r[0], now_us);
+    if (blend <= 0.f || r[13] < ViewScratch || (r[13] & 3)) return;
+    if (!shoulder->Request(m, r[0], r[1], r[2], r[3])) return;
+    const U32 base = r[13] - ViewScratch;
+    for (unsigned i = 0; i < ViewScratch; i += 4) if (!m.Read(base + i)) return;
+    m.Write(base + 0x34, std::bit_cast<U32>(blend));
+    QueryWall(m, r, fp, site, base, ShoulderCookie, r[1], shoulder->requested);
 }
 } // namespace MM3D::CameraDistance

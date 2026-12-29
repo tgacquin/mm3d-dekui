@@ -14,7 +14,7 @@ PRESERVE = frozenset("""
     interpolation_60fps interpolation_cpu_vertices actor_draw_distance prop_draw_distance
     game_camera_fov cutscene_camera_fov disable_fog
     stick_click_controls single_screen_text
-    damage_multiplier boss_damage_multiplier limit_repeat_chest_rupees limit_enemy_rewards
+    damage_multiplier boss_damage_multiplier limit_repeat_chest_rupees special_rupee_drop_rate reduce_curiosity_payouts
     reduce_light_arrow_rewards
     harder_deku_playground harder_honey_darling harder_town_shooting_gallery harder_swamp_shooting_gallery
     harder_swordsman_school

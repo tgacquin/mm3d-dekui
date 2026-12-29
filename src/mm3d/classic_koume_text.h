@@ -62,21 +62,27 @@ inline bool SwapNotes(std::string& cruise, std::string& grave) {
     return true;
 }
 
+// Popup GMSG item IDs differ from the Event Notes reward icons.
+constexpr U32 CruiseNotice = 0x219a, GraveNotice = 0x21bb;
+
 struct Text {
     using Archive = ClassicFairies::Text;
-    Archive archive;
+    Archive archive, notices;
 
     template <class M>
     void Message(M& m, U32 owner, U32 id, const RewardHistory& history) {
-        if ((id != CruiseText && id != GraveText) || !ClassicFairies::Pointer(owner, 20)) return;
+        const bool notice = id == CruiseNotice || id == GraveNotice;
+        if ((!notice && id != CruiseText && id != GraveText) || !ClassicFairies::Pointer(owner, 20))
+            return;
+        auto& current = notice ? notices : archive;
         const U32 start = m.Read(owner + 4).value_or(0);
         const bool on = Swapped(history, m.Read(Slot).value_or(3) & 0xffff);
-        if (archive.self == owner && archive.base == start && !archive.edits.empty()) {
-            const auto& first = archive.edits.front();
-            if (m.Read(first.address) == (archive.swapped ? first.swapped : first.original) &&
-                archive.Select(m, on)) return;
+        if (current.self == owner && current.base == start && !current.edits.empty()) {
+            const auto& first = current.edits.front();
+            if (m.Read(first.address) == (current.swapped ? first.swapped : first.original) &&
+                current.Select(m, on)) return;
         }
-        archive = {};
+        current = {};
         if (!on) return;
         const auto size = m.Read(owner + 12).value_or(0);
         if (size < 16 || !ClassicFairies::Pointer(start, size) || m.Read(owner + 8) != start + 16 ||
@@ -84,20 +90,33 @@ struct Text {
             return;
         const auto count = m.Read(start + 8).value_or(0);
         if (!count || count > 20000 || 16 + 20 * count > size) return;
-        // Pool alignment padding between these rows. StageRows rejects gaps
-        // and keeps all intervening notes byte-for-byte intact.
-        std::vector<Archive::Row> rows;
-        for (U32 key = CruiseText; key <= GraveText; ++key) {
-            auto row = Archive::ReadRow(m, start, size, count, key);
-            if (!row) return;
-            rows.push_back(std::move(*row));
-        }
         Archive next;
-        if (!SwapNotes(rows.front().bytes, rows.back().bytes) ||
-            !Archive::StageRows(m, start, rows, next.edits)) return;
+        if (notice) {
+            const auto cruise = Archive::ReadRow(m, start, size, count, CruiseNotice);
+            const auto grave = Archive::ReadRow(m, start, size, count, GraveNotice);
+            if (!cruise || !grave) return;
+            // The classic popup patch clears the native 0x60 style. Preserve
+            // the style and exchange only the bottle and heart item bytes.
+            const U32 bottle = m.Read(cruise->entry + 8).value_or(~0u);
+            const U32 heart = m.Read(grave->entry + 8).value_or(~0u);
+            if ((bottle != 0x120060 && bottle != 0x120000) ||
+                heart != (0x700000 | (bottle & 0xffff))) return;
+            next.edits = {{cruise->entry + 8, bottle, heart}, {grave->entry + 8, heart, bottle}};
+        } else {
+            // Pool alignment padding between these rows. StageRows rejects gaps
+            // and keeps all intervening notes byte-for-byte intact.
+            std::vector<Archive::Row> rows;
+            for (U32 key = CruiseText; key <= GraveText; ++key) {
+                auto row = Archive::ReadRow(m, start, size, count, key);
+                if (!row) return;
+                rows.push_back(std::move(*row));
+            }
+            if (!SwapNotes(rows.front().bytes, rows.back().bytes) ||
+                !Archive::StageRows(m, start, rows, next.edits)) return;
+        }
         next.base = start;
         next.self = owner;
-        if (next.Select(m, true)) archive = std::move(next);
+        if (next.Select(m, true)) current = std::move(next);
     }
 };
 } // namespace MM3D::ClassicKoume

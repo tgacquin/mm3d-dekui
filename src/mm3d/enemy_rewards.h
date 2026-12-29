@@ -1,33 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "mm3d/reward_history.h"
 #include <array>
-#include <atomic>
 #include <bit>
 #include <cstdint>
 
 namespace MM3D::EnemyRewards {
 using U32 = std::uint32_t;
-inline std::atomic_bool enabled{false};
-constexpr U32 FirstSVC = 0xfff938;
 constexpr U32 TerminaField = 0x2d, IkanaCastle = 0x1d;
 
-// Intercept the MOV r0,play immediately before each death reward call.
-// Skipping just the BL leaves death processing and Takkuri's loot return intact.
 enum Hook : U32 { Takkuri, LargeDodongo, SmallDodongo, ReDead };
 struct Site {
-    U32 pc, mov, call, next, scene, actor;
+    U32 caller, call, scene, actor;
 };
 constexpr std::array Sites{
-    Site{0x555974, 0xe1a0000a, 0xebf38a7a, 0xe59fb080, TerminaField, 0x220},
-    Site{0x554e28, 0xe1a00006, 0xebf38d4d, 0xe28dd010, TerminaField, 0x00b},
-    Site{0x554e4c, 0xe1a00006, 0xebf51465, 0xe320f000, TerminaField, 0x00b},
-    Site{0x3651fc, 0xe1a00006, 0xebfcd379, 0xe320f000, IkanaCastle, 0x03c},
+    Site{0x55597c, 0xebf38a7a, TerminaField, 0x220},
+    Site{0x554e30, 0xebf38d4d, TerminaField, 0x00b},
+    Site{0x554e54, 0xebf51465, TerminaField, 0x00b},
+    Site{0x365204, 0xebfcd379, IkanaCastle, 0x03c},
 };
 
-// Indices are saved bits. Use the original X/Z from the room actor list,
-// independent of movement, room reloads and the two Termina Field layouts.
+// Match original room coordinates regardless of where the enemy died.
 struct Spawn {
     Hook hook;
     int x, z;
@@ -44,55 +37,38 @@ constexpr std::array Spawns{
     Spawn{ReDead, 1513, -871}, Spawn{ReDead, 1676, -1038},
     Spawn{ReDead, 1516, -1046}, Spawn{ReDead, 1676, -878},
 };
-static_assert(Spawns.size() <= 32);
 
-constexpr U32 Instruction(U32 pc, U32 word) {
-    for (U32 i = 0; i < Sites.size(); ++i)
-        if (pc == Sites[i].pc && word == Sites[i].mov)
-            return 0xef000000 | (FirstSVC + i);
-    return word;
-}
+// Resolve the original actor from the drop helper's saved r4 at Actor_Spawn.
+// Direct drops save nine registers and allocate 28 bytes. The random drop
+// helper also saves r0-r3 and d8-d10, and allocates 20 bytes.
+enum class Source { Normal, Special, ReturnedLoot };
+constexpr std::array<std::array<U32,2>,7> Guards{{
+    {0x238368,0xe92d4ff0}, {0x23836c,0xe24dd01c}, {0x238618,0xebffa04b},
+    {0x299fec,0xe92d4fff}, {0x299ffc,0xed2d8b06}, {0x29a000,0xe24dd014}, {0x29a2f4,0xebfe1914},
+}};
 
-template<class M> bool CodeMatches(M& m) {
-    for (const auto& site : Sites) {
-        const auto word = m.Read(site.pc);
-        if ((word != site.mov && word != Instruction(site.pc, site.mov)) ||
-            m.Read(site.pc + 4) != site.call || m.Read(site.pc + 8) != site.next)
-            return false;
-    }
-    return m.Read(0x55596c) == 0xe3a02013 && m.Read(0x554e20) == 0xe3a02014 &&
-           m.Read(0x554e40) == 0xe3a03090 && m.Read(0x3651ec) == 0xe3a03090;
-}
-
-template<class M, class Registers>
-void Handle(M& m, Registers& r, U32 hook, RewardHistory& history) {
+template<class M> Source Classify(M& m, U32 sp, U32 lr) {
+    const bool direct = lr == 0x23861c;
+    if (!direct && lr != 0x29a2f8) return Source::Normal;
+    const U32 saved = sp + (direct ? 28 : 60);
+    const U32 caller = m.Read(saved + 32).value_or(0);
+    const bool loot = direct && caller == 0x5559b0;
+    const auto hook = direct ? (caller == Sites[Takkuri].caller ? Takkuri : LargeDodongo) :
+                               (caller == Sites[ReDead].caller ? ReDead : SmallDodongo);
     const auto& site = Sites[hook];
-    r[0] = r[hook == Takkuri ? 10 : 6];
-    if (!enabled) return;
-    const U32 actor = r[4];
-    if ((m.Read(r[0] + 0x148).value_or(~0u) & 0xffff) != site.scene ||
-        (m.Read(actor).value_or(~0u) & 0xffff) != site.actor) return;
-    const U32 slot = m.Read(0x7887f0).value_or(~0u) & 0xffff;
-    if (slot >= 3) return;
+    if (!loot && caller != site.caller) return Source::Normal;
+    for (auto [at, word] : Guards)
+        if (m.Read(at) != word) return Source::Normal;
+    if (loot) return m.Read(0x5559ac) == 0xebf38a6d ? Source::ReturnedLoot : Source::Normal;
+    if (m.Read(caller - 4) != site.call) return Source::Normal;
+    const U32 actor = m.Read(saved).value_or(0);
+    const U32 play = m.Read(saved + (hook == Takkuri ? 24 : 8)).value_or(0);
+    if (!actor || !play || (m.Read(play + 0x148).value_or(~0u) & 0xffff) != site.scene ||
+        (m.Read(actor).value_or(~0u) & 0xffff) != site.actor) return Source::Normal;
     const auto x = m.Read(actor + 8), z = m.Read(actor + 16);
-    for (U32 i = 0; i < Spawns.size(); ++i) {
-        const auto& spawn = Spawns[i];
-        if (spawn.hook != hook || x != std::bit_cast<U32>(float(spawn.x)) ||
-            z != std::bit_cast<U32>(float(spawn.z))) continue;
-        history.SelectSlot(slot);
-        const U32 bit = 1u << i;
-        // Count the defeat before any slider rolls, including a multi-rupee drop.
-        if (history.enemy_defeats & bit) r[15] = site.pc + 8;
-        history.enemy_defeats |= bit;
-        return;
-    }
-}
-
-// Item_DropCollectible saves its caller's LR at sp+60. The Takkuri's
-// separate loop returns pickups it swallowed, independent of the 200 reward.
-template<class M> bool ReturningLoot(M& m, U32 sp, U32 lr) {
-    return enabled && lr == 0x23861c && m.Read(sp + 60) == 0x5559b0 &&
-           m.Read(0x5559ac) == 0xebf38a6d && m.Read(0x238368) == 0xe92d4ff0 &&
-           m.Read(0x23836c) == 0xe24dd01c && m.Read(0x238618) == 0xebffa04b;
+    for (auto spawn : Spawns)
+        if (spawn.hook == hook && x == std::bit_cast<U32>(float(spawn.x)) &&
+            z == std::bit_cast<U32>(float(spawn.z))) return Source::Special;
+    return Source::Normal;
 }
 } // namespace MM3D::EnemyRewards

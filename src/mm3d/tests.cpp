@@ -371,6 +371,15 @@ int main(int argc, char** argv) {
             using Style = P::Style;
             MM3D::Settings choices;
             Require(P::Current(choices,{}) == Style::Project, "default preset matches defaults");
+            namespace PR = MM3D::ProjectRestoration;
+            const auto check_qol = [](const MM3D::Settings& settings, Style style) {
+                for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
+                    Require(settings.project_restoration[option] == (style != Style::MM3D),
+                            "starred QOL options follow the Restoration preset");
+                Require(settings.disable_bomber_approach == (style == Style::Classic),
+                        "only Classic stops automatic Bomber approaches");
+            };
+            check_qol(choices, Style::Project);
             choices.game_camera_fov = 72.f;
             QTemporaryDir folder;
             const auto path = folder.filePath("presentation.json");
@@ -397,6 +406,7 @@ int main(int argc, char** argv) {
                     P::Apply(choices, style, support);
                     const bool classic = style == Style::Classic;
                     Require(P::Current(choices,support) == style, "preset selection");
+                    check_qol(choices, style);
                     Require(choices.classic_boss_warps == classic, "only Classic enables boss warps restoration");
                     Require(choices.classic_goron_elder == classic, "only Classic enables the Goron Elder restoration");
                     Require(choices.classic_anju_kafei == classic, "only Classic enables Anju and Kafei");
@@ -1005,8 +1015,6 @@ int main(int argc, char** argv) {
                 settings.stick_click_controls=enabled; settings.shoulder_fire=enabled;
                 settings.controller_deadzones_only=enabled;
                 settings.free_aim=enabled;
-                settings.show_aim_reticle=!enabled;
-                settings.reticle_size=enabled ? 1.25f : .75f;
                 settings.right_stick_tabs=enabled;
                 settings.game_controls=enabled?MM3D::GameControls::Values{1,3,2,1,0}:MM3D::GameControls::Defaults;
                 settings.controller_rumble = enabled;
@@ -1034,10 +1042,6 @@ int main(int argc, char** argv) {
                 Require(restored.shoulder_fire==enabled,"shoulder fire preference survives restart");
                 Require(restored.controller_deadzones_only==enabled,"controller deadzone choice survives restart");
                 Require(restored.free_aim==enabled,"free third-person aiming survives restart");
-                Require(restored.show_aim_reticle==settings.show_aim_reticle,
-                        "reticle visibility persists independently of free aiming");
-                Require(restored.reticle_size==settings.reticle_size,
-                        "reticle size persists independently of free aim");
                 Require(restored.right_stick_tabs==enabled,"right-stick pause tabs preference survives restart");
                 Require(restored.stick_click_controls==enabled,"either stick control preference survives restart");
             }
@@ -1388,7 +1392,7 @@ int main(int argc, char** argv) {
                     restored.magic_drop_rate == 10 && restored.ammo_drop_rate == 3 && restored.disable_fairy_drops,
                     "drop rates and independent fairy toggle round trip");
         }
-        Require(!settings.limit_enemy_rewards, "enemy reward limit defaults off");
+        Require(settings.special_rupee_drop_rate == 10 && !settings.reduce_curiosity_payouts, "default special rewards and sale prices");
         Require(!settings.reduce_light_arrow_rewards, "Light Arrow reward reduction defaults off");
         Require(!settings.harder_deku_playground, "harder Deku Playground defaults off");
         Require(!settings.harder_honey_darling, "harder Honey & Darling defaults off");
@@ -1404,7 +1408,8 @@ int main(int argc, char** argv) {
                     !difficulty.reduce_light_arrow_rewards,
                     "existing difficulty profiles inherit damage and leave chests alone");
             difficulty.limit_repeat_chest_rupees = true;
-            difficulty.limit_enemy_rewards = true;
+            difficulty.special_rupee_drop_rate = 3;
+            difficulty.reduce_curiosity_payouts = true;
             difficulty.reduce_light_arrow_rewards = true;
             difficulty.harder_deku_playground = true;
             difficulty.harder_honey_darling = true;
@@ -1420,7 +1425,7 @@ int main(int argc, char** argv) {
                     restored.harder_swordsman_school &&
                     restored.boss_damage_multiplier == 3 &&
                     restored.damage_multiplier == 4 && restored.limit_repeat_chest_rupees &&
-                    restored.limit_enemy_rewards && restored.reduce_light_arrow_rewards,
+                    restored.special_rupee_drop_rate == 3 && restored.reduce_curiosity_payouts && restored.reduce_light_arrow_rewards,
                     "difficulty settings round trip");
         }
         Require(!settings.stop_time_in_dungeons,"dungeon clock pause defaults off");
@@ -1450,6 +1455,10 @@ int main(int argc, char** argv) {
         }
         Require(!settings.bloom && !settings.bloom_sky_only && settings.bloom_intensity==45,"optional bloom starts off at SariaUI strength");
         Require(!settings.fxaa, "FXAA defaults to off");
+        Require(!settings.color_grading.Active(), "existing settings default to neutral scene colors");
+        Require(MM3D::ColorGrading::Bounded(-200)==-50 && MM3D::ColorGrading::Bounded(200,100)==100,
+                "scene color controls are bounded");
+        settings.color_grading = {-12,-20,5,-65};
         settings.fxaa=true;
         settings.bloom_sky_only=true;settings.bloom=true;settings.bloom_intensity=72;
         settings.depth_of_field={true,800.f,1600.f,2.f};
@@ -1614,6 +1623,7 @@ int main(int argc, char** argv) {
         Require(loaded.disable_fog,"disable fog persists");
         Require(loaded.stick_click_controls,"stick-click controls persist");
         Require(loaded.fxaa, "FXAA setting persists");
+        Require(loaded.color_grading == settings.color_grading, "scene color settings persist");
         Require(loaded.bloom && loaded.bloom_sky_only && loaded.bloom_intensity==72,"optional bloom settings persist");
         Require(loaded.depth_of_field.enabled&&loaded.depth_of_field.focus==800.f&&
                 loaded.depth_of_field.transition==1600.f&&loaded.depth_of_field.strength==2.f,
@@ -1807,8 +1817,6 @@ int main(int argc, char** argv) {
                 loaded.camera_response.deceleration == MM3D::CameraResponse::NativeTime, "older settings retain native free-camera response");
         Require(!loaded.controller_deadzones_only,"legacy profiles keep game deadzones");
         Require(!loaded.free_aim,"legacy settings keep native aiming controls");
-        Require(loaded.show_aim_reticle,"legacy settings keep the free aiming reticle visible");
-        Require(loaded.reticle_size==1.f,"legacy settings keep the original reticle size");
         Require(!loaded.fast_target_recenter,"legacy settings keep native Z-target timing");
         Require(!loaded.use_c_stick_distance, "older settings keep existing follow framing");
         Require(loaded.smooth_camera_pullback && loaded.camera_distance == 1.f, "older settings retain the native camera distance");

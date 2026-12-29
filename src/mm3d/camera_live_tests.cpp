@@ -117,6 +117,51 @@ static void ThirdPersonAimChecks() {
     cruise.words[0x775204] = 0x200000;
     vanilla(cruise);
     MM3D::CameraResponse::Apply({1.f,0.f,0.f});
+    {
+        constexpr U32 gyro_option = 0x7781d8 + 0x520;
+        constexpr U32 sensor = Aim::GyroManager;
+        auto test = base;
+        auto input = regs;
+        test.Float(game + 0x80, 0.f);
+        test.Float(game + 0x84, 0.f);
+        test.words[sensor] = 0x8100000;
+        test.Float(sensor + 0x40, 2.1f);
+        test.Float(sensor + 0x44, 1.46f);
+        const auto sample = [&](float pitch, float yaw, std::int64_t now) {
+            test.Float(sensor + 0x1c, pitch);
+            test.Float(sensor + 0x20, yaw);
+            Aim::Handle(test, input, Aim::MoveSVC, motion, now);
+        };
+        test.words[gyro_option] = 0x101;
+        sample(5, -10, 0);
+        sample(10, 10, 33000);
+        Check(test.words[focus] == 0, "motion off ignores gyro");
+        test.words[gyro_option] = 0x100;
+        sample(12, 179, 66000);
+        Check(test.words[focus] == 0, "motion starts from current orientation");
+        MM3D::CameraResponse::sensitivity = .25f;
+        sample(11, -180, 99000);
+        Check(test.words[focus] == ((382u << 16) | std::uint16_t(-266)) &&
+              test.words[shape] >> 16 == 382 && test.words[travel] >> 16 == 382,
+              "native gyro gains and wrap independent of stick sensitivity");
+        MM3D::CameraResponse::sensitivity = 1.f;
+        const auto steady = test.words[focus];
+        sample(11, -180, 132000);
+        Check(test.words[focus] == steady && !motion.yaw && !motion.pitch,
+              "stationary gyro never coasts");
+        sample(-20, 85, 250000);
+        Check(test.words[focus] == steady, "no catch-up turn after leaving aim");
+        test.Float(game + 0x80, 60.f);
+        test.Float(game + 0x84, 60.f);
+        sample(-19, 84, 283000);
+        Check(test.words[focus] == ((U32(std::uint16_t(-720)) << 16) | std::uint16_t(-360)),
+              "gyro and simultaneous stick movement add exactly once");
+        Check(!Aim::GyroStep(std::numeric_limits<float>::quiet_NaN(), 1.f) &&
+              Aim::GyroStep(90.f, 2.1f) == 4096, "bad sensor readings are bounded");
+        test.words[player+0xdfc] = player+100;
+        test.writes = 0;
+        vanilla(test);
+    }
     for (U32 action = 9; action <= 13; ++action) {
         for (U32 angle = 0; angle < 65536; angle += 256) {
             auto m = base;
@@ -324,9 +369,121 @@ static void ThirdPersonAimChecks() {
     m.words[player+0x1fc] = 0x03120309;
     m.words[arrow] = 0xff07000f;
     m.words[arrow+28] = 7;
-    sight.Observe(m,game,62);
-    Check(sight.projectile == arrow && Sight::bubble_sight.load() && sight.ray.end == 175,
-          "Deku bubble uses its own sight and the center ray");
+    m.words[player+0x8e4] = m.words[player+0x12c] = 0;
+    sight.Observe(m,game,61,0);
+    Check(Sight::visible_frame.load() == 61 && Sight::brackets.load().offset == Sight::RelaxedOffset &&
+          Sight::brackets.load().angle == 0, "relaxed Deku aim shows stationary open brackets");
+    m.words[player+0x8e4] = m.words[player+0x12c] = arrow;
+    {
+        namespace D = MM3D::CameraDistance;
+        namespace Wide = MM3D::Widescreen;
+        constexpr U32 view = game + 0x1f8;
+        constexpr U32 cam = game + 0x408;
+        auto world = m;
+        D::FormOffset offset;
+        D::GameplayViewHandoff handoff;
+        D::DekuShoulder shoulder;
+        auto entry = regs;
+        entry[0] = view;
+        entry[1] = sp + 0x34;
+        entry[2] = sp + 0x40;
+        entry[3] = sp + 0x28;
+        entry[4] = cam;
+        for (U32 i = sp - D::ViewScratch; i < sp + 0x4c; i += 4) world.Float(i, 0);
+        world.Float(player + 0x3c, 0);
+        world.Float(player + 0x40, 45);
+        world.Float(player + 0x44, 0);
+        D::WriteVec(world, entry[3], {0,1,0});
+        world.words[cam + 0x154] = 1u << 16;
+        const auto publish = [&](int us, D::Vec hit = {}, D::Vec eye = {0,45,-75}) {
+            auto args = entry;
+            std::array<U32,64> fp{};
+            D::WriteVec(world, args[1], eye);
+            D::WriteVec(world, args[2], {0,45,0});
+            const auto step = [&] {
+                D::Publish(world,args,fp,D::Restoration,offset,handoff,nullptr,us/33333,&shoulder,us);
+            };
+            step();
+            if (args[15] == D::Restoration.collision) {
+                Check(args[1] == entry[1] && args[2] == sp - D::ViewScratch,
+                      "test sideways from the final camera eye");
+                args[0] = hit != D::Vec{};
+                if (args[0]) {
+                    D::Vec contact;
+                    D::ReadVec(world, args[2], contact);
+                    // The native floor probe starts five units above the requested endpoint.
+                    if (hit[1] > 0) contact[1] += 5.f;
+                    else contact = eye;
+                    for (unsigned i = 0; i < 3; ++i) contact[i] += hit[i];
+                    D::WriteVec(world, args[2], contact);
+                    D::WriteVec(world, args[2] + 0xc, hit);
+                }
+                step();
+            }
+            Check(args[13] == sp && args[15] == D::Restoration.look_at &&
+                  std::equal(args.begin(), args.begin()+4, entry.begin()), "restore view call after shoulder test");
+            D::Vec output{}, target{};
+            D::ReadVec(world,args[1],output);
+            D::ReadVec(world,args[2],target);
+            Check(std::abs(output[0]-target[0]-eye[0]) < .001f && output[1]==eye[1] && target[1]==45 &&
+                  std::abs(output[2]-target[2]-eye[2]) < .001f, "shoulder keeps viewing direction");
+            D::WriteVec(world,view+0x28,output);
+            D::WriteVec(world,view+0x34,target);
+            return target;
+        };
+        const float full = .12f * 75 * Wide::NativeAspect / world.Float(view + 0xd0);
+        Check(publish(0)[0] == 0 && std::abs(publish(75000)[0] - full/2) < .001f &&
+              std::abs(publish(150000)[0] - full) < .001f, "smooth six percent shoulder framing");
+        Sight::Sight deku;
+        D::WriteVec(world,col+0x4c,{full,20,112});
+        deku.Observe(world,game,62,150000);
+        Check(std::abs(deku.ray.eye.x-full)<.001f && deku.ray.dir.z==1 && deku.ray.end==175,
+              "bubble ray uses displayed shoulder view");
+        Wide::enabled = Wide::supported_layout = true;
+        const auto turned = publish(175000,{},{75,45,0});
+        Check(std::abs(turned[2] - full / Wide::HorizontalScale) < .001f,
+              "shoulder follows camera rotation and widescreen");
+        Wide::enabled = Wide::supported_layout = false;
+        const D::Vec low_eye{0,4,-62};
+        const auto clear = publish(180000, {}, low_eye);
+        Check(clear[0] > 0 && publish(185000, {0,1,0}, low_eye) == clear &&
+              publish(190000, {}, low_eye) == clear, "grazing the floor preserves the full shoulder offset");
+        Check(publish(200000,{-1,0,0})[0]==0 && std::abs(publish(275000)[0]-full/2)<.001f,
+              "wall prevents shift and release blends back in");
+        world.words[mode] = 0;
+        Check(publish(300000)[0] > 0 && publish(350000)[0] == 0, "early release retraces the blend");
+        world.words[mode] = 4;
+        publish(400000);
+        Check(publish(450000)[0] > 0, "new bubble restarts shoulder");
+        world.words[player+0xdfc] = col;
+        Check(publish(475000)[0]==0, "lock-on drops shoulder immediately");
+        world.words[player+0xdfc] = 0;
+        world.words[mode] = 12;
+        Check(publish(500000)[0]==0, "first person keeps native camera");
+    }
+    m.Float(arrow+0x2ec,0.f);
+    sight.Observe(m,game,62,100000);
+    Check(Sight::brackets.load().offset == Sight::RelaxedOffset, "bubble starts open");
+    m.Float(arrow+0x2ec,7.f);
+    sight.Observe(m,game,62,200000);
+    Check(Sight::brackets.load().offset == Sight::BracketOffset(18) &&
+          Sight::brackets.load().angle == 0, "bubble eases inward like a bow at half draw");
+    sight.Observe(m,game,62,550000);
+    Check(Sight::brackets.load().offset == Sight::BracketOffset(18) &&
+          Sight::brackets.load().angle == 0, "paused bubble charge keeps brackets still");
+    m.Float(arrow+0x2ec,13.99f);
+    sight.Observe(m,game,62,600000);
+    Check(Sight::brackets.load().offset > 0 && Sight::brackets.load().angle == 0,
+          "a bubble that would fizzle cannot show ready");
+    m.Float(arrow+0x2ec,14.f);
+    sight.Observe(m,game,62,650000);
+    Check(Sight::brackets.load().offset == 0 && Sight::brackets.load().angle == 0,
+          "bubble finishes closing on the first fireable frame");
+    m.Float(arrow+0x2ec,15.f);
+    sight.Observe(m,game,63,900000);
+    Check(sight.projectile == arrow && Sight::visible_frame.load() == 63 && sight.ray.end == 175 &&
+          Sight::brackets.load().offset == 0 && Sight::brackets.load().angle == peak.angle,
+          "held Deku bubble rocks the shared pointer around the center ray");
     m.words[arrow+28] = 2;
     sight.Release(m,game,player,arrow,63);
     Check(m.writes == writes, "a replacement arrow cannot consume a prepared bubble shot");
@@ -335,6 +492,8 @@ static void ThirdPersonAimChecks() {
     sight.Observe(m,game,64);
     sight.Release(m,game,player,arrow,65);
     Check(m.writes == writes+1 && m.words[arrow+0x30] == rot, "bubble corrects close parallax");
+    Check(Sight::brackets.load().offset == Sight::RelaxedOffset && Sight::brackets.load().angle == 0,
+          "releasing a bubble restores the relaxed pointer");
     m.words[game+0xc604] = 0;
     pos(arrow+0x24,0,45,0);
     sight.Observe(m,game,66);
@@ -349,25 +508,41 @@ static void ThirdPersonAimChecks() {
     m.words[player+0x8e4] = m.words[player+0x12c] = 0;
     m.words[player+0x11e20] = Aim::RaiseFins;
     sight.Observe(m,game,68,0);
-    Check(!sight.projectile && Sight::visible_frame.load() == 68 && !Sight::bubble_sight.load() &&
+    Check(!sight.projectile && Sight::visible_frame.load() == 68 &&
           Sight::brackets.load().offset == Sight::RelaxedOffset, "fins start with open pointer");
     m.words[player+0x11e20] = Aim::HoldFins;
     sight.Observe(m,game,69,100000);
-    sight.Observe(m,game,70,350000);
+    Check(Sight::brackets.load().offset == Sight::RelaxedOffset, "ready fins start open");
+    sight.Observe(m,game,70,160000);
+    Check(Sight::brackets.load().offset == Sight::RelaxedOffset*.5f &&
+          Sight::brackets.load().angle == 0, "fin brackets close before rocking");
+    sight.Observe(m,game,71,220000);
+    Check(Sight::brackets.load().offset == 0 && Sight::brackets.load().angle == 0,
+          "fin brackets close in 120 ms");
+    sight.Observe(m,game,72,470000);
     Check(Sight::brackets.load().angle == peak.angle, "held fins rock the pointer");
     auto fin_regs = regs;
     Aim::Handle(m,fin_regs,Aim::MoveSVC,motion);
     const auto held_aim = m.words[focus];
     Check(held_aim != 0 && fin_regs[15] == 0x23c57c, "fins turn with the right stick");
+    m.words[0x7781d8 + 0x520] = 0;
+    m.words[Aim::GyroManager] = player;
+    m.Float(Aim::GyroManager + 0x1c, 25.f);
+    m.Float(Aim::GyroManager + 0x20, -60.f);
     m.words[player+0x11e20] = Aim::ThrowFins;
-    sight.Observe(m,game,71);
+    sight.Observe(m,game,73,500000);
     fin_regs = regs;
     Aim::Handle(m,fin_regs,Aim::MoveSVC,motion);
     Check(m.words[focus] == held_aim && Sight::visible_frame.load() == Sight::Hidden,
           "freeze aim during the fin throw windup");
-    m.words[player+0x11e20] = 0x231410;
-    Check(!Aim::Active(m,game,player), "fins in flight use normal movement");
+    for (auto step : {Aim::FinsInFlight, Aim::CatchFins}) {
+        m.words[player+0x11e20] = step;
+        Check(!Aim::Active(m,game,player), "flight and catch use normal movement");
+    }
     m.words[player+0x11e20] = Aim::HoldFins;
+    sight.Observe(m,game,90,1100000);
+    Check(Sight::brackets.load().offset == Sight::RelaxedOffset && Sight::brackets.load().angle == 0,
+          "readying after a catch repeats the slide even if raising was off camera");
     m.words[player+0xdfc] = col;
     Check(!Aim::Active(m,game,player), "fin lock-on stays native");
     m.words[player+0xdfc] = 0;

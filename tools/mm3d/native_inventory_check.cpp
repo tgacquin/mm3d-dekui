@@ -5720,19 +5720,23 @@ void NotebookExtendedRowsChecks() {
         const U32 players=m.Alloc(4),player=m.Alloc(0x18),animation=m.Alloc(0x18);
         m.Write(layout+0x14c,players);m.Write(layout+0x150,1);
         m.Write(players,player);m.Write(player+0xc,animation);
-        for(const char* name:{"in_up_questlist_anim","out_up_questlist_anim","idle"}) {
+        for(const char* name:{"in_up_questlist_anim","out_up_questlist_anim","out_update_anim","in_update_anim","idle"}) {
+            const bool update=std::string_view(name).ends_with("_update_anim");
+            rows.updating_events=update;
+            for(auto plate:plates)m.Write(plate+8+0x134,std::bit_cast<U32>(update?.5f:1.f));
             m.Write(animation+8,m.String(name));m.Write(player+0x10,std::bit_cast<U32>(2.5f));
             const auto before=m.words;
             nine.clear();assert(rows.Expand(m,layout,helper,nine));
             for(auto w:nine)m.Write(w.address,w.after);
             MM3D::NotebookPrompt::Hook scratch;scratch.frames.emplace_back();
             const U32 root=rows.DrawExtra(m,scratch.frames.back(),layout+8,sp,1);
-            if(first>0 && std::string_view(name)=="out_up_questlist_anim") {
+            if(first>0 && (update || std::string_view(name)=="out_up_questlist_anim")) {
                 assert(root!=layout+8);
                 const U32 pane=m.words[m.words[root+0x14]+4];
                 const U32 neighbor=m.words[rows.exit_reference+0x20]+8;
                 const auto f=[&](U32 at){return std::bit_cast<float>(m.words.at(at));};
-                assert(std::abs(f(pane+0xec)-(f(neighbor+0xec)-388.f/6))<.001f);
+                assert(std::abs(f(pane+0xec)-(f(neighbor+0xec)-(update?0.f:388.f/6)))<.001f);
+                assert(f(pane+0x134)==f(neighbor+0x134));
                 assert(f(pane+0xfc)==f(neighbor+0xfc)-38);
             } else assert(root==layout+8);
             scratch.End(m);
@@ -5783,6 +5787,30 @@ void NotebookExtendedRowsChecks() {
         for(auto i=writes.rbegin();i!=writes.rend();++i)m.Write(i->address,i->before);
         m.Write(layout+0x14c,players);m.Write(layout+0x150,1);
         m.Write(players,player);m.Write(player+0xc,animation);
+        // Category fades must coexist with the extra row on either end.
+        for (bool update : {true, false}) {
+            rows.updating_events = update;
+            m.Write(animation+8, m.String(update ? "out_update_anim" : "idle"));
+            const auto before = m.words;
+            writes.clear();
+            assert(rows.Expand(m, layout, helper, writes));
+            for (auto w : writes) m.Write(w.address, w.after);
+            MM3D::NotebookPrompt::Hook scratch;
+            scratch.frames.emplace_back();
+            const U32 root = rows.DrawExtra(m, scratch.frames.back(), layout+8, sp, 1.f);
+            const U32 inner = m.words[m.words[root+0x14]];
+            assert(root != layout+8 && (inner != layout+8) == (update && predecessor));
+            if (update && predecessor) {
+                const U32 above = m.words[m.words[inner+0x14]+4];
+                const U32 neighbor = m.words[rows.exit_reference+0x20]+8;
+                const auto y = [&](U32 pane){ return std::bit_cast<float>(m.words.at(pane+0xfc)); };
+                assert(y(above) == y(neighbor)-38*(1+int(extra_first)));
+                assert(m.words.at(above+0xec) == m.words.at(neighbor+0xec));
+            }
+            assert(scratch.End(m) == sp);
+            for (auto i=writes.rbegin(); i!=writes.rend(); ++i) m.Write(i->address, i->before);
+            assert(before == m.words);
+        }
         for(bool opening:{false,true}) {
             m.Write(animation+8,m.String(opening?"in_up_questlist_anim":"out_up_questlist_anim"));
             const float frame=extra_first?(opening?1.5f:3.5f):9.f;

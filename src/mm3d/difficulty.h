@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "mm3d/curiosity_shop.h"
 #include "mm3d/enemy_rewards.h"
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@ inline std::atomic<int> boss_damage_multiplier{0}; // 0 follows Damage taken.
 inline std::atomic<bool> weaker_enhanced_defense{false};
 inline std::atomic<int> heart_drop_rate{10}, rupee_drop_rate{10}, magic_drop_rate{10}, ammo_drop_rate{10};
 inline std::atomic<bool> disable_fairy_drops{false};
+inline std::atomic<int> special_rupee_drop_rate{10};
 inline std::atomic<bool> reduce_light_arrow_rewards{false};
 constexpr U32 OriginalPC=0x21e34c,RestorationPC=0x21e55c,Word=0xe0822004,SVC=0xffffb5;
 constexpr U32 DefenseWord=0xb1a040c1,DefenseSVC=0xfffe72;
@@ -28,11 +30,33 @@ constexpr std::array<U32,29> HealthCode{
     0xe1d023bc,0xe1d013fa,Word,0xe6bf2072,0xe1520001,0xe1c023bc,
     0xc1c013bc,0xe1d013fc,0xe3510000,0xd3a01000,0xd1c013bc,0xd1a00001,
     0xc3a00001,0xe8bd8010,0x01000777,0x007751d8,0x007752d8};
+// Scripted knockback queues damage for the next player update. The helper
+// discards its source actor, so observe the call before r1 is overwritten.
+constexpr U32 KnockbackPC=0x503968, KnockbackWord=0xe2800a02, KnockbackSVC=0xfffe71;
+constexpr U32 FallingBlocksCall=0x319ad4;
+constexpr U32 WhipStrikeCall=0x3145ec, WhipThrowCall=0x2a7348;
+constexpr std::array<std::array<U32,2>,18> KnockbackCode{{
+    {KnockbackPC,KnockbackWord}, {0x503970,0xe59000dc}, {0x503974,0xe3a0c003},
+    {0x503984,0xe5c13ee0}, {0x50398c,0xe5c1cee1}, {0x503994,0xe1c42eb2},
+    {0x3197c8,0xeb07a866}, {FallingBlocksCall,0xeb07a7a3}, {0x497694,0xeb01b0b3},
+    {0x3145d8,0xe1da2cf2}, {0x3145e8,0xe3a01000}, {WhipStrikeCall,0xeb07bcdd},
+    {0x2a7330,0xe1d409b6}, {0x2a7338,0xe3a01000}, {WhipThrowCall,0xeb097186},
+    {0x20c5cc,0xe5d62ee0}, {0x20c5f0,0xe1da3ef2}, {0x20c5fc,0xeb00b464},
+}};
 inline U32 Instruction(U32 pc,U32 word) {
+    if (const auto next = CuriosityShop::Instruction(pc, word); next != word) return next;
+    if(pc==KnockbackPC && word==KnockbackWord)return 0xef000000|KnockbackSVC;
     if((pc==OriginalPC-16||pc==RestorationPC-16)&&word==DefenseWord)return 0xef000000|DefenseSVC;
     return (pc==OriginalPC||pc==RestorationPC)&&word==Word?0xef000000|SVC:word;
 }
 template<class M> bool CodeMatches(M& m,U32 pc) {
+    if (pc == CuriosityShop::Offer || pc == CuriosityShop::Dialogue || pc == CuriosityShop::Accept)
+        return CuriosityShop::CodeMatches(m);
+    if(pc==KnockbackPC) {
+        for(auto [at,word]:KnockbackCode)
+            if(m.Read(at)!=word)return false;
+        return true;
+    }
     if(pc==OriginalPC-16||pc==RestorationPC-16)pc+=16;
     if(pc!=OriginalPC&&pc!=RestorationPC)return false;
     for(unsigned i=0;i<HealthCode.size();++i)
@@ -59,20 +83,67 @@ constexpr std::array<std::array<U32, 2>, 7> BossHitCode{{
     {0x2397ac, 0xed2d0b02}, {0x2397b0, 0xed2d8b04}, {0x23981c, 0xe5d410bc},
     {0x239870, 0xebff932b},
 }};
-template<class M> int DamageMultiplier(M& m, U32 sp, U32 delta) {
+template<class M> bool BossAttack(M& m, U32 attacker) {
+    if (!attacker || (attacker & 3)) return false;
+    const auto actor = m.Read(attacker).value_or(0) & 0xffffff;
+    if ((actor >> 16) == 9) return true; // Includes Odolwa's bugs and Goht's electricity.
+    // Boss_07 changes its projectiles to the enemy category at 34d894.
+    if (actor == 0x0500d1) {
+        const auto type = m.Read(attacker+0x1c).value_or(0) & 0xffff;
+        return type == 100 || type == 101; // Four Remains and Incarnation
+    }
+    // Goht spawns his rocks and stalactites as En_Hakurock children at
+    // 44f42c/44f474. Other child actors, including ordinary enemies, stay native.
+    if (actor != 0x07017a) return false;
+    const auto parent = m.Read(attacker+0x128).value_or(0);
+    return parent && !(parent & 3) && (m.Read(parent).value_or(0) & 0xffffff) == 0x09016e;
+}
+
+struct ScriptedHit {
+    U32 game{}, player{}, request{};
+    std::uint64_t frame{};
+
+    template<class M, class R> void Observe(M& m, R& r, std::uint64_t now) {
+        const U32 play = r[0];
+        r[0] += 0x2000; // displaced ADD r0,r0,#8192
+        *this = {};
+        if (!play || !(r[3] & 255)) return;
+        // Wrath passes a null source, but uses its own facing or yaw to
+        // aim both whips and the grab-and-throw. Recover that same actor.
+        U32 source = r[1];
+        if (r[14] == WhipStrikeCall+4) source = r[10];
+        if (r[14] == WhipThrowCall+4) source = r[4];
+        // Odolwa's falling blocks have no source actor at all.
+        if (!BossAttack(m,source) && r[14] != FallingBlocksCall+4) return;
+        game = play;
+        player = m.Read(play+0x20dc).value_or(0);
+        request = (r[2] << 16) | 0x300 | (r[3] & 255); // yaw, reaction type, damage
+        frame = now;
+    }
+
+    template<class M> bool Consume(M& m, U32 sp, std::uint64_t now) {
+        const bool matches = player && now-frame <= 1 && m.Read(sp+32) == game &&
+            m.Read(sp+36) == player && m.Read(player+0x11ee0) == request;
+        *this = {};
+        return matches;
+    }
+};
+
+template<class M> int DamageMultiplier(M& m, U32 sp, U32 delta,
+                                       ScriptedHit* pending = nullptr, std::uint64_t now = 0) {
     const int general = damage_multiplier.load(), boss = boss_damage_multiplier.load();
     if (boss <= 0 || boss == general || std::bit_cast<std::int32_t>(delta) >= 0)
         return general;
     // Health saved {r4, lr}. The reaction saved {r0-r12, lr} then 24 bytes
     // of VFP registers. Verify both return sites before reading saved r10.
-    if (m.Read(sp + 4) != 0x239874 || m.Read(sp + 84) != 0x20cb48) return general;
+    if (m.Read(sp + 4) != 0x239874) return general;
+    const auto caller = m.Read(sp + 84);
+    if (caller != 0x20cb48 && caller != 0x20c600) return general;
     for (auto [pc, word] : BossHitCode)
         if (m.Read(pc) != word) return general;
-    const U32 attacker = m.Read(sp + 72).value_or(0);
-    if (!attacker || (attacker & 3)) return general;
-    // Actor.category is the byte after the actor ID. Boss actors use category 9.
-    const auto actor = m.Read(attacker);
-    return actor && ((*actor >> 16) & 255) == 9 ? boss : general;
+    if (caller == 0x20c600)
+        return pending && pending->Consume(m,sp,now) ? boss : general;
+    return BossAttack(m,m.Read(sp+72).value_or(0)) ? boss : general;
 }
 // Replay ADD r2,r2,r4 after the native defense reduction. Only damage changes;
 // clamp amplified loss to current health before native SXTH to prevent wraparound.
@@ -117,7 +188,8 @@ inline int RollDrop() {
         static_cast<U32>(std::chrono::steady_clock::now().time_since_epoch().count())};
     return std::uniform_int_distribution<int>(0, 9)(generator);
 }
-template<class Roll> bool SuppressDrop(U32 actor, U32 params, Roll roll) {
+template<class Roll> bool SuppressDrop(U32 actor, U32 params, Roll roll, EnemyRewards::Source source = EnemyRewards::Source::Normal) {
+    if (source == EnemyRewards::Source::ReturnedLoot) return false;
     // En_Elf type 2 is the timed healing fairy. Companion and revival roles pass.
     if (actor == 0x10)
         return (params & 15) == 2 && disable_fairy_drops.load();
@@ -129,7 +201,7 @@ template<class Roll> bool SuppressDrop(U32 actor, U32 params, Roll roll) {
     if (type == 3)
         rate = heart_drop_rate.load();
     else if (type <= 2 || type == 0x13 || type == 0x14)
-        rate = rupee_drop_rate.load();
+        rate = source == EnemyRewards::Source::Special ? special_rupee_drop_rate.load() : rupee_drop_rate.load();
     else if (type == 0xe || type == 0xf)
         rate = magic_drop_rate.load();
     else if (type == 4 || type == 5 || (type >= 8 && type <= 0xd) || type == 0x17)
@@ -141,7 +213,7 @@ template<class Roll> bool SuppressDrop(U32 actor, U32 params, Roll roll) {
 template<class M,class Registers> void Spawn(M& m,Registers& regs) {
     // Actor_Spawn wrapper: r2=actor ID, seventh argument at entry SP+8=params.
     const U32 sp=regs[13];auto params=m.Read(sp+8);
-    if (params && !EnemyRewards::ReturningLoot(m, sp, regs[14]) && SuppressDrop(regs[2], *params, RollDrop)) {
+    if (params && SuppressDrop(regs[2], *params, RollDrop, EnemyRewards::Classify(m, sp, regs[14]))) {
         regs[0]=0;regs[15]=regs[14];return; // normal null-spawn result, no allocation
     }
     // Replay STMFD sp!,{r4-r6,lr}; leave flags and the caller's arguments intact.

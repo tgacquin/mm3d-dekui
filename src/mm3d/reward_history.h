@@ -10,7 +10,7 @@ namespace MM3D {
 struct RewardHistory {
     using U32 = std::uint32_t;
     std::array<U32, 256> previous{}, current{};
-    U32 enemy_defeats = 0;
+    U32 enemy_defeats = 0; // Legacy DKC2–4 save field. No longer used for drops.
     // Last late payment, retained across cycles until the wallet is earned.
     U32 spider_house_day = 0;
     // Only the alternate order needs a record. Native quest flags identify stock progress.

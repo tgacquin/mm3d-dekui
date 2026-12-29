@@ -6,6 +6,7 @@
 #include <map>
 #include "mm3d/classic_fairy_save.h"
 #include "mm3d/classic_koume_text.h"
+#include "mm3d/defense_text.h"
 #include "mm3d/simple_cheats.h"
 
 namespace {
@@ -251,6 +252,48 @@ void CheckSaves() {
     active = false;
 }
 
+void CheckKoumeNotices() {
+    namespace K = MM3D::ClassicKoume;
+    for (U32 style : {0u, 0x60u}) {
+        Memory m;
+        K::Text text;
+        MM3D::RewardHistory history;
+        history.SelectSlot(0);
+        history.koume_swapped = true;
+        m.Write(K::Slot, 0);
+        m.Write(Owner+8, Base+16);
+        m.Write(Owner+12, 64);
+        m.Write(Owner+16, 20);
+        m.Write(Base, 0x47534d47);
+        m.Write(Base+4, 1);
+        m.Write(Base+8, 2);
+        constexpr U32 cruise = Base+16, grave = cruise+20;
+        for (U32 entry : {cruise, grave}) {
+            m.Write(entry, entry == cruise ? K::CruiseNotice : K::GraveNotice);
+            m.Write(entry+8, (entry == cruise ? 0x120000 : 0x700000) | style);
+            m.Write(entry+12, entry == cruise ? 56 : 60);
+            m.Write(entry+16, 4);
+        }
+        m.Write(Base+56, 0x7f);
+        m.Write(Base+60, 0x7f);
+        const auto before = m.words;
+        text.Message(m, Owner, K::CruiseNotice, {});
+        Check(m.words == before, "unclaimed rewards leave popup icons alone");
+        text.Message(m, Owner, K::GraveNotice, history);
+        text.Message(m, Owner, K::CruiseNotice, history);
+        Check(m.Read(cruise+8) == (0x700000 | style) && m.Read(grave+8) == (0x120000 | style),
+              "either popup can come first and both keep their style");
+        m.Write(K::Slot, 1);
+        text.Message(m, Owner, K::CruiseNotice, history);
+        m.Write(K::Slot, 0);
+        Check(m.words == before, "a different save sees the original icons");
+        m.Write(grave+8, 0xcc0000 | style);
+        text.Message(m, Owner, K::CruiseNotice, history);
+        Check(m.Read(cruise+8) == (0x120000 | style) && m.Read(grave+8) == (0xcc0000 | style),
+              "an unknown icon prevents a partial swap");
+    }
+}
+
 // Optional integration check using a local, unmodified GMSG.
 void CheckKoumeNotes(Memory& m, U32 size) {
     namespace K = MM3D::ClassicKoume;
@@ -261,6 +304,11 @@ void CheckKoumeNotes(Memory& m, U32 size) {
     m.Write(K::Slot, 0);
     auto before = m.words;
     auto count = *m.Read(Base + 8);
+    const auto cruise = Text::ReadRow(m, Base, size, count, K::CruiseNotice).value().entry;
+    const auto grave = Text::ReadRow(m, Base, size, count, K::GraveNotice).value().entry;
+    text.Message(m, Owner, K::CruiseNotice, history);
+    Check(m.Read(cruise+8) == 0x700060 && m.Read(grave+8) == 0x120060,
+          "actual notebook notification rows use the swapped reward icons");
     std::vector<Text::Row> rows;
     for (U32 id = K::CruiseText; id <= K::GraveText; ++id)
         rows.push_back(Text::ReadRow(m, Base, size, count, id).value());
@@ -282,7 +330,8 @@ void CheckKoumeNotes(Memory& m, U32 size) {
         }
     }
     text.Message(m, Owner, K::CruiseText, {});
-    Check(m.words == before, "stock save restores exact original notes");
+    text.Message(m, Owner, K::GraveNotice, {});
+    Check(m.words == before, "stock save restores exact original notes and icons");
     auto at = Base + rows.front().offset;
     m.Write(at, *m.Read(at) ^ 1);
     auto modified = m.words;
@@ -292,13 +341,64 @@ void CheckKoumeNotes(Memory& m, U32 size) {
     m.words = std::move(before);
 }
 
-void CheckArchive(std::istream& stream) {
+void CheckDefense(Memory& m, U32 size, bool chinese = false) {
+    namespace D = MM3D::DefenseText;
+    const auto before = m.words;
+    D::Hook hook;
+    hook.Message(m, Owner, D::Reward, false, chinese);
+    Check(before == m.words, "Original defense text when disabled");
+    hook.Message(m, Owner, D::Note, true, chinese);
+    Check(hook.archive.swapped, "Both localized defense messages fit their original storage");
+    for (auto id : {D::Reward, D::Note}) {
+        const auto row = Text::ReadRow(m, Base, size, *m.Read(Base + 8), id);
+        const bool japanese = m.Read(Base + 12) == 1;
+        Check((row && row->bytes.find(japanese ? "\x12\xff\x15\xff\x05\xff" : "25%") != std::string::npos) ||
+              (row && row->bytes.find("25 %") != std::string::npos), "Localized 25 percent reduction");
+    }
+    hook.Message(m, Owner, D::Reward, false, chinese);
+    Check(before == m.words, "Disabling restores both original messages");
+}
+
+void CheckDefenseEncoding() {
+    namespace D = MM3D::DefenseText;
+    std::string unknown = "custom", note = "note";
+    Check(!D::Rewrite(unknown, note, false) && unknown == "custom" && note == "note",
+          "Unrecognized text is untouched");
+    Memory m;
+    m.Write(Owner + 8, Base + 16);
+    m.Write(Owner + 12, 512);
+    m.Write(Owner + 16, 20);
+    m.Write(Base, 0x47534d47);
+    m.Write(Base + 4, 1);
+    m.Write(Base + 8, 2);
+    m.Write(Base + 12, 2);
+    for (unsigned i : {0, 1}) {
+        const U32 entry = Base + 16 + 20 * i;
+        m.Write(entry, i ? D::Note : D::Reward);
+        m.Write(entry + 12, 64 + i * 192);
+        m.Write(entry + 16, 192);
+        for (U32 off = 0; off < 192; off += 4) m.Write(Base + 64 + i * 192 + off, 0);
+    }
+    m.Write(Base + 64, 0x0027007f);
+    m.Write(Base + 80, 0x0029007f);
+    m.Write(Base + 84, 10);
+    CheckDefense(m, 512, true);
+    m.Write(Base + 52, 8);
+    D::Hook hook;
+    const auto before = m.words;
+    hook.Message(m, Owner, D::Reward, true, true);
+    Check(before == m.words, "Short Notebook row prevents a partial defense edit");
+}
+
+void CheckArchive(std::istream& stream, bool defense_only = false) {
     const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(stream), {}};
     Memory m;
     m.Load(Base, bytes);
     m.Write(Owner + 8, Base + 16);
     m.Write(Owner + 12, bytes.size());
     m.Write(Owner + 16, 20);
+    CheckDefense(m, bytes.size());
+    if (defense_only) return;
     CheckKoumeNotes(m, bytes.size());
     const auto before = m.words;
     Hook hook;
@@ -335,12 +435,16 @@ int main(int argc, char** argv) {
     CheckRewards();
     CheckToggle();
     CheckSaves();
-    for (int i = 1; i < argc; ++i) {
+    CheckKoumeNotices();
+    CheckDefenseEncoding();
+    const bool defense_only = argc > 1 && std::string_view(argv[1]) == "--defense";
+    for (int i = defense_only ? 2 : 1; i < argc; ++i) {
         if (std::string(argv[i]) == "-")
             CheckArchive(std::cin);
         else {
             std::ifstream file(argv[i], std::ios::binary);
-            CheckArchive(file);
+            std::cout << argv[i] << std::endl;
+            CheckArchive(file, defense_only);
         }
     }
     std::cout << "Fairy reward, meter, toggle and snapshot checks passed\n";
