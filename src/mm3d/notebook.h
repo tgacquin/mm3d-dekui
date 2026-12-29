@@ -17,18 +17,24 @@ inline std::atomic<bool> transparent_copy{false};
 inline std::atomic<unsigned> excluded_draws{0};
 inline std::mutex exclusions_mutex;
 inline std::vector<Profiles::Rule> exclusions;
+
 inline bool Excluded(const Profiles::Rule& rule) {
-    if (!transparent_copy.load()) return false;
+    if (!transparent_copy.load())
+        return false;
     std::lock_guard lock(exclusions_mutex);
     for (const auto& r : exclusions)
-        if (r == rule) return true;
+        if (r == rule)
+            return true;
     return false;
 }
+
 inline bool ExclusionCandidate(unsigned w, unsigned h, unsigned f) {
-    if (!transparent_copy.load()) return false;
+    if (!transparent_copy.load())
+        return false;
     std::lock_guard lock(exclusions_mutex);
     for (const auto& r : exclusions)
-        if (r.width == w && r.height == h && r.format == f) return true;
+        if (r.width == w && r.height == h && r.format == f)
+            return true;
     return false;
 }
 
@@ -57,21 +63,24 @@ struct PatchResult {
     std::string message;
 };
 
-PatchResult PatchEventsArchive(const std::string& source, const std::string& output,
-                               float x, float y, float scale);
+PatchResult PatchEventsArchive(const std::string& source, const std::string& output, float x,
+                               float y, float scale);
 PatchResult InstallEventsOverride(const std::string& source, float x, float y, float scale);
 bool RemoveEventsOverride();
 std::string EventsOverridePath();
 std::string DefaultSourceArchive();
 bool Load(Settings& settings, const std::string& path);
 bool Save(const Settings& settings, const std::string& path);
-PatchResult PatchFadeArchive(const std::string& source,const std::string& output,float width);
-PatchResult InstallFadeOverride(const std::string& source,float width);
+PatchResult PatchFadeArchive(const std::string& source, const std::string& output, float width);
+PatchResult InstallFadeOverride(const std::string& source, float width);
 PatchResult RemoveFadeOverride();
 std::string FadeOverridePath();
 std::string DefaultFadeArchive();
-PatchResult PatchTelopArchive(const std::string& source,const std::string& output,float x,float scale=1.f,float y=0.f,float text_scale=1.f,float text_y=0.f,float brightness=1.f);
-PatchResult InstallTelopOverride(float x,float scale=1.f,float y=0.f,float text_scale=1.f,float text_y=0.f,float brightness=1.f);
+PatchResult PatchTelopArchive(const std::string& source, const std::string& output, float x,
+                              float scale = 1.f, float y = 0.f, float text_scale = 1.f,
+                              float text_y = 0.f, float brightness = 1.f);
+PatchResult InstallTelopOverride(float x, float scale = 1.f, float y = 0.f, float text_scale = 1.f,
+                                 float text_y = 0.f, float brightness = 1.f);
 PatchResult RemoveTelopOverride();
 
 } // namespace MM3D::Notebook

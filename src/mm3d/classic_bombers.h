@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cstdlib>
 #include <optional>
 #include "mm3d/classic_bomber_dialogue.h"
+#include "mm3d/guest_addresses.h"
 
 namespace MM3D::ClassicBombers {
+
 // Decide once at the first main message lookup, before entering the tower.
 // Changing modes halfway through a conversation could strand the actor.
 enum class Status { Waiting, Off, On, Unsupported };
@@ -15,8 +18,8 @@ inline std::atomic<Status> status{Status::Waiting};
 inline std::atomic_bool requested{false};
 inline std::atomic_bool resources_ready{false};
 
-constexpr U32 SaveBase = 0x7751d8;
-constexpr U32 Quest = SaveBase + 0x1f8, Notebook = 0x40000;
+constexpr U32 SaveBase = GuestAddress::ActiveSave;
+constexpr U32 Quest = GuestAddress::QuestFlags, Notebook = 0x40000;
 constexpr U32 Events = SaveBase + 0x1294, Received = 0x20u << 16; // event 47, byte 70
 constexpr U32 Week = SaveBase + 0x12a4, JoinedThisCycle = 0x80, Retry = 1u << 8;
 constexpr U32 AlarmFlags = SaveBase + 0x12d9, AlarmTutorialSeen = 0x40;
@@ -49,16 +52,27 @@ constexpr U32 Head = 9, RotateHead = 0x3f6f20;
 // Both Bomber actors use the same skeleton. The roaming actor's limb
 // callback reads just two angles, stored twelve bytes earlier on Jim.
 constexpr U32 AngleOffset = 0xb6e - 0xb62;
+
 struct Signature {
     U32 pc, word;
 };
+
 inline constexpr Signature Code[]{
-    {0x4d82c4, 0x4b6bdc}, {0x453108, RotateHead},
-    {RotateHead, 0xe92d4070}, {0x3f6f24, 0xe3510009}, {0x3f6f34, 0xe2835c0b},
-    {0x3f6f3c, 0xe1d506fe}, {0x3f6fd4, 0xe1d506fc}, {0x3f7074, 0x38c90fdb},
+    {0x4d82c4, 0x4b6bdc},
+    {0x453108, RotateHead},
+    {RotateHead, 0xe92d4070},
+    {0x3f6f24, 0xe3510009},
+    {0x3f6f34, 0xe2835c0b},
+    {0x3f6f3c, 0xe1d506fe},
+    {0x3f6fd4, 0xe1d506fc},
+    {0x3f7074, 0x38c90fdb},
     // TALK stores its starting yaw and both possible angles before testing walls.
-    {0x441330, 0xe58d0040}, {0x4414ec, 0xe1cd22be}, {0x4414f4, 0xe58d00a8},
-    {0x44150c, 0xe58d0038}, {0x44162c, 0xe59d00a8}, {0x441710, 0xe1cd02be},
+    {0x441330, 0xe58d0040},
+    {0x4414ec, 0xe1cd22be},
+    {0x4414f4, 0xe58d00a8},
+    {0x44150c, 0xe58d0038},
+    {0x44162c, 0xe59d00a8},
+    {0x441710, 0xe1cd02be},
 };
 } // namespace Lineup
 
@@ -78,43 +92,46 @@ constexpr U32 TalkSetup = 0x441500;
 // Keep the normal TALK transition and prefer the nearer side of the speakers
 // when the return from either Notebook handoff would swing across Link.
 constexpr int ReturnArc = (25 * 65536 + 180) / 360;
-template <class M, class R>
-void BeginTalk(M& m, R& r) {
-    const U32 cam = r[4], sp = r[13];
-    const auto first = static_cast<std::int16_t>(m.Read16(sp + 0x2e));
-    r[0] = static_cast<U32>(first); // displaced LDRSH
-    if (status != Status::On || m.Read(sp + 0x24) != cam + 0x30 || m.Read(sp + 0x78) != cam + 0x100)
+
+template <class Memory, class Registers>
+void BeginTalk(Memory& memory, Registers& regs) {
+    const U32 cam = regs[4], sp = regs[13];
+    const auto first = static_cast<std::int16_t>(memory.Read16(sp + 0x2e));
+    regs[0] = static_cast<U32>(first); // displaced LDRSH
+    if (status != Status::On || memory.Read(sp + 0x24) != cam + 0x30 ||
+        memory.Read(sp + 0x78) != cam + 0x100)
         return;
-    const U32 play = m.Read(cam + 0xa0).value_or(0);
-    if (!play || cam != play + 0x408 || m.Read16(play + 0xa7a) || m.Read16(cam + 0x158) != 11)
+    const U32 play = memory.Read(cam + 0xa0).value_or(0);
+    if (!play || cam != play + 0x408 || memory.Read16(play + 0xa7a) ||
+        memory.Read16(cam + 0x158) != 11)
         return;
-    const U32 jim = m.Read(cam + 0xbc).value_or(0);
-    if (!jim || m.Read(cam + 0x3c) != jim || m.Read16(jim + 0x11a) != JimRules)
+    const U32 jim = memory.Read(cam + 0xbc).value_or(0);
+    if (!jim || memory.Read(cam + 0x3c) != jim || memory.Read16(jim + 0x11a) != JimRules)
         return;
     // Only the lineup advances a step counter. The hideout resumes directly
     // in its conversation handler after the same Notebook notification.
-    const auto action = m.Read(jim + 0xb5c);
-    const bool hideout = m.Read16(jim + 0xbce) != 0;
+    const auto action = memory.Read(jim + 0xb5c);
+    const bool hideout = memory.Read16(jim + 0xbce) != 0;
     if (hideout ? action != Hideout::Dialogue
-                : (action != Lineup::ChallengeDialogue || m.Read16(jim + 0xb98) != 3))
+                : (action != Lineup::ChallengeDialogue || memory.Read16(jim + 0xb98) != 3))
         return;
-    const U32 player = m.Read(cam + 0xa4).value_or(0);
-    if (!player || m.Read(play + 0x20dc) != player || m.Read8(player + 0x1ff) != 4)
+    const U32 player = memory.Read(cam + 0xa4).value_or(0);
+    if (!player || memory.Read(play + 0x20dc) != player || memory.Read8(player + 0x1ff) != 4)
         return;
 
-    const auto start = m.Read16(sp + 0x40);
+    const auto start = memory.Read16(sp + 0x40);
     const int turn = static_cast<std::int16_t>(first - start);
     if (std::abs(turn) <= ReturnArc)
         return;
-    const int other = static_cast<std::int16_t>(m.Read16(sp + 0xa8) - start);
+    const int other = static_cast<std::int16_t>(memory.Read16(sp + 0xa8) - start);
     const bool swap = std::abs(other) < std::abs(turn);
     const int step = std::clamp(swap ? other : turn, -ReturnArc, ReturnArc);
     // Both candidates still go through the native obstruction checks. Leave
     // the original far side available if the shorter approach is blocked.
     if (swap)
-        m.Write(sp + 0xa8, static_cast<U32>(first));
-    m.Write16(sp + 0x2e, start + step);
-    r[0] = static_cast<U32>(static_cast<std::int16_t>(start + step));
+        memory.Write(sp + 0xa8, static_cast<U32>(first));
+    memory.Write16(sp + 0x2e, start + step);
+    regs[0] = static_cast<U32>(static_cast<std::int16_t>(start + step));
 }
 } // namespace NotebookCamera
 
@@ -124,12 +141,22 @@ struct Site {
     float coordinate = 0.0f;
 
     // ARM LDR and LDRB encode the base and destination in the same fields.
-    U32 BaseRegister() const { return (word >> 16) & 15; }
-    U32 DestinationRegister() const { return (word >> 12) & 15; }
+    U32 BaseRegister() const {
+        return (word >> 16) & 15;
+    }
+
+    U32 DestinationRegister() const {
+        return (word >> 12) & 15;
+    }
 
     // Jim's VLDR instructions load one single-precision register from PC + 8.
-    U32 FloatRegister() const { return DestinationRegister() * 2 + ((word >> 22) & 1); }
-    U32 LiteralAddress() const { return pc + 8 + (word & 0xff) * 4; }
+    U32 FloatRegister() const {
+        return DestinationRegister() * 2 + ((word >> 22) & 1);
+    }
+
+    U32 LiteralAddress() const {
+        return pc + 8 + (word & 0xff) * 4;
+    }
 };
 
 inline constexpr Site Sites[]{
@@ -197,11 +224,11 @@ inline U32 Instruction(U32 pc, U32 word) {
     return word;
 }
 
-template <class M>
-bool CodeMatches(M& m) {
+template <class Memory>
+bool CodeMatches(Memory& memory) {
     // Adjacent X/Z loads can both have been translated already.
     const auto matches = [&](U32 pc, U32 expected) {
-        const auto word = m.Read(pc);
+        const auto word = memory.Read(pc);
         return word == expected || word == Instruction(pc, expected);
     };
     for (const auto& s : Sites) {
@@ -209,195 +236,198 @@ bool CodeMatches(M& m) {
             return false;
     }
     for (const auto& s : Lineup::Code)
-        if (m.Read(s.pc) != s.word)
+        if (memory.Read(s.pc) != s.word)
             return false;
     return true;
 }
 
-template <class M>
-void Message(M& m, U32 self, U32 id, bool incompatible_import) {
-    const auto base = m.Read(self + 4).value_or(0);
+template <class Memory>
+void Message(Memory& memory, U32 self, U32 id, bool incompatible_import) {
+    const auto base = memory.Read(self + 4).value_or(0);
     if (status == Status::Waiting) {
-        if (!base || m.Read(base) != 0x47534d47 || m.Read(base + 8).value_or(0) < 1000 ||
-            m.Read(self + 16) != 20 || m.Read(self + 8) != base + 16)
+        if (!base || memory.Read(base) != 0x47534d47 || memory.Read(base + 8).value_or(0) < 1000 ||
+            memory.Read(self + 16) != 20 || memory.Read(self + 8) != base + 16)
             return;
-        const auto lang = m.Read(base + 12).value_or(0);
-        if (incompatible_import || !FindArchive(lang) || !CodeMatches(m))
+        const auto lang = memory.Read(base + 12).value_or(0);
+        if (incompatible_import || !FindArchive(lang) || !CodeMatches(memory))
             status = Status::Unsupported;
-        else if (requested && (!resources_ready || m.Read(base + 8) != Count))
+        else if (requested && (!resources_ready || memory.Read(base + 8) != Count))
             status = Status::Unsupported;
         else
             status = requested ? Status::On : Status::Off;
     }
+
     // The private farewell replaces the salesman grant. Keep vanilla ownership
     // for export, but leave the actual receipt event pending until Jim hands it over.
-    if (status == Status::On && id == 0x71c && base && m.Read(base + 8) == Count &&
-        m.Read(self + 8) == base + 16 && !incompatible_import) {
-        if (const auto quest = m.Read(Quest))
-            m.Write(Quest, *quest | Notebook);
+    if (status == Status::On && id == 0x71c && base && memory.Read(base + 8) == Count &&
+        memory.Read(self + 8) == base + 16 && !incompatible_import) {
+        if (const auto quest = memory.Read(Quest))
+            memory.Write(Quest, *quest | Notebook);
     }
 }
 
 // Keep the private handoff ID in the actor and camera. Only the text lookup
 // uses the reminder, including its live START/SELECT prompt.
-template <class M>
-U32 LookupId(M& m, U32 self, U32 id) {
+template <class Memory>
+U32 LookupId(Memory& memory, U32 self, U32 id) {
     if (id != JimRules || status != Status::On)
         return id;
-    const auto base = m.Read(self + 4).value_or(0);
-    return base && m.Read(base + 8) == Count && m.Read(self + 8) == base + 16
-               ? NotebookRules : id;
+    const auto base = memory.Read(self + 4).value_or(0);
+    return base && memory.Read(base + 8) == Count && memory.Read(self + 8) == base + 16
+               ? NotebookRules
+               : id;
 }
 
 // Keep the save compatible with the original game. Until Jim's receipt
 // event, hide ownership only from the checks that expose the Notebook.
-template <class M>
-bool AwaitingNotebook(M& m) {
+template <class Memory>
+bool AwaitingNotebook(Memory& memory) {
     if (status != Status::On)
         return false;
-    const auto events = m.Read(Events);
+    const auto events = memory.Read(Events);
     return events && (*events & Received) == 0;
 }
 
 // Jim's item presentation can skip the Clock Tower's receipt handler. Feed
 // event 47 to MM3D's own dispatcher, which updates the Notebook, presents
 // the notification and resumes the conversation. Never replace another event.
-template <class M>
-void QueueReceipt(M& m, U32 play, U32 closing) {
-    const auto count = m.Read8(play + PendingEventCount);
+template <class Memory>
+void QueueReceipt(Memory& memory, U32 play, U32 closing) {
+    const auto count = memory.Read8(play + PendingEventCount);
     if (count == 0) {
-        m.Write16(play + PendingEvents, ReceiptEvent);
-        m.Write8(play + PendingEventCount, 1);
-    } else if (count != 1 || m.Read16(play + PendingEvents) != ReceiptEvent) {
+        memory.Write16(play + PendingEvents, ReceiptEvent);
+        memory.Write8(play + PendingEventCount, 1);
+    } else if (count != 1 || memory.Read16(play + PendingEvents) != ReceiptEvent) {
         return;
     }
-    m.Write16(play + EventMessage, closing);
+    memory.Write16(play + EventMessage, closing);
 }
 
-template <class M, class Registers, class FloatRegisters>
-void Handle(M& m, Registers& r, FloatRegisters& fp, U32 index) {
+template <class Memory, class Registers, class FloatRegisters>
+void Handle(Memory& memory, Registers& regs, FloatRegisters& fp, U32 index) {
     const auto& site = Sites[index];
     const bool pending = site.action != Action::LineupLimb && site.action != Action::TalkSetup &&
-                         AwaitingNotebook(m);
+                         AwaitingNotebook(memory);
     switch (site.action) {
     case Action::TalkSetup:
-        NotebookCamera::BeginTalk(m, r);
+        NotebookCamera::BeginTalk(memory, regs);
         break;
     case Action::LineupLimb: {
-        const U32 actor = r[3];
+        const U32 actor = regs[3];
         // The two halfwords identify the leader (slot type 0) and route
         // (0 for the lineup). Jim's update already eases his gaze back to
         // centre for the salute and toward Link again for the handoff.
-        if (r[1] == Lineup::Head && status == Status::On && actor &&
-            m.Read(actor + 0xbcc) == 0) {
-            const auto action = m.Read(actor + 0xb5c);
-            if ((action == Lineup::ChallengeDialogue && m.Read16(actor + 0xb98) < 5) ||
+        if (regs[1] == Lineup::Head && status == Status::On && actor &&
+            memory.Read(actor + 0xbcc) == 0) {
+            const auto action = memory.Read(actor + 0xb5c);
+            if ((action == Lineup::ChallengeDialogue && memory.Read16(actor + 0xb98) < 5) ||
                 action == Lineup::OfferNotebook || action == Lineup::WaitForTalk) {
-                r[3] = actor - Lineup::AngleOffset;
-                r[15] = Lineup::RotateHead; // tail call, keep the original return address
+                regs[3] = actor - Lineup::AngleOffset;
+                regs[15] = Lineup::RotateHead; // tail call, keep the original return address
                 break;
             }
         }
-        r[0] = 0; // displaced MOV, followed by BX LR
+        regs[0] = 0; // displaced MOV, followed by BX LR
         break;
     }
     case Action::FaceLink:
-        r[4] = r[0];
-        if (status == Status::On && m.Read16(r[4] + 0x11a) == JimRules) {
+        regs[4] = regs[0];
+        if (status == Status::On && memory.Read16(regs[4] + 0x11a) == JimRules) {
             // Use the engine's current yaw to the player for both the body
             // and rendered pose. Leave the run-in and departure untouched.
-            const auto yaw = m.Read16(r[4] + 0x96);
-            m.Write16(r[4] + 0x32, yaw);
-            m.Write16(r[4] + 0xc2, yaw);
+            const auto yaw = memory.Read16(regs[4] + 0x96);
+            memory.Write16(regs[4] + 0x32, yaw);
+            memory.Write16(regs[4] + 0xc2, yaw);
         }
         break;
     case Action::HideoutCoordinate:
         fp[site.FloatRegister()] = pending ? std::bit_cast<U32>(site.coordinate)
-                                           : m.Read(site.LiteralAddress()).value_or(0);
+                                           : memory.Read(site.LiteralAddress()).value_or(0);
         break;
     case Action::QuestRead: {
-        const U32 addr = r[site.BaseRegister()] + 0x1f8;
-        const U32 native = m.Read(addr).value_or(0);
-        r[site.DestinationRegister()] = pending && addr == Quest ? native & ~Notebook : native;
+        const U32 addr = regs[site.BaseRegister()] + 0x1f8;
+        const U32 native = memory.Read(addr).value_or(0);
+        regs[site.DestinationRegister()] = pending && addr == Quest ? native & ~Notebook : native;
         break;
     }
     case Action::NotebookShortcut: {
         constexpr U32 notebookBit = Notebook >> 16;
-        const U32 addr = r[0] + 0x1fa;
-        const U32 flags = m.Read8(addr);
-        r[3] = pending && addr == Quest + 2 ? flags & ~notebookBit : flags;
+        const U32 addr = regs[0] + 0x1fa;
+        const U32 flags = memory.Read8(addr);
+        regs[3] = pending && addr == Quest + 2 ? flags & ~notebookBit : flags;
         break;
     }
     case Action::AlarmTutorial: {
         // Skip the request without consuming the one-time hint in the save.
-        const U32 addr = r[site.BaseRegister()] + 0x2d9;
-        const U32 flags = m.Read8(addr);
+        const U32 addr = regs[site.BaseRegister()] + 0x2d9;
+        const U32 flags = memory.Read8(addr);
         const bool defer = pending && addr == AlarmFlags;
-        r[site.DestinationRegister()] = defer ? flags | AlarmTutorialSeen : flags;
+        regs[site.DestinationRegister()] = defer ? flags | AlarmTutorialSeen : flags;
         break;
     }
     case Action::ClosePickup:
-        if (pending && r[1] == PendingEventCount && m.Read16(r[4] + CurrentMessage) == NotebookPickup)
-            QueueReceipt(m, r[0], NotebookPickup);
-        r[1] = m.Read8(r[0] + r[1]);
+        if (pending && regs[1] == PendingEventCount &&
+            memory.Read16(regs[4] + CurrentMessage) == NotebookPickup)
+            QueueReceipt(memory, regs[0], NotebookPickup);
+        regs[1] = memory.Read8(regs[0] + regs[1]);
         break;
     case Action::BeginRules: {
         // A direct transition skips the close checks. Here r8 points to
         // PlayState + 0x8320 and the displaced LDRSH reads the message gate.
-        const U32 play = r[8] - 0x8320;
-        if (pending && r[6] == JimRules)
-            QueueReceipt(m, play, m.Read16(r[4] + CurrentMessage));
-        r[0] = static_cast<std::int16_t>(m.Read16(play + EventMessage));
+        const U32 play = regs[8] - 0x8320;
+        if (pending && regs[6] == JimRules)
+            QueueReceipt(memory, play, memory.Read16(regs[4] + CurrentMessage));
+        regs[0] = static_cast<std::int16_t>(memory.Read16(play + EventMessage));
         break;
     }
     case Action::Rumor: {
         // Only the rumor tests see a different form. The dialogue selector
         // and head tracking still see human Link. Talk uses r11, roaming r9.
         constexpr U32 human = 4;
-        const U32 form = m.Read8(r[site.BaseRegister()] + 0x1ff);
-        r[0] = pending && form == human ? 0 : form;
+        const U32 form = memory.Read8(regs[site.BaseRegister()] + 0x1ff);
+        regs[0] = pending && form == human ? 0 : form;
         break;
     }
     case Action::MemberGreeting:
         // Keep the initial 0x73d greeting until Jim hands over the Notebook.
-        r[0] = m.Read8(r[9] + 0x2a4);
+        regs[0] = memory.Read8(regs[9] + 0x2a4);
         if (pending)
-            r[0] &= ~JoinedThisCycle;
+            regs[0] &= ~JoinedThisCycle;
         break;
     case Action::Challenge: {
-        r[2] = 0;
+        regs[2] = 0;
         if (status != Status::On)
             break;
         // The challenge resets with the cycle. Notebook receipt stays permanent.
         // Leave members on group 0 for the shared greeting handler below.
-        const U32 week = m.Read(Week).value_or(0);
+        const U32 week = memory.Read(Week).value_or(0);
         if (pending || !(week & JoinedThisCycle)) {
-            const bool declined = m.Read16(r[4] + 198) != 0;
+            const bool declined = memory.Read16(regs[4] + 198) != 0;
             const bool retry = week & Retry;
-            m.Write16(r[4] + 164, retry ? 11 : declined ? 3 : 4);
-            r[2] = 2;
+            memory.Write16(regs[4] + 164, retry ? 11 : declined ? 3 : 4);
+            regs[2] = 2;
         }
         break;
     }
     case Action::Greeting:
-        if (status == Status::On && r[0] == 0x719) {
-            const U32 week = m.Read(Week).value_or(0);
+        if (status == Status::On && regs[0] == 0x719) {
+            const U32 week = memory.Read(Week).value_or(0);
             if (!pending && (week & JoinedThisCycle)) {
                 // Jim's native member conversation starts at index 0 of group 3.
                 // After a time reset he forgets Link, who keeps the Notebook.
-                m.Write16(r[4] + 0xaa4, 0);
-                m.Write16(r[4] + 0xaa6, 3);
-                r[0] = 0x71e;
+                memory.Write16(regs[4] + 0xaa4, 0);
+                memory.Write16(regs[4] + 0xaa6, 3);
+                regs[0] = 0x71e;
             } else if (week & Retry) {
                 // A failed game can respawn Jim with the balloon still up.
-                m.Write16(r[4] + 0xaa4, 11);
-                m.Write16(r[4] + 0xaa6, 2);
-                r[0] = 0x712;
+                memory.Write16(regs[4] + 0xaa4, 11);
+                memory.Write16(regs[4] + 0xaa6, 2);
+                regs[0] = 0x712;
             } else {
-                r[0] = 0x71d;
+                regs[0] = 0x71d;
             }
         }
-        m.Write16(r[4] + 26, r[0]);
+        memory.Write16(regs[4] + 26, regs[0]);
         break;
     }
 }

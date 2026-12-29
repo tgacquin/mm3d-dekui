@@ -7,6 +7,7 @@
 #include "mm3d/scene_resources.h"
 
 namespace MM3D::ClassicDekuPalace {
+
 inline std::atomic_bool requested{false}, enabled{false};
 
 // Only modify the matched set. The grotto scene also contains every other
@@ -14,8 +15,7 @@ inline std::atomic_bool requested{false}, enabled{false};
 inline bool Prepare(ResourceBytes::Bytes& scene, ResourceBytes::Bytes& cave,
                     ResourceBytes::Bytes& palace) {
     using namespace ResourceBytes;
-    if (!SceneResources::Unpack(scene, 175920) ||
-        !SceneResources::Unpack(cave, 472636) ||
+    if (!SceneResources::Unpack(scene, 175920) || !SceneResources::Unpack(cave, 472636) ||
         !SceneResources::Unpack(palace, 634260) ||
         Hash(scene, 0, scene.size()) != 0x7e0ed29664df5610ULL ||
         Hash(cave, 0, cave.size()) != 0x218bbaf12c74c635ULL ||

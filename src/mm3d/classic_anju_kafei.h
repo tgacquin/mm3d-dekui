@@ -6,14 +6,29 @@
 #include "mm3d/resource_bytes.h"
 
 namespace MM3D::ClassicAnjuKafei {
+
 using ResourceBytes::Bytes;
 using ResourceBytes::Read;
 using ResourceBytes::U32;
 inline std::atomic_bool requested{}, compatible{}, room_key{}, handoff{};
 
 constexpr U32 Base = 0x100000;
-constexpr U32 Reservation = 0x66f71f;
-constexpr U32 OpeningHour = 0x674850;
+// Addresses of individual fields and opcodes in the scripts checked by Matches.
+constexpr U32 ReservationFormCheck = 0x66f71f;
+constexpr U32 BackRoomOpeningHour = 0x674850;
+constexpr U32 MadameAromaScheduleStart = 0x66ea99;
+constexpr U32 MadameAromaReportedStart = 0x66eaa0;
+constexpr U32 PostOfficeReopeningHour = 0x674810;
+
+// The Postman has two paths through the letter handoff schedule.
+constexpr U32 PostmanFirstHandoffHour = 0x68090d;
+constexpr U32 PostmanLunchSkip = 0x68091e;
+constexpr U32 PostmanFirstLunchState = 0x680924;
+constexpr U32 PostmanSecondHandoffHour = 0x68093b;
+constexpr U32 PostmanSecondLunchState = 0x68094f;
+
+// The live scripts and the Notebook's labels must agree on the start hour.
+constexpr int back_room_hour = 13, delivery_hour = 18;
 
 inline bool Matches(const Bytes& code) {
     using ResourceBytes::Hash;
@@ -34,41 +49,46 @@ void Apply(Write write) {
     if (!requested || !compatible)
         return;
     if (room_key)
-        write(Reservation, 0x19); // CHECK_GORON -> JUMP, same +3 after Yes
+        write(ReservationFormCheck, 0x19); // CHECK_GORON -> JUMP, same +3 after Yes
     if (!handoff)
         return;
-    write(OpeningHour, 13); // keep Kafei's trust check and 22:00 closing
-    write(0x66ea99, 18); // Madame Aroma's time range and its returned start
-    write(0x66eaa0, 18);
-    write(0x674810, 18); // reopen the Post Office after the afternoon round
-    // Both letter schedules use the ordinary lunch states from Days 1/2.
-    // The evening handoff remains state 24. Leave the walking routes intact.
-    write(0x68094f, 20);
-    write(0x68091e, 6); // skip the six-byte lunch command outside the Post Office
-    write(0x680924, 21);
-    write(0x68090d, 18);
-    write(0x68093b, 18);
+    // Keep Kafei's trust check and the 22:00 closing time.
+    write(BackRoomOpeningHour, back_room_hour);
+    write(MadameAromaScheduleStart, delivery_hour);
+    write(MadameAromaReportedStart, delivery_hour);
+    write(PostOfficeReopeningHour, delivery_hour);
+
+    // Reuse the Day 1/2 lunch states and skip the six-byte lunch command
+    // outside the Post Office. The evening handoff still uses state 24.
+    write(PostmanSecondLunchState, 20);
+    write(PostmanLunchSkip, 6);
+    write(PostmanFirstLunchState, 21);
+    write(PostmanFirstHandoffHour, delivery_hour);
+    write(PostmanSecondHandoffHour, delivery_hour);
 }
 
 struct Event {
     U32 offset, location, description;
     unsigned char start, end, end_minute, new_start;
 };
+
 inline constexpr Event Events[]{
-    {0xab8, 0x507e, 0x514e, 6, 22, 0, 13},   // Curiosity Shop back room
-    {0x948, 0x5082, 0x514a, 10, 5, 59, 18},  // Milk Bar
-    {0xa5c, 0x5083, 0x514d, 12, 5, 59, 18},  // Post Office
+    {0xab8, 0x507e, 0x514e, 6, 22, 0, back_room_hour}, // Curiosity Shop back room
+    {0x948, 0x5082, 0x514a, 10, 5, 59, delivery_hour}, // Milk Bar
+    {0xa5c, 0x5083, 0x514d, 12, 5, 59, delivery_hour}, // Post Office
 };
 
 inline bool PrepareSchedule(Bytes& schedule) {
     if (schedule.size() != 14896 || Read(schedule, 0) != 0x01646373)
         return false;
     for (auto event : Events) {
-        const auto i = event.offset;
-        if (Read(schedule, i + 12) != event.location || Read(schedule, i + 36) != event.description ||
-            schedule[i + 18] != 3 || schedule[i + 21] != 3 || schedule[i + 24] != 0 ||
-            schedule[i + 25] != event.start || schedule[i + 30] != event.end_minute ||
-            schedule[i + 31] != event.end)
+        const auto entry_offset = event.offset;
+        if (Read(schedule, entry_offset + 12) != event.location ||
+            Read(schedule, entry_offset + 36) != event.description ||
+            schedule[entry_offset + 18] != 3 || schedule[entry_offset + 21] != 3 ||
+            schedule[entry_offset + 24] != 0 || schedule[entry_offset + 25] != event.start ||
+            schedule[entry_offset + 30] != event.end_minute ||
+            schedule[entry_offset + 31] != event.end)
             return false;
     }
     for (auto event : Events)
@@ -88,6 +108,7 @@ inline void ShortenBar(Bytes& layout, Bar bar) {
         const float old = std::bit_cast<float>(Read(layout, offset));
         ResourceBytes::Put(layout, offset, std::bit_cast<U32>(old + delta));
     };
+
     // Geometry records are 48 bytes, ordered right cap, middle, left cap.
     move(bar.middle_x + 48, bar.shift);
     move(bar.middle_x, bar.shift);

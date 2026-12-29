@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include <atomic>
 #include "mm3d/classic_fairy_text.h"
+#include "mm3d/guest_addresses.h"
 
 namespace MM3D::ClassicFairies {
+
 // The UI requests a mode. The game thread applies it at a safe magic update.
 inline std::atomic_bool enabled{false};
 enum class Status { Waiting, Available, Pending, Unsupported };
@@ -11,13 +14,16 @@ inline std::atomic<Status> status{Status::Waiting};
 inline std::atomic_bool active{false};
 // These bytes keep their 3DS meanings in memory and on disk. Only reads
 // that control gameplay and presentation see the alternate rewards.
-inline constexpr U32 Common = 0x7751d8, Magic = Common + 0x147, Spin = Common + 0x1267;
+inline constexpr U32 Common = GuestAddress::ActiveSave, Magic = GuestAddress::WoodfallFairyReward,
+                     Spin = Common + 0x1267;
 inline constexpr U32 FirstSVC = 0xfffab0;
 enum class Action { Update, MagicRead, SpinRead, FountainTarget };
+
 struct Site {
     U32 pc, word, next;
     Action action;
 };
+
 // Keep both original grant instructions and the completion tests used by
 // fountains, maps and quest events. Only gameplay reads trade their meaning.
 inline constexpr Site Sites[]{
@@ -40,34 +46,39 @@ inline constexpr Site Sites[]{
     {0x45b2d0, 0xe5d32267, 0xe3a00003, Action::SpinRead},
     {0x26df58, 0xe3a01060, 0xe5c48147, Action::FountainTarget},
 };
+
 inline U32 Instruction(U32 pc, U32 word) {
     for (U32 i = 0; i < std::size(Sites); ++i)
         if (pc == Sites[i].pc && word == Sites[i].word)
             return 0xef000000 | (FirstSVC + i);
     return word;
 }
-template <class M>
-bool CodeMatches(M& m) {
+
+template <class Memory>
+bool CodeMatches(Memory& memory) {
     // A lazy JIT may already have replaced another site with its own SVC.
     for (const auto& s : Sites) {
-        const auto word = m.Read(s.pc);
-        if ((word != s.word && word != Instruction(s.pc, s.word)) || m.Read(s.pc + 4) != s.next)
+        const auto word = memory.Read(s.pc);
+        if ((word != s.word && word != Instruction(s.pc, s.word)) ||
+            memory.Read(s.pc + 4) != s.next)
             return false;
     }
-    const auto writer = m.Read(0x18da54); // ClassicSaving writer entry, site 2
-    return m.Read(0x3cd7bc) == 0xe5d80267 && m.Read(0x3cd7ec) == 0xe5d70147 &&
-           m.Read(0x3becd8) == 0xe5c01267 && (writer == 0xe1a04000 || writer == 0xeffffa62);
+    const auto writer = memory.Read(0x18da54); // ClassicSaving writer entry, site 2
+    return memory.Read(0x3cd7bc) == 0xe5d80267 && memory.Read(0x3cd7ec) == 0xe5d70147 &&
+           memory.Read(0x3becd8) == 0xe5c01267 && (writer == 0xe1a04000 || writer == 0xeffffa62);
 }
-template <class M>
-std::optional<U32> Byte(M& m, U32 a) {
-    if (auto v = m.Read(a & ~3u))
+
+template <class Memory>
+std::optional<U32> Byte(Memory& memory, U32 a) {
+    if (auto v = memory.Read(a & ~3u))
         return (*v >> ((a & 3) * 8)) & 255;
     return {};
 }
-template <class M>
-U32 MagicLevel(M& m, U32 native) {
+
+template <class Memory>
+U32 MagicLevel(Memory& memory, U32 native) {
     if (active.load(std::memory_order_relaxed)) {
-        if (auto flags = Byte(m, Spin))
+        if (auto flags = Byte(memory, Spin))
             return (*flags >> 1) & 1;
     }
     return native;
@@ -90,13 +101,13 @@ struct Hook {
         status = Status::Unsupported;
     }
 
-    template <class M>
-    void Message(M& m, U32 owner) {
+    template <class Memory>
+    void Message(Memory& memory, U32 owner) {
         if (!Pointer(owner, 20))
             return;
-        const auto start = m.Read(owner + 4).value_or(0);
-        if (!Pointer(start, 16) || m.Read(start) != 0x47534d47 ||
-            m.Read(start + 8).value_or(0) < 1000 || m.Read(owner + 16) != 20)
+        const auto start = memory.Read(owner + 4).value_or(0);
+        if (!Pointer(start, 16) || memory.Read(start) != 0x47534d47 ||
+            memory.Read(start + 8).value_or(0) < 1000 || memory.Read(owner + 16) != 20)
             return;
         if (archive == start && (available || text.self == owner)) {
             text.self = owner;
@@ -105,9 +116,9 @@ struct Hook {
         archive = start;
         text = {};
         text.self = owner;
-        available = CodeMatches(m) && text.Bind(m, owner);
+        available = CodeMatches(memory) && text.Bind(memory, owner);
         if (available && active)
-            available = text.Select(m, true);
+            available = text.Select(memory, true);
         if (!available) {
             DisableUnsupported();
             return;
@@ -116,31 +127,34 @@ struct Hook {
     }
 
     // Avoid switching during a grant, a spell, a sword charge or a scene transition.
-    template <class M>
-    bool SafeToSwitch(M& m) const {
+    template <class Memory>
+    bool SafeToSwitch(Memory& memory) const {
         constexpr U32 PlayState = 0x402, FountainScene = 0x26;
-        const auto context = m.Read(0x72f5c0).value_or(0);
+        constexpr U32 SwordButton = 0x02;
+        const auto context = memory.Read(GuestAddress::UiContextPointer).value_or(0);
         if (!Pointer(context, 0x170))
             return false;
-        const auto play = m.Read(context + 0x16c).value_or(0);
-        if (!Pointer(play, 0x20e0) || (m.Read(play + 0x13c).value_or(0) & 65535) != PlayState ||
-            (m.Read(play + 0x148).value_or(FountainScene) & 65535) == FountainScene ||
-            (m.Read(play + 0xaac).value_or(~0u) & 3))
+        const auto play = memory.Read(context + 0x16c).value_or(0);
+        if (!Pointer(play, 0x20e0) ||
+            (memory.Read(play + 0x13c).value_or(0) & 65535) != PlayState ||
+            (memory.Read(play + 0x148).value_or(FountainScene) & 65535) == FountainScene ||
+            (memory.Read(play + 0xaac).value_or(~0u) & 3))
             return false;
-        const auto player = m.Read(play + 0x20dc).value_or(0);
-        return Pointer(player, 0x11db8) && !(m.Read(player + 0x11db0).value_or(~0u) & 0x30820081) &&
-               !(m.Read(Common + 0x3684).value_or(~0u)) &&
-               !(m.Read(0x72a008).value_or(~0u) & 2); // sword held
+        const auto player = memory.Read(play + 0x20dc).value_or(0);
+        return Pointer(player, 0x11db8) &&
+               !(memory.Read(player + 0x11db0).value_or(~0u) & 0x30820081) &&
+               !(memory.Read(Common + 0x3684).value_or(~0u)) &&
+               !(memory.Read(GuestAddress::HeldButtons).value_or(~0u) & SwordButton);
     }
 
-    template <class M>
-    void Update(M& m, bool unlocked) {
+    template <class Memory>
+    void Update(Memory& memory, bool unlocked) {
         const bool desired = enabled.load(std::memory_order_relaxed);
 
         if (available && desired != active) {
-            if (!SafeToSwitch(m)) {
+            if (!SafeToSwitch(memory)) {
                 status = Status::Pending;
-            } else if (text.Select(m, desired)) {
+            } else if (text.Select(memory, desired)) {
                 active = desired;
                 status = Status::Available;
                 refresh_meter = true;
@@ -151,12 +165,13 @@ struct Hook {
             status = Status::Available;
         }
         if (unlocked && (refresh_meter || active))
-            RefreshMeter(m);
+            RefreshMeter(memory);
     }
 
-    template <class M>
-    void RefreshMeter(M& m) {
-        const auto data = m.Read(Common + 0x13c), upgrade = Byte(m, Magic), flags = Byte(m, Spin);
+    template <class Memory>
+    void RefreshMeter(Memory& memory) {
+        const auto data = memory.Read(Common + 0x13c), upgrade = Byte(memory, Magic),
+                   flags = Byte(memory, Spin);
         if (!data || !upgrade || *upgrade > 1 || !flags)
             return;
         const U32 level = active ? ((*flags >> 1) & 1) : *upgrade;
@@ -164,31 +179,32 @@ struct Hook {
         // A new Snowhead reward sets the spin bit early in its cutscene.
         // Reuse the native size animation, which runs when size is zero.
         // Its next instructions take the fill target from the current amount.
-        if (size && size != 1 + level && m.Read(Common + 0x3684) != 0u)
+        if (size && size != 1 + level && memory.Read(Common + 0x3684) != 0u)
             return;
         refresh_meter = false;
         if ((size == 1 + level || !size) && amount <= Capacity(level))
             return;
-        m.Write(Common + 0x13c, (*data & 0xffff) | (std::min(amount, Capacity(level)) << 24));
+        memory.Write(Common + 0x13c, (*data & 0xffff) | (std::min(amount, Capacity(level)) << 24));
     }
 
-    template <class M, class R>
-    void Handle(M& m, R& r, unsigned index) {
+    template <class Memory, class Registers>
+    void Handle(Memory& memory, Registers& regs, unsigned index) {
         const auto& site = Sites[index];
         if (site.action == Action::FountainTarget) {
-            r[1] = Capacity(MagicLevel(m, 1));
+            regs[1] = Capacity(MagicLevel(memory, 1));
             return;
         }
+
         // Replay the displaced LDRB, including all unrelated event bits.
-        const U32 address = r[(site.word >> 16) & 15] + (site.word & 4095);
-        auto& result = r[(site.word >> 12) & 15];
-        result = Byte(m, address).value_or(0);
+        const U32 address = regs[(site.word >> 16) & 15] + (site.word & 4095);
+        auto& result = regs[(site.word >> 12) & 15];
+        result = Byte(memory, address).value_or(0);
         if (site.action == Action::Update && address == Magic - 1) {
-            Update(m, result != 0);
+            Update(memory, result != 0);
         } else if (site.action == Action::MagicRead && address == Magic) {
-            result = MagicLevel(m, result);
+            result = MagicLevel(memory, result);
         } else if (site.action == Action::SpinRead && address == Spin && active) {
-            if (auto v = Byte(m, Magic))
+            if (auto v = Byte(memory, Magic))
                 result = (result & ~2u) | ((*v & 1) << 1);
         }
     }

@@ -26,28 +26,43 @@
 #include <chrono>
 
 namespace MM3D::ClassicSaving {
+
 namespace {
 std::mutex mutex;
-std::array<QString,3> paths;
+std::array<QString, 3> paths;
 std::string status;
 std::chrono::steady_clock::time_point marker_checked{};
-unsigned marker_mask=0;
-std::uint32_t last_message=0xffffffffu;
+unsigned marker_mask = 0;
+std::uint32_t last_message = 0xffffffffu;
+
 void Trace(const std::string& message) {
     std::ofstream log("/tmp/dekui-classic-runtime.log", std::ios::app);
-    if (log) log << message << '\n';
+    if (log)
+        log << message << '\n';
 }
-bool Fail(const QString& message) { status=message.toStdString(); Trace(status); return false; }
+
+bool Fail(const QString& message) {
+    status = message.toStdString();
+    Trace(status);
+    return false;
+}
+
 QByteArray ReadNative(const QString& path) {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly) || file.size()!=Store::SnapshotSize) return {};
+    if (!file.open(QIODevice::ReadOnly) || file.size() != Store::SnapshotSize)
+        return {};
     return file.readAll();
 }
+
 bool Valid(const QByteArray& bytes) {
     static_assert(Store::SnapshotSize == NativeSnapshot::Size);
-    return NativeSnapshot::Valid({reinterpret_cast<const std::uint8_t*>(bytes.data()), size_t(bytes.size())});
+    return NativeSnapshot::Valid(
+        {reinterpret_cast<const std::uint8_t*>(bytes.data()), size_t(bytes.size())});
 }
-QString Directory(unsigned slot) { return QFileInfo(paths[slot]).absolutePath()+"/dekui-classic"; }
+
+QString Directory(unsigned slot) {
+    return QFileInfo(paths[slot]).absolutePath() + "/dekui-classic";
+}
 
 // Reward metadata is separate from both native saves and classic checkpoints.
 // Bind it to the exact saved bytes so overwriting a slot cannot revive stale
@@ -56,59 +71,83 @@ QString RewardPath(const QString& path, bool owl) {
     return QFileInfo(path).absolutePath() + "/dekui-classic/" + QFileInfo(path).baseName() +
            (owl ? "-owl.chests" : "-cycle.chests");
 }
+
 QByteArray RewardDigest(const QByteArray& native, const QByteArray& flags) {
     return QCryptographicHash::hash(native + flags, QCryptographicHash::Sha256);
 }
+
 RewardHistory ReadRewards(const QString& path, unsigned slot, const QByteArray& native) {
     RewardHistory result;
-    if (!Valid(native)) return {};
+    if (!Valid(native))
+        return {};
     QFile file(RewardPath(path, native[0x351e] != 0));
     // DKC1 contains chest flags. DKC2 adds the enemy mask and DKC3
     // appends the day of the pending Spider House reward. DKC4 adds the Koume order.
     const qint64 legacySize = 36 + 2 * result.current.size() * sizeof(quint32);
-    if (!file.open(QIODevice::ReadOnly) || file.size() > legacySize + 12) return {};
+    if (!file.open(QIODevice::ReadOnly) || file.size() > legacySize + 12)
+        return {};
     const auto bytes = file.readAll();
     const bool legacy = bytes.startsWith("DKC1") && bytes.size() == legacySize;
     const bool withDay = bytes.startsWith("DKC3") && bytes.size() == legacySize + 8;
     const bool withKoume = bytes.startsWith("DKC4") && bytes.size() == legacySize + 12;
-    if (!legacy && !withDay && !withKoume && !(bytes.startsWith("DKC2") && bytes.size() == legacySize + 4)) return {};
+    if (!legacy && !withDay && !withKoume &&
+        !(bytes.startsWith("DKC2") && bytes.size() == legacySize + 4))
+        return {};
     const auto flags = bytes.mid(36);
-    if (RewardDigest(native, flags) != bytes.mid(4, 32)) return {};
+    if (RewardDigest(native, flags) != bytes.mid(4, 32))
+        return {};
     QDataStream stream(flags);
-    for (auto& word : result.previous) stream >> word;
-    for (auto& word : result.current) stream >> word;
-    if (!legacy) stream >> result.enemy_defeats;
+    for (auto& word : result.previous)
+        stream >> word;
+    for (auto& word : result.current)
+        stream >> word;
+    if (!legacy)
+        stream >> result.enemy_defeats;
     if (withDay || withKoume) {
         stream >> result.spider_house_day;
         if (result.spider_house_day != 2 && result.spider_house_day != 3 &&
-            !(withKoume && result.spider_house_day == 0)) return {};
+            !(withKoume && result.spider_house_day == 0))
+            return {};
     }
     if (withKoume) {
         quint32 order = 0;
         stream >> order;
-        if (order != 1) return {};
+        if (order != 1)
+            return {};
         result.koume_swapped = true;
     }
-    if (stream.status() != QDataStream::Ok) return {};
+    if (stream.status() != QDataStream::Ok)
+        return {};
     result.slot = slot;
     return result;
 }
+
 bool WriteRewards(const QString& path, const QByteArray& native, const RewardHistory& history) {
-    if (!Valid(native)) return false;
+    if (!Valid(native))
+        return false;
     const auto target = RewardPath(path, native[0x351e] != 0);
-    if (history.Empty()) return !QFile::exists(target) || QFile::remove(target);
-    if (!QDir().mkpath(QFileInfo(target).absolutePath())) return false;
+    if (history.Empty())
+        return !QFile::exists(target) || QFile::remove(target);
+    if (!QDir().mkpath(QFileInfo(target).absolutePath()))
+        return false;
     QByteArray flags;
     QDataStream stream(&flags, QIODevice::WriteOnly);
-    for (auto word : history.previous) stream << quint32(word);
-    for (auto word : history.current) stream << quint32(word);
+    for (auto word : history.previous)
+        stream << quint32(word);
+    for (auto word : history.current)
+        stream << quint32(word);
     if (history.enemy_defeats || history.spider_house_day || history.koume_swapped)
         stream << quint32(history.enemy_defeats);
     if (history.spider_house_day || history.koume_swapped)
         stream << quint32(history.spider_house_day);
-    if (history.koume_swapped) stream << quint32(1);
-    if (stream.status() != QDataStream::Ok) return false;
-    const auto format = history.koume_swapped ? "DKC4" : history.spider_house_day ? "DKC3" : history.enemy_defeats ? "DKC2" : "DKC1";
+    if (history.koume_swapped)
+        stream << quint32(1);
+    if (stream.status() != QDataStream::Ok)
+        return false;
+    const auto format = history.koume_swapped      ? "DKC4"
+                        : history.spider_house_day ? "DKC3"
+                        : history.enemy_defeats    ? "DKC2"
+                                                   : "DKC1";
     const auto bytes = QByteArray(format) + RewardDigest(native, flags) + flags;
     QSaveFile file(target);
     return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.commit();
@@ -117,25 +156,30 @@ bool WriteRewards(const QString& path, const QByteArray& native, const RewardHis
 
 RewardHistory LoadRewards(unsigned slot) {
     std::scoped_lock lock(mutex);
-    if (slot >= paths.size() || paths[slot].isEmpty()) return {};
+    if (slot >= paths.size() || paths[slot].isEmpty())
+        return {};
     const auto& path = paths[slot];
-    if (!QFile::exists(RewardPath(path, false)) && !QFile::exists(RewardPath(path, true))) return {};
+    if (!QFile::exists(RewardPath(path, false)) && !QFile::exists(RewardPath(path, true)))
+        return {};
     return ReadRewards(path, slot, ReadNative(path));
 }
 
 bool SaveRewards(const RewardHistory& history) {
     std::scoped_lock lock(mutex);
-    if (history.slot >= paths.size() || paths[history.slot].isEmpty()) return false;
+    if (history.slot >= paths.size() || paths[history.slot].isEmpty())
+        return false;
     const auto& path = paths[history.slot];
     return WriteRewards(path, ReadNative(path), history);
 }
 
 void ObserveMessage(std::uint32_t id) {
     std::scoped_lock lock(mutex);
-    if (!enabled || id==last_message) return;
-    last_message=id;
-    Trace("message id=0x"+QString::number(id,16).toStdString());
+    if (!enabled || id == last_message)
+        return;
+    last_message = id;
+    Trace("message id=0x" + QString::number(id, 16).toStdString());
 }
+
 void StartSession(std::uint64_t title, const std::string& directory) {
     // Read these restart-only options before mounting RomFS. The overlay may
     // not be initialized yet and its live settings must not change this session.
@@ -152,29 +196,39 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     ClassicStrayFairies::enabled = false;
     ClassicDekuPalace::enabled = false;
     ClassicGoronElder::enabled = false;
-    ClassicDekuPalace::requested = Region::Supported(title) && settings.value("classic_deku_palace").toBool();
-    ClassicGoronElder::requested = Region::Supported(title) && settings.value("classic_goron_elder").toBool();
+    ClassicDekuPalace::requested =
+        Region::Supported(title) && settings.value("classic_deku_palace").toBool();
+    ClassicGoronElder::requested =
+        Region::Supported(title) && settings.value("classic_goron_elder").toBool();
     ClassicSpiderHouse::dialogue_ready = false;
-    restoration_save_prompt = settings.value("project_restoration").toObject()
-                                  .value("song_of_time_save_prompt").toBool(true);
+    restoration_save_prompt = settings.value("project_restoration")
+                                  .toObject()
+                                  .value("song_of_time_save_prompt")
+                                  .toBool(true);
     ProjectRestoration::incompatible = false;
-    ProjectRestoration::requested_disabled = Region::Supported(title)
-        ? ProjectRestoration::DisabledMask(ProjectRestoration::FromJson(
-              settings.value("project_restoration").toObject()))
-        : 0;
+    ProjectRestoration::requested_disabled =
+        Region::Supported(title) ? ProjectRestoration::DisabledMask(ProjectRestoration::FromJson(
+                                       settings.value("project_restoration").toObject()))
+                                 : 0;
     ClassicWell::enabled = false;
-    ClassicAnjuKafei::requested = Region::Supported(title) && settings.value("classic_anju_kafei").toBool();
+    ClassicAnjuKafei::requested =
+        Region::Supported(title) && settings.value("classic_anju_kafei").toBool();
     ClassicAnjuKafei::compatible = false;
     ClassicAnjuKafei::room_key = false;
     ClassicAnjuKafei::handoff = false;
     ClassicWell::requested = Region::Supported(title) && settings.value("classic_well").toBool();
-    ClassicSpiderHouse::enabled = Region::Supported(title) && settings.value("classic_spider_house").toBool();
+    ClassicSpiderHouse::enabled =
+        Region::Supported(title) && settings.value("classic_spider_house").toBool();
     ClassicSoaring::enabled = false;
-    ClassicBomberLocations::requested = Region::Supported(title) && settings.value("classic_bomber_locations").toBool();
-    ClassicStrayFairies::requested = Region::Supported(title) && settings.value("classic_stray_fairies").toBool();
-    ClassicSoaring::requested = Region::Supported(title) && settings.value("classic_soaring").toBool();
+    ClassicBomberLocations::requested =
+        Region::Supported(title) && settings.value("classic_bomber_locations").toBool();
+    ClassicStrayFairies::requested =
+        Region::Supported(title) && settings.value("classic_stray_fairies").toBool();
+    ClassicSoaring::requested =
+        Region::Supported(title) && settings.value("classic_soaring").toBool();
     ClassicStoneMask::enabled = false;
-    ClassicStoneMask::requested = Region::Supported(title) && settings.value("classic_stone_mask").toBool();
+    ClassicStoneMask::requested =
+        Region::Supported(title) && settings.value("classic_stone_mask").toBool();
     ClassicBombers::requested = settings.value("classic_bombers").toBool();
     std::scoped_lock lock(mutex);
     Region::active_title = title;
@@ -188,49 +242,69 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     last_message = 0xffffffffu;
     status.clear();
 }
+
 void RegisterPath(const std::string& path) {
     // Exact title and slot; other games/system archives are never touched.
-    const auto full=QDir::fromNativeSeparators(QString::fromStdString(path));
+    const auto full = QDir::fromNativeSeparators(QString::fromStdString(path));
     std::scoped_lock lock(mutex);
     const auto title = Region::active_title.load();
-    if (!Region::Supported(title)) return;
+    if (!Region::Supported(title))
+        return;
     const auto directory = QStringLiteral("/title/00040000/%1/data/00000001/")
                                .arg(static_cast<quint32>(title), 8, 16, QChar(u'0'));
-    for(unsigned slot=0;slot<3;++slot) {
-        if (!full.endsWith(directory + QStringLiteral("save%1.bin").arg(slot))) continue;
-        paths[slot]=full;marker_checked={};
-        Trace("path slot="+std::to_string(slot)+" "+full.toStdString());
+    for (unsigned slot = 0; slot < 3; ++slot) {
+        if (!full.endsWith(directory + QStringLiteral("save%1.bin").arg(slot)))
+            continue;
+        paths[slot] = full;
+        marker_checked = {};
+        Trace("path slot=" + std::to_string(slot) + " " + full.toStdString());
     }
 }
-bool BeginWrite(unsigned slot,Kind kind) {
+
+bool BeginWrite(unsigned slot, Kind kind) {
     std::scoped_lock lock(mutex);
-    Trace("begin slot="+std::to_string(slot)+" kind="+std::to_string(int(kind)));
-    if(slot>=3||paths[slot].isEmpty()) return Fail("Classic saving: native save path has not been observed.");
-    if(kind==Kind::Cycle) return true;
-    Store store(Directory(slot)); Store::State state; QString error;
-    if(!store.Read(slot,state,error)) return Fail(error);
-    const auto native=ReadNative(paths[slot]);
-    if(state.permanent.isEmpty()||!Valid(state.permanent)||
-       (native!=state.permanent&&native!=state.suspend))
+    Trace("begin slot=" + std::to_string(slot) + " kind=" + std::to_string(int(kind)));
+    if (slot >= 3 || paths[slot].isEmpty())
+        return Fail("Classic saving: native save path has not been observed.");
+    if (kind == Kind::Cycle)
+        return true;
+    Store store(Directory(slot));
+    Store::State state;
+    QString error;
+    if (!store.Read(slot, state, error))
+        return Fail(error);
+    const auto native = ReadNative(paths[slot]);
+    if (state.permanent.isEmpty() || !Valid(state.permanent) ||
+        (native != state.permanent && native != state.suspend))
         return Fail("Classic saving starts after the next successful Song of Time cycle save.");
     return true;
 }
-bool FinishWrite(unsigned slot,Kind kind) {
+
+bool FinishWrite(unsigned slot, Kind kind) {
     std::scoped_lock lock(mutex);
-    if(slot>=3||paths[slot].isEmpty()) return Fail("Classic saving: save path unavailable.");
-    const auto native=ReadNative(paths[slot]);
-    Trace("finish slot="+std::to_string(slot)+" kind="+std::to_string(int(kind))+" bytes="+std::to_string(native.size()));
-    if(!Valid(native))return Fail("Classic saving: native save verification failed; not quitting.");
-    const bool owl=static_cast<unsigned char>(native[0x351e])!=0;
-    if((kind==Kind::Owl)!=owl)return Fail("Classic saving: unexpected snapshot type; not quitting.");
-    Store store(Directory(slot));QString error;
-    const bool ok=kind==Kind::Cycle?store.CommitCycle(slot,native,error):store.CommitSuspend(slot,native,error);
-    if(!ok)return Fail(error);
-    marker_checked={};
-    status=kind==Kind::Cycle?"Classic cycle checkpoint saved.":"Classic owl save completed.";
+    if (slot >= 3 || paths[slot].isEmpty())
+        return Fail("Classic saving: save path unavailable.");
+    const auto native = ReadNative(paths[slot]);
+    Trace("finish slot=" + std::to_string(slot) + " kind=" + std::to_string(int(kind)) +
+          " bytes=" + std::to_string(native.size()));
+    if (!Valid(native))
+        return Fail("Classic saving: native save verification failed; not quitting.");
+    const bool owl = static_cast<unsigned char>(native[0x351e]) != 0;
+    if ((kind == Kind::Owl) != owl)
+        return Fail("Classic saving: unexpected snapshot type; not quitting.");
+    Store store(Directory(slot));
+    QString error;
+    const bool ok = kind == Kind::Cycle ? store.CommitCycle(slot, native, error)
+                                        : store.CommitSuspend(slot, native, error);
+    if (!ok)
+        return Fail(error);
+    marker_checked = {};
+    status =
+        kind == Kind::Cycle ? "Classic cycle checkpoint saved." : "Classic owl save completed.";
     Trace(status);
     return true;
 }
+
 bool CopySlot(unsigned source, unsigned destination) {
     std::scoped_lock lock(mutex);
     if (source >= 3 || destination >= 3 || source == destination || paths[destination].isEmpty())
@@ -246,11 +320,13 @@ bool CopySlot(unsigned source, unsigned destination) {
     };
     const auto original = ReadNative(source_path);
     const auto copy = ReadNative(destination_path);
-    if (Valid(original) && Valid(copy)) copy_rewards(original, copy);
+    if (Valid(original) && Valid(copy))
+        copy_rewards(original, copy);
     Store store(Directory(destination));
     Store::State state;
     QString error;
-    if (!store.Read(source, state, error)) return Fail(error);
+    if (!store.Read(source, state, error))
+        return Fail(error);
     QByteArray permanent, suspend;
     if (!state.permanent.isEmpty()) {
         const bool pending = !state.suspend.isEmpty() && original == state.suspend;
@@ -269,49 +345,75 @@ bool CopySlot(unsigned source, unsigned destination) {
             return Fail("Classic copy: could not verify the source save.");
         }
     }
-    if (!store.ReplaceFromCopy(destination, permanent, suspend, error)) return Fail(error);
+    if (!store.ReplaceFromCopy(destination, permanent, suspend, error))
+        return Fail(error);
     marker_checked = {};
     return true;
 }
-bool Resume(unsigned slot,std::span<const std::uint8_t> loaded) {
+
+bool Resume(unsigned slot, std::span<const std::uint8_t> loaded) {
     std::scoped_lock lock(mutex);
-    resume_notice=false;resume_text_active=false;
-    Trace("resume slot="+std::to_string(slot)+" bytes="+std::to_string(loaded.size()));
-    if(slot>=3||paths[slot].isEmpty())return false;
-    Store store(Directory(slot));Store::State state;QString error;
-    if(!store.Read(slot,state,error))return Fail(error);
-    if(state.suspend.isEmpty())return true;
-    const QByteArray bytes(reinterpret_cast<const char*>(loaded.data()),loaded.size());
+    resume_notice = false;
+    resume_text_active = false;
+    Trace("resume slot=" + std::to_string(slot) + " bytes=" + std::to_string(loaded.size()));
+    if (slot >= 3 || paths[slot].isEmpty())
+        return false;
+    Store store(Directory(slot));
+    Store::State state;
+    QString error;
+    if (!store.Read(slot, state, error))
+        return Fail(error);
+    if (state.suspend.isEmpty())
+        return true;
+    const QByteArray bytes(reinterpret_cast<const char*>(loaded.data()), loaded.size());
     // Native disk identity prevents a copied/erased/replaced slot from reviving
     // stale checkpoints. File-select previews never call this method.
-    if(bytes!=state.suspend||ReadNative(paths[slot])!=bytes)return true;
-    if(!Valid(state.permanent)||!Valid(bytes))return Fail("Classic resume checksum failed; owl save retained.");
+    if (bytes != state.suspend || ReadNative(paths[slot]) != bytes)
+        return true;
+    if (!Valid(state.permanent) || !Valid(bytes))
+        return Fail("Classic resume checksum failed; owl save retained.");
     // Atomically replace the native slot FIRST. A process interruption between
     // these commits leaves a permanent slot plus a stale receipt, never a lost
     // permanent checkpoint. Stale receipts are inert unless the native bytes match.
-    QSaveFile native(paths[slot]);native.setDirectWriteFallback(false);
-    if(!native.open(QIODevice::WriteOnly)||native.write(state.permanent)!=state.permanent.size()||!native.commit())
+    QSaveFile native(paths[slot]);
+    native.setDirectWriteFallback(false);
+    if (!native.open(QIODevice::WriteOnly) ||
+        native.write(state.permanent) != state.permanent.size() || !native.commit())
         return Fail("Could not consume owl save; owl save remains available.");
-    if(!store.Consume(slot,state.receipt,error))return Fail(error);
-    marker_checked={};
-    if(enabled.load()) resume_notice.store(true);
-    status="Owl save resumed once; permanent cycle checkpoint retained.";
-    Trace(status+" notice="+std::to_string(resume_notice.load()));
+    if (!store.Consume(slot, state.receipt, error))
+        return Fail(error);
+    marker_checked = {};
+    if (enabled.load())
+        resume_notice.store(true);
+    status = "Owl save resumed once; permanent cycle checkpoint retained.";
+    Trace(status + " notice=" + std::to_string(resume_notice.load()));
     return true;
 }
+
 unsigned PendingMask() {
-    if(!enabled)return 0;
+    if (!enabled)
+        return 0;
     std::scoped_lock lock(mutex);
-    const auto now=std::chrono::steady_clock::now();
-    if(now-marker_checked<std::chrono::milliseconds(250))return marker_mask;
-    marker_checked=now;marker_mask=0;
-    for(unsigned slot=0;slot<3;++slot) {
-        if(paths[slot].isEmpty())continue;
-        Store store(Directory(slot));Store::State state;QString error;
-        if(store.Read(slot,state,error)&&!state.suspend.isEmpty()&&
-           ReadNative(paths[slot])==state.suspend&&Valid(state.suspend))marker_mask|=1u<<slot;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - marker_checked < std::chrono::milliseconds(250))
+        return marker_mask;
+    marker_checked = now;
+    marker_mask = 0;
+    for (unsigned slot = 0; slot < 3; ++slot) {
+        if (paths[slot].isEmpty())
+            continue;
+        Store store(Directory(slot));
+        Store::State state;
+        QString error;
+        if (store.Read(slot, state, error) && !state.suspend.isEmpty() &&
+            ReadNative(paths[slot]) == state.suspend && Valid(state.suspend))
+            marker_mask |= 1u << slot;
     }
     return marker_mask;
 }
-std::string Status() { std::scoped_lock lock(mutex);return status; }
+
+std::string Status() {
+    std::scoped_lock lock(mutex);
+    return status;
+}
 } // namespace MM3D::ClassicSaving

@@ -187,18 +187,18 @@ static SubmenuHeader::Options InstalledSubmenuHeader() {
     const auto data = file.read(0x1a30);
     if (data.size()!=0x1a30 || !data.startsWith("MFL ") || !data.contains("SubMenuTitle"))
         return SubmenuHeader::Original();
-    const auto number=[&](int at) { float value; std::memcpy(&value,data.constData()+at,4); return value; };
-    SubmenuHeader::Options o;
-    o.width=number(0x1138); o.height=number(0x113c); o.y=number(0xcec);
-    o.title_scale=number(0x7e8); o.time_scale=number(0x870);
-    o.title_x=number(0x7dc)-6.f*(1-o.title_scale);
-    o.title_y=number(0x7e0)-o.y-4.f*(1-o.title_scale);
-    o.time_x=number(0x864)-400.f*(1-o.time_scale);
-    o.time_y=number(0x868)-o.y-14.f*(1-o.time_scale);
+    const auto read_float=[&](int offset) { float value; std::memcpy(&value,data.constData()+offset,4); return value; };
+    SubmenuHeader::Options header;
+    header.width=read_float(0x1138); header.height=read_float(0x113c); header.y=read_float(0xcec);
+    header.title_scale=read_float(0x7e8); header.time_scale=read_float(0x870);
+    header.title_x=read_float(0x7dc)-6.f*(1-header.title_scale);
+    header.title_y=read_float(0x7e0)-header.y-4.f*(1-header.title_scale);
+    header.time_x=read_float(0x864)-400.f*(1-header.time_scale);
+    header.time_y=read_float(0x868)-header.y-14.f*(1-header.time_scale);
     for(const auto& field:SubmenuHeader::Fields)
-        if(!std::isfinite(o.*field.member) || o.*field.member<field.lo || o.*field.member>field.hi)
+        if(!std::isfinite(header.*field.member) || header.*field.member<field.lo || header.*field.member>field.hi)
             return SubmenuHeader::Original();
-    return o;
+    return header;
 }
 void ApplyMinimapParchment(const MinimapParchment::Options& parchment) {
 #if defined(ENABLE_MM3D_GAME_FOLDER) || defined(__ANDROID__)
@@ -251,8 +251,8 @@ void ApplyLiveRestorations(const Settings& settings) {
 
 void ApplyPresentationSettings(const Settings& settings) {
     SubmenuHeader::ConfigureClock(settings.header_clock);
-    const auto header = InstalledSubmenuHeader();
-    SubmenuHeader::Configure(header,settings.live_submenu_header ? settings.submenu_header : header);
+    const auto installed_header = InstalledSubmenuHeader();
+    SubmenuHeader::Configure(installed_header,settings.live_submenu_header ? settings.submenu_header : installed_header);
     InterpolationRate::target = settings.target_fps;
     InterpolationRate::match_display = settings.match_refresh_rate;
     ApplyFrameInterpolation(settings.interpolation_60fps, settings.interpolation_cpu_vertices);
@@ -397,7 +397,7 @@ void KeyInput(int key, bool down) {
 bool Pointer(float x, float y, int button, bool down) {
     std::scoped_lock lock{input_mutex};
     const bool visible = presentation_available.load() && overlay_visible.load();
-    const auto hit=[&](ImVec2 p,ImVec2 s){return x>=p.x && y>=p.y && x<p.x+s.x && y<p.y+s.y;};
+    const auto hit=[&](ImVec2 position,ImVec2 size){return x>=position.x && y>=position.y && x<position.x+size.x && y<position.y+size.y;};
     const bool inside = visible && (hit(panel_position,panel_size) || hit(editor_position,editor_size));
     bool consumed = inside;
     if (button >= 0 && button < int(pointer_held.size())) {
@@ -415,7 +415,6 @@ bool Pointer(float x, float y, int button, bool down) {
         input.push_back({x, y, button, down});
     return consumed;
 }
-// Printing a rounded delta must never feed it back into the stored absolute pose.
 static void hover_help(const char* text, bool needs_restart = false) {
     if (!ImGui::IsItemHovered() || !ImGui::BeginTooltip()) return;
     ImGui::PushTextWrapPos(ImGui::GetFontSize()*32.f);
@@ -429,36 +428,37 @@ static void hover_help(const char* text, bool needs_restart = false) {
     ImGui::EndTooltip();
 }
 
+// Only convert a displayed offset back to an absolute position after the user edits it.
 static bool RelativeValue(const char* label,float& value,float origin,LayoutUnit unit=LayoutUnit::Pixels,
                           float minimum=-LayoutLimit,float maximum=LayoutLimit, const char* restart_hint=nullptr) {
-    const bool scale=unit==LayoutUnit::Scale;
-    float delta=LayoutDelta(value,origin,unit);
-    const char* format=scale || unit==LayoutUnit::ScreenPercent ? "%+.2f%%" :
+    const bool is_scale=unit==LayoutUnit::Scale;
+    float display_delta=LayoutDelta(value,origin,unit);
+    const char* format=is_scale || unit==LayoutUnit::ScreenPercent ? "%+.2f%%" :
                        unit==LayoutUnit::Model ? "%+.2f units" : "%+.2f px";
-    const bool edited=ImGui::DragFloat(label,&delta,.1f,0,0,format);
+    const bool edited=ImGui::DragFloat(label,&display_delta,.1f,0,0,format);
     if(restart_hint)
         hover_help(restart_hint, true);
     else if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
         ImGui::SetTooltip("Zero restores your original layout. Ctrl-click to enter a value.");
-    if(!edited || !std::isfinite(delta))return false;
-    if(scale && minimum<0)minimum=HudAdjustments::MinScale;
-    const float next=LayoutAbsolute(delta,origin,unit,minimum,maximum);
-    if(next==value)return false;
-    value=next;
+    if(!edited || !std::isfinite(display_delta))return false;
+    if(is_scale && minimum<0)minimum=HudAdjustments::MinScale;
+    const float absolute_value=LayoutAbsolute(display_delta,origin,unit,minimum,maximum);
+    if(absolute_value==value)return false;
+    value=absolute_value;
     return true;
 }
 
-static bool EditTransform(Profiles::Profile& p) {
-    bool changed = RelativeValue("Scale",p.scale,p.layout_origin[2],LayoutUnit::Scale,HudAdjustments::MinScale,p.presentation?LayoutLimit:2.f);
-    changed |= RelativeValue("Position X",p.x,p.layout_origin[0],LayoutUnit::ScreenPercent,p.presentation?-LayoutLimit:-1.f,p.presentation?LayoutLimit:1.f);
-    changed |= RelativeValue("Position Y",p.y,p.layout_origin[1],LayoutUnit::ScreenPercent,p.presentation?-LayoutLimit:-1.f,p.presentation?LayoutLimit:1.f);
-    ImGui::TextWrapped(p.presentation ? "Crop masks the copied layer, not the atlas thumbnail."
+static bool EditTransform(Profiles::Profile& profile) {
+    bool changed = RelativeValue("Scale",profile.scale,profile.layout_origin[2],LayoutUnit::Scale,HudAdjustments::MinScale,profile.presentation?LayoutLimit:2.f);
+    changed |= RelativeValue("Position X",profile.x,profile.layout_origin[0],LayoutUnit::ScreenPercent,profile.presentation?-LayoutLimit:-1.f,profile.presentation?LayoutLimit:1.f);
+    changed |= RelativeValue("Position Y",profile.y,profile.layout_origin[1],LayoutUnit::ScreenPercent,profile.presentation?-LayoutLimit:-1.f,profile.presentation?LayoutLimit:1.f);
+    ImGui::TextWrapped(profile.presentation ? "Crop masks the copied layer, not the atlas thumbnail."
                                     : "Crop masks the transformed draw viewport.");
-    if (ImGui::Button("Reset crop")) { p.crop = {0,0,1,1}; changed = true; }
-    changed |= ImGui::SliderFloat("Crop left", &p.crop[0], 0.f, p.crop[2]-.01f, "%.3f");
-    changed |= ImGui::SliderFloat("Crop top", &p.crop[1], 0.f, p.crop[3]-.01f, "%.3f");
-    changed |= ImGui::SliderFloat("Crop right", &p.crop[2], p.crop[0]+.01f, 1.f, "%.3f");
-    changed |= ImGui::SliderFloat("Crop bottom", &p.crop[3], p.crop[1]+.01f, 1.f, "%.3f");
+    if (ImGui::Button("Reset crop")) { profile.crop = {0,0,1,1}; changed = true; }
+    changed |= ImGui::SliderFloat("Crop left", &profile.crop[0], 0.f, profile.crop[2]-.01f, "%.3f");
+    changed |= ImGui::SliderFloat("Crop top", &profile.crop[1], 0.f, profile.crop[3]-.01f, "%.3f");
+    changed |= ImGui::SliderFloat("Crop right", &profile.crop[2], profile.crop[0]+.01f, 1.f, "%.3f");
+    changed |= ImGui::SliderFloat("Crop bottom", &profile.crop[3], profile.crop[1]+.01f, 1.f, "%.3f");
     return changed;
 }
 // Reuses captured GPU images; no extracted images are written to disk.
@@ -3022,30 +3022,39 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::EndTabItem();
             }
 #endif
-            if(ImGui::BeginTabItem("Audio")) {
+            if (ImGui::BeginTabItem("Audio")) {
                 audio_accuracy_controls();
-                int level = authoring ? qRound(100 * frontend_defaults->value("Audio/volume").toDouble()) : volume.load();
-                if(ImGui::SliderInt("Volume",&level,0,100,"%d%%")) {
-                    if (authoring) frontend_defaults->insert("Audio/volume", level / 100.0);
-                    else set_volume.store(level);
+                int level = authoring
+                                ? qRound(100 * frontend_defaults->value("Audio/volume").toDouble())
+                                : volume.load();
+                if (ImGui::SliderInt("Volume", &level, 0, 100, "%d%%")) {
+                    if (authoring)
+                        frontend_defaults->insert("Audio/volume", level / 100.0);
+                    else
+                        set_volume.store(level);
                 }
                 mute_music_control();
                 ImGui::EndTabItem();
             }
-            if(ImGui::BeginTabItem("Controls")) {
+            if (ImGui::BeginTabItem("Controls")) {
                 text_controls();
-                if(ImGui::Button("Configure controller / keyboard") && edit_profile())PlayerSettings::controls.store(true);
+                if (ImGui::Button("Configure controller / keyboard") && edit_profile())
+                    PlayerSettings::controls.store(true);
 #ifndef __ANDROID__
-                if(ImGui::Button("Fullscreen shortcut...") && edit_profile())PlayerSettings::fullscreen_shortcut.store(true);
-                if(ImGui::Button("Custom textures shortcut...") && edit_profile())PlayerSettings::textures_shortcut.store(true);
+                if (ImGui::Button("Fullscreen shortcut...") && edit_profile())
+                    PlayerSettings::fullscreen_shortcut.store(true);
+                if (ImGui::Button("Custom textures shortcut...") && edit_profile())
+                    PlayerSettings::textures_shortcut.store(true);
 #endif
-                help_text((minimap_help+" Game touchscreen input is disabled.").c_str());
+                help_text((minimap_help + " Game touchscreen input is disabled.").c_str());
                 ImGui::EndTabItem();
             }
-            if(ImGui::BeginTabItem("About")) {
-                ImGui::TextWrapped("Dekui uses Azahar and Project Restoration. It is not affiliated with Nintendo.");
+            if (ImGui::BeginTabItem("About")) {
+                ImGui::TextWrapped(
+                    "Dekui uses Azahar and Project Restoration. It is not affiliated with Nintendo.");
 #ifndef __ANDROID__
-                if(ImGui::Button("Licenses and credits"))about.store(true);
+                if (ImGui::Button("Licenses and credits"))
+                    about.store(true);
 #endif
                 ImGui::EndTabItem();
             }
@@ -3055,1857 +3064,3246 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         }
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         else {
-        if(ImGui::BeginTabBar("Editor settings")) {
-        if(ImGui::BeginTabItem("General")){
-            general_controls();
-            ImGui::Text("Running cartridge: %s", Region::active_title == Region::Japan ? "Japan" : Region::active_title == Region::Europe ? "PAL (Europe)" : "USA");
-            int boot = static_cast<int>(dev_boot.load());
-            if (ImGui::Combo("Test region on next launch", &boot, "Normal startup\0USA\0PAL (Europe)\0Japan\0"))
-                dev_boot_request.store(boot);
-            restart_help("Boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
-            session_controls();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Graphics")) {
-            interpolation_control();
-            actor_distance_control();
-            fog_control();
-            if (ImGui::CollapsingHeader("HD Fonts")) {
-                font_control();
-            }
-            scene_color_controls();
-            depth_of_field_control();
-            ambient_occlusion_control();
-            frame_rate_status();
-            ImGui::EndTabItem();
-        }
-        if(ImGui::BeginTabItem("Camera")) {
-        camera_controls();
-        if(ImGui::CollapsingHeader("Experimental projection settings")) {
-            if(ImGui::Checkbox("16:9 camera / preserve HUD proportions (experimental)",&state.settings.widescreen)) {
-                Widescreen::enabled.store(state.settings.widescreen);
-                const bool saved=QDir().mkpath(state.directory) && state.settings.Save(state.directory+"presentation.json");
-                state.status=saved?"Widescreen setting saved":"Widescreen changed; settings save FAILED";
-            }
-            if(state.settings.widescreen) {
-                ImGui::Text("Top-screen draws corrected last frame: %u",Widescreen::corrected_draws.load());
-                if(!Widescreen::supported_layout.load()) ImGui::TextWrapped("Requires a landscape top screen with stereoscopic 3D disabled.");
-                ImGui::TextWrapped("Keeps HUD and text centered at their original proportions. Check scene edges, menus and transitions; some full-screen effects may need exceptions.");
-            }
-            bool zoom_changed = ImGui::SliderFloat("Camera zoom out (experimental)",
-                &state.settings.camera_zoom_out, 1.f, 1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SameLine();
-            if(ImGui::Button("Reset projection zoom")) {
-                state.settings.camera_zoom_out = 1.f;
-                zoom_changed = true;
-            }
-            if(zoom_changed) {
-                Widescreen::camera_zoom_out.store(state.settings.camera_zoom_out);
-                const bool saved = QDir().mkpath(state.directory) &&
-                    state.settings.Save(state.directory + "presentation.json");
-                state.status = saved ? "Camera zoom saved" : "Camera zoom changed; settings save FAILED";
-            }
-            if(state.settings.camera_zoom_out > 1.f) {
-                ImGui::TextWrapped("Widens the world view; 1.00x restores the original FOV. Experimental depth-based filtering may miss effects or affect some UI. Objects may disappear near the edges.");
-                if(!Widescreen::supported_layout.load())
-                    ImGui::TextWrapped("Requires a landscape top screen with stereoscopic 3D disabled.");
-            }
-        }
-        if(ImGui::CollapsingHeader("Live game camera")) {
-            bool inspect=CameraLive::enabled.load();
-            if(ImGui::Checkbox("Inspect game camera",&inspect)) {
-                CameraLive::enabled.store(inspect);
-
-            }
-            const auto camera=CameraLive::GetSnapshot();
-            ImGui::TextWrapped("%s",camera.status);
-            if(camera.valid) {
-                ImGui::Text("Camera: %08X | FOV: %.2f deg | auxiliary: %.2f deg",
-                    camera.base,camera.fov,camera.auxiliary_fov);
-                ImGui::Text("Projection FOV: %.2f deg | near/far: %.2f / %.2f",
-                    camera.matrix_fov,camera.near_plane,camera.far_plane);
-                ImGui::Text("Eye: %.2f, %.2f, %.2f",camera.eye[0],camera.eye[1],camera.eye[2]);
-                ImGui::Text("Target: %.2f, %.2f, %.2f",camera.target[0],camera.target[1],camera.target[2]);
-            }
-
-        }
-        if(ImGui::CollapsingHeader("Camera midpoint prototype")) {
-            ImGui::BeginDisabled(!state.effect_capture_path.isEmpty());
-            if(ImGui::Button("Capture song effect (20 seconds)")) {
-                state.effect_capture_path=state.directory+"song-effect-"+QString::number(QDateTime::currentMSecsSinceEpoch())+".json";
-                EffectCapture::Start();
-            }
-            ImGui::EndDisabled();
-            ImGui::TextWrapped("Close F1, then play one song after the 3-second delay. Records shader values, texture references, draw state and geometry references. Repeat once per song.");
-            ImGui::Text("Effect draws: %u%s",EffectCapture::count.load(),EffectCapture::active.load()?" (capture pending/active)":"");
-            bool feedback=CameraMidpoint::suppress_transform_feedback.load();
-            if(ImGui::Checkbox("Disable transformation feedback (diagnostic)",&feedback))
-                CameraMidpoint::suppress_transform_feedback=feedback;
-            ImGui::TextWrapped("Temporary test: removes the captured scene-feedback effect from both native and intermediate frames while 60 FPS is enabled. Defaults off; not saved.");
-            bool enabled=CameraMidpoint::enabled.load();
-            if(ImGui::Checkbox("Show camera midpoint preview",&enabled)) {
-                CameraMidpoint::enabled=enabled;++CameraMidpoint::generation;
-            }
-            ImGui::BeginDisabled(LinkPoseCapture::active.load() || !state.link_pose_path.isEmpty());
-            if(ImGui::Button("Capture actor skeletons (10 seconds)")) {
-                state.link_pose_path=state.directory+"link-pose-"+QString::number(QDateTime::currentMSecsSinceEpoch())+".json";
-                LinkPoseCapture::Start();
-            }
-            ImGui::EndDisabled();
-            ImGui::Text("Link poses: %u | sampled draws: %u",LinkPoseCapture::pose_count.load(),LinkPoseCapture::draw_count.load());
-            bool link=LinkPoseCapture::interpolate.load();
-            if(ImGui::Checkbox("Experimental human Link interpolation",&link)) {
-                LinkPoseCapture::interpolate=link;++LinkPoseCapture::interpolation_generation;
-                LinkPoseCapture::replaced_draws=0;LinkPoseCapture::replaced_bones=0;
-            }
-            bool actors=LinkPoseCapture::interpolate_actors.load();
-            if(ImGui::Checkbox("Experimental NPC/enemy skeleton interpolation",&actors)) {
-                LinkPoseCapture::interpolate_actors=actors;++LinkPoseCapture::interpolation_generation;
-                LinkPoseCapture::replaced_draws=0;LinkPoseCapture::replaced_bones=0;
-            }
-            ImGui::TextWrapped("Shared skeleton prototype: NPCs, enemies and other supported models. Ambiguous draws remain native. Not saved.");
-            ImGui::Text("Skeleton interpolated draws: %u | bone slots: %u",LinkPoseCapture::replaced_draws.load(),LinkPoseCapture::replaced_bones.load());
-            ImGui::TextWrapped("Requires midpoint preview or 60 Hz presentation. Human form only; matched body/skin transforms on intermediate frames. Unmatched equipment/effects stay native. Not saved.");
-            ImGui::TextWrapped("Read-only capture: starts after 3 seconds. Close F1 and keep the actor being tested visible for 10 seconds. Records Link and supported NPC skeletons plus draw palettes; NPC capture requires NPC/enemy interpolation enabled.");
-            bool present=CameraMidpoint::present_60.load();
-            if(ImGui::Checkbox("Experimental 60 Hz camera presentation",&present)) {
-                CameraMidpoint::present_60=present;++CameraMidpoint::generation;
-                if(present) { CameraMidpoint::enabled=true;CameraMidpoint::native_preview=false; }
-            }
-            ImGui::TextWrapped("Requires VSync. Camera interpolation with extra buffering latency; human Link has a separate toggle. Unknown draws, transitions and native 60 Hz menus fall back to normal rendering. Not saved.");
-            if(ImGui::Button("Capture rendered frame pair (3 second delay)"))
-                CameraMidpoint::capture_pair_at_us=InputLatency::Now()+3000000;
-            ImGui::TextWrapped("Close F1 and keep rotating the camera. Saves midpoint/native images to the log folder; may briefly hitch during readback.");
-            if(ImGui::Button("Capture moving menu frame pair")) {
-                CameraMidpoint::capture_menu_motion_frame=0;
-                CameraMidpoint::capture_menu_pair_at_us=InputLatency::Now()+3000000;
-            }
-            ImGui::TextWrapped("Close F1, wait 3 seconds, then open Gear. Waits up to 20 seconds for horizontal menu motion and saves one midpoint/native image pair in the log folder. Readback may briefly hitch; use these images to inspect geometry, not frame pacing.");
-            if(CameraMidpoint::capture_menu_pair_at_us.load())ImGui::TextUnformatted("Waiting for menu motion...");
-            ImGui::Text("Presented frame pairs: %u",CameraMidpoint::presented_pairs.load());
-            ImGui::TextWrapped("%s",CameraMidpoint::StatusText(CameraMidpoint::presentation_status.load()));
-            bool native=CameraMidpoint::native_preview.load();
-            if(ImGui::Checkbox("Use current camera for comparison",&native))CameraMidpoint::native_preview=native;
-            ImGui::Text("Copied draws: %u | rejected candidates: %u",CameraMidpoint::copied_draws.load(),CameraMidpoint::rejected_draws.load());
-            ImGui::Text("Using native camera: %u draws",CameraMidpoint::fallback_draws.load());
-            ImGui::TextWrapped("Developer preview in the upper right. Requires Hardware shaders. Replays supported world geometry at the midpoint camera; actors remain at their current animation pose. The inset omits HUD and unsupported draws. The 60 Hz toggle replaces the main scene on intermediate frames and replays supported HUD separately. Gameplay timing stays native. Not saved across restarts.");
-        }
-        if(ImGui::CollapsingHeader("Camera investigation")) {
-            ImGui::TextUnformatted("Form camera capture (Link/Goron/Zora/Deku)");
-            ImGui::TextWrapped("Start before reproducing a camera issue, then stop afterward. For Deku, include burrowing, flight, C-stick movement, petal release and landing.");
-            if (!MM3D::FormCamera::diagnostics.load()) {
-                if (ImGui::Button("Start form camera capture")) MM3D::FormCamera::diagnostics.store(true);
-            } else {
-                if (ImGui::Button("Stop form camera capture")) MM3D::FormCamera::diagnostics.store(false);
-                ImGui::SameLine(); ImGui::TextUnformatted("Recording until stopped");
-            }
-            ImGui::TextWrapped("Capture A while standing still, then B after moving only the camera or switching to first-person. Each capture waits 3 seconds so you can close F1, then records 10 guest frames. Keep the scene and Link's position the same. Reset camera zoom to 1.00x first.");
-            ImGui::InputText("Camera state note", state.camera_label, sizeof(state.camera_label));
-            ImGui::BeginDisabled(CameraCapture::active.load() || !state.camera_capture_path.isEmpty() ||
-                CameraWriter::active.load() || !state.camera_writer_path.isEmpty());
-            for(const char* slot : {"A", "B"}) {
-                if(slot[0] == 'B') ImGui::SameLine();
-                const std::string button = std::string("Capture ") + slot;
-                if(ImGui::Button(button.c_str())) {
-                    state.camera_capture_label = QString::fromUtf8(state.camera_label);
-                    state.camera_capture_path = state.directory + "camera-" + slot + "-" +
-                        QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
-                    CameraCapture::Start();
+            if (ImGui::BeginTabBar("Editor settings")) {
+                if (ImGui::BeginTabItem("General")) {
+                    general_controls();
+                    ImGui::Text("Running cartridge: %s",
+                                Region::active_title == Region::Japan    ? "Japan"
+                                : Region::active_title == Region::Europe ? "PAL (Europe)"
+                                                                         : "USA");
+                    int boot = static_cast<int>(dev_boot.load());
+                    if (ImGui::Combo("Test region on next launch", &boot,
+                                     "Normal startup\0USA\0PAL (Europe)\0Japan\0"))
+                        dev_boot_request.store(boot);
+                    restart_help(
+                        "Boot the selected cartridge with your current editor settings and controls. Each prepared game keeps its own saves and language. Opening a specific cartridge overrides this selection.");
+                    session_controls();
+                    ImGui::EndTabItem();
                 }
-            }
-            if(ImGui::Button("Capture camera orbit (20 seconds)")) {
-                state.camera_capture_label = QString::fromUtf8(state.camera_label);
-                state.camera_capture_path = state.directory + "interpolation-" +
-                    QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
-                CameraCapture::StartInterpolation();
-            }
-            ImGui::TextWrapped("Wait 3 seconds after clicking, then rotate the camera for up to 20 seconds. Records timestamped game-camera readings and rendering candidates. Hardware shaders must be on to compare rendering matrices. Does not enable 60 FPS or alter game speed.");
-            if(ImGui::Button("Trace projection uploads")) {
-                state.camera_capture_label = QString::fromUtf8(state.camera_label);
-                state.camera_capture_path = state.directory + "camera-uploads-" +
-                    QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
-                CameraCapture::Start(3, true);
-            }
-            if(ImGui::Button("Trace CPU camera writers")) {
-                state.camera_writer_path = state.directory + "camera-writers-" +
-                    QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
-                CameraWriter::Start();
-            }
-            ImGui::EndDisabled();
-            ImGui::TextWrapped("CPU writer trace: close F1 within 3 seconds. Gameplay will slow for up to 10 seconds, then normal execution resumes. Finds writes matching the captured 45-degree projection, not a verified camera setter.");
-            if(CameraWriter::active.load() && ImGui::Button("Stop CPU writer trace")) CameraWriter::Stop();
-            ImGui::TextWrapped("%s", CameraWriter::Status().toUtf8().constData());
-            ImGui::TextWrapped("Projection upload trace records command-buffer addresses for slots 0–3. It may briefly slow rendering. These addresses are not the CPU writer or camera object.");
-            if(CameraCapture::active.load() && ImGui::Button("Stop capture")) CameraCapture::Stop();
-            ImGui::TextWrapped("%s", CameraCapture::Status().toUtf8().constData());
-            ImGui::TextWrapped("Exports automatically to %s. Captures contain shader constants, not verified camera addresses.", state.directory.toUtf8().constData());
-        }
-        ImGui::EndTabItem();
-        }
-        if(ImGui::BeginTabItem("HUD")){hud_controls();ImGui::EndTabItem();}
-        if(ImGui::BeginTabItem("Difficulty")){difficulty_controls();ImGui::EndTabItem();}
-        if(ImGui::BeginTabItem("Controls")) {
-            text_controls();
-            if(ImGui::Button("Configure controller / keyboard"))PlayerSettings::controls.store(true);
+                if (ImGui::BeginTabItem("Graphics")) {
+                    interpolation_control();
+                    actor_distance_control();
+                    fog_control();
+                    if (ImGui::CollapsingHeader("HD Fonts")) {
+                        font_control();
+                    }
+                    scene_color_controls();
+                    depth_of_field_control();
+                    ambient_occlusion_control();
+                    frame_rate_status();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Camera")) {
+                    camera_controls();
+                    if (ImGui::CollapsingHeader("Experimental projection settings")) {
+                        if (ImGui::Checkbox("16:9 camera / preserve HUD proportions (experimental)",
+                                            &state.settings.widescreen)) {
+                            Widescreen::enabled.store(state.settings.widescreen);
+                            const bool saved =
+                                QDir().mkpath(state.directory) &&
+                                state.settings.Save(state.directory + "presentation.json");
+                            state.status = saved ? "Widescreen setting saved"
+                                                 : "Widescreen changed; settings save FAILED";
+                        }
+                        if (state.settings.widescreen) {
+                            ImGui::Text("Top-screen draws corrected last frame: %u",
+                                        Widescreen::corrected_draws.load());
+                            if (!Widescreen::supported_layout.load())
+                                ImGui::TextWrapped(
+                                    "Requires a landscape top screen with stereoscopic 3D disabled.");
+                            ImGui::TextWrapped(
+                                "Keeps HUD and text centered at their original proportions. Check scene edges, menus and transitions; some full-screen effects may need exceptions.");
+                        }
+                        bool zoom_changed = ImGui::SliderFloat(
+                            "Camera zoom out (experimental)", &state.settings.camera_zoom_out, 1.f,
+                            1.5f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SameLine();
+                        if (ImGui::Button("Reset projection zoom")) {
+                            state.settings.camera_zoom_out = 1.f;
+                            zoom_changed = true;
+                        }
+                        if (zoom_changed) {
+                            Widescreen::camera_zoom_out.store(state.settings.camera_zoom_out);
+                            const bool saved =
+                                QDir().mkpath(state.directory) &&
+                                state.settings.Save(state.directory + "presentation.json");
+                            state.status = saved ? "Camera zoom saved"
+                                                 : "Camera zoom changed; settings save FAILED";
+                        }
+                        if (state.settings.camera_zoom_out > 1.f) {
+                            ImGui::TextWrapped(
+                                "Widens the world view; 1.00x restores the original FOV. Experimental depth-based filtering may miss effects or affect some UI. Objects may disappear near the edges.");
+                            if (!Widescreen::supported_layout.load())
+                                ImGui::TextWrapped(
+                                    "Requires a landscape top screen with stereoscopic 3D disabled.");
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Live game camera")) {
+                        bool inspect = CameraLive::enabled.load();
+                        if (ImGui::Checkbox("Inspect game camera", &inspect)) {
+                            CameraLive::enabled.store(inspect);
+                        }
+                        const auto camera = CameraLive::GetSnapshot();
+                        ImGui::TextWrapped("%s", camera.status);
+                        if (camera.valid) {
+                            ImGui::Text("Camera: %08X | FOV: %.2f deg | auxiliary: %.2f deg",
+                                        camera.base, camera.fov, camera.auxiliary_fov);
+                            ImGui::Text("Projection FOV: %.2f deg | near/far: %.2f / %.2f",
+                                        camera.matrix_fov, camera.near_plane, camera.far_plane);
+                            ImGui::Text("Eye: %.2f, %.2f, %.2f", camera.eye[0], camera.eye[1],
+                                        camera.eye[2]);
+                            ImGui::Text("Target: %.2f, %.2f, %.2f", camera.target[0],
+                                        camera.target[1], camera.target[2]);
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Camera midpoint prototype")) {
+                        ImGui::BeginDisabled(!state.effect_capture_path.isEmpty());
+                        if (ImGui::Button("Capture song effect (20 seconds)")) {
+                            state.effect_capture_path =
+                                state.directory + "song-effect-" +
+                                QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                            EffectCapture::Start();
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::TextWrapped(
+                            "Close F1, then play one song after the 3-second delay. Records shader values, texture references, draw state and geometry references. Repeat once per song.");
+                        ImGui::Text("Effect draws: %u%s", EffectCapture::count.load(),
+                                    EffectCapture::active.load() ? " (capture pending/active)"
+                                                                 : "");
+                        bool feedback = CameraMidpoint::suppress_transform_feedback.load();
+                        if (ImGui::Checkbox("Disable transformation feedback (diagnostic)",
+                                            &feedback))
+                            CameraMidpoint::suppress_transform_feedback = feedback;
+                        ImGui::TextWrapped(
+                            "Temporary test: removes the captured scene-feedback effect from both native and intermediate frames while 60 FPS is enabled. Defaults off; not saved.");
+                        bool enabled = CameraMidpoint::enabled.load();
+                        if (ImGui::Checkbox("Show camera midpoint preview", &enabled)) {
+                            CameraMidpoint::enabled = enabled;
+                            ++CameraMidpoint::generation;
+                        }
+                        ImGui::BeginDisabled(LinkPoseCapture::active.load() ||
+                                             !state.link_pose_path.isEmpty());
+                        if (ImGui::Button("Capture actor skeletons (10 seconds)")) {
+                            state.link_pose_path =
+                                state.directory + "link-pose-" +
+                                QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                            LinkPoseCapture::Start();
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::Text("Link poses: %u | sampled draws: %u",
+                                    LinkPoseCapture::pose_count.load(),
+                                    LinkPoseCapture::draw_count.load());
+                        bool link = LinkPoseCapture::interpolate.load();
+                        if (ImGui::Checkbox("Experimental human Link interpolation", &link)) {
+                            LinkPoseCapture::interpolate = link;
+                            ++LinkPoseCapture::interpolation_generation;
+                            LinkPoseCapture::replaced_draws = 0;
+                            LinkPoseCapture::replaced_bones = 0;
+                        }
+                        bool actors = LinkPoseCapture::interpolate_actors.load();
+                        if (ImGui::Checkbox("Experimental NPC/enemy skeleton interpolation",
+                                            &actors)) {
+                            LinkPoseCapture::interpolate_actors = actors;
+                            ++LinkPoseCapture::interpolation_generation;
+                            LinkPoseCapture::replaced_draws = 0;
+                            LinkPoseCapture::replaced_bones = 0;
+                        }
+                        ImGui::TextWrapped(
+                            "Shared skeleton prototype: NPCs, enemies and other supported models. Ambiguous draws remain native. Not saved.");
+                        ImGui::Text("Skeleton interpolated draws: %u | bone slots: %u",
+                                    LinkPoseCapture::replaced_draws.load(),
+                                    LinkPoseCapture::replaced_bones.load());
+                        ImGui::TextWrapped(
+                            "Requires midpoint preview or 60 Hz presentation. Human form only; matched body/skin transforms on intermediate frames. Unmatched equipment/effects stay native. Not saved.");
+                        ImGui::TextWrapped(
+                            "Read-only capture: starts after 3 seconds. Close F1 and keep the actor being tested visible for 10 seconds. Records Link and supported NPC skeletons plus draw palettes; NPC capture requires NPC/enemy interpolation enabled.");
+                        bool present = CameraMidpoint::present_60.load();
+                        if (ImGui::Checkbox("Experimental 60 Hz camera presentation", &present)) {
+                            CameraMidpoint::present_60 = present;
+                            ++CameraMidpoint::generation;
+                            if (present) {
+                                CameraMidpoint::enabled = true;
+                                CameraMidpoint::native_preview = false;
+                            }
+                        }
+                        ImGui::TextWrapped(
+                            "Requires VSync. Camera interpolation with extra buffering latency; human Link has a separate toggle. Unknown draws, transitions and native 60 Hz menus fall back to normal rendering. Not saved.");
+                        if (ImGui::Button("Capture rendered frame pair (3 second delay)"))
+                            CameraMidpoint::capture_pair_at_us = InputLatency::Now() + 3000000;
+                        ImGui::TextWrapped(
+                            "Close F1 and keep rotating the camera. Saves midpoint/native images to the log folder; may briefly hitch during readback.");
+                        if (ImGui::Button("Capture moving menu frame pair")) {
+                            CameraMidpoint::capture_menu_motion_frame = 0;
+                            CameraMidpoint::capture_menu_pair_at_us = InputLatency::Now() + 3000000;
+                        }
+                        ImGui::TextWrapped(
+                            "Close F1, wait 3 seconds, then open Gear. Waits up to 20 seconds for horizontal menu motion and saves one midpoint/native image pair in the log folder. Readback may briefly hitch; use these images to inspect geometry, not frame pacing.");
+                        if (CameraMidpoint::capture_menu_pair_at_us.load())
+                            ImGui::TextUnformatted("Waiting for menu motion...");
+                        ImGui::Text("Presented frame pairs: %u",
+                                    CameraMidpoint::presented_pairs.load());
+                        ImGui::TextWrapped("%s", CameraMidpoint::StatusText(
+                                                     CameraMidpoint::presentation_status.load()));
+                        bool native = CameraMidpoint::native_preview.load();
+                        if (ImGui::Checkbox("Use current camera for comparison", &native))
+                            CameraMidpoint::native_preview = native;
+                        ImGui::Text("Copied draws: %u | rejected candidates: %u",
+                                    CameraMidpoint::copied_draws.load(),
+                                    CameraMidpoint::rejected_draws.load());
+                        ImGui::Text("Using native camera: %u draws",
+                                    CameraMidpoint::fallback_draws.load());
+                        ImGui::TextWrapped(
+                            "Developer preview in the upper right. Requires Hardware shaders. Replays supported world geometry at the midpoint camera; actors remain at their current animation pose. The inset omits HUD and unsupported draws. The 60 Hz toggle replaces the main scene on intermediate frames and replays supported HUD separately. Gameplay timing stays native. Not saved across restarts.");
+                    }
+                    if (ImGui::CollapsingHeader("Camera investigation")) {
+                        ImGui::TextUnformatted("Form camera capture (Link/Goron/Zora/Deku)");
+                        ImGui::TextWrapped(
+                            "Start before reproducing a camera issue, then stop afterward. For Deku, include burrowing, flight, C-stick movement, petal release and landing.");
+                        if (!MM3D::FormCamera::diagnostics.load()) {
+                            if (ImGui::Button("Start form camera capture"))
+                                MM3D::FormCamera::diagnostics.store(true);
+                        } else {
+                            if (ImGui::Button("Stop form camera capture"))
+                                MM3D::FormCamera::diagnostics.store(false);
+                            ImGui::SameLine();
+                            ImGui::TextUnformatted("Recording until stopped");
+                        }
+                        ImGui::TextWrapped(
+                            "Capture A while standing still, then B after moving only the camera or switching to first-person. Each capture waits 3 seconds so you can close F1, then records 10 guest frames. Keep the scene and Link's position the same. Reset camera zoom to 1.00x first.");
+                        ImGui::InputText("Camera state note", state.camera_label,
+                                         sizeof(state.camera_label));
+                        ImGui::BeginDisabled(
+                            CameraCapture::active.load() || !state.camera_capture_path.isEmpty() ||
+                            CameraWriter::active.load() || !state.camera_writer_path.isEmpty());
+                        for (const char* slot : {"A", "B"}) {
+                            if (slot[0] == 'B')
+                                ImGui::SameLine();
+                            const std::string button = std::string("Capture ") + slot;
+                            if (ImGui::Button(button.c_str())) {
+                                state.camera_capture_label = QString::fromUtf8(state.camera_label);
+                                state.camera_capture_path =
+                                    state.directory + "camera-" + slot + "-" +
+                                    QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                                CameraCapture::Start();
+                            }
+                        }
+                        if (ImGui::Button("Capture camera orbit (20 seconds)")) {
+                            state.camera_capture_label = QString::fromUtf8(state.camera_label);
+                            state.camera_capture_path =
+                                state.directory + "interpolation-" +
+                                QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                            CameraCapture::StartInterpolation();
+                        }
+                        ImGui::TextWrapped(
+                            "Wait 3 seconds after clicking, then rotate the camera for up to 20 seconds. Records timestamped game-camera readings and rendering candidates. Hardware shaders must be on to compare rendering matrices. Does not enable 60 FPS or alter game speed.");
+                        if (ImGui::Button("Trace projection uploads")) {
+                            state.camera_capture_label = QString::fromUtf8(state.camera_label);
+                            state.camera_capture_path =
+                                state.directory + "camera-uploads-" +
+                                QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                            CameraCapture::Start(3, true);
+                        }
+                        if (ImGui::Button("Trace CPU camera writers")) {
+                            state.camera_writer_path =
+                                state.directory + "camera-writers-" +
+                                QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                            CameraWriter::Start();
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::TextWrapped(
+                            "CPU writer trace: close F1 within 3 seconds. Gameplay will slow for up to 10 seconds, then normal execution resumes. Finds writes matching the captured 45-degree projection, not a verified camera setter.");
+                        if (CameraWriter::active.load() && ImGui::Button("Stop CPU writer trace"))
+                            CameraWriter::Stop();
+                        ImGui::TextWrapped("%s", CameraWriter::Status().toUtf8().constData());
+                        ImGui::TextWrapped(
+                            "Projection upload trace records command-buffer addresses for slots 0–3. It may briefly slow rendering. These addresses are not the CPU writer or camera object.");
+                        if (CameraCapture::active.load() && ImGui::Button("Stop capture"))
+                            CameraCapture::Stop();
+                        ImGui::TextWrapped("%s", CameraCapture::Status().toUtf8().constData());
+                        ImGui::TextWrapped(
+                            "Exports automatically to %s. Captures contain shader constants, not verified camera addresses.",
+                            state.directory.toUtf8().constData());
+                    }
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("HUD")) {
+                    hud_controls();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Difficulty")) {
+                    difficulty_controls();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Controls")) {
+                    text_controls();
+                    if (ImGui::Button("Configure controller / keyboard"))
+                        PlayerSettings::controls.store(true);
 #ifndef __ANDROID__
-                if(ImGui::Button("Fullscreen shortcut..."))PlayerSettings::fullscreen_shortcut.store(true);
-                if(ImGui::Button("Custom textures shortcut..."))PlayerSettings::textures_shortcut.store(true);
+                    if (ImGui::Button("Fullscreen shortcut..."))
+                        PlayerSettings::fullscreen_shortcut.store(true);
+                    if (ImGui::Button("Custom textures shortcut..."))
+                        PlayerSettings::textures_shortcut.store(true);
 #endif
-            ImGui::EndTabItem();
-        }
-        if(ImGui::BeginTabItem("Restoration")){restoration_controls();ImGui::EndTabItem();}
-        if(ImGui::BeginTabItem("QOL")){qol_controls();ImGui::EndTabItem();}
-            if(ImGui::BeginTabItem("Cheats")){cheats_controls();ImGui::EndTabItem();}
-        if(ImGui::BeginTabItem("Editor")) {
-        ImGui::TextUnformatted("MM3D presentation editor");
-        if(ImGui::CollapsingHeader("Settings backups")) {
-            if(ImGui::Button("Back Up Settings")) {
-                const auto backup=SettingsBackupPath(state.directory,"manual");
-                state.status=!backup.isEmpty()&&state.settings.Save(backup)?
-                    "Settings backed up to "+backup:"Settings backup FAILED";
-            }
-            static QString selected_backup;
-            const auto folder=state.directory+"settings-backups/";
-            const auto files=QDir(folder).entryList({"*.json"},QDir::Files,QDir::Name|QDir::Reversed);
-            if(ImGui::BeginCombo("Backup",selected_backup.isEmpty()?"Choose a backup":selected_backup.toUtf8().constData())) {
-                for(const auto& name:files)
-                    if(ImGui::Selectable(name.toUtf8().constData(),name==selected_backup))selected_backup=name;
-                ImGui::EndCombo();
-            }
-            ImGui::BeginDisabled(selected_backup.isEmpty());
-            if(ImGui::Button("Restore Backup")) {
-                Settings restored;
-                const auto current=state.directory+"presentation.json";
-                const auto safety=SettingsBackupPath(state.directory,"before-restore");
-                if(!restored.Load(folder+selected_backup))state.status="Invalid backup; nothing restored";
-                else if(safety.isEmpty()||(QFile::exists(current)&&!QFile::copy(current,safety)))
-                    state.status="Could not preserve current settings; nothing restored";
-                else if(!restored.Save(current))state.status="Restore FAILED";
-                else {
-                    state.settings=restored;
-                    ApplyPresentationSettings(state.settings);
-                    state.status="Settings restored. Reapply archive-based HUD changes from their sections if needed.";
+                    ImGui::EndTabItem();
                 }
-            }
-            ImGui::EndDisabled();
-            ImGui::TextWrapped("Dated backups are made after successful startup loads. Restore applies live settings and preserves the previous file first. Covers presentation settings; installed layout archives and separate notebook/profile files are not included.");
-        }
-
-        if(ImGui::CollapsingHeader("Minimap")) {
-            bool changed=ImGui::Checkbox("Show minimap",&state.settings.minimap);
-            changed |= RelativeValue("Minimap size",state.settings.minimap_scale,origin.minimap_scale,LayoutUnit::Scale);
-            changed |= ImGui::SliderFloat("Minimap opacity",&state.settings.minimap_opacity,0.f,1.f,"%.2f");
-            changed |= RelativeValue("Right margin",state.settings.minimap_right_margin,origin.minimap_right_margin);
-            changed |= RelativeValue("Bottom margin",state.settings.minimap_bottom_margin,origin.minimap_bottom_margin);
-            changed |= parchment_controls();
-            if(changed) {
-                ApplyMinimapParchment(state.settings.minimap_parchment);
-                Minimap::enabled.store(state.settings.minimap);
-                Minimap::scale.store(state.settings.minimap_scale);
-                Minimap::opacity.store(state.settings.minimap_opacity);
-                NativeMinimap::right_margin.store(state.settings.minimap_right_margin);
-                NativeMinimap::bottom_margin.store(state.settings.minimap_bottom_margin);
-                state.status=state.settings.Save(state.directory+"presentation.json") ? "Minimap saved" : "Minimap settings save FAILED";
-            }
-            ImGui::TextWrapped("Moves the gameplay map to the top screen. Size, opacity and margins update immediately. Smaller margins move the map closer to the edge.");
-            ImGui::Text("Native map: %s | quads: %u",
-                NativeMinimap::status.load()==2 ? "active" : NativeMinimap::status.load()==3 ? "guarded / no map" : "waiting",
-                NativeMinimap::moved_quads.load());
-        }
-        if(ImGui::CollapsingHeader("Textboxes")) {
-            bool changed=RelativeValue("Dialogue textbox scale",state.settings.dialogue_scale,origin.dialogue_scale,LayoutUnit::Scale);
-            changed|=ImGui::Checkbox("Fractional dialogue lettering",&state.settings.fractional_dialogue_text);
-            hover_help("Keeps dialogue letters and their shadows at fractional pixel positions as the textbox scales.");
-            changed|=RelativeValue("Textbox Y",state.settings.dialogue_y,origin.dialogue_y);
-            changed|=RelativeValue("Textbox background width (shared)",state.settings.dialogue_background_width,origin.dialogue_background_width,LayoutUnit::Scale);
-            changed|=RelativeValue("Advance icon X",state.settings.dialogue_indicator_x,origin.dialogue_indicator_x);
-            changed|=RelativeValue("Advance icon Y",state.settings.dialogue_indicator_y,origin.dialogue_indicator_y);
-            auto& icon=state.settings.textbox_indicator;
-            if(Region::active_title==Region::Japan) {
-                changed|=ImGui::SliderFloat("Japanese advance icon Y offset",&icon.japanese_y_offset,
-                                            -64.f,64.f,"%+.1f px",ImGuiSliderFlags_AlwaysClamp);
-                hover_help("Adds to Advance icon Y for Japanese textboxes only. Set to zero to use the shared position.");
-            }
-            changed|=RelativeValue("Advance icon scale",icon.scale,origin.textbox_indicator.scale,LayoutUnit::Scale);
-            changed|=ImGui::Checkbox("Stable textbox indicator",&icon.stable);
-            ImGui::BeginDisabled(!icon.stable);
-            changed|=RelativeValue("Stable indicator Y offset",icon.stable_y,origin.textbox_indicator.stable_y);
-            ImGui::EndDisabled();
-            changed|=ImGui::Checkbox("Spring when advancing text",&icon.spring);
-            ImGui::BeginDisabled(!icon.spring);
-            changed|=ImGui::SliderFloat("Small size",&icon.small,.2f,1.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Spring height",&icon.big,1.f,1.8f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Spring speed",&icon.speed,.25f,3.f,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-            if(ImGui::Button("Reset textbox Y")) { state.settings.dialogue_y=origin.dialogue_y; changed=true; }
-            if(ImGui::Button("Reset textbox scale")) { state.settings.dialogue_scale=origin.dialogue_scale; changed=true; }
-            if(changed) {
-                DialogueScale::fractional_text.store(state.settings.fractional_dialogue_text);
-                DialogueScale::scale.store(state.settings.dialogue_scale);
-                DialogueScale::y_offset.store(state.settings.dialogue_y);
-                DialogueScale::background_width.store(state.settings.dialogue_background_width);
-                TextboxIndicator::Set(icon);
-                DialogueScale::indicator_x.store(state.settings.dialogue_indicator_x);
-                DialogueScale::indicator_y.store(state.settings.dialogue_indicator_y);
-                state.status=state.settings.Save(state.directory+"presentation.json") ? "Textbox settings saved" : "Textbox settings save FAILED";
-            }
-            ImGui::TextWrapped("Background width applies to dialogue and menu descriptions, including Gear, Items, Masks, Maps, and item-giving screens. Scale and Y here affect dialogue; text wrapping is unchanged.");
-        }
-        if(ImGui::CollapsingHeader("Title screen")) {
-            bool changed=false;
-            const std::array<const char*,4> names{"Logo","Copyright","Press Start","Loading icon"};
-            const std::array<GearMenu::Pose*,4> poses{&state.settings.startup.logo,&state.settings.startup.copyright,&state.settings.startup.press_start,&state.settings.startup.loading_icon};
-            const std::array<const GearMenu::Pose*,4> original_poses{&origin.startup.logo,&origin.startup.copyright,&origin.startup.press_start,&origin.startup.loading_icon};
-            for(unsigned i=0;i<poses.size();++i) {
-                if(ImGui::TreeNode(names[i])) {
-                    auto& p=*poses[i];
-                    changed|=RelativeValue("X",p.x,original_poses[i]->x,i<2?LayoutUnit::Model:LayoutUnit::Pixels);
-                    changed|=RelativeValue("Y",p.y,original_poses[i]->y,i<2?LayoutUnit::Model:LayoutUnit::Pixels);
-                    changed|=RelativeValue("Scale",p.scale,original_poses[i]->scale,LayoutUnit::Scale);
-                    if(i==2) {
-                        changed|=ImGui::ColorEdit3("Text color",state.settings.startup.press_color.data());
-                        changed|=ImGui::SliderInt("Pressed glow scale",&state.settings.startup.press_glow_percent,
-                                                  0,CounterFont::MaxPressGlowPercent,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-                    }
-                    if(ImGui::Button("Reset")){
-                        p=*original_poses[i];
-                        if(i==2) {
-                            state.settings.startup.press_color=origin.startup.press_color;
-                            state.settings.startup.press_glow_percent=origin.startup.press_glow_percent;
+                if (ImGui::BeginTabItem("Restoration")) {
+                    restoration_controls();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("QOL")) {
+                    qol_controls();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Cheats")) {
+                    cheats_controls();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Editor")) {
+                    ImGui::TextUnformatted("MM3D presentation editor");
+                    if (ImGui::CollapsingHeader("Settings backups")) {
+                        if (ImGui::Button("Back Up Settings")) {
+                            const auto backup = SettingsBackupPath(state.directory, "manual");
+                            state.status = !backup.isEmpty() && state.settings.Save(backup)
+                                               ? "Settings backed up to " + backup
+                                               : "Settings backup FAILED";
                         }
-                        changed=true;
-                    }
-                    ImGui::TreePop();
-                }
-            }
-            if(changed) {
-                NativeStartup::Apply(state.settings.startup);
-                if(inspection_paused.load())step_requested.store(true);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Title screen settings saved":"Title screen settings save FAILED";
-            }
-            ImGui::Text("Press Start: %s",NativeStartup::press_status.load()==2?"routed to top":"waiting for title layout");
-            constexpr std::array<const char*,3> states{"waiting for title model","title model detected","title model adjusted"};
-            ImGui::Text("Native hook: %s",states[std::min(NativeStartup::status.load(),2u)]);
-            ImGui::TextWrapped("Positive X moves right; positive Y moves down. Logo and copyright offsets use model units (10 = 1 unit). Press Start offsets use native screen pixels from top-screen center X=200, Y=190. Loading icon offsets use native screen pixels from its original position.");
-        }
-        if(ImGui::CollapsingHeader("Shared brown backgrounds")) {
-            auto& o=state.settings.inventory_menu;
-            auto& give=state.settings.item_present;
-            ImGui::TextWrapped("Items, Masks and Gear share background X, Y and scale. Y, scale and shadow also apply to Give Item, Songs and Song of Time reset.");
-            bool changed=RelativeValue("Background Y",o.background.y,origin.inventory_menu.background.y);
-            changed|=RelativeValue("Background scale",o.background.scale,origin.inventory_menu.background.scale,LayoutUnit::Scale);
-            changed|=RelativeValue("Shadow width",o.shadow_width,origin.inventory_menu.shadow_width,LayoutUnit::Scale,0,LayoutLimit);
-            changed|=ImGui::SliderFloat("Shadow opacity",&o.shadow_opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            changed |= brown_panel_darkness();
-            changed|=RelativeValue("Items / Masks / Gear background X",o.background.x,origin.inventory_menu.background.x);
-            changed|=RelativeValue("Give Item background X",give.poses[NativeItemPresent::Background].x,origin.item_present.poses[NativeItemPresent::Background].x);
-            if(ImGui::Button("Reset shared appearance")){o.background.y=origin.inventory_menu.background.y;o.background.scale=origin.inventory_menu.background.scale;o.background_darkness=0;o.shadow_width=origin.inventory_menu.shadow_width;o.shadow_opacity=1;changed=true;}
-            if(changed) {
-                InventoryMenu::Apply(o);NativeItemPresent::Apply(give);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Background settings saved":"Background settings save FAILED";
-            }
-        }
-        if(ImGui::CollapsingHeader("Show Pictograph")) {
-            ImGui::PushID("show_pictograph");
-            constexpr std::array names{"Photo","Confirm","Return"};
-            bool changed=ImGui::SliderInt("Dimness",&state.settings.show_pictograph_dimness,
-                                          0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderInt("Fade duration",&state.settings.show_pictograph_fade_ms,
-                0,ShowPictograph::MaxDurationMs,"%d ms",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderInt("Animation speed",&state.settings.show_pictograph_speed,
-                ShowPictograph::MinSpeed,ShowPictograph::MaxSpeed,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderInt("Movement ease-out",&state.settings.show_pictograph_ease_out,
-                0,100,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::SetItemTooltip("Applies when opening or confirming. Return always moves at a constant speed.");
-            changed|=ImGui::SliderInt("Movement duration",&state.settings.show_pictograph_move_ms,
-                0,ShowPictograph::MaxDurationMs,"%d ms",ImGuiSliderFlags_AlwaysClamp);
-            for(unsigned i=0;i<names.size();++i) {
-                if(!ImGui::TreeNode(names[i]))continue;
-                auto& pose=state.settings.show_pictograph[i];
-                changed|=RelativeValue("X",pose.x,origin.show_pictograph[i].x);
-                changed|=RelativeValue("Y",pose.y,origin.show_pictograph[i].y);
-                changed|=RelativeValue("Scale",pose.scale,origin.show_pictograph[i].scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){pose=origin.show_pictograph[i];changed=true;}
-                ImGui::TreePop();
-            }
-            if(changed) {
-                ShowPictograph::Apply(state.settings.show_pictograph,state.settings.show_pictograph_dimness,
-                         state.settings.show_pictograph_fade_ms,state.settings.show_pictograph_move_ms,
-                         state.settings.show_pictograph_speed,state.settings.show_pictograph_ease_out);
-                state.status=state.settings.Save(state.directory+"presentation.json")?
-                    "Show Pictograph settings saved":"Show Pictograph settings save FAILED";
-            }
-            ImGui::PopID();
-        }
-        for(bool masks:{false,true})if(ImGui::CollapsingHeader(masks?"Select Mask":"Give an item")) {
-            ImGui::PushID(masks?"select_mask":"give_item");
-            auto& o=masks?state.settings.mask_present:state.settings.item_present;
-            bool changed=ImGui::Checkbox(masks?"Select Mask on top screen":"Give an item on top screen",&o.enabled);
-            if(ImGui::TreeNode("Button prompts")) {
-                changed|=RelativeValue("Group X",o.help_pose.x,(masks?origin.mask_present:origin.item_present).help_pose.x);
-                changed|=RelativeValue("Group Y",o.help_pose.y,(masks?origin.mask_present:origin.item_present).help_pose.y);
-                changed|=RelativeValue("Group scale",o.help_pose.scale,(masks?origin.mask_present:origin.item_present).help_pose.scale,LayoutUnit::Scale);
-                changed|=RelativeValue("Spacing",o.help_spacing,(masks?origin.mask_present:origin.item_present).help_spacing);
-                if(ImGui::Button("Reset prompts")){const auto& base=masks?origin.mask_present:origin.item_present;o.help_pose=base.help_pose;o.help_spacing=base.help_spacing;changed=true;}
-                ImGui::TreePop();
-            }
-            const std::array<const char*,NativeItemPresent::Count> names{"Background",masks?"Mask panel and icons":"Item panel and icons","Right panel",masks?"Select Mask prompt":"Select Item prompt","Return button","Confirm button","Description box"};
-            for(unsigned i=0;i<NativeItemPresent::Count;++i) {
-                if(i==NativeItemPresent::Background||(masks&&i==NativeItemPresent::Right))continue;
-                ImGui::PushID(int(i)+1500);
-                if(ImGui::TreeNode(names[i])) {
-                    auto& p=o.poses[i];
-
-                    if(i==NativeItemPresent::Right)changed|=ImGui::Checkbox("Horizontal four-item panel",&o.horizontal);
-                    changed|=RelativeValue("X",p.x,(masks?origin.mask_present:origin.item_present).poses[i].x);
-                    changed|=RelativeValue("Y",p.y,(masks?origin.mask_present:origin.item_present).poses[i].y);
-                    changed|=RelativeValue("Scale",p.scale,(masks?origin.mask_present:origin.item_present).poses[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=(masks?origin.mask_present:origin.item_present).poses[i];if(i==NativeItemPresent::Right)o.horizontal=false;changed=true;}
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            if(changed){
-                if(masks)NativeItemPresent::ApplyMask(o);else NativeItemPresent::Apply(o);
-                const bool saved=state.settings.Save(state.directory+"presentation.json");
-                state.status=saved?(masks?"Select Mask settings saved":"Give an item settings saved"):
-                    (masks?"Select Mask settings save FAILED":"Give an item settings save FAILED");
-            }
-            ImGui::TextWrapped("Position and scale each part independently. Selection highlights and shadows follow their panel.");
-            ImGui::PopID();
-        }
-        if(ImGui::CollapsingHeader("Boss titles")) {
-            ImGui::PushID("boss_titles");
-            auto& scale=state.settings.boss_title_scale;
-            bool changed=RelativeValue("Scale",scale,origin.boss_title_scale,LayoutUnit::Scale,.1f,3.f);
-            if(ImGui::Button("Reset")){scale=origin.boss_title_scale;changed=true;}
-            if(changed) {
-                BossTitles::scale=scale;
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Boss title scale saved":"Boss title scale save FAILED";
-            }
-            ImGui::PopID();
-        }
-        if(ImGui::CollapsingHeader("Location and day/night banners")) {
-            constexpr const char* names[]{"New location banner","Day / night banner"};
-            for(unsigned i=0;i<2;++i){ImGui::PushID(int(i)+1800);
-                if(ImGui::TreeNode(names[i])){auto& p=state.settings.banners.parts[i];bool changed=false;
-                    if(i==0)changed|=ImGui::Checkbox("Skip text entrance movement",&state.settings.banners.settled_location_text);
-                    changed|=RelativeValue("Banner height",p.height,origin.banners.parts[i].height,LayoutUnit::Scale);
-                    changed|=RelativeValue("Banner Y",p.y,origin.banners.parts[i].y);
-                    changed|=ImGui::SliderFloat("Background brightness",&p.brightness,0,1,"%.2f");
-                    changed|=RelativeValue("Text scale",p.text_scale,origin.banners.parts[i].text_scale,LayoutUnit::Scale);
-                    changed|=RelativeValue("Text X",p.text_x,origin.banners.parts[i].text_x);
-                    changed|=RelativeValue("Text Y offset",p.text_y,origin.banners.parts[i].text_y);
-                    if(ImGui::Button("Reset")){p=origin.banners.parts[i];p.brightness=1;if(i==0)state.settings.banners.settled_location_text=origin.banners.settled_location_text;changed=true;}
-                    if(changed){Banners::Apply(state.settings.banners);state.status=state.settings.Save(state.directory+"presentation.json")?"Banner settings saved":"Banner settings save FAILED";}
-                    ImGui::TreePop();}ImGui::PopID();}
-            ImGui::TextWrapped("Both backgrounds fill the widescreen width. Adjustments apply live; the original fades are preserved.");
-        }
-        if(ImGui::CollapsingHeader("Top-right item buttons")) {
-            auto& o=state.settings.hud_buttons;bool changed=false;
-            changed|=RelativeValue("All button scale",o.scale,origin.hud_buttons.scale,LayoutUnit::Scale);
-            changed|=RelativeValue("A/B flip peak size",o.flip_peak,origin.hud_buttons.flip_peak,LayoutUnit::Scale,1,1.2f);
-            changed|=ImGui::Checkbox("Arrange X / Y / I / II in a diamond",&o.diamond.enabled);
-            if(o.diamond.enabled){
-                changed|=RelativeValue("Diamond center X",o.diamond.x,origin.hud_buttons.diamond.x);
-                changed|=RelativeValue("Diamond center Y",o.diamond.y,origin.hud_buttons.diamond.y);
-                changed|=RelativeValue("Diamond spacing",o.diamond.spacing,origin.hud_buttons.diamond.spacing);
-                changed|=ImGui::SliderFloat("Diamond rotation",&o.diamond.rotation,-180,180,"%.1f degrees");
-                ImGui::TextWrapped("Spacing 0 stacks all four at the center. Button size is independent. Turn diamond off to restore individual positions.");
-            }
-            const std::array<std::string,6> names{"A button","X button","Y button","B button",
-                std::string("Item I (")+(state.settings.stick_click_controls?zl:zr)+(state.settings.stick_click_controls?")":" + X)")+"###item_i",
-                std::string("Item II (")+zr+(state.settings.stick_click_controls?")":" + Y)")+"###item_ii"};
-            for(unsigned i=0;i<HudButtons::Count;++i){if(o.diamond.enabled&&i!=0&&i!=3)continue;ImGui::PushID(int(i)+2300);
-                if(ImGui::TreeNode(names[i].c_str())){const auto slot=StickControls::ItemLayoutIndex(i,4);auto& p=o.buttons[slot];
-                    changed|=RelativeValue("X offset",p.x,origin.hud_buttons.buttons[slot].x);
-                    changed|=RelativeValue("Y offset",p.y,origin.hud_buttons.buttons[slot].y);
-                    if(ImGui::Button("Reset button")){p=origin.hud_buttons.buttons[slot];changed=true;}
-                    ImGui::TreePop();}ImGui::PopID();}
-            for(unsigned i=0;i<3;++i){ImGui::PushID(int(i)+2400);
-                ImGui::Text("Layout %u%s",i+1,o.saved[i]?"":" (empty)");ImGui::SameLine();
-                if(ImGui::Button("Save")){HudButtons::SaveSlot(o,i);changed=true;}
-                ImGui::SameLine();ImGui::BeginDisabled(!o.saved[i]);
-                if(ImGui::Button("Load"))changed|=HudButtons::LoadSlot(o,i);
-                ImGui::EndDisabled();ImGui::PopID();}
-            if(changed){HudButtons::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Item button layout saved":"Item button layout save FAILED";}
-            ImGui::TextWrapped("Changes apply live. Layout slots save only these six buttons. Offsets and scale are relative to their normal HUD positions.");
-        }
-        if(ImGui::CollapsingHeader("Song of Time reset items")) {
-            auto& o=state.settings.song_reset;bool changed=ImGui::Checkbox("Reset items on top screen",&o.enabled);
-            changed|=RelativeValue("Reset background X",o.background_x,origin.song_reset.background_x);
-            auto& brown=state.settings.inventory_menu;
-            bool brown_changed=RelativeValue("Reset background Y (shared)",brown.background.y,origin.inventory_menu.background.y);
-            brown_changed|=RelativeValue("Reset background scale (shared)",brown.background.scale,origin.inventory_menu.background.scale,LayoutUnit::Scale);
-            brown_changed|=RelativeValue("Reset shadow width (shared)",brown.shadow_width,origin.inventory_menu.shadow_width,LayoutUnit::Scale,0,LayoutLimit);
-            brown_changed|=ImGui::SliderFloat("Reset shadow opacity (shared)",&brown.shadow_opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            if(brown_changed){InventoryMenu::Apply(brown);changed=true;}
-            ImGui::TextWrapped("Two vertically stacked brown panels with a right shadow. X is specific to this screen; Y, scale and shadow are shared with the other brown backgrounds.");
-            constexpr const char* names[]{"Main item panel","Right item panel","Bottom item panel","Reset textbox"};
-            for(unsigned i=0;i<SongReset::Count;++i){ImGui::PushID(int(i)+1900);
-                if(ImGui::TreeNode(names[i])){auto& p=o.poses[i];
-                    changed|=RelativeValue("X",p.x,origin.song_reset.poses[i].x);
-                    changed|=RelativeValue("Y",p.y,origin.song_reset.poses[i].y);
-                    changed|=RelativeValue("Scale",p.scale,origin.song_reset.poses[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=origin.song_reset.poses[i];changed=true;}
-                    ImGui::TreePop();}ImGui::PopID();}
-            if(changed){SongReset::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Reset item settings saved":"Reset item settings save FAILED";}
-        }
-        if(ImGui::CollapsingHeader("Song of Double Time")) {
-            auto& o=state.settings.double_time;bool changed=ImGui::Checkbox("Double Time on top screen",&o.enabled);
-            changed|=ImGui::Checkbox("Only show current day",&o.current_day_only);
-            constexpr const char* names[]{"Background panel","Skip ahead prompt","Timeline / cursor / Link","Instructions","Skip / Cancel buttons"};
-            for(unsigned i=0;i<DoubleTime::Count;++i){ImGui::PushID(int(i)+1700);
-                if(ImGui::TreeNode(names[i])){auto& p=o.poses[i];
-                    changed|=RelativeValue("X",p.x,origin.double_time.poses[i].x);
-                    changed|=RelativeValue("Y",p.y,origin.double_time.poses[i].y);
-                    changed|=RelativeValue("Scale",p.scale,origin.double_time.poses[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=origin.double_time.poses[i];changed=true;}
-                    ImGui::TreePop();}ImGui::PopID();}
-            if(changed){DoubleTime::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Double Time settings saved":"Double Time settings save FAILED";}
-        }
-        if(ImGui::CollapsingHeader("Ocarina song list")) {
-            editing_songs=true;
-            if(!state.song_draft) {
-                state.song_draft=state.settings.song_list;
-                state.song_profile=SongList::current_has_scarecrow?1:0;
-            }
-            if(ImGui::Checkbox("Song list on top screen",&state.settings.song_list.enabled)) {
-                SongList::Apply(state.settings.song_list);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Song list saved":"Song list save FAILED";
-            }
-            ImGui::Combo("Layout",&state.song_profile,"Without Scarecrow's Song\0With Scarecrow's Song\0");
-            const bool learned=state.song_profile==1;
-            auto& o=state.song_draft->For(learned);
-            const auto& baseline=origin.song_list.For(learned);
-            bool changed=false;
-            changed|=RelativeValue("Song panel left X",o.panel_left,baseline.panel_left,LayoutUnit::Pixels, -LayoutLimit,o.panel_right-16);
-            changed|=RelativeValue("Song panel right X",o.panel_right,baseline.panel_right,LayoutUnit::Pixels, o.panel_left+16,LayoutLimit);
-            changed|=RelativeValue("Song grid X",o.songs.x,baseline.songs.x);
-            changed|=RelativeValue("Song grid Y",o.songs.y,baseline.songs.y);
-            float header_gap=o.songs.y-(o.banner.y+o.banner_height*o.banner.scale);
-            if(RelativeValue("Header-to-grid gap",header_gap,(baseline.songs.y-baseline.banner.y-baseline.banner_height*baseline.banner.scale))) {
-                o.songs.y=o.banner.y+o.banner_height*o.banner.scale+header_gap;changed=true;
-            }
-            changed|=ImGui::SliderFloat("Song panel darkness",&o.panel_darkness,0,1,"%.2f");
-            changed|=ImGui::ColorEdit3("Song panel overlay color",o.panel_color.data());
-            float color_opacity=o.panel_color_opacity*100.f;
-            if(ImGui::SliderFloat("Song panel color opacity",&color_opacity,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)) {
-                o.panel_color_opacity=color_opacity*.01f;changed=true;
-            }
-            hover_help("Adds color over the sidebar background only. 0% hides the color; 100% makes it solid. Song stones, text and the black edges keep their colors.");
-            changed|=RelativeValue("Song button scale",o.songs.scale,baseline.songs.scale,LayoutUnit::Scale);
-            changed|=ImGui::SliderFloat("Song stone darkness",&o.stone_darkness,0,1,"%.2f");
-            changed|=RelativeValue("Song row spacing",o.spacing,baseline.spacing);
-            changed|=RelativeValue("Song column spacing",o.column_spacing,baseline.column_spacing);
-            changed|=RelativeValue("Songs banner X",o.banner.x,baseline.banner.x);
-            changed|=RelativeValue("Songs banner Y",o.banner.y,baseline.banner.y);
-            changed|=RelativeValue("Songs banner scale",o.banner.scale,baseline.banner.scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset Songs banner")) {
-                const auto& defaults=baseline;
-                o.banner=defaults.banner;o.banner_width=defaults.banner_width;o.banner_height=defaults.banner_height;changed=true;
-            }
-            changed|=RelativeValue("Song name / notes X",o.staff.x,baseline.staff.x);
-            changed|=RelativeValue("Song name / notes Y",o.staff.y,baseline.staff.y);
-            changed|=RelativeValue("Song name / notes scale",o.staff.scale,baseline.staff.scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset song list")){o=baseline;
-                const SongList::Options defaults;
-                o.stone_darkness=defaults.stone_darkness;
-                o.panel_color=defaults.panel_color; o.panel_color_opacity=defaults.panel_color_opacity;
-                o.panel_darkness=defaults.panel_darkness; changed=true;}
-            if(ImGui::Button("Save song layout")) {
-                state.settings.song_list.For(learned)=o;
-                SongList::Apply(state.settings.song_list);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Song layout saved":"Song layout save FAILED";
-            }
-            {std::scoped_lock lock(SongList::layout_mutex);
-             if(changed || !SongList::preview || SongList::preview->learned!=learned)
-                 SongList::preview=SongList::Preview{learned,o};}
-        }
-        if(ImGui::CollapsingHeader("Ocarina prompts")) {
-            auto& o=state.settings.ocarina_prompt;
-            bool changed=ImGui::Checkbox("Show Songs / Cancel / Back prompts",&o.enabled);
-            changed|=RelativeValue("Ocarina prompts X",o.x,origin.ocarina_prompt.x);
-            changed|=RelativeValue("Ocarina prompts Y",o.y,origin.ocarina_prompt.y);
-            changed|=RelativeValue("Ocarina prompts scale",o.scale,origin.ocarina_prompt.scale,LayoutUnit::Scale);
-            changed|=RelativeValue("Vertical spacing",o.spacing,origin.ocarina_prompt.spacing);
-            changed|=RelativeValue("Ocarina button icon scale",o.icon_scale,origin.ocarina_prompt.icon_scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset ocarina prompts")){o=origin.ocarina_prompt;o.enabled=true;changed=true;}
-            if(changed){OcarinaPrompt::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Ocarina prompts saved":"Ocarina prompts save FAILED";}
-            ImGui::Text("Prompt status: %u",OcarinaPrompt::status.load());
-        }
-        if(ImGui::CollapsingHeader("File select prompts")) {
-            auto& o=state.settings.file_select_prompt;
-            bool changed=ImGui::Checkbox("Show Select / Back prompts",&o.enabled);
-            changed|=RelativeValue("File select prompts X",o.x,origin.file_select_prompt.x);
-            changed|=RelativeValue("File select prompts Y",o.y,origin.file_select_prompt.y);
-            changed|=RelativeValue("File select prompts scale",o.scale,origin.file_select_prompt.scale,LayoutUnit::Scale);
-            changed|=RelativeValue("Vertical spacing",o.spacing,origin.file_select_prompt.spacing);
-            changed|=RelativeValue("File select button icon scale",o.icon_scale,origin.file_select_prompt.icon_scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset file select prompts")){o=origin.file_select_prompt;o.enabled=true;changed=true;}
-            if(changed){FileSelectPrompt::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"File select prompts saved":"File select prompts save FAILED";}
-        }
-        if(ImGui::CollapsingHeader("File select")) {
-            auto& o=state.settings.file_select;
-            bool changed=ImGui::Checkbox("File select on top screen",&o.enabled);
-            changed|=keyboard_controls();
-            auto& shading=o.shading;
-            changed|=ImGui::SliderFloat("Stone and button shadow opacity",&shading.shadow_opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::TreeNode("Corner vignette")) {
-                changed|=ImGui::Checkbox("Enabled",&shading.vignette);
-                changed|=ImGui::SliderFloat("Top corners and bottom-left strength",&shading.strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Bottom-right strength",&shading.bottom_right,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=RelativeValue("Width",shading.width,origin.file_select.shading.width,LayoutUnit::Scale,0.05,1);
-                changed|=RelativeValue("Height",shading.height,origin.file_select.shading.height,LayoutUnit::Scale,0.05,1);
-                changed|=ImGui::SliderFloat("Softness",&shading.softness,.05f,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                if(ImGui::Button("Reset vignette")) {
-                    const float shadow=shading.shadow_opacity;
-                    shading={};shading.width=origin.file_select.shading.width;shading.height=origin.file_select.shading.height;shading.shadow_opacity=shadow;changed=true;
-                }
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Kokiri particles")) {
-                const auto controls=[&](FileParticles::Settings& p,const FileParticles::Settings& base,
-                                        const FileParticles::Settings& defaults) {
-                    changed|=ImGui::Checkbox("Enabled",&p.enabled);
-                    changed|=ImGui::Checkbox("Custom particle color",&p.custom_color);
-                    if(p.custom_color)changed|=ImGui::ColorEdit3("Particle color",p.color.data());
-                    changed|=ImGui::SliderInt("Density",&p.density,0,64);
-                    changed|=ImGui::SliderFloat("Opacity",&p.opacity,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Glow strength",&p.glow,0,2,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Background light strength",&p.light_strength,0,1,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=RelativeValue("Background light radius",p.light_radius,base.light_radius,LayoutUnit::Scale,0.25,3);
-                    changed|=RelativeValue("Size",p.size,base.size,LayoutUnit::Scale,0.25,3);
-                    changed|=ImGui::SliderFloat("Drift speed",&p.speed,0,3,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Spin speed",&p.spin,0,3,"%.2fx",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::Checkbox("Varied particles",&p.variations);
-                    if(ImGui::Button("Reset particles")){p=defaults;p.size=base.size;p.light_radius=base.light_radius;changed=true;}
-                };
-                controls(o.particles,origin.file_select.particles,{});
-                if(ImGui::TreeNode("Second layer")) {
-                    controls(o.secondary_particles,origin.file_select.secondary_particles,FileParticles::SecondaryDefaults);
-                    ImGui::TreePop();
-                }
-                ImGui::TreePop();
-            }
-            changed|=RelativeValue("Highlighted size increase",o.focus_growth,origin.file_select.focus_growth,
-                LayoutUnit::ScreenPercent,0,.5f);
-            changed|=ImGui::SliderFloat("Selection transition time",&o.focus_seconds,0.f,.3f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::TextWrapped("File stones and Start, Copy, Erase and Options grow on selection. Zero seconds makes the change instant.");
-            changed|=ImGui::SliderFloat("File and action slide ease-out",&o.detail_ease,1.f,4.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::Checkbox("Brown Majora panels",&o.brown_panels);
-            if(o.brown_panels) {
-                changed|=ImGui::SliderFloat("Left panel darkness",&o.panel_darkness[0],0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                changed|=ImGui::SliderFloat("Right panel darkness",&o.panel_darkness[1],0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            }
-            if(ImGui::TreeNode("Green header background")) {
-                auto& p=o.header;
-                changed|=RelativeValue("X",p.x,origin.file_select.header.x);
-                changed|=RelativeValue("Y",p.y,origin.file_select.header.y);
-                changed|=RelativeValue("Scale X",p.scale_x,origin.file_select.header.scale_x,LayoutUnit::Scale);
-                changed|=RelativeValue("Scale Y",p.scale_y,origin.file_select.header.scale_y,LayoutUnit::Scale);
-                if(ImGui::Button("Reset header background")){p=origin.file_select.header;changed=true;}
-                ImGui::TextWrapped("Moves the green strip and its shadow on file select. Move Y upward to take the strip offscreen.");
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Select file title")) {
-                auto& t=o.title;
-                changed|=RelativeValue("X",t.x,origin.file_select.title.x);
-                changed|=RelativeValue("Y",t.y,origin.file_select.title.y);
-                changed|=RelativeValue("Scale",t.scale,origin.file_select.title.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset select file title")){t=origin.file_select.title;changed=true;}
-                ImGui::TextWrapped("Moves and scales the Select file title with the header by default. These controls add an independent adjustment.");
-                ImGui::TreePop();
-            }
-            constexpr std::array<const char*,NativeFileSelect::Count> names{"Save summary panel","File stones","Prompt box","Start / Copy / Erase / Options","Confirmation popup"};
-            for(unsigned i=0;i<NativeFileSelect::Count;++i) {
-                ImGui::PushID(int(i)+1100);
-                if(ImGui::TreeNode(names[i])) {
-                    auto& p=o.poses[i];
-                    if(i==NativeFileSelect::Files)changed|=RelativeValue("Extra spacing",o.stone_spacing,origin.file_select.stone_spacing);
-                    if(i==NativeFileSelect::Files) {
-                        changed|=ImGui::SliderFloat("Entrance ease-out",&o.entrance_ease,1.f,3.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                        ImGui::TextWrapped("1 is linear. Higher values slow the blocks more as they approach their destination. Applies when entering file select.");
-                    }
-                    changed|=RelativeValue("X",p.x,origin.file_select.poses[i].x);
-                    changed|=RelativeValue("Y",p.y,origin.file_select.poses[i].y);
-                    changed|=RelativeValue("Scale",p.scale,origin.file_select.poses[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=origin.file_select.poses[i];if(i==NativeFileSelect::Files){o.stone_spacing=origin.file_select.stone_spacing;o.entrance_ease=2;}changed=true;}
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            if(changed){NativeFileSelect::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"File select settings saved":"File select settings save FAILED";}
-            ImGui::TextWrapped("Choosing a file slides the stones out and eases the summary and action buttons into their configured positions. Back returns to the stones. Selection highlights follow them. Back remains on the bottom; touch targets retain their original positions.");
-        }
-        if(ImGui::CollapsingHeader("Bomber's Notebook")) {
-            auto& o=state.settings.notebook_live;
-            bool changed=ImGui::Checkbox("Native notebook controls",&o.enabled);
-            changed|=ImGui::SliderFloat("Background darkness",&o.background_darkness,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::Checkbox("Hide event row colors",&o.hide_event_colors);
-            changed|=ImGui::Checkbox("Extend last event color to bottom",&o.extend_last_event_color);
-            changed|=ImGui::Checkbox("Fade below last event",&o.fade_last_event_color);
-            if (o.fade_last_event_color) {
-                changed|=ImGui::SliderFloat("Fade length",&o.event_fade_rows,0.f,4.f,"%.2f rows",ImGuiSliderFlags_AlwaysClamp);
-                ImGui::TextDisabled("The fade replaces the solid extension while event row colors are visible.");
-            }
-            static bool row_capture_pending=false;
-            if(ImGui::Button("Capture event rows (15 seconds)")) {
-                NotebookRows::StartCapture();row_capture_pending=true;
-                state.status="Capturing rows: close F1, close and reopen Event Notes, then close it again. After 15 seconds reopen this section to save.";
-            }
-            if(row_capture_pending&&NotebookRows::Now()>=NotebookRows::capture_until.load()) {
-                QByteArray bytes;
-                {std::scoped_lock lock(NotebookRows::capture_mutex);
-                    for(const auto& line:NotebookRows::capture_lines){bytes+=QByteArray::fromStdString(line);bytes+='\n';}}
-                if(bytes.isEmpty())bytes="No row hook observations during capture.\n";
-                QSaveFile file(state.directory+"notebook-row-capture.txt");
-                const bool ok=file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();
-                state.status=ok?"Saved notebook-row-capture.txt":"Row capture save FAILED";
-                row_capture_pending=false;
-            }
-            changed|=ImGui::Checkbox("Expand Event Notes list",&o.expanded_rows);
-            ImGui::TextWrapped("Enlarges the description on Event Notes and Schedule. Reopen the notebook after changing the layout.");
-            ImGui::BeginDisabled(!o.expanded_rows);
-            changed|=ImGui::Checkbox("Show tenth event row",&o.show_tenth_event_row);
-            ImGui::EndDisabled();
-            changed|=ImGui::SliderFloat("Event and Schedule row selection transition",&o.event_focus_seconds,0.f,.30f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::Checkbox("Smooth event list scrolling",&o.smooth_scroll);
-            ImGui::BeginDisabled(!o.smooth_scroll);
-            changed|=ImGui::SliderFloat("Event list scroll duration",&o.scroll_seconds,0.f,.3f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-            changed|=ImGui::Checkbox("Enlarge selected Schedule row",&o.enlarge_schedule_row);
-            changed|=ImGui::Checkbox("Smooth Schedule scrolling",&o.smooth_schedule_scroll);
-            ImGui::BeginDisabled(!o.smooth_schedule_scroll);
-            changed|=ImGui::SliderFloat("Schedule scroll duration",&o.schedule_scroll_seconds,0.f,.3f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-            changed|=ImGui::Checkbox("Start event rows moving immediately on close",&o.immediate_event_exit);
-            constexpr std::array<const char*,NativeNotebook::Count> names{"Event list","Event details panel","Legacy character icon bar","Schedule grid","Schedule caption + portrait","Event Notes arrows","Legacy down arrow","Event Notes scrollbar","Schedule scrollbar","Schedule arrows","Alarm popup","Event map popup","Set Alarm card","Schedule timeline card"};
-            for(unsigned i=0;i<NativeNotebook::Count;++i) {
-                if(i==2||i==4||i==6||i==7)continue; // Shared description and scrollbar controls.
-                ImGui::PushID(int(i)+900);
-                if(ImGui::TreeNode(i==1?"Notebook description panel":i==8?"Notebook scrollbars":names[i])) {
-                    auto& p=o.poses[i];
-                    changed|=RelativeValue("X",p.x,origin.notebook_live.poses[i].x);
-                    changed|=RelativeValue("Y",p.y,origin.notebook_live.poses[i].y);
-                    if(i<5||i>=10)changed|=RelativeValue("Scale",p.scale,origin.notebook_live.poses[i].scale,LayoutUnit::Scale);
-                    if(i==NativeNotebook::AlarmCard) {
-                        changed|=ImGui::SliderFloat("Animation speed",&o.alarm_speed,.25f,4.f,"%.2f×",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Ease-in time",&o.alarm_ease_in,0.f,.5f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
-                        changed|=ImGui::SliderFloat("Ease-out time",&o.alarm_ease_out,0.f,.5f,"%.2f s",ImGuiSliderFlags_AlwaysClamp);
-                    }
-                    if(i==10) {
-                        changed|=RelativeValue("Box width",o.popup_width,origin.notebook_live.popup_width,LayoutUnit::Scale);
-                        changed|=RelativeValue("Box height",o.popup_height,origin.notebook_live.popup_height,LayoutUnit::Scale);
-                    }
-                    if(ImGui::Button("Reset")) {
-                        const auto& base=origin.notebook_live;
-                        p=base.poses[i];
-                        if(i==10){o.popup_width=base.popup_width;o.popup_height=base.popup_height;}
-                        if(i==NativeNotebook::AlarmCard){
-                            o.alarm_speed=base.alarm_speed;o.alarm_ease_in=base.alarm_ease_in;o.alarm_ease_out=base.alarm_ease_out;
+                        static QString selected_backup;
+                        const auto folder = state.directory + "settings-backups/";
+                        const auto files = QDir(folder).entryList({"*.json"}, QDir::Files,
+                                                                  QDir::Name | QDir::Reversed);
+                        if (ImGui::BeginCombo("Backup",
+                                              selected_backup.isEmpty()
+                                                  ? "Choose a backup"
+                                                  : selected_backup.toUtf8().constData())) {
+                            for (const auto& name : files)
+                                if (ImGui::Selectable(name.toUtf8().constData(),
+                                                      name == selected_backup))
+                                    selected_backup = name;
+                            ImGui::EndCombo();
                         }
-                        changed=true;
-                    }
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            if(ImGui::TreeNode("Event note buttons")) {
-                changed|=RelativeValue("X offset",o.prompt_x,origin.notebook_live.prompt_x);
-                changed|=RelativeValue("Scale",o.prompt_scale,origin.notebook_live.prompt_scale,LayoutUnit::Scale);
-                changed|=RelativeValue("Button icon scale",o.prompt_icon_scale,origin.notebook_live.prompt_icon_scale,LayoutUnit::Scale);
-                ImGui::TextUnformatted("Button icons share a column on both notebook pages. Labels extend to the left.");
-                changed|=ImGui::Checkbox("A — Schedule details",&o.event_prompt);
-                changed|=RelativeValue("Schedule details Y",o.prompt_y,origin.notebook_live.prompt_y);
-                changed|=ImGui::Checkbox("X — View Map",&o.map_prompt);
-                changed|=RelativeValue("View Map Y",o.map_prompt_y,origin.notebook_live.map_prompt_y);
-                changed|=ImGui::Checkbox("R — View schedule",&o.schedule_prompt);
-                changed|=RelativeValue("View schedule Y",o.schedule_prompt_y,origin.notebook_live.schedule_prompt_y);
-                if(ImGui::Button("Reset event note buttons")) {
-                    o.event_prompt=o.map_prompt=o.schedule_prompt=true;o.prompt_x=origin.notebook_live.prompt_x;o.prompt_scale=origin.notebook_live.prompt_scale;o.prompt_icon_scale=origin.notebook_live.prompt_icon_scale;
-                    o.prompt_y=origin.notebook_live.prompt_y;o.map_prompt_y=origin.notebook_live.map_prompt_y;o.schedule_prompt_y=origin.notebook_live.schedule_prompt_y;changed=true;
-                }
-                ImGui::TreePop();
-            }
-            if(changed){NativeNotebook::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Notebook settings saved":"Notebook settings save FAILED";}
-            const auto schedule_state=NativeNotebook::schedule_status.load();
-            constexpr std::array<const char*,6> schedule_states{"waiting for Schedule","schedule grid not submitted",
-                "checking schedule","caption layout guard failed","grid layout guard failed","active"};
-            ImGui::Text("Schedule: %s",schedule_states[std::min(schedule_state,5u)]);
-            ImGui::TextWrapped("Live native event-list, description and character-bar transforms. Touch targets retain their original positions.");
-        }
-        if(ImGui::CollapsingHeader("Map menu")) {
-            auto& o=state.settings.dungeon_map;
-            bool changed=ImGui::Checkbox("Dungeon map on top screen",&o.enabled);
-            if(ImGui::TreeNode("L - Items prompt")) {
-                ImGui::TextUnformatted("Whole prompt");
-                ImGui::TextWrapped("World and dungeon maps. Positive X moves right. Uses the map and item-selection prompt opacity.");
-                auto& b=state.settings.map_items_prompt.pose;
-                changed|=RelativeValue("X",b.x,origin.map_items_prompt.pose.x);
-                changed|=RelativeValue("Y",b.y,origin.map_items_prompt.pose.y);
-                changed|=RelativeValue("Scale",b.scale,origin.map_items_prompt.pose.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset global pose")) {b=origin.map_items_prompt.pose;changed=true;}
-                const char* labels[]={"L button","Red arrow","Items text"};
-                for(unsigned i=0;i<3;++i) {
-                    if(ImGui::TreeNode(labels[i])) {
-                        auto& p=state.settings.map_items_prompt.elements[i];
-                        changed|=RelativeValue("X",p.x,origin.map_items_prompt.elements[i].x);
-                        changed|=RelativeValue("Y",p.y,origin.map_items_prompt.elements[i].y);
-                        changed|=RelativeValue("Scale",p.scale,origin.map_items_prompt.elements[i].scale,LayoutUnit::Scale);
-                        if(ImGui::Button("Reset")) {p=origin.map_items_prompt.elements[i];changed=true;}
-                        ImGui::TreePop();
-                    }
-                }
-                if(ImGui::Button("Reset entire Items prompt")) {b=origin.map_items_prompt.pose;state.settings.map_items_prompt.elements=origin.map_items_prompt.elements;changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Song of Soaring")) {
-                if(ImGui::TreeNode("Original Select text and icon")) {
-                    auto& p=state.settings.soaring_native_select;
-                    changed|=RelativeValue("X",p.x,origin.soaring_native_select.x);
-                    changed|=RelativeValue("Y",p.y,origin.soaring_native_select.y);
-                    changed|=RelativeValue("Scale",p.scale,origin.soaring_native_select.scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Original position")){p={};changed=true;}
-                    ImGui::SameLine();if(ImGui::Button("Move offscreen")){p.y=400;changed=true;}
-                    ImGui::TreePop();
-                }
-                if(ImGui::TreeNode("Circle Pad Select prompt")) {
-                    auto& p=state.settings.soaring_select_prompt;
-                    changed|=RelativeValue("X",p.x,origin.soaring_select_prompt.x);
-                    changed|=RelativeValue("Y",p.y,origin.soaring_select_prompt.y);
-                    changed|=RelativeValue("Scale",p.scale,origin.soaring_select_prompt.scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=origin.soaring_select_prompt;changed=true;}
-                    ImGui::TreePop();
-                }
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("No Map label")) {
-                auto& p=o.no_map_label;
-                const auto base=origin.dungeon_map.no_map_label;
-                changed|=RelativeValue("X",p.x,base.x);
-                changed|=RelativeValue("Y",p.y,base.y);
-                changed|=RelativeValue("Scale",p.scale,base.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){p=base;changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("World map parchment banner")) {
-                auto& p=state.settings.world_map_banner;
-                changed|=RelativeValue("X",p.x,origin.world_map_banner.x);
-                changed|=RelativeValue("Y",p.y,origin.world_map_banner.y);
-                changed|=RelativeValue("Scale",p.scale,origin.world_map_banner.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){p=origin.world_map_banner;changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("World map original Zoom texture")) {
-                auto& p=state.settings.world_map_native_zoom;
-                changed|=RelativeValue("X",p.x,origin.world_map_native_zoom.x);
-                changed|=RelativeValue("Y",p.y,origin.world_map_native_zoom.y);
-                changed|=RelativeValue("Scale",p.scale,origin.world_map_native_zoom.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Move offscreen")){p.y=400;changed=true;}
-                ImGui::SameLine();if(ImGui::Button("Reset")){p=origin.world_map_native_zoom;changed=true;}
-                ImGui::TextWrapped("Moves both original Zoom In and Zoom Out artwork. The new X/text prompt is independent.");
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("World map X Zoom prompt")) {
-                auto& p=state.settings.world_map_zoom_prompt;
-                changed|=RelativeValue("X",p.x,origin.world_map_zoom_prompt.x);
-                changed|=RelativeValue("Y",p.y,origin.world_map_zoom_prompt.y);
-                changed|=RelativeValue("Scale",p.scale,origin.world_map_zoom_prompt.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){p=origin.world_map_zoom_prompt;changed=true;}
-                ImGui::TextWrapped("Switches between Zoom in and Zoom out with the map. Uses the map and item-selection prompt opacity.");
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Dungeon map buttons")) {
-                auto& p=o.prompts;
-                changed|=RelativeValue("X offset",p.x,origin.dungeon_map.prompts.x);
-                changed|=RelativeValue("Y offset",p.y,origin.dungeon_map.prompts.y);
-                changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.prompts.scale,LayoutUnit::Scale);
-                changed|=RelativeValue("Button icon scale",p.icon_scale,origin.dungeon_map.prompts.icon_scale,LayoutUnit::Scale);
-                changed|=RelativeValue("Spacing",p.spacing,origin.dungeon_map.prompts.spacing);
-                if(ImGui::Button("Reset dungeon map buttons")){p=origin.dungeon_map.prompts;o.prompt_group=origin.dungeon_map.prompt_group;changed=true;}
-                ImGui::TextWrapped("One layout for Move map, A Zoom, Move cursor and B Return. All rows share the same text size, icon size and alignment. Move map fades without shifting the other rows.");
-                ImGui::TreePop();
-            }
-            changed|=ImGui::SliderFloat("Extend item and floor shadows upward",&o.item_floor_shadow_up,0.f,240.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Extend outer map shadows upward",&o.shadow_extension_up,0.f,240.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Top map strip blend",&o.top_blend,0.f,64.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderFloat("Room edge fade",&o.edge_fade,0.f,64.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
-            if(ImGui::TreeNode("Dungeon map arrows")) {
-                changed|=RelativeValue("Scale (all four)",o.arrow_scale,origin.dungeon_map.arrow_scale,LayoutUnit::Scale);
-                constexpr std::array<const char*,4> labels{"Up arrow","Down arrow","Left arrow","Right arrow"};
-                for(unsigned i=0;i<4;++i)if(ImGui::TreeNode(labels[i])) {
-                    changed|=RelativeValue("X",o.arrow_offsets[i][0],origin.dungeon_map.arrow_offsets[i][0]);
-                    changed|=RelativeValue("Y",o.arrow_offsets[i][1],origin.dungeon_map.arrow_offsets[i][1]);
-                    if(ImGui::Button("Reset position")){o.arrow_offsets[i]=origin.dungeon_map.arrow_offsets[i];changed=true;}
-                    ImGui::TreePop();
-                }
-                if(ImGui::Button("Reset all arrows")){o.arrow_scale=origin.dungeon_map.arrow_scale;o.arrow_offsets=origin.dungeon_map.arrow_offsets;changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Dungeon side panels")) {
-                changed|=ImGui::Checkbox("Show brown side panels",&o.side_panels);
-                float darkness=o.panel_darkness*100;
-                if(ImGui::SliderFloat("Darkness",&darkness,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){o.panel_darkness=darkness/100;changed=true;}
-                for(unsigned i=0;i<2;++i)if(ImGui::TreeNode(i?"Right panel":"Left panel")) {
-                    auto& p=o.panels[i];
-                    changed|=RelativeValue("X",p.x,origin.dungeon_map.panels[i].x);
-                    changed|=RelativeValue("Y",p.y,origin.dungeon_map.panels[i].y);
-                    changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.panels[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=origin.dungeon_map.panels[i];changed=true;}
-                    ImGui::TreePop();
-                }
-                if(ImGui::Button("Reset side panels")){o.side_panels=true;o.panel_darkness=0;o.panels=origin.dungeon_map.panels;changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Dungeon top brown strip")) {
-                changed|=ImGui::Checkbox("Show top strip",&o.top_strip);
-                ImGui::TextWrapped("Four full panels joined horizontally. Uses the side panels' Darkness setting.");
-                auto& p=o.top_panel;
-                changed|=RelativeValue("X",p.x,origin.dungeon_map.top_panel.x);
-                changed|=RelativeValue("Y",p.y,origin.dungeon_map.top_panel.y);
-                changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.top_panel.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset strip")){o.top_strip=true;p=origin.dungeon_map.top_panel;changed=true;}
-                ImGui::TreePop();
-            }
-            constexpr std::array<const char*,DungeonMap::Count> labels{
-                "Map, markers and magnifying cursor", "Map background", "Dungeon items and counts",
-                "Floor selector", "Location name", "B Return button", "A Zoom button", "Item preview model", "Item description box", "Magnifying glass"};
-            for(unsigned i=0;i<DungeonMap::Count;++i) {
-                ImGui::PushID(int(i)+1800);
-                if(i!=DungeonMap::Zoom&&ImGui::TreeNode(labels[i])) {
-                    auto& p=o.poses[i];const bool model=i==DungeonMap::Model;
-                    changed|=RelativeValue("X",p.x,origin.dungeon_map.poses[i].x,model?LayoutUnit::Model:LayoutUnit::Pixels);
-                    changed|=RelativeValue("Y",p.y,origin.dungeon_map.poses[i].y,model?LayoutUnit::Model:LayoutUnit::Pixels);
-                    changed|=RelativeValue("Scale",p.scale,origin.dungeon_map.poses[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")){p=origin.dungeon_map.poses[i];changed=true;}
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            ImGui::TextWrapped("Outside dungeons, shows only the world map and disables A map zoom. X world-map zoom stays native. Soaring is unchanged. Touch targets retain their original positions.");
-            ImGui::Text("Map mode: %s",DungeonMap::status.load()==2?"dungeon":DungeonMap::status.load()==1?"world":"waiting / guarded");
-            if(changed){DungeonMap::Apply(o);ItemsMapPrompt::ApplyReturn(state.settings.map_items_prompt);WorldMapPrompt::Apply(state.settings.world_map_zoom_prompt);WorldMapPrompt::ApplyNative(state.settings.world_map_native_zoom);WorldMapPrompt::ApplyBanner(state.settings.world_map_banner);WorldMapPrompt::ApplySelect(state.settings.soaring_native_select,state.settings.soaring_select_prompt);state.status=state.settings.Save(state.directory+"presentation.json")?"Map settings saved":"Map settings save FAILED";}
-        }
-        if(ImGui::CollapsingHeader("Gear menu")) {
-            auto& options=state.settings.inventory_menu.gear;
-            bool changed=ImGui::Checkbox("Gear panels on top screen",&options.enabled);
-            constexpr std::array<const char*,GearMenu::Count> labels{
-                "Main panel and gear", "Right-hand strip", "Brown background", "Buttons", "Rotating model", "Description", "Photo and border"};
-            for(unsigned i=0;i<GearMenu::Count;++i) {
-                if(i==GearMenu::Background||i==GearMenu::Model||i==GearMenu::Description)continue;
-                ImGui::PushID(int(i)+700);
-                if(ImGui::TreeNode(labels[i])) {
-                    auto& p=options.poses[i];
-                    if(i==GearMenu::Right) {
-                        changed|=ImGui::Checkbox("Horizontal strip",&options.horizontal);
-                        if(ImGui::Button("Place above main panel")) {
-                            options.horizontal=true;p.x=options.poses[GearMenu::Panel].x-260.f;
-                            p.y=options.poses[GearMenu::Panel].y-56.f*p.scale-4.f;changed=true;
-                        }
-                    }
-                    changed|=RelativeValue("X",p.x,origin.inventory_menu.gear.poses[i].x);
-                    changed|=RelativeValue("Y",p.y,origin.inventory_menu.gear.poses[i].y);
-                    changed|=RelativeValue("Scale",p.scale,origin.inventory_menu.gear.poses[i].scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")) {p=origin.inventory_menu.gear.poses[i];changed=true;}
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            ImGui::TextWrapped("Model and description X/Y/scale are shared with Items and Masks under Inventory item menu. Panel contents and selection cursor move together. Touch targets retain their original positions.");
-            if(changed) {
-                GearMenu::Apply(options);
-                state.status=state.settings.Save(state.directory+"presentation.json") ? "Gear settings saved" : "Gear settings save FAILED";
-            }
-        }
-        if(ImGui::CollapsingHeader("Inventory item menu")) {
-            auto& options=state.settings.inventory_menu;
-            bool changed=ImGui::Checkbox("Item grid on top screen",&options.enabled);
-            changed|=RelativeValue("Panel X",options.x,origin.inventory_menu.x);
-            changed|=RelativeValue("Panel Y",options.y,origin.inventory_menu.y);
-            changed|=RelativeValue("Panel scale",options.scale,origin.inventory_menu.scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset inventory panel")) { options.x=origin.inventory_menu.x; options.y=origin.inventory_menu.y; options.scale=origin.inventory_menu.scale; changed=true; }
-            ImGui::SameLine();
-            if(ImGui::Button("Native grid size")) { options.scale=1.f; changed=true; }
-            if(ImGui::TreeNode("Masks grid adjustments")) {
-                ImGui::TextWrapped("Offsets from the shared panel position; scale multiplies the shared panel scale.");
-                changed|=RelativeValue("Masks X offset",options.masks_x,origin.inventory_menu.masks_x);
-                changed|=RelativeValue("Masks Y offset",options.masks_y,origin.inventory_menu.masks_y);
-                changed|=RelativeValue("Masks scale multiplier",options.masks_scale,origin.inventory_menu.masks_scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset Masks adjustments")) {
-                    options.masks_x=origin.inventory_menu.masks_x;options.masks_y=origin.inventory_menu.masks_y;options.masks_scale=origin.inventory_menu.masks_scale;changed=true;
-                }
-                ImGui::TreePop();
-            }
-            ImGui::Separator();
-            changed|=ImGui::Checkbox("High-resolution pause background",&options.high_res_pause);
-            ImGui::TextWrapped("Reopen the menu after enabling to capture a fresh background.");
-            ImGui::Text("Pause capture: %ux | %u textures",PauseCapture::captured_scale.load(),PauseCapture::bound_textures.load());
-            changed|=ImGui::Checkbox("Animate Items / Masks panel and equipped bar",&options.shared_slide);
-            ImGui::TextWrapped("With the horizontal bar enabled, the vertically stacked brown backgrounds and grid slide left; the equipped strip and top bar slide upward together. Opening and closing move at constant speed.");
-            changed|=ImGui::Checkbox("Horizontal equipped-item bar",&options.bar_enabled);
-            changed|=RelativeValue("Bar X",options.bar_x,origin.inventory_menu.bar_x);
-            changed|=RelativeValue("Bar Y",options.bar_y,origin.inventory_menu.bar_y);
-            changed|=RelativeValue("Bar scale",options.bar_scale,origin.inventory_menu.bar_scale,LayoutUnit::Scale);
-            changed|=RelativeValue("Slot spacing",options.bar_spacing,origin.inventory_menu.bar_spacing);
-            const auto bar_content = [&](const char* label, NativeInventory::ButtonPose& pose,const NativeInventory::ButtonPose& initial) {
-                if (!ImGui::TreeNode(label)) return;
-                changed |= RelativeValue("X offset",pose.x,initial.x);
-                changed |= RelativeValue("Y offset",pose.y,initial.y);
-                changed |= RelativeValue("Scale",pose.scale,initial.scale,LayoutUnit::Scale);
-                if (ImGui::Button("Reset")) { pose = initial; changed = true; }
-                ImGui::TreePop();
-            };
-            bar_content("Button letters (I, X, Y, II)", options.bar_letters,origin.inventory_menu.bar_letters);
-            bar_content("Equipped item icons", options.bar_items,origin.inventory_menu.bar_items);
-            if(ImGui::Button("Place bar above grid")) {
-                options.bar_x=options.x; options.bar_y=options.y-64.f*options.bar_scale-4.f; changed=true;
-            }
-            ImGui::Separator();
-            ImGui::TextUnformatted("Description — Items / Masks / Gear");
-            changed|=RelativeValue("Description X",options.description_x,origin.inventory_menu.description_x);
-            changed|=RelativeValue("Description Y",options.description_y,origin.inventory_menu.description_y);
-            changed|=RelativeValue("Description scale",options.description_scale,origin.inventory_menu.description_scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset item description")) {
-                options.description_x=origin.inventory_menu.description_x;options.description_y=origin.inventory_menu.description_y;options.description_scale=origin.inventory_menu.description_scale; changed=true;
-            }
-            ImGui::Separator();
-            ImGui::TextUnformatted("Rotating model — Items / Masks / Gear");
-            changed|=RelativeValue("Model X",options.model_x,origin.inventory_menu.model_x,LayoutUnit::Model);
-            changed|=RelativeValue("Model Y",options.model_y,origin.inventory_menu.model_y,LayoutUnit::Model);
-            changed|=RelativeValue("Model scale",options.model_scale,origin.inventory_menu.model_scale,LayoutUnit::Scale);
-            if(ImGui::Button("Reset item model")) {
-                options.model_x=origin.inventory_menu.model_x;options.model_y=origin.inventory_menu.model_y;options.model_scale=origin.inventory_menu.model_scale; changed=true;
-            }
-            ImGui::TextWrapped("Live offsets from the original positions. Model offsets use 3D units; small adjustments are best. Positive X moves right; positive Y moves down.");
-            ImGui::Separator();
-            changed|=ImGui::Checkbox("Menu buttons on top screen",&options.buttons_enabled);
-            const char* button_names[]={"Back button","Gear button","Masks button","Items button"};
-            for(unsigned i=0;i<4;++i) {
-                ImGui::PushID(button_names[i]);
-                if(ImGui::TreeNode(button_names[i])) {
-                    auto& b=i==1?options.gear_button:options.buttons[i?i-1:0];
-                    const auto& initial=i==1?origin.inventory_menu.gear_button:origin.inventory_menu.buttons[i?i-1:0];
-                    changed|=RelativeValue("X",b.x,initial.x);
-                    changed|=RelativeValue("Y",b.y,initial.y);
-                    changed|=RelativeValue("Scale",b.scale,initial.scale,LayoutUnit::Scale);
-                    if(ImGui::Button("Reset")) {b=initial;changed=true;}
-                    ImGui::TreePop();
-                }
-                ImGui::PopID();
-            }
-            if(ImGui::TreeNode("Menu button prompts")) {
-                auto& h=options.help;
-                changed|=ImGui::Checkbox("Show prompts",&h.enabled);
-                float opacity=h.opacity*100;
-                if(ImGui::SliderFloat("Map and item-selection prompt opacity",&opacity,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){h.opacity=opacity/100;changed=true;}
-                hover_help("Applies to the Items / Map and world map zoom prompts, and to Choose / Cancel when giving an item or mask.");
-                int arrangement=h.horizontal?1:0;
-                if(ImGui::Combo("Arrangement",&arrangement,"Vertical\0Horizontal\0")){h.horizontal=arrangement==1;changed=true;}
-                changed|=RelativeValue("Prompt spacing",h.spacing,origin.inventory_menu.help.spacing);
-                changed|=RelativeValue("Button / text spacing",h.button_gap,origin.inventory_menu.help.button_gap);
-                changed|=RelativeValue("Button size",h.button_scale,origin.inventory_menu.help.button_scale,LayoutUnit::Scale);
-                changed|=RelativeValue("Text size",h.text_scale,origin.inventory_menu.help.text_scale,LayoutUnit::Scale);
-                if(!h.horizontal)changed|=RelativeValue("Group X",h.pose.x,origin.inventory_menu.help.pose.x);
-                changed|=RelativeValue("Group Y",h.pose.y,origin.inventory_menu.help.pose.y);
-                changed|=RelativeValue("Group scale",h.pose.scale,origin.inventory_menu.help.pose.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset prompts")){h=origin.inventory_menu.help;h.enabled=true;h.horizontal=false;h.opacity=1;
-                    h.vignette.enabled=true;h.vignette.opacity=MenuHelp::BottomVignette{}.opacity;changed=true;}
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("R - Map prompt")) {
-                ImGui::TextUnformatted("Whole prompt");
-                ImGui::TextWrapped("Edit L / Items separately under Map menu.");
-                auto& b=options.map_prompt;
-                changed|=RelativeValue("X",b.x,origin.inventory_menu.map_prompt.x);
-                changed|=RelativeValue("Y",b.y,origin.inventory_menu.map_prompt.y);
-                changed|=RelativeValue("Scale",b.scale,origin.inventory_menu.map_prompt.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset global pose")) {b=origin.inventory_menu.map_prompt;changed=true;}
-                const char* labels[]={"R button","Red arrow","Map text"};
-                for(unsigned i=0;i<3;++i) {
-                    if(ImGui::TreeNode(labels[i])) {
-                        auto& p=options.map_prompt_elements[i];
-                        changed|=RelativeValue("X",p.x,origin.inventory_menu.map_prompt_elements[i].x);
-                        changed|=RelativeValue("Y",p.y,origin.inventory_menu.map_prompt_elements[i].y);
-                        changed|=RelativeValue("Scale",p.scale,origin.inventory_menu.map_prompt_elements[i].scale,LayoutUnit::Scale);
-                        if(ImGui::Button("Reset")) {p=origin.inventory_menu.map_prompt_elements[i];changed=true;}
-                        ImGui::TreePop();
-                    }
-                }
-                if(ImGui::Button("Reset entire Map prompt")) {b=origin.inventory_menu.map_prompt;options.map_prompt_elements=origin.inventory_menu.map_prompt_elements;changed=true;}
-                ImGui::TreePop();
-            }
-            ImGui::TextWrapped("Button offsets are relative to their original positions. Scaling keeps each button anchored. Requires Item grid on top screen; touch targets retain their original positions.");
-            ImGui::Separator();
-            changed|=ImGui::Checkbox("Brown background on top screen",&options.background_enabled);
-            ImGui::TextWrapped("Background placement and shadow: see Shared brown backgrounds.");
-            if(changed) {
-                InventoryMenu::Apply(options);
-                if (inspection_paused.load()) step_requested.store(true);
-                state.status=state.settings.Save(state.directory+"presentation.json") ?
-                    "Inventory settings saved" : "Inventory settings save FAILED";
-            }
-            ImGui::TextWrapped("Live position and scale for the Items grid, icons and quantities. Negative Y moves upward. The horizontal bar keeps slot frames, labels and icons upright. Navigation and touch input retain their original arrangement.");
-            ImGui::Text("Native inventory: %s | separate icons: %u",NativeInventory::status.load()==2?"active":
-                NativeInventory::status.load()>=3?"guarded / unsupported layout":"waiting for Items menu",NativeInventory::routed_icons.load());
-        }
-        if(ImGui::CollapsingHeader("Submenu headers")) {
-            const auto base = SubmenuHeader::InstalledPose();
-            auto options = state.settings.live_submenu_header ? state.settings.submenu_header : base;
-            const auto& original_header=origin.submenu_header;
-            bool changed = false;
-            for(const auto& field:SubmenuHeader::Fields)
-                changed |= RelativeValue(field.label,options.*field.member,original_header.*field.member,
-                    field.lo>0 ? LayoutUnit::Scale : LayoutUnit::Pixels);
-            if(ImGui::Button("Widescreen header preset")) {options=SubmenuHeader::Widescreen();changed=true;}
-            ImGui::SameLine();
-            if(ImGui::Button("Background-only test")) {options=SubmenuHeader::Options{};changed=true;}
-            if(ImGui::Button("Restore installed header")) {options=base;changed=true;}
-            ImGui::SameLine();
-            if(ImGui::Button("Restore original header")) {options=SubmenuHeader::Original();changed=true;}
-            auto& clock=state.settings.header_clock;
-            bool motion_changed=ImGui::Checkbox("Rotate banner sun clockwise",&clock.rotate_sun);
-            ImGui::BeginDisabled(!clock.rotate_sun);
-            motion_changed|=ImGui::SliderFloat("Sun rotation speed",&clock.sun_rpm,.5f,60.f,"%.1f RPM",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-            motion_changed|=ImGui::Checkbox("Rock banner moon",&clock.rock_moon);
-            ImGui::BeginDisabled(!clock.rock_moon);
-            motion_changed|=ImGui::SliderFloat("Moon tilt each way",&clock.moon_degrees,0.f,30.f,"%.1f degrees",ImGuiSliderFlags_AlwaysClamp);
-            motion_changed|=ImGui::SliderFloat("Moon sway cycle",&clock.moon_seconds,1.f,30.f,"%.1f s",ImGuiSliderFlags_AlwaysClamp);
-            ImGui::EndDisabled();
-            if(motion_changed)SubmenuHeader::ConfigureClock(clock);
-            if(changed) {
-                state.settings.live_submenu_header=true;
-                state.settings.submenu_header=options;
-                SubmenuHeader::Configure(base,options);
-            }
-            if(changed || motion_changed) {
-                if (inspection_paused.load()) step_requested.store(true);
-                state.status=state.settings.Save(state.directory+"presentation.json") ?
-                    "Header settings saved" : "Header settings save FAILED";
-            }
-        }
-        if(ImGui::CollapsingHeader("Audio")) { audio_accuracy_controls(); mute_music_control(); }
-        if(ImGui::CollapsingHeader("Audio diagnostics")) {
-            static bool pending=false;
-            if(!pending&&ImGui::Button("Capture rupee audio (10 seconds)")) {
-                AudioCapture::Start();pending=true;
-            }
-            if(pending&&AudioCapture::Running())
-                ImGui::TextUnformatted("Capturing: close F1, collect one rupee, then return here.");
-            if(pending&&!AudioCapture::Running()) {
-                std::scoped_lock lock(AudioCapture::mutex);
-                const QString path=state.directory+"audio-capture-"+QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz")+".bin";
-                QSaveFile file(path);
-                const auto& b=AudioCapture::bytes;
-                const bool ok=file.open(QIODevice::WriteOnly)&&file.write(reinterpret_cast<const char*>(b.data()),qint64(b.size()))==qint64(b.size())&&file.commit();
-                state.status=ok?("Audio capture saved: "+path+(AudioCapture::truncated?" (size limit reached)":"")):"Audio capture save FAILED";
-                AudioCapture::bytes.clear();pending=false;
-            }
-            ImGui::TextWrapped("HLE only. Captures individual voices and playback settings for 10 seconds. Reopen this section afterward to save the capture.");
-        }
-        if(ImGui::CollapsingHeader("Restoration HUD")) {
-            if(ImGui::TreeNode("D-pad position")) {
-                auto& x=state.settings.dpad_offset_x;auto& y=state.settings.dpad_offset_y;
-                bool changed=RelativeValue("X",x,origin.dpad_offset_x);
-                changed|=RelativeValue("Y",y,origin.dpad_offset_y);
-                if(ImGui::Button("Reset")){x=origin.dpad_offset_x;y=origin.dpad_offset_y;changed=true;}
-                if(changed){PlayerHud::ApplyDpadPosition(x,y);state.status=state.settings.Save(state.directory+"presentation.json")?"D-pad position saved":"D-pad position save FAILED";}
-                ImGui::TextWrapped("Moves the D-pad and its Tatl prompt live. User-facing HUD offsets apply on top. No restart required.");
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Rupees / Keys")) {
-                auto& p=state.settings.rupee_keys;
-                bool changed=RelativeValue("X",p.x,origin.rupee_keys.x);
-                changed|=RelativeValue("Y",p.y,origin.rupee_keys.y);
-                changed|=RelativeValue("Scale",p.scale,origin.rupee_keys.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){p=origin.rupee_keys;changed=true;}
-                if(changed){PlayerHud::ApplyRupeeKeys(p);state.status=state.settings.Save(state.directory+"presentation.json")?"Rupees / keys saved":"Rupees / keys save FAILED";}
-                ImGui::TextWrapped("Live default position and size for both counters, including icons and numbers. User-facing HUD adjustments apply on top.");
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Epona carrots")) {
-                auto& p=state.settings.carrots;
-                bool changed=RelativeValue("X",p.x,origin.carrots.x);
-                changed|=RelativeValue("Y",p.y,origin.carrots.y);
-                changed|=final_hours_carrots(state.settings.carrots_final_hours_y);
-                changed|=RelativeValue("Scale",p.scale,origin.carrots.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){p=origin.carrots;state.settings.carrots_final_hours_y=origin.carrots_final_hours_y;changed=true;}
-                auto& shadow=state.settings.carrot_shadow;
-                if(ImGui::TreeNode("Hard shadow")) {
-                    changed|=ImGui::Checkbox("Enabled",&shadow.enabled);
-                    changed|=ImGui::SliderFloat("Horizontal offset",&shadow.x,-12.f,12.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Vertical offset",&shadow.y,-12.f,12.f,"%.1f px",ImGuiSliderFlags_AlwaysClamp);
-                    changed|=ImGui::SliderFloat("Opacity",&shadow.opacity,0.f,1.f,"%.2f",ImGuiSliderFlags_AlwaysClamp);
-                    if(ImGui::Button("Reset shadow")){shadow={};changed=true;}
-                    ImGui::TreePop();
-                }
-                if(changed){
-                    PlayerHud::ApplyCarrots(p);
-                    PlayerHud::carrots_final_hours_y.store(state.settings.carrots_final_hours_y);
-                    ItemShadow::ApplyCarrots(shadow);
-                    if(inspection_paused.load())step_requested.store(true);
-                    state.status=state.settings.Save(state.directory+"presentation.json")?"Epona carrots saved":"Epona carrots save FAILED";
-                }
-                ImGui::TextWrapped("Moves all six carrots together and scales around their center. User HUD adjustments apply on top.");
-                ImGui::TreePop();
-            }
-            if(ImGui::TreeNode("Minigame score counter")) {
-                auto& o=state.settings.minigame_hud;
-                ImGui::PushID("minigame_hud");
-                bool changed=RelativeValue("X",o.x,origin.minigame_hud.x);
-                changed|=RelativeValue("Y",o.y,origin.minigame_hud.y);
-                changed|=RelativeValue("Scale",o.scale,origin.minigame_hud.scale,LayoutUnit::Scale);
-                if(ImGui::Button("Reset")){o=origin.minigame_hud;changed=true;}
-                if(changed){MinigameHud::Apply(o);state.status=state.settings.Save(state.directory+"presentation.json")?"Minigame counter saved":"Minigame counter save FAILED";}
-                ImGui::TextWrapped("Moves and scales the minigame icon and score together, including logs and Zora hoops. Changes apply live. Negative Y moves upward.");
-                ImGui::PopID();
-                ImGui::TreePop();
-            }
-            RelativeValue("HUD scale",state.settings.restoration_hud_scale,origin.restoration_hud_scale,
-                          LayoutUnit::Scale,-LayoutLimit,LayoutLimit,"Scales the Restoration HUD. Zero restores the original scale.");
-            bool apply=ImGui::IsItemDeactivatedAfterEdit();
-            RelativeValue("Magic bar Y",state.settings.magic_bar_y,origin.magic_bar_y,
-                          LayoutUnit::Pixels,-LayoutLimit,LayoutLimit,"Moves only the magic meter. The HUD groups stay anchored and the clock stays centered.");
-            apply |= ImGui::IsItemDeactivatedAfterEdit();
-            if(RelativeValue("Magic bar height",state.settings.magic_bar_height,origin.magic_bar_height,LayoutUnit::Scale))
-                PlayerHud::ApplyMagicHeight(state.settings.magic_bar_height);
-            if(ImGui::IsItemDeactivatedAfterEdit())
-                state.status=state.settings.Save(state.directory+"presentation.json")?
-                    "Magic bar height saved (applied live)":"Magic bar height save FAILED";
-            auto& width=state.settings.player_hud.authored.magic_width;
-            const auto initial_width=origin.player_hud.authored.magic_width;
-            bool width_changed=RelativeValue("Magic bar width",width,initial_width,LayoutUnit::Scale);
-            hover_help("Shares the Width control in F1 HUD → Magic meter.");
-            ImGui::SameLine();
-            if(ImGui::Button("Reset magic bar width")){width=initial_width;width_changed=true;}
-            if(width_changed){ApplyHudLayout(state.settings);
-                state.status=state.settings.Save(state.directory+"presentation.json")?"Magic bar width saved":"Magic bar width save FAILED";}
-            RelativeValue("D-pad Y",state.settings.dpad_y,origin.dpad_y,
-                          LayoutUnit::Pixels,-LayoutLimit,LayoutLimit,"Moves the D-pad vertically in the Restoration HUD.");
-            apply |= ImGui::IsItemDeactivatedAfterEdit();
-            ImGui::SameLine();
-            if(ImGui::Button("Reset HUD scale")) { state.settings.restoration_hud_scale=origin.restoration_hud_scale; apply=true; }
-            restart_help("Restore the original HUD scale.");
-            if(ImGui::Button("Reset magic bar Y")) { state.settings.magic_bar_y=origin.magic_bar_y; apply=true; }
-            restart_help("Restore the original magic meter position.");
-            if(apply) {
-                const auto error=RestorationHud::Install(state.settings.restoration_hud_scale,state.settings.magic_bar_y,state.settings.magic_bar_height,state.settings.dpad_y);
-                if(!error.isEmpty()) state.status=error;
-                else {
-                    const bool saved=state.settings.Save(state.directory+"presentation.json");
-                    state.status=saved ? "HUD layout saved" : "HUD layout updated. Settings save FAILED.";
-                }
-            }
-        }
-        bool picker_tab = false, advanced_tab = false;
-        if (ImGui::BeginTabBar("Presentation tabs")) {
-            if (ImGui::BeginTabItem("Groups")) {
-                if (ImGui::CollapsingHeader("Create panel copy")) {
-                    static char panel_name[64]="panel", panel_folder[64]="menus";
-                    ImGui::InputText("New group name",panel_name,sizeof(panel_name));
-                    ImGui::InputText("Folder",panel_folder,sizeof(panel_folder));
-                    const auto create_panel = [&](bool import_notebook) {
-                        Profiles::Profile p;
-                        p.name=panel_name; p.id=std::string(panel_folder)+"/"+panel_name+".json";
-                        p.panel_copy=true; p.presentation=true; p.enabled=false;
-                        p.scale=.5f; p.x=.05f; p.y=.3f;
-                        if (import_notebook) {
-                            p.scale=Notebook::detail_scale.load(); p.x=Notebook::detail_x.load(); p.y=Notebook::detail_y.load();
-                            p.crop={0.f,Notebook::detail_top.load()/240.f,1.f,Notebook::detail_bottom.load()/240.f};
-                            p.required_context="notebook/notebook_open_signal.json";
-                            std::lock_guard lock(Notebook::exclusions_mutex); p.exclusions=Notebook::exclusions;
-                        }
-                        for (const auto& existing:Profiles::List()) if(existing.id==p.id) {
-                            state.status="Name already exists; choose a new name"; return;
-                        }
-                        p.layout_origin={p.x,p.y,p.scale};
-                        const auto result=Profiles::Save(p); state.status=QString::fromStdString(result);
-                        if(result.starts_with("Saved")) {
-                            state.active_profile=QString::fromStdString(p.id);
-                            if(import_notebook) Notebook::detail_preview.store(false);
-                        }
-                    };
-                    if (ImGui::Button("Create saved panel group")) create_panel(false);
-                    ImGui::TextWrapped("Created disabled. Select source, crop and visibility below, then enable and save. No texture capture needed except for background exclusions.");
-                }
-                const auto profiles = Profiles::List();
-                ImGui::TextWrapped("%s", Profiles::Status().c_str());
-                if (Profiles::guest_conflicts.load())
-                    ImGui::TextWrapped("Overlapping guest profiles detected: first filename wins. Disable unwanted duplicate groups.");
-                if (ImGui::BeginTable("Profile browser", 2, ImGuiTableFlags_Resizable)) {
-                    ImGui::TableNextColumn();
-                    QSet<QString> folders{"title-screen", "file-select", "hud", "menus"};
-                    for (const auto& p : profiles) folders.insert(QString::fromStdString(p.id).section('/',0,0));
-                    auto sorted_folders = folders.values(); std::sort(sorted_folders.begin(),sorted_folders.end());
-                    for (const auto& folder_name : sorted_folders) {
-                        const auto folder = folder_name.toStdString();
-                        if (ImGui::TreeNode(folder.c_str())) {
-                            for (const auto& p : profiles) {
-                                if (!p.id.starts_with(std::string(folder) + "/")) continue;
-                                const auto label = p.name + (p.panel_copy ? " [Panel copy]" : p.presentation ? " [Copy to top]" : " [Adjust original]") +
-                                    (p.enabled ? "" : " [Disabled]");
-                                if (ImGui::Selectable(label.c_str(), state.active_profile.toStdString() == p.id))
-                                    state.active_profile = QString::fromStdString(p.id);
-                            }
-                            ImGui::TreePop();
-                        }
-                    }
-                    if (ImGui::Button("Deselect profile")) state.active_profile.clear();
-                    ImGui::TableNextColumn();
-                    for (auto p : profiles) {
-                        if (state.active_profile.toStdString() != p.id) continue;
-                        ImGui::TextUnformatted(p.name.c_str());
-                        ImGui::TextUnformatted(p.presentation ? "Copy to top screen" : "Adjust in original screen");
-                        ImGui::Text("Identity rules: %u", unsigned(p.rules.size()));
-                        if(p.atlas_selection) {
-                            unsigned cells=0,rectangles=0; for(const auto& g:p.atlas_grids) { cells+=g.cells.size(); rectangles+=g.rectangles.size(); }
-                            ImGui::Text("Atlas: %u cells, %u rectangles",cells,rectangles);
-                        }
-                        if (p.rules.empty() && !p.panel_copy) ImGui::TextWrapped("Needs recapture: select the textures, then Add selected to active profile.");
-                        bool changed = ImGui::Checkbox("Enabled", &p.enabled);
-                        if(!p.panel_copy) changed |= ImGui::Checkbox("Observe only (no transform)",&p.signal_only);
-                        int render_mode=p.panel_copy ? 2 : p.presentation ? 1 : 0;
-                        if(ImGui::Combo("Placement",&render_mode,"Adjust original\0Copy to top screen\0Panel copy\0")) {
-                            p.presentation=render_mode!=0; p.panel_copy=render_mode==2;
-                            if(p.panel_copy) { p.atlas_selection=false; p.atlas_grids.clear(); }
-                            changed=true;
-                        }
-                        if (p.presentation) {
-                            int source_screen = p.source_top ? 0 : 1;
-                            if (ImGui::Combo("Presentation source", &source_screen,
-                                             "Top screen\0Bottom screen\0")) {
-                                p.source_top = source_screen == 0;
-                                changed = true;
+                        ImGui::BeginDisabled(selected_backup.isEmpty());
+                        if (ImGui::Button("Restore Backup")) {
+                            Settings restored;
+                            const auto current = state.directory + "presentation.json";
+                            const auto safety =
+                                SettingsBackupPath(state.directory, "before-restore");
+                            if (!restored.Load(folder + selected_backup))
+                                state.status = "Invalid backup; nothing restored";
+                            else if (safety.isEmpty() ||
+                                     (QFile::exists(current) && !QFile::copy(current, safety)))
+                                state.status =
+                                    "Could not preserve current settings; nothing restored";
+                            else if (!restored.Save(current))
+                                state.status = "Restore FAILED";
+                            else {
+                                state.settings = restored;
+                                ApplyPresentationSettings(state.settings);
+                                state.status =
+                                    "Settings restored. Reapply archive-based HUD changes from their sections if needed.";
                             }
                         }
-                        std::vector<const char*> context_items{"None"};
-                        std::vector<std::string> context_ids{""};
-                        for (const auto& candidate : profiles) {
-                            if (candidate.id == p.id || candidate.rules.empty() || candidate.panel_copy) continue;
-                            context_ids.push_back(candidate.id);
+                        ImGui::EndDisabled();
+                        ImGui::TextWrapped(
+                            "Dated backups are made after successful startup loads. Restore applies live settings and preserves the previous file first. Covers presentation settings; installed layout archives and separate notebook/profile files are not included.");
+                    }
+
+                    if (ImGui::CollapsingHeader("Minimap")) {
+                        bool changed = ImGui::Checkbox("Show minimap", &state.settings.minimap);
+                        changed |= RelativeValue("Minimap size", state.settings.minimap_scale,
+                                                 origin.minimap_scale, LayoutUnit::Scale);
+                        changed |= ImGui::SliderFloat(
+                            "Minimap opacity", &state.settings.minimap_opacity, 0.f, 1.f, "%.2f");
+                        changed |=
+                            RelativeValue("Right margin", state.settings.minimap_right_margin,
+                                          origin.minimap_right_margin);
+                        changed |=
+                            RelativeValue("Bottom margin", state.settings.minimap_bottom_margin,
+                                          origin.minimap_bottom_margin);
+                        changed |= parchment_controls();
+                        if (changed) {
+                            ApplyMinimapParchment(state.settings.minimap_parchment);
+                            Minimap::enabled.store(state.settings.minimap);
+                            Minimap::scale.store(state.settings.minimap_scale);
+                            Minimap::opacity.store(state.settings.minimap_opacity);
+                            NativeMinimap::right_margin.store(state.settings.minimap_right_margin);
+                            NativeMinimap::bottom_margin.store(
+                                state.settings.minimap_bottom_margin);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Minimap saved"
+                                    : "Minimap settings save FAILED";
                         }
-                        context_items.reserve(context_ids.size());
-                        if(!p.required_context.empty() && std::find(context_ids.begin(),context_ids.end(),p.required_context)==context_ids.end())
-                            context_ids.push_back(p.required_context);
-                        for (size_t i = 1; i < context_ids.size(); ++i)
-                            context_items.push_back(context_ids[i].c_str());
-                        int context_index = 0;
-                        for (int i = 1; i < int(context_ids.size()); ++i)
-                            if (context_ids[i] == p.required_context) context_index = i;
-                        if (ImGui::Combo("Visible when", &context_index, context_items.data(),
-                                         int(context_items.size()))) {
-                            p.required_context = context_ids[context_index];
+                        ImGui::TextWrapped(
+                            "Moves the gameplay map to the top screen. Size, opacity and margins update immediately. Smaller margins move the map closer to the edge.");
+                        ImGui::Text("Native map: %s | quads: %u",
+                                    NativeMinimap::status.load() == 2   ? "active"
+                                    : NativeMinimap::status.load() == 3 ? "guarded / no map"
+                                                                        : "waiting",
+                                    NativeMinimap::moved_quads.load());
+                    }
+                    if (ImGui::CollapsingHeader("Textboxes")) {
+                        bool changed =
+                            RelativeValue("Dialogue textbox scale", state.settings.dialogue_scale,
+                                          origin.dialogue_scale, LayoutUnit::Scale);
+                        changed |= ImGui::Checkbox("Fractional dialogue lettering",
+                                                   &state.settings.fractional_dialogue_text);
+                        hover_help(
+                            "Keeps dialogue letters and their shadows at fractional pixel positions as the textbox scales.");
+                        changed |= RelativeValue("Textbox Y", state.settings.dialogue_y,
+                                                 origin.dialogue_y);
+                        changed |=
+                            RelativeValue("Textbox background width (shared)",
+                                          state.settings.dialogue_background_width,
+                                          origin.dialogue_background_width, LayoutUnit::Scale);
+                        changed |=
+                            RelativeValue("Advance icon X", state.settings.dialogue_indicator_x,
+                                          origin.dialogue_indicator_x);
+                        changed |=
+                            RelativeValue("Advance icon Y", state.settings.dialogue_indicator_y,
+                                          origin.dialogue_indicator_y);
+                        auto& icon = state.settings.textbox_indicator;
+                        if (Region::active_title == Region::Japan) {
+                            changed |= ImGui::SliderFloat("Japanese advance icon Y offset",
+                                                          &icon.japanese_y_offset, -64.f, 64.f,
+                                                          "%+.1f px", ImGuiSliderFlags_AlwaysClamp);
+                            hover_help(
+                                "Adds to Advance icon Y for Japanese textboxes only. Set to zero to use the shared position.");
+                        }
+                        changed |= RelativeValue("Advance icon scale", icon.scale,
+                                                 origin.textbox_indicator.scale, LayoutUnit::Scale);
+                        changed |= ImGui::Checkbox("Stable textbox indicator", &icon.stable);
+                        ImGui::BeginDisabled(!icon.stable);
+                        changed |= RelativeValue("Stable indicator Y offset", icon.stable_y,
+                                                 origin.textbox_indicator.stable_y);
+                        ImGui::EndDisabled();
+                        changed |= ImGui::Checkbox("Spring when advancing text", &icon.spring);
+                        ImGui::BeginDisabled(!icon.spring);
+                        changed |= ImGui::SliderFloat("Small size", &icon.small, .2f, 1.f, "%.2fx",
+                                                      ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderFloat("Spring height", &icon.big, 1.f, 1.8f,
+                                                      "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderFloat("Spring speed", &icon.speed, .25f, 3.f,
+                                                      "%.2fx", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::EndDisabled();
+                        if (ImGui::Button("Reset textbox Y")) {
+                            state.settings.dialogue_y = origin.dialogue_y;
                             changed = true;
                         }
-                        ImGui::TextWrapped("Presentation appears only while this context profile matches.");
-                        if(ImGui::TreeNode("Fade source and diagnostics")) {
-                            std::vector<std::string> fade_ids{""};
-                            for(const auto& candidate:profiles)
-                                if(candidate.id!=p.id && !candidate.panel_copy && !candidate.rules.empty())
-                                    fade_ids.push_back(candidate.id);
-                            if(!p.fade_source.empty() && std::find(fade_ids.begin(),fade_ids.end(),p.fade_source)==fade_ids.end())
-                                fade_ids.push_back(p.fade_source);
-                            std::vector<const char*> labels{"None"};
-                            int selected=0;
-                            for(size_t i=1;i<fade_ids.size();++i) {
-                                labels.push_back(fade_ids[i].c_str());
-                                if(fade_ids[i]==p.fade_source) selected=int(i);
+                        if (ImGui::Button("Reset textbox scale")) {
+                            state.settings.dialogue_scale = origin.dialogue_scale;
+                            changed = true;
+                        }
+                        if (changed) {
+                            DialogueScale::fractional_text.store(
+                                state.settings.fractional_dialogue_text);
+                            DialogueScale::scale.store(state.settings.dialogue_scale);
+                            DialogueScale::y_offset.store(state.settings.dialogue_y);
+                            DialogueScale::background_width.store(
+                                state.settings.dialogue_background_width);
+                            TextboxIndicator::Set(icon);
+                            DialogueScale::indicator_x.store(state.settings.dialogue_indicator_x);
+                            DialogueScale::indicator_y.store(state.settings.dialogue_indicator_y);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Textbox settings saved"
+                                    : "Textbox settings save FAILED";
+                        }
+                        ImGui::TextWrapped(
+                            "Background width applies to dialogue and menu descriptions, including Gear, Items, Masks, Maps, and item-giving screens. Scale and Y here affect dialogue; text wrapping is unchanged.");
+                    }
+                    if (ImGui::CollapsingHeader("Title screen")) {
+                        bool changed = false;
+                        const std::array<const char*, 4> names{"Logo", "Copyright", "Press Start",
+                                                               "Loading icon"};
+                        const std::array<GearMenu::Pose*, 4> poses{
+                            &state.settings.startup.logo, &state.settings.startup.copyright,
+                            &state.settings.startup.press_start,
+                            &state.settings.startup.loading_icon};
+                        const std::array<const GearMenu::Pose*, 4> original_poses{
+                            &origin.startup.logo, &origin.startup.copyright,
+                            &origin.startup.press_start, &origin.startup.loading_icon};
+                        for (unsigned i = 0; i < poses.size(); ++i) {
+                            if (ImGui::TreeNode(names[i])) {
+                                auto& p = *poses[i];
+                                changed |=
+                                    RelativeValue("X", p.x, original_poses[i]->x,
+                                                  i < 2 ? LayoutUnit::Model : LayoutUnit::Pixels);
+                                changed |=
+                                    RelativeValue("Y", p.y, original_poses[i]->y,
+                                                  i < 2 ? LayoutUnit::Model : LayoutUnit::Pixels);
+                                changed |= RelativeValue("Scale", p.scale, original_poses[i]->scale,
+                                                         LayoutUnit::Scale);
+                                if (i == 2) {
+                                    changed |= ImGui::ColorEdit3(
+                                        "Text color", state.settings.startup.press_color.data());
+                                    changed |=
+                                        ImGui::SliderInt("Pressed glow scale",
+                                                         &state.settings.startup.press_glow_percent,
+                                                         0, CounterFont::MaxPressGlowPercent,
+                                                         "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                                }
+                                if (ImGui::Button("Reset")) {
+                                    p = *original_poses[i];
+                                    if (i == 2) {
+                                        state.settings.startup.press_color =
+                                            origin.startup.press_color;
+                                        state.settings.startup.press_glow_percent =
+                                            origin.startup.press_glow_percent;
+                                    }
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
                             }
-                            if(ImGui::Combo("Fade source group",&selected,labels.data(),int(labels.size()))) {
-                                p.fade_source=fade_ids[selected]; p.follow_fade=false; changed=true;
+                        }
+                        if (changed) {
+                            NativeStartup::Apply(state.settings.startup);
+                            if (inspection_paused.load())
+                                step_requested.store(true);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Title screen settings saved"
+                                    : "Title screen settings save FAILED";
+                        }
+                        ImGui::Text("Press Start: %s", NativeStartup::press_status.load() == 2
+                                                           ? "routed to top"
+                                                           : "waiting for title layout");
+                        constexpr std::array<const char*, 3> states{"waiting for title model",
+                                                                    "title model detected",
+                                                                    "title model adjusted"};
+                        ImGui::Text("Native hook: %s",
+                                    states[std::min(NativeStartup::status.load(), 2u)]);
+                        ImGui::TextWrapped(
+                            "Positive X moves right; positive Y moves down. Logo and copyright offsets use model units (10 = 1 unit). Press Start offsets use native screen pixels from top-screen center X=200, Y=190. Loading icon offsets use native screen pixels from its original position.");
+                    }
+                    if (ImGui::CollapsingHeader("Shared brown backgrounds")) {
+                        auto& o = state.settings.inventory_menu;
+                        auto& give = state.settings.item_present;
+                        ImGui::TextWrapped(
+                            "Items, Masks and Gear share background X, Y and scale. Y, scale and shadow also apply to Give Item, Songs and Song of Time reset.");
+                        bool changed = RelativeValue("Background Y", o.background.y,
+                                                     origin.inventory_menu.background.y);
+                        changed |= RelativeValue("Background scale", o.background.scale,
+                                                 origin.inventory_menu.background.scale,
+                                                 LayoutUnit::Scale);
+                        changed |= RelativeValue("Shadow width", o.shadow_width,
+                                                 origin.inventory_menu.shadow_width,
+                                                 LayoutUnit::Scale, 0, LayoutLimit);
+                        changed |= ImGui::SliderFloat("Shadow opacity", &o.shadow_opacity, 0.f, 1.f,
+                                                      "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= brown_panel_darkness();
+                        changed |=
+                            RelativeValue("Items / Masks / Gear background X", o.background.x,
+                                          origin.inventory_menu.background.x);
+                        changed |= RelativeValue(
+                            "Give Item background X", give.poses[NativeItemPresent::Background].x,
+                            origin.item_present.poses[NativeItemPresent::Background].x);
+                        if (ImGui::Button("Reset shared appearance")) {
+                            o.background.y = origin.inventory_menu.background.y;
+                            o.background.scale = origin.inventory_menu.background.scale;
+                            o.background_darkness = 0;
+                            o.shadow_width = origin.inventory_menu.shadow_width;
+                            o.shadow_opacity = 1;
+                            changed = true;
+                        }
+                        if (changed) {
+                            InventoryMenu::Apply(o);
+                            NativeItemPresent::Apply(give);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Background settings saved"
+                                    : "Background settings save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Show Pictograph")) {
+                        ImGui::PushID("show_pictograph");
+                        constexpr std::array names{"Photo", "Confirm", "Return"};
+                        bool changed =
+                            ImGui::SliderInt("Dimness", &state.settings.show_pictograph_dimness, 0,
+                                             100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderInt(
+                            "Fade duration", &state.settings.show_pictograph_fade_ms, 0,
+                            ShowPictograph::MaxDurationMs, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderInt(
+                            "Animation speed", &state.settings.show_pictograph_speed,
+                            ShowPictograph::MinSpeed, ShowPictograph::MaxSpeed, "%d%%",
+                            ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderInt("Movement ease-out",
+                                                    &state.settings.show_pictograph_ease_out, 0,
+                                                    100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SetItemTooltip(
+                            "Applies when opening or confirming. Return always moves at a constant speed.");
+                        changed |= ImGui::SliderInt(
+                            "Movement duration", &state.settings.show_pictograph_move_ms, 0,
+                            ShowPictograph::MaxDurationMs, "%d ms", ImGuiSliderFlags_AlwaysClamp);
+                        for (unsigned i = 0; i < names.size(); ++i) {
+                            if (!ImGui::TreeNode(names[i]))
+                                continue;
+                            auto& pose = state.settings.show_pictograph[i];
+                            changed |= RelativeValue("X", pose.x, origin.show_pictograph[i].x);
+                            changed |= RelativeValue("Y", pose.y, origin.show_pictograph[i].y);
+                            changed |=
+                                RelativeValue("Scale", pose.scale, origin.show_pictograph[i].scale,
+                                              LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                pose = origin.show_pictograph[i];
+                                changed = true;
                             }
-                            const auto probe=Profiles::LastFadeProbe(p.fade_source.empty()?p.id:p.fade_source);
-                            ImGui::Text("Source matched draws last frame: %u",probe.draws);
-                            for(int i=0;i<7;++i)
-                                ImGui::Text("%s %d alpha: %.3f .. %.3f",i==6?"Blend":"TEV",i==6?0:i,
-                                    probe.minimum[i],probe.maximum[i]);
-                            changed |= ImGui::Combo("Alpha channel",&p.fade_channel,
-                                "TEV 0\0TEV 1\0TEV 2\0TEV 3\0TEV 4\0TEV 5\0Blend constant\0");
-                            ImGui::BeginDisabled(!p.presentation || p.fade_source.empty() || p.signal_only);
-                            changed |= ImGui::Checkbox("Follow verified alpha channel",&p.follow_fade);
-                            ImGui::EndDisabled();
-                            ImGui::TextWrapped("Raw alpha constants, not measured final opacity. Open/close the menu and verify a channel follows its fade before enabling. Absent or conflicting source draws hide the copy. Applies to copies only; does not stop source scrolling or replace its own fade.");
                             ImGui::TreePop();
                         }
-                        if (p.panel_copy) {
-                            changed |= RelativeValue("Panel width",p.scale,p.layout_origin[2],LayoutUnit::Scale);
-                            changed |= RelativeValue("Panel X",p.x,p.layout_origin[0],LayoutUnit::ScreenPercent);
-                            changed |= RelativeValue("Panel Y",p.y,p.layout_origin[1],LayoutUnit::ScreenPercent);
-                            const int w=p.source_top?400:320;
-                            int l=int(std::lround(p.crop[0]*w)),t=int(std::lround(p.crop[1]*240));
-                            int r=int(std::lround(p.crop[2]*w)),b=int(std::lround(p.crop[3]*240));
-                            bool crop=ImGui::SliderInt("Source left (pixels)",&l,0,r-1);
-                            crop |= ImGui::SliderInt("Source top (pixels)",&t,0,b-1);
-                            crop |= ImGui::SliderInt("Source right (pixels)",&r,l+1,w);
-                            crop |= ImGui::SliderInt("Source bottom (pixels)",&b,t+1,240);
-                            if(crop) { p.crop={float(l)/w,float(t)/240,float(r)/w,float(b)/240}; changed=true; }
-                            ImGui::Text("Excluded draw rules: %u",unsigned(p.exclusions.size()));
-                            if(ImGui::Button("Clear background exclusions")) {p.exclusions.clear();changed=true;}
-                            ImGui::TextWrapped("To exclude a background: keep this group selected, capture/select its texture in Select, then Exclude selected from panel copy. Return here to Save group. Original screen remains intact. Unsupported draws may be missing.");
-                        } else changed |= EditTransform(p);
-                        ImGui::TextUnformatted("Transition: instant. Fade / freeze / move are not implemented.");
                         if (changed) {
-                            Profiles::Update(p);
-                            if (inspection_paused.load()) step_requested.store(true);
+                            ShowPictograph::Apply(state.settings.show_pictograph,
+                                                  state.settings.show_pictograph_dimness,
+                                                  state.settings.show_pictograph_fade_ms,
+                                                  state.settings.show_pictograph_move_ms,
+                                                  state.settings.show_pictograph_speed,
+                                                  state.settings.show_pictograph_ease_out);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Show Pictograph settings saved"
+                                    : "Show Pictograph settings save FAILED";
                         }
-                        if (ImGui::Button("Save group")) state.status = QString::fromStdString(Profiles::Save(p));
-                        if (!p.panel_copy && ImGui::Button("Edit selection in Select tab")) {
-                            const auto keys = Profiles::CapturedKeys(p);
-                            if (keys.empty()) state.status = "Capture textures while this group is visible first";
-                            else {
-                                Textures::SetSelection(keys);
-                                state.draft = p;
-                                state.atlas_index=-1;
-                                const auto folder=p.id.substr(0,p.id.find('/'));
-                                const char* names[]={"title-screen","file-select","hud","menus","notebook"};
-                                for(int n=0;n<5;++n) if(folder==names[n]) state.group_folder=n;
-                                std::snprintf(state.group_name, sizeof(state.group_name), "%s", p.name.c_str());
-                                state.status = "Group selected; open Select";
+                        ImGui::PopID();
+                    }
+                    for (bool masks : {false, true})
+                        if (ImGui::CollapsingHeader(masks ? "Select Mask" : "Give an item")) {
+                            ImGui::PushID(masks ? "select_mask" : "give_item");
+                            auto& o =
+                                masks ? state.settings.mask_present : state.settings.item_present;
+                            bool changed = ImGui::Checkbox(masks ? "Select Mask on top screen"
+                                                                 : "Give an item on top screen",
+                                                           &o.enabled);
+                            if (ImGui::TreeNode("Button prompts")) {
+                                changed |= RelativeValue(
+                                    "Group X", o.help_pose.x,
+                                    (masks ? origin.mask_present : origin.item_present)
+                                        .help_pose.x);
+                                changed |= RelativeValue(
+                                    "Group Y", o.help_pose.y,
+                                    (masks ? origin.mask_present : origin.item_present)
+                                        .help_pose.y);
+                                changed |= RelativeValue(
+                                    "Group scale", o.help_pose.scale,
+                                    (masks ? origin.mask_present : origin.item_present)
+                                        .help_pose.scale,
+                                    LayoutUnit::Scale);
+                                changed |= RelativeValue(
+                                    "Spacing", o.help_spacing,
+                                    (masks ? origin.mask_present : origin.item_present)
+                                        .help_spacing);
+                                if (ImGui::Button("Reset prompts")) {
+                                    const auto& base =
+                                        masks ? origin.mask_present : origin.item_present;
+                                    o.help_pose = base.help_pose;
+                                    o.help_spacing = base.help_spacing;
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
                             }
-                        }
-                    }
-                    ImGui::EndTable();
-                }
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Select")) {
-                picker_tab = true;
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Advanced")) {
-                advanced_tab = true;
-        ImGui::TextUnformatted("Azahar-derived application | developer slice");
-        ImGui::TextUnformatted("MM3D semantic mode: INACTIVE (cartridge revision unverified)");
-        ImGui::Text("Host FPS (present submissions): %.2f", state.timing.host_fps);
-        ImGui::Text("Guest FPS (GSP submissions): %.2f", state.timing.guest_fps);
-        ImGui::Text("Host frame: %llu | Guest frame: %llu",
-            static_cast<unsigned long long>(state.timing.host_frames),
-            static_cast<unsigned long long>(guest_frames.load()));
-        ImGui::Text("CPU present interval: %.3f ms | max: %.3f ms",
-            state.timing.interval_ms, state.timing.max_interval_ms);
-        ImGui::TextWrapped("GSP submissions are not verified simulation ticks. These timings do not measure GPU completion or input-to-photon latency.");
-        ImGui::BeginDisabled(InterpolationPerformance::pending.load());
-        if(ImGui::Button("Capture interpolation performance (30 seconds)"))
-            InterpolationPerformance::Start(CameraMidpoint::enabled.load(),CameraMidpoint::present_60.load());
-        ImGui::EndDisabled();
-        ImGui::TextWrapped("Starts after 3 seconds. Close settings and stay in the same scene. Capture once with interpolation off, then again with it on, using the same resolution and draw distances. CPU timings and completed GPU submission timings go to the emulator log. GPU timestamps require device support; these are not display latency measurements. Avoid other diagnostic captures during this comparison.");
-        if(InterpolationPerformance::pending.load())ImGui::TextUnformatted("Performance capture pending or active.");
-        if(ImGui::Button("Trace input timing (30 seconds)")) InputLatency::Start();
-        ImGui::TextWrapped("Close F1, then press and release a keyboard key mapped to A several times, about one second apart. Then repeat with the controller. Timing is written to the emulator log; it does not identify the first visibly responding frame.");
-        ImGui::TextWrapped("For pause opening timing, return to gameplay from Items or Masks before starting the trace. Close F1, open the menu with %s, close it, and repeat. The log records the HUD skip, backdrop draw, first panel submission and first panel in view. To also measure cursor response, tap toward a neighboring slot.", state.settings.swap_start_select?"Start":"Select");
-        if(InputLatency::Active())ImGui::TextUnformatted("Input timing capture active.");
-        ImGui::Separator();
-        ImGui::TextUnformatted("Scene/room, camera matrices, draw identity: unavailable");
-        ImGui::TextUnformatted("Interpolation resets / unsupported draws: not instrumented");
-                ImGui::EndTabItem();
-            }
-            if(ImGui::BeginTabItem("Overrides")) {
-                if(ImGui::CollapsingHeader("Live widescreen fade test")) {
-                    ImGui::TextWrapped("Capture, trigger a transition, then choose a candidate. Test removes widescreen compression for matching draws for 30 seconds. Other UI sharing that draw signature can also change.");
-                    if(ImGui::Button("Capture transition draws (30 s)")) WidescreenProbe::Capture();
-                    ImGui::SameLine();
-                    if(ImGui::Button("Stop / reset live test")) WidescreenProbe::Stop();
-                    std::scoped_lock probe_lock(WidescreenProbe::mutex);
-                    ImGui::Text("Capture: %s | candidates: %u",WidescreenProbe::Now()<WidescreenProbe::capture_until?"running":"stopped",unsigned(WidescreenProbe::candidates.size()));
-                    if(ImGui::Button("Export widescreen draw report")) {
-                        QJsonArray draws;
-                        for(const auto& c:WidescreenProbe::candidates) {
-                            const auto& d=c.draw;QJsonArray scissor;
-                            for(int v:c.scissor)scissor.append(v);
-                            draws.append(QJsonObject{{"shader",QString::number(d.shader,16)},
-                                {"swizzle",QString::number(d.swizzle,16)},{"vertices",int(d.vertices)},
-                                {"width",int(d.width)},{"height",int(d.height)},{"textures",int(d.textures)},
-                                {"blend",int(d.blend)},{"depth",int(d.depth)},
-                                {"observations",int(c.observations)},{"scissor",scissor}});
-                        }
-                        QSaveFile file(state.directory+"widescreen-draws.json");
-                        const auto data=QJsonDocument(QJsonObject{{"draws",draws}}).toJson();
-                        const bool saved=file.open(QIODevice::WriteOnly)&&file.write(data)==data.size()&&file.commit();
-                        state.status=saved?"Widescreen draw report saved":"Widescreen draw report save FAILED";
-                    }
-                    if(ImGui::BeginListBox("Candidate draw",ImVec2(-1,140))) {
-                        for(int i=0;i<int(WidescreenProbe::candidates.size());++i) {
-                            const auto& c=WidescreenProbe::candidates[i];
-                            char label[160];
-                            std::snprintf(label,sizeof(label),"#%d %s | %u vertices | shader %016llx | %u sightings",i,
-                                c.draw.textures?"Textured":"Untextured",c.draw.vertices,
-                                static_cast<unsigned long long>(c.draw.shader),c.observations);
-                            if(ImGui::Selectable(label,WidescreenProbe::selected==i)) {
-                                WidescreenProbe::selected=i; WidescreenProbe::test_until=0;
-                            }
-                        }
-                        ImGui::EndListBox();
-                    }
-                    ImGui::BeginDisabled(WidescreenProbe::selected<0);
-                    if(ImGui::Button("Test selected: fill widescreen (30 s)")) {
-                        WidescreenProbe::bypassed=0; WidescreenProbe::test_until=WidescreenProbe::Now()+30000;
-                    }
-                    ImGui::EndDisabled();
-                    ImGui::BeginDisabled(WidescreenProbe::selected<0);
-                    if(ImGui::Button("Add selected to saved fullscreen effects")) {
-                        auto next=state.settings;
-                        const auto draw=WidescreenProbe::candidates[WidescreenProbe::selected].draw;
-                        if(draw!=WidescreenProbe::TransitionOverlay && std::find(next.fullscreen_draws.begin(),next.fullscreen_draws.end(),draw)==next.fullscreen_draws.end())
-                            next.fullscreen_draws.push_back(draw);
-                        if(QDir().mkpath(state.directory) && next.Save(state.directory+"presentation.json")) {
-                            state.settings=next;
-                            WidescreenProbe::saved_draws=next.fullscreen_draws;
-                            WidescreenProbe::test_until=0;
-                        } else state.status="Fullscreen draw save FAILED";
-                    }
-                    ImGui::EndDisabled();
-                    ImGui::TextUnformatted("Scene-transition fix: built in and always retained.");
-                    ImGui::Text("Saved fullscreen effects: %u",unsigned(state.settings.fullscreen_draws.size()));
-                    for(unsigned i=0;i<state.settings.fullscreen_draws.size();++i){
-                        const auto& d=state.settings.fullscreen_draws[i];ImGui::PushID(int(i)+2100);
-                        ImGui::Text("%u: %u vertices | textures %u | blend %u | depth %u",i+1,d.vertices,d.textures,d.blend,d.depth);
-                        ImGui::SameLine();
-                        bool removed=false;
-                        if(ImGui::Button("Remove this effect")){
-                            auto next=state.settings;next.fullscreen_draws.erase(next.fullscreen_draws.begin()+i);
-                            if(next.Save(state.directory+"presentation.json")){
-                                state.settings=next;WidescreenProbe::saved_draws=next.fullscreen_draws;
-                                WidescreenProbe::test_until=0;removed=true;
-                            }else state.status="Fullscreen effect removal FAILED";
-                        }
-                        ImGui::PopID();if(removed)break;
-                    }
-                    ImGui::Text("Test: %s | draws bypassed: %u",WidescreenProbe::Now()<WidescreenProbe::test_until?"active":"off",WidescreenProbe::bypassed);
-                    if(WidescreenProbe::selected>=0) {
-                        const auto& s=WidescreenProbe::candidates[WidescreenProbe::selected].scissor;
-                        ImGui::Text("Last draw scissor L/T/R/B: %d / %d / %d / %d",s[0],s[1],s[2],s[3]);
-                    }
-                    ImGui::TextWrapped("Candidates are small top-screen draws without depth writes. Start with untextured candidates; no match does not prove there is no fade. This live test changes no archive and expires automatically.");
-                }
-                ImGui::SeparatorText("Scene transition FadeMask");
-                ImGui::InputText("FadeMask source GAR",state.fade_source,sizeof(state.fade_source));
-                state.notebook.fade_source=state.fade_source;
-                RelativeValue("FadeMask width",state.notebook.fade_width,state.notebook.fade_width_origin,LayoutUnit::Scale,400,1600);
-                if(ImGui::Button("800 test width")) state.notebook.fade_width=800.f;
-                ImGui::SameLine();
-                if(ImGui::Button("16:9 candidate width")) state.notebook.fade_width=400.f*16.f/15.f;
-                ImGui::SameLine();
-                if(ImGui::Button("400 original width")) state.notebook.fade_width=400.f;
-                ImGui::TextWrapped("Changes only the 400x240 FadeMask pane width. 800 is a coverage test; 426.667 is the candidate for our 16:9 correction. Original dump remains untouched.");
-                if(ImGui::Button("Install FadeMask override")) {
-                    const auto result=Notebook::InstallFadeOverride(state.notebook.fade_source,state.notebook.fade_width);
-                    state.status=QString::fromStdString(result.message);
-                    if(result.ok && !(QDir().mkpath(state.directory) && Notebook::Save(state.notebook,(state.directory+"notebook.json").toStdString())))
-                        state.status+="; settings save FAILED";
-                }
-                restart_help("Install the selected width for scene transitions.");
-                ImGui::SameLine();
-                if(ImGui::Button("Restore original FadeMask"))
-                    state.status=QString::fromStdString(Notebook::RemoveFadeOverride().message);
-                restart_help("Remove the scene transition override.");
-                ImGui::TextUnformatted(QFileInfo(QString::fromStdString(Notebook::FadeOverridePath())).isFile()
-                    ?"FadeMask override installed":"No FadeMask override installed");
-                ImGui::TextWrapped("%s", state.status.toUtf8().constData());
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
-        }
-        if (advanced_tab) ImGui::Text("Layer draws: matched %u | copied %u | unsupported %u",
-            prompt_matches.load(), prompt_replays.load(), prompt_unsupported.load());
-        if (picker_tab) {
-        ImGui::TextUnformatted("Select textures or atlas regions, adjust, then save a group.");
-        if (ImGui::Button("Exclude selected from panel copy")) {
-            const auto selected = Profiles::Selection(Textures::SelectedKeys());
-            bool saved_panel=false;
-            for(auto p:Profiles::List()) if(p.id==state.active_profile.toStdString() && p.panel_copy) {
-                saved_panel=true;
-                for(const auto& r:selected.rules)
-                    if(std::find(p.exclusions.begin(),p.exclusions.end(),r)==p.exclusions.end()) p.exclusions.push_back(r);
-                Profiles::Update(p);
-                state.status=selected.rules.empty()?"Capture/select the background first":
-                    "Exclusions updated; return to Groups and Save group";
-            }
-            if(!saved_panel) {
-            std::lock_guard lock(Notebook::exclusions_mutex);
-            Notebook::exclusions = selected.rules;
-            Notebook::excluded_draws.store(0);
-            state.status = selected.rules.empty() ? "Capture/select the background first" :
-                "Background excluded from transparent panel copy (session only)";
-            }
-        }
-        if (ImGui::Button("Clear panel exclusions")) {
-            bool saved_panel=false;
-            for(auto p:Profiles::List()) if(p.id==state.active_profile.toStdString() && p.panel_copy) {
-                p.exclusions.clear(); Profiles::Update(p); saved_panel=true;
-                state.status="Exclusions cleared; return to Groups and Save group";
-            }
-            if(!saved_panel) {
-            std::lock_guard lock(Notebook::exclusions_mutex);
-            Notebook::exclusions.clear();
-            }
-        }
-        if (ImGui::Button("Capture textures")) Textures::Start();
-        ImGui::SameLine();
-        if (ImGui::Button("Restore draws")) {
-            Textures::Restore();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Clear captures")) {
-            Textures::Clear();
-            // Previous submitted frames may still sample these descriptors.
-            std::unique_lock<std::mutex> lock;
-            if (state.submit_mutex) lock = std::unique_lock<std::mutex>(*state.submit_mutex);
-            state.instance.GetDevice().waitIdle();
-            for (auto set : state.thumbnail_sets) ImGui_ImplVulkan_RemoveTexture(set);
-            state.thumbnail_sets.clear();
-            state.thumbnails.clear();
-            state.atlas_index=-1;
-        }
-        const auto captured = Textures::Snapshot();
-        while (state.thumbnails.size() < captured.size()) {
-            const auto& thumbnail = captured[state.thumbnails.size()];
-            state.thumbnail_sets.push_back(ImGui_ImplVulkan_AddTexture(state.nearest_sampler,
-                thumbnail->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
-            state.thumbnails.push_back(thumbnail);
-        }
-        ImGui::Text("Textures: %u / %u | hidden draws: %u", unsigned(state.thumbnails.size()),
-            Textures::Limit, Textures::hidden.load());
-        ImGui::SameLine();
-        ImGui::TextUnformatted(DrawProbe::Now() < Textures::capture_until.load() ? "Capturing (C)" : "C: capture");
-        ImGui::TextWrapped("Click thumbnails to select/deselect whole textures. Use Edit grid to select atlas cells. Save group stores metadata only.");
-        if(ImGui::Checkbox("Atlas region selection",&state.draft.atlas_selection)) {
-            if(!state.draft.atlas_selection) state.draft.atlas_grids.clear();
-        }
+                            const std::array<const char*, NativeItemPresent::Count> names{
+                                "Background",
+                                masks ? "Mask panel and icons" : "Item panel and icons",
+                                "Right panel",
+                                masks ? "Select Mask prompt" : "Select Item prompt",
+                                "Return button",
+                                "Confirm button",
+                                "Description box"};
+                            for (unsigned i = 0; i < NativeItemPresent::Count; ++i) {
+                                if (i == NativeItemPresent::Background ||
+                                    (masks && i == NativeItemPresent::Right))
+                                    continue;
+                                ImGui::PushID(int(i) + 1500);
+                                if (ImGui::TreeNode(names[i])) {
+                                    auto& p = o.poses[i];
 
-        if (ImGui::BeginChild("Texture thumbnails", {0, 235}, ImGuiChildFlags_Borders)) {
-            static ImGuiID preview_id = 0;
-            static double preview_started = 0.0;
-            for (unsigned i = 0; i < state.thumbnails.size(); ++i) {
-                const auto& thumbnail = state.thumbnails[i];
-                ImGui::PushID(int(i));
-                if (i % 3) ImGui::SameLine();
-                ImGui::BeginGroup();
-                const float scale = 112.f / std::max(thumbnail->width, thumbnail->height);
-                const bool selected = Textures::IsSelected(thumbnail->key);
-                if (selected) ImGui::PushStyleColor(ImGuiCol_Button, ImVec4{.15f, .55f, .3f, 1.f});
-                if (ImGui::ImageButton("texture", (ImTextureID)state.thumbnail_sets[i],
-                    {thumbnail->width * scale, thumbnail->height * scale}, {0,1}, {1,0},
-                    {0.25f,0.25f,0.25f,1})) {
-                    Textures::ToggleSelection(thumbnail->key);
-                }
-                if (selected) ImGui::PopStyleColor();
-                if (ImGui::IsItemHovered()) {
-                    const ImGuiID id = ImGui::GetItemID();
-                    if (preview_id != id) {
-                        preview_id = id;
-                        preview_started = ImGui::GetTime();
-                    }
-                    if (ImGui::GetTime() - preview_started >= 2.0) {
-                        ImGui::BeginTooltip();
-                        const float preview_scale = 320.f /
-                            std::max(thumbnail->width, thumbnail->height);
-                        ImGui::Image((ImTextureID)state.thumbnail_sets[i],
-                            {thumbnail->width * preview_scale, thumbnail->height * preview_scale},
-                            {0, 1}, {1, 0});
-                        ImGui::Text("Texture #%u | %ux%u", i, thumbnail->width, thumbnail->height);
-                        ImGui::EndTooltip();
-                    }
-                } else if (preview_id == ImGui::GetItemID()) {
-                    preview_id = 0;
-                }
-                ImGui::Text("#%u %ux%u%s", i, thumbnail->width, thumbnail->height,
-                    Textures::IsSelected(thumbnail->key) ? " *" : "");
-                if(ImGui::Button("Edit grid")) {
-                    state.atlas_index=int(i);
-                    state.atlas_editor_open=true;
-                    state.draft.atlas_selection=true;
-                    if(!Textures::IsSelected(thumbnail->key)) Textures::ToggleSelection(thumbnail->key);
-                }
-                ImGui::EndGroup(); ImGui::PopID();
-            }
-        }
-        ImGui::EndChild();
-        if(state.draft.atlas_selection) {
-            ImGui::TextWrapped("Atlas regions: scale on the original screen, or copy lower-screen draws to the top with Presentation layer. Up to 64 regions per draw; unsupported paths stay original.");
-            if(state.atlas_index>=0 && size_t(state.atlas_index)<state.thumbnails.size()) {
-                if(ImGui::Button("Open atlas editor")) state.atlas_editor_open=true;
-                ImGui::SetNextWindowSize({850,750},ImGuiCond_FirstUseEver);
-                if(state.atlas_editor_open) {
-                if(ImGui::Begin("Atlas grid editor",&state.atlas_editor_open)) {
-                { std::scoped_lock lock{input_mutex}; editor_position=ImGui::GetWindowPos(); editor_size=ImGui::GetWindowSize(); }
-                const auto& t=state.thumbnails[state.atlas_index];
-                const auto identity=Profiles::Selection({t->key});
-                if(identity.rules.empty()) ImGui::TextWrapped("Capture this texture again to obtain its content identity.");
-                else {
-                    auto& grids=state.draft.atlas_grids;
-                    auto it=std::find_if(grids.begin(),grids.end(),[&](const auto& g){return g.hash==identity.rules[0].hash && g.width==t->width && g.height==t->height;});
-                    if(it==grids.end()) {
-                        Profiles::Profile::AtlasGrid g;
-                        g.hash=identity.rules[0].hash; g.width=t->width; g.height=t->height;
-                        grids.push_back(g); it=std::prev(grids.end());
-                    }
-                    ImGui::Text("Editing atlas #%d",state.atlas_index);
-                    Textures::RequestDetail(t->key,identity.rules[0].hash);
-                    const auto detail=Textures::Detail();
-                    if(detail!=state.atlas_detail) {
-                        if(state.atlas_detail_set) {
-                            // Presentations can overlap. Finish readers before
-                            // freeing the descriptor and its captured image.
-                            std::unique_lock<std::mutex> lock;
-                            if (state.submit_mutex) lock = std::unique_lock<std::mutex>(*state.submit_mutex);
-                            state.instance.GetDevice().waitIdle();
-                            ImGui_ImplVulkan_RemoveTexture(state.atlas_detail_set);
+                                    if (i == NativeItemPresent::Right)
+                                        changed |= ImGui::Checkbox("Horizontal four-item panel",
+                                                                   &o.horizontal);
+                                    changed |= RelativeValue(
+                                        "X", p.x,
+                                        (masks ? origin.mask_present : origin.item_present)
+                                            .poses[i]
+                                            .x);
+                                    changed |= RelativeValue(
+                                        "Y", p.y,
+                                        (masks ? origin.mask_present : origin.item_present)
+                                            .poses[i]
+                                            .y);
+                                    changed |= RelativeValue(
+                                        "Scale", p.scale,
+                                        (masks ? origin.mask_present : origin.item_present)
+                                            .poses[i]
+                                            .scale,
+                                        LayoutUnit::Scale);
+                                    if (ImGui::Button("Reset")) {
+                                        p = (masks ? origin.mask_present : origin.item_present)
+                                                .poses[i];
+                                        if (i == NativeItemPresent::Right)
+                                            o.horizontal = false;
+                                        changed = true;
+                                    }
+                                    ImGui::TreePop();
+                                }
+                                ImGui::PopID();
+                            }
+                            if (changed) {
+                                if (masks)
+                                    NativeItemPresent::ApplyMask(o);
+                                else
+                                    NativeItemPresent::Apply(o);
+                                const bool saved =
+                                    state.settings.Save(state.directory + "presentation.json");
+                                state.status = saved
+                                                   ? (masks ? "Select Mask settings saved"
+                                                            : "Give an item settings saved")
+                                                   : (masks ? "Select Mask settings save FAILED"
+                                                            : "Give an item settings save FAILED");
+                            }
+                            ImGui::TextWrapped(
+                                "Position and scale each part independently. Selection highlights and shadows follow their panel.");
+                            ImGui::PopID();
                         }
-                        state.atlas_detail_set={}; state.atlas_detail=detail;
-                        if(detail) state.atlas_detail_set=ImGui_ImplVulkan_AddTexture(state.nearest_sampler,
-                            detail->view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    if (ImGui::CollapsingHeader("Boss titles")) {
+                        ImGui::PushID("boss_titles");
+                        auto& scale = state.settings.boss_title_scale;
+                        bool changed = RelativeValue("Scale", scale, origin.boss_title_scale,
+                                                     LayoutUnit::Scale, .1f, 3.f);
+                        if (ImGui::Button("Reset")) {
+                            scale = origin.boss_title_scale;
+                            changed = true;
+                        }
+                        if (changed) {
+                            BossTitles::scale = scale;
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Boss title scale saved"
+                                    : "Boss title scale save FAILED";
+                        }
+                        ImGui::PopID();
                     }
-                    if(detail) {
-                        ImGui::Text("Full-resolution capture: %u x %u",detail->width,detail->height);
-                        EditAtlasGrid(*it,(ImTextureID)state.atlas_detail_set,state.atlas_zoom,*detail);
-                    } else {
-                        ImGui::TextWrapped("Waiting for full-resolution capture. The texture must be drawn again; resume or advance while it is visible.");
-                        if(inspection_paused.load() && ImGui::Button("Advance 2 frames for detail")) step_requested.store(true);
+                    if (ImGui::CollapsingHeader("Location and day/night banners")) {
+                        constexpr const char* names[]{"New location banner", "Day / night banner"};
+                        for (unsigned i = 0; i < 2; ++i) {
+                            ImGui::PushID(int(i) + 1800);
+                            if (ImGui::TreeNode(names[i])) {
+                                auto& p = state.settings.banners.parts[i];
+                                bool changed = false;
+                                if (i == 0)
+                                    changed |= ImGui::Checkbox(
+                                        "Skip text entrance movement",
+                                        &state.settings.banners.settled_location_text);
+                                changed |= RelativeValue("Banner height", p.height,
+                                                         origin.banners.parts[i].height,
+                                                         LayoutUnit::Scale);
+                                changed |=
+                                    RelativeValue("Banner Y", p.y, origin.banners.parts[i].y);
+                                changed |= ImGui::SliderFloat("Background brightness",
+                                                              &p.brightness, 0, 1, "%.2f");
+                                changed |= RelativeValue("Text scale", p.text_scale,
+                                                         origin.banners.parts[i].text_scale,
+                                                         LayoutUnit::Scale);
+                                changed |= RelativeValue("Text X", p.text_x,
+                                                         origin.banners.parts[i].text_x);
+                                changed |= RelativeValue("Text Y offset", p.text_y,
+                                                         origin.banners.parts[i].text_y);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.banners.parts[i];
+                                    p.brightness = 1;
+                                    if (i == 0)
+                                        state.settings.banners.settled_location_text =
+                                            origin.banners.settled_location_text;
+                                    changed = true;
+                                }
+                                if (changed) {
+                                    Banners::Apply(state.settings.banners);
+                                    state.status =
+                                        state.settings.Save(state.directory + "presentation.json")
+                                            ? "Banner settings saved"
+                                            : "Banner settings save FAILED";
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::TextWrapped(
+                            "Both backgrounds fill the widescreen width. Adjustments apply live; the original fades are preserved.");
                     }
-                }
-                }
-                ImGui::End();
-                }
-            } else ImGui::TextUnformatted("Choose Edit grid beneath a texture.");
-        }
-        ImGui::Text("Selected: %u", Textures::SelectionCount());
-        ImGui::Text("Bloom texture bindings corrected: %u", BloomSampling::bindings.load());
-        static bool hide_dynamic_buffers = false;
-        ImGui::Checkbox("Hide by address (animated effects)", &hide_dynamic_buffers);
-        if (hide_dynamic_buffers)
-            ImGui::TextWrapped("Temporary diagnostic: hides draws using the selected address, size and format, even when pixels change. Restore draws cancels it. Recapture after changing scenes.");
-        if (ImGui::CollapsingHeader("Advanced capture diagnostics")) {
-        static int recording_phase = 0;
-        ImGui::Combo("Recording phase", &recording_phase, "Intro\0Return\0");
-        if (ImGui::Button("Record selected draws")) {
-            QDir().mkpath(state.directory);
-            const std::string phase = recording_phase == 0 ? "intro" : "return";
-            Textures::StartRecording((state.directory + QString::fromStdString("logo-" + phase + ".log")).toStdString(), phase);
-        }
-        ImGui::TextWrapped("%s", Textures::RecordingStatus().c_str());
-        ImGui::TextWrapped("Records 5 running seconds. Resume to record; GPU synchronization may briefly stutter.");
-        }
-        ImGui::BeginDisabled(Textures::SelectionCount() == 0 || state.draft.atlas_selection);
-        if (ImGui::Button(inspection_paused.load() ? "Hide selected + advance 2 frames" :
-                          "Hide selected textures for 5 seconds")) {
-            if (hide_dynamic_buffers) {
-                QDir().mkpath(state.directory);
-                Textures::StartRecording((state.directory + "effect-hide.log").toStdString(), "effect-hide");
-            }
-            Textures::HideSelected(hide_dynamic_buffers);
-            // Human-readable record of requested suppression, not visual confirmation.
-            QByteArray entry = (QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs) +
-                (hide_dynamic_buffers ? " Address hide requested (selection below; disappearance not automatically verified)\n" :
-                 " Content hide requested (selection below; disappearance not automatically verified)\n")).toUtf8();
-            for (unsigned i = 0; i < state.thumbnails.size(); ++i) {
-                const auto& texture = state.thumbnails[i];
-                if (!Textures::IsSelected(texture->key)) continue;
-                entry += QString("Hidden: texture #%1 | %2x%3 | key=0x%4\n")
-                    .arg(i).arg(texture->width).arg(texture->height)
-                    .arg(qulonglong(texture->key), 0, 16).toUtf8();
-            }
-            entry += '\n';
-            QFile log(state.directory + "hidden-textures.log");
-            const bool saved = QDir().mkpath(state.directory) &&
-                log.open(QIODevice::WriteOnly | QIODevice::Append) &&
-                log.write(entry) == entry.size() && log.flush();
-            state.status = saved ? "Saved hidden-textures.log" : "Could not write hidden-textures.log";
-        }
-        ImGui::EndDisabled();
-        if(!state.draft.atlas_selection) ImGui::TextUnformatted("Selection and transform changes preview automatically. Save group to keep them.");
-        auto& draft = state.draft;
-        int mode = draft.presentation ? 1 : 0;
-        if (ImGui::Combo("Placement", &mode, "Adjust original\0Copy to top screen\0")) draft.presentation = mode == 1;
-        EditTransform(draft);
-        auto keys = Textures::SelectedKeys();
-        std::sort(keys.begin(), keys.end());
-        const auto identity = Profiles::Selection(keys);
-        draft.keys = keys;
-        draft.rules = identity.rules;
-        if(draft.atlas_selection) {
-            // Only selected atlases with chosen cells belong to this draft.
-            std::erase_if(draft.atlas_grids,[&](const auto& g){return std::none_of(draft.rules.begin(),draft.rules.end(),[&](const auto& r){return r.hash==g.hash && r.width==g.width && r.height==g.height;});});
-        }
-        draft.enabled = true;
-        draft.id = "@preview";
-        if (!(draft == state.last_preview)) {
-            const bool had_preview = !state.last_preview.rules.empty();
-            Profiles::Preview(draft);
-            state.last_preview = draft;
-            if (inspection_paused.load() && (had_preview || !draft.rules.empty())) step_requested.store(true);
-        }
-        ImGui::Text("Captured identity rules: %u", unsigned(draft.rules.size()));
-        if (!keys.empty() && draft.rules.empty())
-            ImGui::TextWrapped("Identity unavailable. Capture again while these textures are visible; no address fallback is applied.");
-        const char* folders[] = {"title-screen", "file-select", "hud", "menus", "notebook"};
-        ImGui::InputText("Group name", state.group_name, sizeof(state.group_name));
-        ImGui::Combo("Folder", &state.group_folder, folders, IM_ARRAYSIZE(folders));
-        if (ImGui::Button("Save group")) {
-            auto p = draft;
-            p.name = state.group_name;
-            p.id = std::string(folders[state.group_folder]) + "/" + p.name + ".json";
-            for (const auto& existing : Profiles::List())
-                if (existing.id == p.id) p.enabled = existing.enabled;
-            state.status = QString::fromStdString(Profiles::Save(p));
-        }
-        bool compatible_profile=false;
-        for(const auto& p:Profiles::List()) if(p.id==state.active_profile.toStdString()) compatible_profile=p.atlas_selection==draft.atlas_selection;
-        ImGui::BeginDisabled(state.active_profile.isEmpty() || draft.rules.empty() || !compatible_profile);
-        if (ImGui::Button("Add selected to active profile")) {
-            for (auto p : Profiles::List()) {
-                if (p.id != state.active_profile.toStdString()) continue;
-                for (const auto& r : draft.rules)
-                    if (std::find(p.rules.begin(),p.rules.end(),r) == p.rules.end()) p.rules.push_back(r);
-                for (auto k : draft.keys)
-                    if (std::find(p.keys.begin(),p.keys.end(),k) == p.keys.end()) p.keys.push_back(k);
-                for(const auto& grid:draft.atlas_grids) {
-                    auto it=std::find_if(p.atlas_grids.begin(),p.atlas_grids.end(),[&](const auto& g){return g.hash==grid.hash && g.width==grid.width && g.height==grid.height && g.columns==grid.columns && g.rows==grid.rows;});
-                    if(it==p.atlas_grids.end()) p.atlas_grids.push_back(grid);
-                    else {
-                        for(int cell:grid.cells) if(std::find(it->cells.begin(),it->cells.end(),cell)==it->cells.end()) it->cells.push_back(cell);
-                        for(const auto& r:grid.rectangles) if(std::find(it->rectangles.begin(),it->rectangles.end(),r)==it->rectangles.end()) it->rectangles.push_back(r);
+                    if (ImGui::CollapsingHeader("Top-right item buttons")) {
+                        auto& o = state.settings.hud_buttons;
+                        bool changed = false;
+                        changed |= RelativeValue("All button scale", o.scale,
+                                                 origin.hud_buttons.scale, LayoutUnit::Scale);
+                        changed |=
+                            RelativeValue("A/B flip peak size", o.flip_peak,
+                                          origin.hud_buttons.flip_peak, LayoutUnit::Scale, 1, 1.2f);
+                        changed |= ImGui::Checkbox("Arrange X / Y / I / II in a diamond",
+                                                   &o.diamond.enabled);
+                        if (o.diamond.enabled) {
+                            changed |= RelativeValue("Diamond center X", o.diamond.x,
+                                                     origin.hud_buttons.diamond.x);
+                            changed |= RelativeValue("Diamond center Y", o.diamond.y,
+                                                     origin.hud_buttons.diamond.y);
+                            changed |= RelativeValue("Diamond spacing", o.diamond.spacing,
+                                                     origin.hud_buttons.diamond.spacing);
+                            changed |= ImGui::SliderFloat("Diamond rotation", &o.diamond.rotation,
+                                                          -180, 180, "%.1f degrees");
+                            ImGui::TextWrapped(
+                                "Spacing 0 stacks all four at the center. Button size is independent. Turn diamond off to restore individual positions.");
+                        }
+                        const std::array<std::string, 6> names{
+                            "A button",
+                            "X button",
+                            "Y button",
+                            "B button",
+                            std::string("Item I (") +
+                                (state.settings.stick_click_controls ? zl : zr) +
+                                (state.settings.stick_click_controls ? ")" : " + X)") + "###item_i",
+                            std::string("Item II (") + zr +
+                                (state.settings.stick_click_controls ? ")" : " + Y)") +
+                                "###item_ii"};
+                        for (unsigned i = 0; i < HudButtons::Count; ++i) {
+                            if (o.diamond.enabled && i != 0 && i != 3)
+                                continue;
+                            ImGui::PushID(int(i) + 2300);
+                            if (ImGui::TreeNode(names[i].c_str())) {
+                                const auto slot = StickControls::ItemLayoutIndex(i, 4);
+                                auto& p = o.buttons[slot];
+                                changed |= RelativeValue("X offset", p.x,
+                                                         origin.hud_buttons.buttons[slot].x);
+                                changed |= RelativeValue("Y offset", p.y,
+                                                         origin.hud_buttons.buttons[slot].y);
+                                if (ImGui::Button("Reset button")) {
+                                    p = origin.hud_buttons.buttons[slot];
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        for (unsigned i = 0; i < 3; ++i) {
+                            ImGui::PushID(int(i) + 2400);
+                            ImGui::Text("Layout %u%s", i + 1, o.saved[i] ? "" : " (empty)");
+                            ImGui::SameLine();
+                            if (ImGui::Button("Save")) {
+                                HudButtons::SaveSlot(o, i);
+                                changed = true;
+                            }
+                            ImGui::SameLine();
+                            ImGui::BeginDisabled(!o.saved[i]);
+                            if (ImGui::Button("Load"))
+                                changed |= HudButtons::LoadSlot(o, i);
+                            ImGui::EndDisabled();
+                            ImGui::PopID();
+                        }
+                        if (changed) {
+                            HudButtons::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Item button layout saved"
+                                    : "Item button layout save FAILED";
+                        }
+                        ImGui::TextWrapped(
+                            "Changes apply live. Layout slots save only these six buttons. Offsets and scale are relative to their normal HUD positions.");
                     }
+                    if (ImGui::CollapsingHeader("Song of Time reset items")) {
+                        auto& o = state.settings.song_reset;
+                        bool changed = ImGui::Checkbox("Reset items on top screen", &o.enabled);
+                        changed |= RelativeValue("Reset background X", o.background_x,
+                                                 origin.song_reset.background_x);
+                        auto& brown = state.settings.inventory_menu;
+                        bool brown_changed =
+                            RelativeValue("Reset background Y (shared)", brown.background.y,
+                                          origin.inventory_menu.background.y);
+                        brown_changed |= RelativeValue(
+                            "Reset background scale (shared)", brown.background.scale,
+                            origin.inventory_menu.background.scale, LayoutUnit::Scale);
+                        brown_changed |= RelativeValue(
+                            "Reset shadow width (shared)", brown.shadow_width,
+                            origin.inventory_menu.shadow_width, LayoutUnit::Scale, 0, LayoutLimit);
+                        brown_changed |= ImGui::SliderFloat("Reset shadow opacity (shared)",
+                                                            &brown.shadow_opacity, 0, 1, "%.2f",
+                                                            ImGuiSliderFlags_AlwaysClamp);
+                        if (brown_changed) {
+                            InventoryMenu::Apply(brown);
+                            changed = true;
+                        }
+                        ImGui::TextWrapped(
+                            "Two vertically stacked brown panels with a right shadow. X is specific to this screen; Y, scale and shadow are shared with the other brown backgrounds.");
+                        constexpr const char* names[]{"Main item panel", "Right item panel",
+                                                      "Bottom item panel", "Reset textbox"};
+                        for (unsigned i = 0; i < SongReset::Count; ++i) {
+                            ImGui::PushID(int(i) + 1900);
+                            if (ImGui::TreeNode(names[i])) {
+                                auto& p = o.poses[i];
+                                changed |= RelativeValue("X", p.x, origin.song_reset.poses[i].x);
+                                changed |= RelativeValue("Y", p.y, origin.song_reset.poses[i].y);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.song_reset.poses[i].scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.song_reset.poses[i];
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        if (changed) {
+                            SongReset::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Reset item settings saved"
+                                    : "Reset item settings save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Song of Double Time")) {
+                        auto& o = state.settings.double_time;
+                        bool changed = ImGui::Checkbox("Double Time on top screen", &o.enabled);
+                        changed |= ImGui::Checkbox("Only show current day", &o.current_day_only);
+                        constexpr const char* names[]{"Background panel", "Skip ahead prompt",
+                                                      "Timeline / cursor / Link", "Instructions",
+                                                      "Skip / Cancel buttons"};
+                        for (unsigned i = 0; i < DoubleTime::Count; ++i) {
+                            ImGui::PushID(int(i) + 1700);
+                            if (ImGui::TreeNode(names[i])) {
+                                auto& p = o.poses[i];
+                                changed |= RelativeValue("X", p.x, origin.double_time.poses[i].x);
+                                changed |= RelativeValue("Y", p.y, origin.double_time.poses[i].y);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.double_time.poses[i].scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.double_time.poses[i];
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        if (changed) {
+                            DoubleTime::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Double Time settings saved"
+                                    : "Double Time settings save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Ocarina song list")) {
+                        editing_songs = true;
+                        if (!state.song_draft) {
+                            state.song_draft = state.settings.song_list;
+                            state.song_profile = SongList::current_has_scarecrow ? 1 : 0;
+                        }
+                        if (ImGui::Checkbox("Song list on top screen",
+                                            &state.settings.song_list.enabled)) {
+                            SongList::Apply(state.settings.song_list);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Song list saved"
+                                    : "Song list save FAILED";
+                        }
+                        ImGui::Combo("Layout", &state.song_profile,
+                                     "Without Scarecrow's Song\0With Scarecrow's Song\0");
+                        const bool learned = state.song_profile == 1;
+                        auto& o = state.song_draft->For(learned);
+                        const auto& baseline = origin.song_list.For(learned);
+                        bool changed = false;
+                        changed |=
+                            RelativeValue("Song panel left X", o.panel_left, baseline.panel_left,
+                                          LayoutUnit::Pixels, -LayoutLimit, o.panel_right - 16);
+                        changed |=
+                            RelativeValue("Song panel right X", o.panel_right, baseline.panel_right,
+                                          LayoutUnit::Pixels, o.panel_left + 16, LayoutLimit);
+                        changed |= RelativeValue("Song grid X", o.songs.x, baseline.songs.x);
+                        changed |= RelativeValue("Song grid Y", o.songs.y, baseline.songs.y);
+                        float header_gap =
+                            o.songs.y - (o.banner.y + o.banner_height * o.banner.scale);
+                        if (RelativeValue("Header-to-grid gap", header_gap,
+                                          (baseline.songs.y - baseline.banner.y -
+                                           baseline.banner_height * baseline.banner.scale))) {
+                            o.songs.y = o.banner.y + o.banner_height * o.banner.scale + header_gap;
+                            changed = true;
+                        }
+                        changed |= ImGui::SliderFloat("Song panel darkness", &o.panel_darkness, 0,
+                                                      1, "%.2f");
+                        changed |=
+                            ImGui::ColorEdit3("Song panel overlay color", o.panel_color.data());
+                        float color_opacity = o.panel_color_opacity * 100.f;
+                        if (ImGui::SliderFloat("Song panel color opacity", &color_opacity, 0, 100,
+                                               "%.0f%%", ImGuiSliderFlags_AlwaysClamp)) {
+                            o.panel_color_opacity = color_opacity * .01f;
+                            changed = true;
+                        }
+                        hover_help(
+                            "Adds color over the sidebar background only. 0% hides the color; 100% makes it solid. Song stones, text and the black edges keep their colors.");
+                        changed |= RelativeValue("Song button scale", o.songs.scale,
+                                                 baseline.songs.scale, LayoutUnit::Scale);
+                        changed |= ImGui::SliderFloat("Song stone darkness", &o.stone_darkness, 0,
+                                                      1, "%.2f");
+                        changed |= RelativeValue("Song row spacing", o.spacing, baseline.spacing);
+                        changed |= RelativeValue("Song column spacing", o.column_spacing,
+                                                 baseline.column_spacing);
+                        changed |= RelativeValue("Songs banner X", o.banner.x, baseline.banner.x);
+                        changed |= RelativeValue("Songs banner Y", o.banner.y, baseline.banner.y);
+                        changed |= RelativeValue("Songs banner scale", o.banner.scale,
+                                                 baseline.banner.scale, LayoutUnit::Scale);
+                        if (ImGui::Button("Reset Songs banner")) {
+                            const auto& defaults = baseline;
+                            o.banner = defaults.banner;
+                            o.banner_width = defaults.banner_width;
+                            o.banner_height = defaults.banner_height;
+                            changed = true;
+                        }
+                        changed |=
+                            RelativeValue("Song name / notes X", o.staff.x, baseline.staff.x);
+                        changed |=
+                            RelativeValue("Song name / notes Y", o.staff.y, baseline.staff.y);
+                        changed |= RelativeValue("Song name / notes scale", o.staff.scale,
+                                                 baseline.staff.scale, LayoutUnit::Scale);
+                        if (ImGui::Button("Reset song list")) {
+                            o = baseline;
+                            const SongList::Options defaults;
+                            o.stone_darkness = defaults.stone_darkness;
+                            o.panel_color = defaults.panel_color;
+                            o.panel_color_opacity = defaults.panel_color_opacity;
+                            o.panel_darkness = defaults.panel_darkness;
+                            changed = true;
+                        }
+                        if (ImGui::Button("Save song layout")) {
+                            state.settings.song_list.For(learned) = o;
+                            SongList::Apply(state.settings.song_list);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Song layout saved"
+                                    : "Song layout save FAILED";
+                        }
+                        {
+                            std::scoped_lock lock(SongList::layout_mutex);
+                            if (changed || !SongList::preview ||
+                                SongList::preview->learned != learned)
+                                SongList::preview = SongList::Preview{learned, o};
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Ocarina prompts")) {
+                        auto& o = state.settings.ocarina_prompt;
+                        bool changed =
+                            ImGui::Checkbox("Show Songs / Cancel / Back prompts", &o.enabled);
+                        changed |= RelativeValue("Ocarina prompts X", o.x, origin.ocarina_prompt.x);
+                        changed |= RelativeValue("Ocarina prompts Y", o.y, origin.ocarina_prompt.y);
+                        changed |= RelativeValue("Ocarina prompts scale", o.scale,
+                                                 origin.ocarina_prompt.scale, LayoutUnit::Scale);
+                        changed |= RelativeValue("Vertical spacing", o.spacing,
+                                                 origin.ocarina_prompt.spacing);
+                        changed |=
+                            RelativeValue("Ocarina button icon scale", o.icon_scale,
+                                          origin.ocarina_prompt.icon_scale, LayoutUnit::Scale);
+                        if (ImGui::Button("Reset ocarina prompts")) {
+                            o = origin.ocarina_prompt;
+                            o.enabled = true;
+                            changed = true;
+                        }
+                        if (changed) {
+                            OcarinaPrompt::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Ocarina prompts saved"
+                                    : "Ocarina prompts save FAILED";
+                        }
+                        ImGui::Text("Prompt status: %u", OcarinaPrompt::status.load());
+                    }
+                    if (ImGui::CollapsingHeader("File select prompts")) {
+                        auto& o = state.settings.file_select_prompt;
+                        bool changed = ImGui::Checkbox("Show Select / Back prompts", &o.enabled);
+                        changed |= RelativeValue("File select prompts X", o.x,
+                                                 origin.file_select_prompt.x);
+                        changed |= RelativeValue("File select prompts Y", o.y,
+                                                 origin.file_select_prompt.y);
+                        changed |=
+                            RelativeValue("File select prompts scale", o.scale,
+                                          origin.file_select_prompt.scale, LayoutUnit::Scale);
+                        changed |= RelativeValue("Vertical spacing", o.spacing,
+                                                 origin.file_select_prompt.spacing);
+                        changed |=
+                            RelativeValue("File select button icon scale", o.icon_scale,
+                                          origin.file_select_prompt.icon_scale, LayoutUnit::Scale);
+                        if (ImGui::Button("Reset file select prompts")) {
+                            o = origin.file_select_prompt;
+                            o.enabled = true;
+                            changed = true;
+                        }
+                        if (changed) {
+                            FileSelectPrompt::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "File select prompts saved"
+                                    : "File select prompts save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("File select")) {
+                        auto& o = state.settings.file_select;
+                        bool changed = ImGui::Checkbox("File select on top screen", &o.enabled);
+                        changed |= keyboard_controls();
+                        auto& shading = o.shading;
+                        changed |= ImGui::SliderFloat("Stone and button shadow opacity",
+                                                      &shading.shadow_opacity, 0, 1, "%.2f",
+                                                      ImGuiSliderFlags_AlwaysClamp);
+                        if (ImGui::TreeNode("Corner vignette")) {
+                            changed |= ImGui::Checkbox("Enabled", &shading.vignette);
+                            changed |= ImGui::SliderFloat("Top corners and bottom-left strength",
+                                                          &shading.strength, 0, 1, "%.2f",
+                                                          ImGuiSliderFlags_AlwaysClamp);
+                            changed |=
+                                ImGui::SliderFloat("Bottom-right strength", &shading.bottom_right,
+                                                   0, 1, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                            changed |= RelativeValue("Width", shading.width,
+                                                     origin.file_select.shading.width,
+                                                     LayoutUnit::Scale, 0.05, 1);
+                            changed |= RelativeValue("Height", shading.height,
+                                                     origin.file_select.shading.height,
+                                                     LayoutUnit::Scale, 0.05, 1);
+                            changed |= ImGui::SliderFloat("Softness", &shading.softness, .05f, 1,
+                                                          "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                            if (ImGui::Button("Reset vignette")) {
+                                const float shadow = shading.shadow_opacity;
+                                shading = {};
+                                shading.width = origin.file_select.shading.width;
+                                shading.height = origin.file_select.shading.height;
+                                shading.shadow_opacity = shadow;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Kokiri particles")) {
+                            const auto controls = [&](FileParticles::Settings& p,
+                                                      const FileParticles::Settings& base,
+                                                      const FileParticles::Settings& defaults) {
+                                changed |= ImGui::Checkbox("Enabled", &p.enabled);
+                                changed |=
+                                    ImGui::Checkbox("Custom particle color", &p.custom_color);
+                                if (p.custom_color)
+                                    changed |= ImGui::ColorEdit3("Particle color", p.color.data());
+                                changed |= ImGui::SliderInt("Density", &p.density, 0, 64);
+                                changed |= ImGui::SliderFloat("Opacity", &p.opacity, 0, 1, "%.2f",
+                                                              ImGuiSliderFlags_AlwaysClamp);
+                                changed |= ImGui::SliderFloat("Glow strength", &p.glow, 0, 2,
+                                                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                                changed |= ImGui::SliderFloat("Background light strength",
+                                                              &p.light_strength, 0, 1, "%.2f",
+                                                              ImGuiSliderFlags_AlwaysClamp);
+                                changed |=
+                                    RelativeValue("Background light radius", p.light_radius,
+                                                  base.light_radius, LayoutUnit::Scale, 0.25, 3);
+                                changed |= RelativeValue("Size", p.size, base.size,
+                                                         LayoutUnit::Scale, 0.25, 3);
+                                changed |= ImGui::SliderFloat("Drift speed", &p.speed, 0, 3, "%.2f",
+                                                              ImGuiSliderFlags_AlwaysClamp);
+                                changed |= ImGui::SliderFloat("Spin speed", &p.spin, 0, 3, "%.2fx",
+                                                              ImGuiSliderFlags_AlwaysClamp);
+                                changed |= ImGui::Checkbox("Varied particles", &p.variations);
+                                if (ImGui::Button("Reset particles")) {
+                                    p = defaults;
+                                    p.size = base.size;
+                                    p.light_radius = base.light_radius;
+                                    changed = true;
+                                }
+                            };
+                            controls(o.particles, origin.file_select.particles, {});
+                            if (ImGui::TreeNode("Second layer")) {
+                                controls(o.secondary_particles,
+                                         origin.file_select.secondary_particles,
+                                         FileParticles::SecondaryDefaults);
+                                ImGui::TreePop();
+                            }
+                            ImGui::TreePop();
+                        }
+                        changed |= RelativeValue("Highlighted size increase", o.focus_growth,
+                                                 origin.file_select.focus_growth,
+                                                 LayoutUnit::ScreenPercent, 0, .5f);
+                        changed |=
+                            ImGui::SliderFloat("Selection transition time", &o.focus_seconds, 0.f,
+                                               .3f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::TextWrapped(
+                            "File stones and Start, Copy, Erase and Options grow on selection. Zero seconds makes the change instant.");
+                        changed |=
+                            ImGui::SliderFloat("File and action slide ease-out", &o.detail_ease,
+                                               1.f, 4.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::Checkbox("Brown Majora panels", &o.brown_panels);
+                        if (o.brown_panels) {
+                            changed |=
+                                ImGui::SliderFloat("Left panel darkness", &o.panel_darkness[0], 0.f,
+                                                   1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                            changed |=
+                                ImGui::SliderFloat("Right panel darkness", &o.panel_darkness[1],
+                                                   0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        }
+                        if (ImGui::TreeNode("Green header background")) {
+                            auto& p = o.header;
+                            changed |= RelativeValue("X", p.x, origin.file_select.header.x);
+                            changed |= RelativeValue("Y", p.y, origin.file_select.header.y);
+                            changed |=
+                                RelativeValue("Scale X", p.scale_x,
+                                              origin.file_select.header.scale_x, LayoutUnit::Scale);
+                            changed |=
+                                RelativeValue("Scale Y", p.scale_y,
+                                              origin.file_select.header.scale_y, LayoutUnit::Scale);
+                            if (ImGui::Button("Reset header background")) {
+                                p = origin.file_select.header;
+                                changed = true;
+                            }
+                            ImGui::TextWrapped(
+                                "Moves the green strip and its shadow on file select. Move Y upward to take the strip offscreen.");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Select file title")) {
+                            auto& t = o.title;
+                            changed |= RelativeValue("X", t.x, origin.file_select.title.x);
+                            changed |= RelativeValue("Y", t.y, origin.file_select.title.y);
+                            changed |=
+                                RelativeValue("Scale", t.scale, origin.file_select.title.scale,
+                                              LayoutUnit::Scale);
+                            if (ImGui::Button("Reset select file title")) {
+                                t = origin.file_select.title;
+                                changed = true;
+                            }
+                            ImGui::TextWrapped(
+                                "Moves and scales the Select file title with the header by default. These controls add an independent adjustment.");
+                            ImGui::TreePop();
+                        }
+                        constexpr std::array<const char*, NativeFileSelect::Count> names{
+                            "Save summary panel", "File stones", "Prompt box",
+                            "Start / Copy / Erase / Options", "Confirmation popup"};
+                        for (unsigned i = 0; i < NativeFileSelect::Count; ++i) {
+                            ImGui::PushID(int(i) + 1100);
+                            if (ImGui::TreeNode(names[i])) {
+                                auto& p = o.poses[i];
+                                if (i == NativeFileSelect::Files)
+                                    changed |= RelativeValue("Extra spacing", o.stone_spacing,
+                                                             origin.file_select.stone_spacing);
+                                if (i == NativeFileSelect::Files) {
+                                    changed |= ImGui::SliderFloat(
+                                        "Entrance ease-out", &o.entrance_ease, 1.f, 3.f, "%.2f",
+                                        ImGuiSliderFlags_AlwaysClamp);
+                                    ImGui::TextWrapped(
+                                        "1 is linear. Higher values slow the blocks more as they approach their destination. Applies when entering file select.");
+                                }
+                                changed |= RelativeValue("X", p.x, origin.file_select.poses[i].x);
+                                changed |= RelativeValue("Y", p.y, origin.file_select.poses[i].y);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.file_select.poses[i].scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.file_select.poses[i];
+                                    if (i == NativeFileSelect::Files) {
+                                        o.stone_spacing = origin.file_select.stone_spacing;
+                                        o.entrance_ease = 2;
+                                    }
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        if (changed) {
+                            NativeFileSelect::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "File select settings saved"
+                                    : "File select settings save FAILED";
+                        }
+                        ImGui::TextWrapped(
+                            "Choosing a file slides the stones out and eases the summary and action buttons into their configured positions. Back returns to the stones. Selection highlights follow them. Back remains on the bottom; touch targets retain their original positions.");
+                    }
+                    if (ImGui::CollapsingHeader("Bomber's Notebook")) {
+                        auto& o = state.settings.notebook_live;
+                        bool changed = ImGui::Checkbox("Native notebook controls", &o.enabled);
+                        changed |=
+                            ImGui::SliderFloat("Background darkness", &o.background_darkness, 0.f,
+                                               1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::Checkbox("Hide event row colors", &o.hide_event_colors);
+                        changed |= ImGui::Checkbox("Extend last event color to bottom",
+                                                   &o.extend_last_event_color);
+                        changed |=
+                            ImGui::Checkbox("Fade below last event", &o.fade_last_event_color);
+                        if (o.fade_last_event_color) {
+                            changed |=
+                                ImGui::SliderFloat("Fade length", &o.event_fade_rows, 0.f, 4.f,
+                                                   "%.2f rows", ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::TextDisabled(
+                                "The fade replaces the solid extension while event row colors are visible.");
+                        }
+                        static bool row_capture_pending = false;
+                        if (ImGui::Button("Capture event rows (15 seconds)")) {
+                            NotebookRows::StartCapture();
+                            row_capture_pending = true;
+                            state.status =
+                                "Capturing rows: close F1, close and reopen Event Notes, then close it again. After 15 seconds reopen this section to save.";
+                        }
+                        if (row_capture_pending &&
+                            NotebookRows::Now() >= NotebookRows::capture_until.load()) {
+                            QByteArray bytes;
+                            {
+                                std::scoped_lock lock(NotebookRows::capture_mutex);
+                                for (const auto& line : NotebookRows::capture_lines) {
+                                    bytes += QByteArray::fromStdString(line);
+                                    bytes += '\n';
+                                }
+                            }
+                            if (bytes.isEmpty())
+                                bytes = "No row hook observations during capture.\n";
+                            QSaveFile file(state.directory + "notebook-row-capture.txt");
+                            const bool ok = file.open(QIODevice::WriteOnly) &&
+                                            file.write(bytes) == bytes.size() && file.commit();
+                            state.status =
+                                ok ? "Saved notebook-row-capture.txt" : "Row capture save FAILED";
+                            row_capture_pending = false;
+                        }
+                        changed |= ImGui::Checkbox("Expand Event Notes list", &o.expanded_rows);
+                        ImGui::TextWrapped(
+                            "Enlarges the description on Event Notes and Schedule. Reopen the notebook after changing the layout.");
+                        ImGui::BeginDisabled(!o.expanded_rows);
+                        changed |= ImGui::Checkbox("Show tenth event row", &o.show_tenth_event_row);
+                        ImGui::EndDisabled();
+                        changed |= ImGui::SliderFloat("Event and Schedule row selection transition",
+                                                      &o.event_focus_seconds, 0.f, .30f, "%.2f s",
+                                                      ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::Checkbox("Smooth event list scrolling", &o.smooth_scroll);
+                        ImGui::BeginDisabled(!o.smooth_scroll);
+                        changed |=
+                            ImGui::SliderFloat("Event list scroll duration", &o.scroll_seconds, 0.f,
+                                               .3f, "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::EndDisabled();
+                        changed |= ImGui::Checkbox("Enlarge selected Schedule row",
+                                                   &o.enlarge_schedule_row);
+                        changed |=
+                            ImGui::Checkbox("Smooth Schedule scrolling", &o.smooth_schedule_scroll);
+                        ImGui::BeginDisabled(!o.smooth_schedule_scroll);
+                        changed |= ImGui::SliderFloat("Schedule scroll duration",
+                                                      &o.schedule_scroll_seconds, 0.f, .3f,
+                                                      "%.2f s", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::EndDisabled();
+                        changed |= ImGui::Checkbox("Start event rows moving immediately on close",
+                                                   &o.immediate_event_exit);
+                        constexpr std::array<const char*, NativeNotebook::Count> names{
+                            "Event list",
+                            "Event details panel",
+                            "Legacy character icon bar",
+                            "Schedule grid",
+                            "Schedule caption + portrait",
+                            "Event Notes arrows",
+                            "Legacy down arrow",
+                            "Event Notes scrollbar",
+                            "Schedule scrollbar",
+                            "Schedule arrows",
+                            "Alarm popup",
+                            "Event map popup",
+                            "Set Alarm card",
+                            "Schedule timeline card"};
+                        for (unsigned i = 0; i < NativeNotebook::Count; ++i) {
+                            if (i == 2 || i == 4 || i == 6 || i == 7)
+                                continue; // Shared description and scrollbar controls.
+                            ImGui::PushID(int(i) + 900);
+                            if (ImGui::TreeNode(i == 1   ? "Notebook description panel"
+                                                : i == 8 ? "Notebook scrollbars"
+                                                         : names[i])) {
+                                auto& p = o.poses[i];
+                                changed |= RelativeValue("X", p.x, origin.notebook_live.poses[i].x);
+                                changed |= RelativeValue("Y", p.y, origin.notebook_live.poses[i].y);
+                                if (i < 5 || i >= 10)
+                                    changed |= RelativeValue("Scale", p.scale,
+                                                             origin.notebook_live.poses[i].scale,
+                                                             LayoutUnit::Scale);
+                                if (i == NativeNotebook::AlarmCard) {
+                                    changed |= ImGui::SliderFloat("Animation speed", &o.alarm_speed,
+                                                                  .25f, 4.f, "%.2f×",
+                                                                  ImGuiSliderFlags_AlwaysClamp);
+                                    changed |= ImGui::SliderFloat("Ease-in time", &o.alarm_ease_in,
+                                                                  0.f, .5f, "%.2f s",
+                                                                  ImGuiSliderFlags_AlwaysClamp);
+                                    changed |= ImGui::SliderFloat(
+                                        "Ease-out time", &o.alarm_ease_out, 0.f, .5f, "%.2f s",
+                                        ImGuiSliderFlags_AlwaysClamp);
+                                }
+                                if (i == 10) {
+                                    changed |= RelativeValue("Box width", o.popup_width,
+                                                             origin.notebook_live.popup_width,
+                                                             LayoutUnit::Scale);
+                                    changed |= RelativeValue("Box height", o.popup_height,
+                                                             origin.notebook_live.popup_height,
+                                                             LayoutUnit::Scale);
+                                }
+                                if (ImGui::Button("Reset")) {
+                                    const auto& base = origin.notebook_live;
+                                    p = base.poses[i];
+                                    if (i == 10) {
+                                        o.popup_width = base.popup_width;
+                                        o.popup_height = base.popup_height;
+                                    }
+                                    if (i == NativeNotebook::AlarmCard) {
+                                        o.alarm_speed = base.alarm_speed;
+                                        o.alarm_ease_in = base.alarm_ease_in;
+                                        o.alarm_ease_out = base.alarm_ease_out;
+                                    }
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        if (ImGui::TreeNode("Event note buttons")) {
+                            changed |= RelativeValue("X offset", o.prompt_x,
+                                                     origin.notebook_live.prompt_x);
+                            changed |=
+                                RelativeValue("Scale", o.prompt_scale,
+                                              origin.notebook_live.prompt_scale, LayoutUnit::Scale);
+                            changed |= RelativeValue("Button icon scale", o.prompt_icon_scale,
+                                                     origin.notebook_live.prompt_icon_scale,
+                                                     LayoutUnit::Scale);
+                            ImGui::TextUnformatted(
+                                "Button icons share a column on both notebook pages. Labels extend to the left.");
+                            changed |= ImGui::Checkbox("A — Schedule details", &o.event_prompt);
+                            changed |= RelativeValue("Schedule details Y", o.prompt_y,
+                                                     origin.notebook_live.prompt_y);
+                            changed |= ImGui::Checkbox("X — View Map", &o.map_prompt);
+                            changed |= RelativeValue("View Map Y", o.map_prompt_y,
+                                                     origin.notebook_live.map_prompt_y);
+                            changed |= ImGui::Checkbox("R — View schedule", &o.schedule_prompt);
+                            changed |= RelativeValue("View schedule Y", o.schedule_prompt_y,
+                                                     origin.notebook_live.schedule_prompt_y);
+                            if (ImGui::Button("Reset event note buttons")) {
+                                o.event_prompt = o.map_prompt = o.schedule_prompt = true;
+                                o.prompt_x = origin.notebook_live.prompt_x;
+                                o.prompt_scale = origin.notebook_live.prompt_scale;
+                                o.prompt_icon_scale = origin.notebook_live.prompt_icon_scale;
+                                o.prompt_y = origin.notebook_live.prompt_y;
+                                o.map_prompt_y = origin.notebook_live.map_prompt_y;
+                                o.schedule_prompt_y = origin.notebook_live.schedule_prompt_y;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (changed) {
+                            NativeNotebook::Apply(o);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Notebook settings saved"
+                                    : "Notebook settings save FAILED";
+                        }
+                        const auto schedule_state = NativeNotebook::schedule_status.load();
+                        constexpr std::array<const char*, 6> schedule_states{
+                            "waiting for Schedule",     "schedule grid not submitted",
+                            "checking schedule",        "caption layout guard failed",
+                            "grid layout guard failed", "active"};
+                        ImGui::Text("Schedule: %s", schedule_states[std::min(schedule_state, 5u)]);
+                        ImGui::TextWrapped(
+                            "Live native event-list, description and character-bar transforms. Touch targets retain their original positions.");
+                    }
+                    if (ImGui::CollapsingHeader("Map menu")) {
+                        auto& o = state.settings.dungeon_map;
+                        bool changed = ImGui::Checkbox("Dungeon map on top screen", &o.enabled);
+                        if (ImGui::TreeNode("L - Items prompt")) {
+                            ImGui::TextUnformatted("Whole prompt");
+                            ImGui::TextWrapped(
+                                "World and dungeon maps. Positive X moves right. Uses the map and item-selection prompt opacity.");
+                            auto& b = state.settings.map_items_prompt.pose;
+                            changed |= RelativeValue("X", b.x, origin.map_items_prompt.pose.x);
+                            changed |= RelativeValue("Y", b.y, origin.map_items_prompt.pose.y);
+                            changed |=
+                                RelativeValue("Scale", b.scale, origin.map_items_prompt.pose.scale,
+                                              LayoutUnit::Scale);
+                            if (ImGui::Button("Reset global pose")) {
+                                b = origin.map_items_prompt.pose;
+                                changed = true;
+                            }
+                            const char* labels[] = {"L button", "Red arrow", "Items text"};
+                            for (unsigned i = 0; i < 3; ++i) {
+                                if (ImGui::TreeNode(labels[i])) {
+                                    auto& p = state.settings.map_items_prompt.elements[i];
+                                    changed |= RelativeValue("X", p.x,
+                                                             origin.map_items_prompt.elements[i].x);
+                                    changed |= RelativeValue("Y", p.y,
+                                                             origin.map_items_prompt.elements[i].y);
+                                    changed |= RelativeValue(
+                                        "Scale", p.scale, origin.map_items_prompt.elements[i].scale,
+                                        LayoutUnit::Scale);
+                                    if (ImGui::Button("Reset")) {
+                                        p = origin.map_items_prompt.elements[i];
+                                        changed = true;
+                                    }
+                                    ImGui::TreePop();
+                                }
+                            }
+                            if (ImGui::Button("Reset entire Items prompt")) {
+                                b = origin.map_items_prompt.pose;
+                                state.settings.map_items_prompt.elements =
+                                    origin.map_items_prompt.elements;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Song of Soaring")) {
+                            if (ImGui::TreeNode("Original Select text and icon")) {
+                                auto& p = state.settings.soaring_native_select;
+                                changed |= RelativeValue("X", p.x, origin.soaring_native_select.x);
+                                changed |= RelativeValue("Y", p.y, origin.soaring_native_select.y);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.soaring_native_select.scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Original position")) {
+                                    p = {};
+                                    changed = true;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::Button("Move offscreen")) {
+                                    p.y = 400;
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            if (ImGui::TreeNode("Circle Pad Select prompt")) {
+                                auto& p = state.settings.soaring_select_prompt;
+                                changed |= RelativeValue("X", p.x, origin.soaring_select_prompt.x);
+                                changed |= RelativeValue("Y", p.y, origin.soaring_select_prompt.y);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.soaring_select_prompt.scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.soaring_select_prompt;
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("No Map label")) {
+                            auto& p = o.no_map_label;
+                            const auto base = origin.dungeon_map.no_map_label;
+                            changed |= RelativeValue("X", p.x, base.x);
+                            changed |= RelativeValue("Y", p.y, base.y);
+                            changed |=
+                                RelativeValue("Scale", p.scale, base.scale, LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                p = base;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("World map parchment banner")) {
+                            auto& p = state.settings.world_map_banner;
+                            changed |= RelativeValue("X", p.x, origin.world_map_banner.x);
+                            changed |= RelativeValue("Y", p.y, origin.world_map_banner.y);
+                            changed |= RelativeValue(
+                                "Scale", p.scale, origin.world_map_banner.scale, LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                p = origin.world_map_banner;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("World map original Zoom texture")) {
+                            auto& p = state.settings.world_map_native_zoom;
+                            changed |= RelativeValue("X", p.x, origin.world_map_native_zoom.x);
+                            changed |= RelativeValue("Y", p.y, origin.world_map_native_zoom.y);
+                            changed |=
+                                RelativeValue("Scale", p.scale, origin.world_map_native_zoom.scale,
+                                              LayoutUnit::Scale);
+                            if (ImGui::Button("Move offscreen")) {
+                                p.y = 400;
+                                changed = true;
+                            }
+                            ImGui::SameLine();
+                            if (ImGui::Button("Reset")) {
+                                p = origin.world_map_native_zoom;
+                                changed = true;
+                            }
+                            ImGui::TextWrapped(
+                                "Moves both original Zoom In and Zoom Out artwork. The new X/text prompt is independent.");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("World map X Zoom prompt")) {
+                            auto& p = state.settings.world_map_zoom_prompt;
+                            changed |= RelativeValue("X", p.x, origin.world_map_zoom_prompt.x);
+                            changed |= RelativeValue("Y", p.y, origin.world_map_zoom_prompt.y);
+                            changed |=
+                                RelativeValue("Scale", p.scale, origin.world_map_zoom_prompt.scale,
+                                              LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                p = origin.world_map_zoom_prompt;
+                                changed = true;
+                            }
+                            ImGui::TextWrapped(
+                                "Switches between Zoom in and Zoom out with the map. Uses the map and item-selection prompt opacity.");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Dungeon map buttons")) {
+                            auto& p = o.prompts;
+                            changed |= RelativeValue("X offset", p.x, origin.dungeon_map.prompts.x);
+                            changed |= RelativeValue("Y offset", p.y, origin.dungeon_map.prompts.y);
+                            changed |=
+                                RelativeValue("Scale", p.scale, origin.dungeon_map.prompts.scale,
+                                              LayoutUnit::Scale);
+                            changed |= RelativeValue("Button icon scale", p.icon_scale,
+                                                     origin.dungeon_map.prompts.icon_scale,
+                                                     LayoutUnit::Scale);
+                            changed |= RelativeValue("Spacing", p.spacing,
+                                                     origin.dungeon_map.prompts.spacing);
+                            if (ImGui::Button("Reset dungeon map buttons")) {
+                                p = origin.dungeon_map.prompts;
+                                o.prompt_group = origin.dungeon_map.prompt_group;
+                                changed = true;
+                            }
+                            ImGui::TextWrapped(
+                                "One layout for Move map, A Zoom, Move cursor and B Return. All rows share the same text size, icon size and alignment. Move map fades without shifting the other rows.");
+                            ImGui::TreePop();
+                        }
+                        changed |= ImGui::SliderFloat("Extend item and floor shadows upward",
+                                                      &o.item_floor_shadow_up, 0.f, 240.f,
+                                                      "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderFloat("Extend outer map shadows upward",
+                                                      &o.shadow_extension_up, 0.f, 240.f, "%.1f px",
+                                                      ImGuiSliderFlags_AlwaysClamp);
+                        changed |=
+                            ImGui::SliderFloat("Top map strip blend", &o.top_blend, 0.f, 64.f,
+                                               "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+                        changed |= ImGui::SliderFloat("Room edge fade", &o.edge_fade, 0.f, 64.f,
+                                                      "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+                        if (ImGui::TreeNode("Dungeon map arrows")) {
+                            changed |=
+                                RelativeValue("Scale (all four)", o.arrow_scale,
+                                              origin.dungeon_map.arrow_scale, LayoutUnit::Scale);
+                            constexpr std::array<const char*, 4> labels{
+                                "Up arrow", "Down arrow", "Left arrow", "Right arrow"};
+                            for (unsigned i = 0; i < 4; ++i)
+                                if (ImGui::TreeNode(labels[i])) {
+                                    changed |=
+                                        RelativeValue("X", o.arrow_offsets[i][0],
+                                                      origin.dungeon_map.arrow_offsets[i][0]);
+                                    changed |=
+                                        RelativeValue("Y", o.arrow_offsets[i][1],
+                                                      origin.dungeon_map.arrow_offsets[i][1]);
+                                    if (ImGui::Button("Reset position")) {
+                                        o.arrow_offsets[i] = origin.dungeon_map.arrow_offsets[i];
+                                        changed = true;
+                                    }
+                                    ImGui::TreePop();
+                                }
+                            if (ImGui::Button("Reset all arrows")) {
+                                o.arrow_scale = origin.dungeon_map.arrow_scale;
+                                o.arrow_offsets = origin.dungeon_map.arrow_offsets;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Dungeon side panels")) {
+                            changed |= ImGui::Checkbox("Show brown side panels", &o.side_panels);
+                            float darkness = o.panel_darkness * 100;
+                            if (ImGui::SliderFloat("Darkness", &darkness, 0, 100, "%.0f%%",
+                                                   ImGuiSliderFlags_AlwaysClamp)) {
+                                o.panel_darkness = darkness / 100;
+                                changed = true;
+                            }
+                            for (unsigned i = 0; i < 2; ++i)
+                                if (ImGui::TreeNode(i ? "Right panel" : "Left panel")) {
+                                    auto& p = o.panels[i];
+                                    changed |=
+                                        RelativeValue("X", p.x, origin.dungeon_map.panels[i].x);
+                                    changed |=
+                                        RelativeValue("Y", p.y, origin.dungeon_map.panels[i].y);
+                                    changed |= RelativeValue("Scale", p.scale,
+                                                             origin.dungeon_map.panels[i].scale,
+                                                             LayoutUnit::Scale);
+                                    if (ImGui::Button("Reset")) {
+                                        p = origin.dungeon_map.panels[i];
+                                        changed = true;
+                                    }
+                                    ImGui::TreePop();
+                                }
+                            if (ImGui::Button("Reset side panels")) {
+                                o.side_panels = true;
+                                o.panel_darkness = 0;
+                                o.panels = origin.dungeon_map.panels;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Dungeon top brown strip")) {
+                            changed |= ImGui::Checkbox("Show top strip", &o.top_strip);
+                            ImGui::TextWrapped(
+                                "Four full panels joined horizontally. Uses the side panels' Darkness setting.");
+                            auto& p = o.top_panel;
+                            changed |= RelativeValue("X", p.x, origin.dungeon_map.top_panel.x);
+                            changed |= RelativeValue("Y", p.y, origin.dungeon_map.top_panel.y);
+                            changed |=
+                                RelativeValue("Scale", p.scale, origin.dungeon_map.top_panel.scale,
+                                              LayoutUnit::Scale);
+                            if (ImGui::Button("Reset strip")) {
+                                o.top_strip = true;
+                                p = origin.dungeon_map.top_panel;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        constexpr std::array<const char*, DungeonMap::Count> labels{
+                            "Map, markers and magnifying cursor",
+                            "Map background",
+                            "Dungeon items and counts",
+                            "Floor selector",
+                            "Location name",
+                            "B Return button",
+                            "A Zoom button",
+                            "Item preview model",
+                            "Item description box",
+                            "Magnifying glass"};
+                        for (unsigned i = 0; i < DungeonMap::Count; ++i) {
+                            ImGui::PushID(int(i) + 1800);
+                            if (i != DungeonMap::Zoom && ImGui::TreeNode(labels[i])) {
+                                auto& p = o.poses[i];
+                                const bool model = i == DungeonMap::Model;
+                                changed |=
+                                    RelativeValue("X", p.x, origin.dungeon_map.poses[i].x,
+                                                  model ? LayoutUnit::Model : LayoutUnit::Pixels);
+                                changed |=
+                                    RelativeValue("Y", p.y, origin.dungeon_map.poses[i].y,
+                                                  model ? LayoutUnit::Model : LayoutUnit::Pixels);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.dungeon_map.poses[i].scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.dungeon_map.poses[i];
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::TextWrapped(
+                            "Outside dungeons, shows only the world map and disables A map zoom. X world-map zoom stays native. Soaring is unchanged. Touch targets retain their original positions.");
+                        ImGui::Text("Map mode: %s", DungeonMap::status.load() == 2 ? "dungeon"
+                                                    : DungeonMap::status.load() == 1
+                                                        ? "world"
+                                                        : "waiting / guarded");
+                        if (changed) {
+                            DungeonMap::Apply(o);
+                            ItemsMapPrompt::ApplyReturn(state.settings.map_items_prompt);
+                            WorldMapPrompt::Apply(state.settings.world_map_zoom_prompt);
+                            WorldMapPrompt::ApplyNative(state.settings.world_map_native_zoom);
+                            WorldMapPrompt::ApplyBanner(state.settings.world_map_banner);
+                            WorldMapPrompt::ApplySelect(state.settings.soaring_native_select,
+                                                        state.settings.soaring_select_prompt);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Map settings saved"
+                                    : "Map settings save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Gear menu")) {
+                        auto& options = state.settings.inventory_menu.gear;
+                        bool changed =
+                            ImGui::Checkbox("Gear panels on top screen", &options.enabled);
+                        constexpr std::array<const char*, GearMenu::Count> labels{
+                            "Main panel and gear", "Right-hand strip",
+                            "Brown background",    "Buttons",
+                            "Rotating model",      "Description",
+                            "Photo and border"};
+                        for (unsigned i = 0; i < GearMenu::Count; ++i) {
+                            if (i == GearMenu::Background || i == GearMenu::Model ||
+                                i == GearMenu::Description)
+                                continue;
+                            ImGui::PushID(int(i) + 700);
+                            if (ImGui::TreeNode(labels[i])) {
+                                auto& p = options.poses[i];
+                                if (i == GearMenu::Right) {
+                                    changed |=
+                                        ImGui::Checkbox("Horizontal strip", &options.horizontal);
+                                    if (ImGui::Button("Place above main panel")) {
+                                        options.horizontal = true;
+                                        p.x = options.poses[GearMenu::Panel].x - 260.f;
+                                        p.y =
+                                            options.poses[GearMenu::Panel].y - 56.f * p.scale - 4.f;
+                                        changed = true;
+                                    }
+                                }
+                                changed |=
+                                    RelativeValue("X", p.x, origin.inventory_menu.gear.poses[i].x);
+                                changed |=
+                                    RelativeValue("Y", p.y, origin.inventory_menu.gear.poses[i].y);
+                                changed |= RelativeValue("Scale", p.scale,
+                                                         origin.inventory_menu.gear.poses[i].scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    p = origin.inventory_menu.gear.poses[i];
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        ImGui::TextWrapped(
+                            "Model and description X/Y/scale are shared with Items and Masks under Inventory item menu. Panel contents and selection cursor move together. Touch targets retain their original positions.");
+                        if (changed) {
+                            GearMenu::Apply(options);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Gear settings saved"
+                                    : "Gear settings save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Inventory item menu")) {
+                        auto& options = state.settings.inventory_menu;
+                        bool changed = ImGui::Checkbox("Item grid on top screen", &options.enabled);
+                        changed |= RelativeValue("Panel X", options.x, origin.inventory_menu.x);
+                        changed |= RelativeValue("Panel Y", options.y, origin.inventory_menu.y);
+                        changed |= RelativeValue("Panel scale", options.scale,
+                                                 origin.inventory_menu.scale, LayoutUnit::Scale);
+                        if (ImGui::Button("Reset inventory panel")) {
+                            options.x = origin.inventory_menu.x;
+                            options.y = origin.inventory_menu.y;
+                            options.scale = origin.inventory_menu.scale;
+                            changed = true;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Native grid size")) {
+                            options.scale = 1.f;
+                            changed = true;
+                        }
+                        if (ImGui::TreeNode("Masks grid adjustments")) {
+                            ImGui::TextWrapped(
+                                "Offsets from the shared panel position; scale multiplies the shared panel scale.");
+                            changed |= RelativeValue("Masks X offset", options.masks_x,
+                                                     origin.inventory_menu.masks_x);
+                            changed |= RelativeValue("Masks Y offset", options.masks_y,
+                                                     origin.inventory_menu.masks_y);
+                            changed |=
+                                RelativeValue("Masks scale multiplier", options.masks_scale,
+                                              origin.inventory_menu.masks_scale, LayoutUnit::Scale);
+                            if (ImGui::Button("Reset Masks adjustments")) {
+                                options.masks_x = origin.inventory_menu.masks_x;
+                                options.masks_y = origin.inventory_menu.masks_y;
+                                options.masks_scale = origin.inventory_menu.masks_scale;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::Separator();
+                        changed |= ImGui::Checkbox("High-resolution pause background",
+                                                   &options.high_res_pause);
+                        ImGui::TextWrapped(
+                            "Reopen the menu after enabling to capture a fresh background.");
+                        ImGui::Text("Pause capture: %ux | %u textures",
+                                    PauseCapture::captured_scale.load(),
+                                    PauseCapture::bound_textures.load());
+                        changed |= ImGui::Checkbox("Animate Items / Masks panel and equipped bar",
+                                                   &options.shared_slide);
+                        ImGui::TextWrapped(
+                            "With the horizontal bar enabled, the vertically stacked brown backgrounds and grid slide left; the equipped strip and top bar slide upward together. Opening and closing move at constant speed.");
+                        changed |=
+                            ImGui::Checkbox("Horizontal equipped-item bar", &options.bar_enabled);
+                        changed |=
+                            RelativeValue("Bar X", options.bar_x, origin.inventory_menu.bar_x);
+                        changed |=
+                            RelativeValue("Bar Y", options.bar_y, origin.inventory_menu.bar_y);
+                        changed |=
+                            RelativeValue("Bar scale", options.bar_scale,
+                                          origin.inventory_menu.bar_scale, LayoutUnit::Scale);
+                        changed |= RelativeValue("Slot spacing", options.bar_spacing,
+                                                 origin.inventory_menu.bar_spacing);
+                        const auto bar_content = [&](const char* label,
+                                                     NativeInventory::ButtonPose& pose,
+                                                     const NativeInventory::ButtonPose& initial) {
+                            if (!ImGui::TreeNode(label))
+                                return;
+                            changed |= RelativeValue("X offset", pose.x, initial.x);
+                            changed |= RelativeValue("Y offset", pose.y, initial.y);
+                            changed |= RelativeValue("Scale", pose.scale, initial.scale,
+                                                     LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                pose = initial;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        };
+                        bar_content("Button letters (I, X, Y, II)", options.bar_letters,
+                                    origin.inventory_menu.bar_letters);
+                        bar_content("Equipped item icons", options.bar_items,
+                                    origin.inventory_menu.bar_items);
+                        if (ImGui::Button("Place bar above grid")) {
+                            options.bar_x = options.x;
+                            options.bar_y = options.y - 64.f * options.bar_scale - 4.f;
+                            changed = true;
+                        }
+                        ImGui::Separator();
+                        ImGui::TextUnformatted("Description — Items / Masks / Gear");
+                        changed |= RelativeValue("Description X", options.description_x,
+                                                 origin.inventory_menu.description_x);
+                        changed |= RelativeValue("Description Y", options.description_y,
+                                                 origin.inventory_menu.description_y);
+                        changed |= RelativeValue("Description scale", options.description_scale,
+                                                 origin.inventory_menu.description_scale,
+                                                 LayoutUnit::Scale);
+                        if (ImGui::Button("Reset item description")) {
+                            options.description_x = origin.inventory_menu.description_x;
+                            options.description_y = origin.inventory_menu.description_y;
+                            options.description_scale = origin.inventory_menu.description_scale;
+                            changed = true;
+                        }
+                        ImGui::Separator();
+                        ImGui::TextUnformatted("Rotating model — Items / Masks / Gear");
+                        changed |= RelativeValue("Model X", options.model_x,
+                                                 origin.inventory_menu.model_x, LayoutUnit::Model);
+                        changed |= RelativeValue("Model Y", options.model_y,
+                                                 origin.inventory_menu.model_y, LayoutUnit::Model);
+                        changed |=
+                            RelativeValue("Model scale", options.model_scale,
+                                          origin.inventory_menu.model_scale, LayoutUnit::Scale);
+                        if (ImGui::Button("Reset item model")) {
+                            options.model_x = origin.inventory_menu.model_x;
+                            options.model_y = origin.inventory_menu.model_y;
+                            options.model_scale = origin.inventory_menu.model_scale;
+                            changed = true;
+                        }
+                        ImGui::TextWrapped(
+                            "Live offsets from the original positions. Model offsets use 3D units; small adjustments are best. Positive X moves right; positive Y moves down.");
+                        ImGui::Separator();
+                        changed |=
+                            ImGui::Checkbox("Menu buttons on top screen", &options.buttons_enabled);
+                        const char* button_names[] = {"Back button", "Gear button", "Masks button",
+                                                      "Items button"};
+                        for (unsigned i = 0; i < 4; ++i) {
+                            ImGui::PushID(button_names[i]);
+                            if (ImGui::TreeNode(button_names[i])) {
+                                auto& b =
+                                    i == 1 ? options.gear_button : options.buttons[i ? i - 1 : 0];
+                                const auto& initial =
+                                    i == 1 ? origin.inventory_menu.gear_button
+                                           : origin.inventory_menu.buttons[i ? i - 1 : 0];
+                                changed |= RelativeValue("X", b.x, initial.x);
+                                changed |= RelativeValue("Y", b.y, initial.y);
+                                changed |= RelativeValue("Scale", b.scale, initial.scale,
+                                                         LayoutUnit::Scale);
+                                if (ImGui::Button("Reset")) {
+                                    b = initial;
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            ImGui::PopID();
+                        }
+                        if (ImGui::TreeNode("Menu button prompts")) {
+                            auto& h = options.help;
+                            changed |= ImGui::Checkbox("Show prompts", &h.enabled);
+                            float opacity = h.opacity * 100;
+                            if (ImGui::SliderFloat("Map and item-selection prompt opacity",
+                                                   &opacity, 0, 100, "%.0f%%",
+                                                   ImGuiSliderFlags_AlwaysClamp)) {
+                                h.opacity = opacity / 100;
+                                changed = true;
+                            }
+                            hover_help(
+                                "Applies to the Items / Map and world map zoom prompts, and to Choose / Cancel when giving an item or mask.");
+                            int arrangement = h.horizontal ? 1 : 0;
+                            if (ImGui::Combo("Arrangement", &arrangement,
+                                             "Vertical\0Horizontal\0")) {
+                                h.horizontal = arrangement == 1;
+                                changed = true;
+                            }
+                            changed |= RelativeValue("Prompt spacing", h.spacing,
+                                                     origin.inventory_menu.help.spacing);
+                            changed |= RelativeValue("Button / text spacing", h.button_gap,
+                                                     origin.inventory_menu.help.button_gap);
+                            changed |= RelativeValue("Button size", h.button_scale,
+                                                     origin.inventory_menu.help.button_scale,
+                                                     LayoutUnit::Scale);
+                            changed |= RelativeValue("Text size", h.text_scale,
+                                                     origin.inventory_menu.help.text_scale,
+                                                     LayoutUnit::Scale);
+                            if (!h.horizontal)
+                                changed |= RelativeValue("Group X", h.pose.x,
+                                                         origin.inventory_menu.help.pose.x);
+                            changed |= RelativeValue("Group Y", h.pose.y,
+                                                     origin.inventory_menu.help.pose.y);
+                            changed |= RelativeValue("Group scale", h.pose.scale,
+                                                     origin.inventory_menu.help.pose.scale,
+                                                     LayoutUnit::Scale);
+                            if (ImGui::Button("Reset prompts")) {
+                                h = origin.inventory_menu.help;
+                                h.enabled = true;
+                                h.horizontal = false;
+                                h.opacity = 1;
+                                h.vignette.enabled = true;
+                                h.vignette.opacity = MenuHelp::BottomVignette{}.opacity;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("R - Map prompt")) {
+                            ImGui::TextUnformatted("Whole prompt");
+                            ImGui::TextWrapped("Edit L / Items separately under Map menu.");
+                            auto& b = options.map_prompt;
+                            changed |= RelativeValue("X", b.x, origin.inventory_menu.map_prompt.x);
+                            changed |= RelativeValue("Y", b.y, origin.inventory_menu.map_prompt.y);
+                            changed |= RelativeValue("Scale", b.scale,
+                                                     origin.inventory_menu.map_prompt.scale,
+                                                     LayoutUnit::Scale);
+                            if (ImGui::Button("Reset global pose")) {
+                                b = origin.inventory_menu.map_prompt;
+                                changed = true;
+                            }
+                            const char* labels[] = {"R button", "Red arrow", "Map text"};
+                            for (unsigned i = 0; i < 3; ++i) {
+                                if (ImGui::TreeNode(labels[i])) {
+                                    auto& p = options.map_prompt_elements[i];
+                                    changed |= RelativeValue(
+                                        "X", p.x, origin.inventory_menu.map_prompt_elements[i].x);
+                                    changed |= RelativeValue(
+                                        "Y", p.y, origin.inventory_menu.map_prompt_elements[i].y);
+                                    changed |= RelativeValue(
+                                        "Scale", p.scale,
+                                        origin.inventory_menu.map_prompt_elements[i].scale,
+                                        LayoutUnit::Scale);
+                                    if (ImGui::Button("Reset")) {
+                                        p = origin.inventory_menu.map_prompt_elements[i];
+                                        changed = true;
+                                    }
+                                    ImGui::TreePop();
+                                }
+                            }
+                            if (ImGui::Button("Reset entire Map prompt")) {
+                                b = origin.inventory_menu.map_prompt;
+                                options.map_prompt_elements =
+                                    origin.inventory_menu.map_prompt_elements;
+                                changed = true;
+                            }
+                            ImGui::TreePop();
+                        }
+                        ImGui::TextWrapped(
+                            "Button offsets are relative to their original positions. Scaling keeps each button anchored. Requires Item grid on top screen; touch targets retain their original positions.");
+                        ImGui::Separator();
+                        changed |= ImGui::Checkbox("Brown background on top screen",
+                                                   &options.background_enabled);
+                        ImGui::TextWrapped(
+                            "Background placement and shadow: see Shared brown backgrounds.");
+                        if (changed) {
+                            InventoryMenu::Apply(options);
+                            if (inspection_paused.load())
+                                step_requested.store(true);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Inventory settings saved"
+                                    : "Inventory settings save FAILED";
+                        }
+                        ImGui::TextWrapped(
+                            "Live position and scale for the Items grid, icons and quantities. Negative Y moves upward. The horizontal bar keeps slot frames, labels and icons upright. Navigation and touch input retain their original arrangement.");
+                        ImGui::Text("Native inventory: %s | separate icons: %u",
+                                    NativeInventory::status.load() == 2 ? "active"
+                                    : NativeInventory::status.load() >= 3
+                                        ? "guarded / unsupported layout"
+                                        : "waiting for Items menu",
+                                    NativeInventory::routed_icons.load());
+                    }
+                    if (ImGui::CollapsingHeader("Submenu headers")) {
+                        const auto base = SubmenuHeader::InstalledPose();
+                        auto options = state.settings.live_submenu_header
+                                           ? state.settings.submenu_header
+                                           : base;
+                        const auto& original_header = origin.submenu_header;
+                        bool changed = false;
+                        for (const auto& field : SubmenuHeader::Fields)
+                            changed |= RelativeValue(
+                                field.label, options.*field.member, original_header.*field.member,
+                                field.lo > 0 ? LayoutUnit::Scale : LayoutUnit::Pixels);
+                        if (ImGui::Button("Widescreen header preset")) {
+                            options = SubmenuHeader::Widescreen();
+                            changed = true;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Background-only test")) {
+                            options = SubmenuHeader::Options{};
+                            changed = true;
+                        }
+                        if (ImGui::Button("Restore installed header")) {
+                            options = base;
+                            changed = true;
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Restore original header")) {
+                            options = SubmenuHeader::Original();
+                            changed = true;
+                        }
+                        auto& clock = state.settings.header_clock;
+                        bool motion_changed =
+                            ImGui::Checkbox("Rotate banner sun clockwise", &clock.rotate_sun);
+                        ImGui::BeginDisabled(!clock.rotate_sun);
+                        motion_changed |=
+                            ImGui::SliderFloat("Sun rotation speed", &clock.sun_rpm, .5f, 60.f,
+                                               "%.1f RPM", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::EndDisabled();
+                        motion_changed |= ImGui::Checkbox("Rock banner moon", &clock.rock_moon);
+                        ImGui::BeginDisabled(!clock.rock_moon);
+                        motion_changed |=
+                            ImGui::SliderFloat("Moon tilt each way", &clock.moon_degrees, 0.f, 30.f,
+                                               "%.1f degrees", ImGuiSliderFlags_AlwaysClamp);
+                        motion_changed |=
+                            ImGui::SliderFloat("Moon sway cycle", &clock.moon_seconds, 1.f, 30.f,
+                                               "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::EndDisabled();
+                        if (motion_changed)
+                            SubmenuHeader::ConfigureClock(clock);
+                        if (changed) {
+                            state.settings.live_submenu_header = true;
+                            state.settings.submenu_header = options;
+                            SubmenuHeader::Configure(base, options);
+                        }
+                        if (changed || motion_changed) {
+                            if (inspection_paused.load())
+                                step_requested.store(true);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Header settings saved"
+                                    : "Header settings save FAILED";
+                        }
+                    }
+                    if (ImGui::CollapsingHeader("Audio")) {
+                        audio_accuracy_controls();
+                        mute_music_control();
+                    }
+                    if (ImGui::CollapsingHeader("Audio diagnostics")) {
+                        static bool pending = false;
+                        if (!pending && ImGui::Button("Capture rupee audio (10 seconds)")) {
+                            AudioCapture::Start();
+                            pending = true;
+                        }
+                        if (pending && AudioCapture::Running())
+                            ImGui::TextUnformatted(
+                                "Capturing: close F1, collect one rupee, then return here.");
+                        if (pending && !AudioCapture::Running()) {
+                            std::scoped_lock lock(AudioCapture::mutex);
+                            const QString path =
+                                state.directory + "audio-capture-" +
+                                QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz") +
+                                ".bin";
+                            QSaveFile file(path);
+                            const auto& b = AudioCapture::bytes;
+                            const bool ok = file.open(QIODevice::WriteOnly) &&
+                                            file.write(reinterpret_cast<const char*>(b.data()),
+                                                       qint64(b.size())) == qint64(b.size()) &&
+                                            file.commit();
+                            state.status =
+                                ok ? ("Audio capture saved: " + path +
+                                      (AudioCapture::truncated ? " (size limit reached)" : ""))
+                                   : "Audio capture save FAILED";
+                            AudioCapture::bytes.clear();
+                            pending = false;
+                        }
+                        ImGui::TextWrapped(
+                            "HLE only. Captures individual voices and playback settings for 10 seconds. Reopen this section afterward to save the capture.");
+                    }
+                    if (ImGui::CollapsingHeader("Restoration HUD")) {
+                        if (ImGui::TreeNode("D-pad position")) {
+                            auto& x = state.settings.dpad_offset_x;
+                            auto& y = state.settings.dpad_offset_y;
+                            bool changed = RelativeValue("X", x, origin.dpad_offset_x);
+                            changed |= RelativeValue("Y", y, origin.dpad_offset_y);
+                            if (ImGui::Button("Reset")) {
+                                x = origin.dpad_offset_x;
+                                y = origin.dpad_offset_y;
+                                changed = true;
+                            }
+                            if (changed) {
+                                PlayerHud::ApplyDpadPosition(x, y);
+                                state.status =
+                                    state.settings.Save(state.directory + "presentation.json")
+                                        ? "D-pad position saved"
+                                        : "D-pad position save FAILED";
+                            }
+                            ImGui::TextWrapped(
+                                "Moves the D-pad and its Tatl prompt live. User-facing HUD offsets apply on top. No restart required.");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Rupees / Keys")) {
+                            auto& p = state.settings.rupee_keys;
+                            bool changed = RelativeValue("X", p.x, origin.rupee_keys.x);
+                            changed |= RelativeValue("Y", p.y, origin.rupee_keys.y);
+                            changed |= RelativeValue("Scale", p.scale, origin.rupee_keys.scale,
+                                                     LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                p = origin.rupee_keys;
+                                changed = true;
+                            }
+                            if (changed) {
+                                PlayerHud::ApplyRupeeKeys(p);
+                                state.status =
+                                    state.settings.Save(state.directory + "presentation.json")
+                                        ? "Rupees / keys saved"
+                                        : "Rupees / keys save FAILED";
+                            }
+                            ImGui::TextWrapped(
+                                "Live default position and size for both counters, including icons and numbers. User-facing HUD adjustments apply on top.");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Epona carrots")) {
+                            auto& p = state.settings.carrots;
+                            bool changed = RelativeValue("X", p.x, origin.carrots.x);
+                            changed |= RelativeValue("Y", p.y, origin.carrots.y);
+                            changed |= final_hours_carrots(state.settings.carrots_final_hours_y);
+                            changed |= RelativeValue("Scale", p.scale, origin.carrots.scale,
+                                                     LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                p = origin.carrots;
+                                state.settings.carrots_final_hours_y = origin.carrots_final_hours_y;
+                                changed = true;
+                            }
+                            auto& shadow = state.settings.carrot_shadow;
+                            if (ImGui::TreeNode("Hard shadow")) {
+                                changed |= ImGui::Checkbox("Enabled", &shadow.enabled);
+                                changed |=
+                                    ImGui::SliderFloat("Horizontal offset", &shadow.x, -12.f, 12.f,
+                                                       "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+                                changed |=
+                                    ImGui::SliderFloat("Vertical offset", &shadow.y, -12.f, 12.f,
+                                                       "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+                                changed |= ImGui::SliderFloat("Opacity", &shadow.opacity, 0.f, 1.f,
+                                                              "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                                if (ImGui::Button("Reset shadow")) {
+                                    shadow = {};
+                                    changed = true;
+                                }
+                                ImGui::TreePop();
+                            }
+                            if (changed) {
+                                PlayerHud::ApplyCarrots(p);
+                                PlayerHud::carrots_final_hours_y.store(
+                                    state.settings.carrots_final_hours_y);
+                                ItemShadow::ApplyCarrots(shadow);
+                                if (inspection_paused.load())
+                                    step_requested.store(true);
+                                state.status =
+                                    state.settings.Save(state.directory + "presentation.json")
+                                        ? "Epona carrots saved"
+                                        : "Epona carrots save FAILED";
+                            }
+                            ImGui::TextWrapped(
+                                "Moves all six carrots together and scales around their center. User HUD adjustments apply on top.");
+                            ImGui::TreePop();
+                        }
+                        if (ImGui::TreeNode("Minigame score counter")) {
+                            auto& o = state.settings.minigame_hud;
+                            ImGui::PushID("minigame_hud");
+                            bool changed = RelativeValue("X", o.x, origin.minigame_hud.x);
+                            changed |= RelativeValue("Y", o.y, origin.minigame_hud.y);
+                            changed |= RelativeValue("Scale", o.scale, origin.minigame_hud.scale,
+                                                     LayoutUnit::Scale);
+                            if (ImGui::Button("Reset")) {
+                                o = origin.minigame_hud;
+                                changed = true;
+                            }
+                            if (changed) {
+                                MinigameHud::Apply(o);
+                                state.status =
+                                    state.settings.Save(state.directory + "presentation.json")
+                                        ? "Minigame counter saved"
+                                        : "Minigame counter save FAILED";
+                            }
+                            ImGui::TextWrapped(
+                                "Moves and scales the minigame icon and score together, including logs and Zora hoops. Changes apply live. Negative Y moves upward.");
+                            ImGui::PopID();
+                            ImGui::TreePop();
+                        }
+                        RelativeValue(
+                            "HUD scale", state.settings.restoration_hud_scale,
+                            origin.restoration_hud_scale, LayoutUnit::Scale, -LayoutLimit,
+                            LayoutLimit,
+                            "Scales the Restoration HUD. Zero restores the original scale.");
+                        bool apply = ImGui::IsItemDeactivatedAfterEdit();
+                        RelativeValue(
+                            "Magic bar Y", state.settings.magic_bar_y, origin.magic_bar_y,
+                            LayoutUnit::Pixels, -LayoutLimit, LayoutLimit,
+                            "Moves only the magic meter. The HUD groups stay anchored and the clock stays centered.");
+                        apply |= ImGui::IsItemDeactivatedAfterEdit();
+                        if (RelativeValue("Magic bar height", state.settings.magic_bar_height,
+                                          origin.magic_bar_height, LayoutUnit::Scale))
+                            PlayerHud::ApplyMagicHeight(state.settings.magic_bar_height);
+                        if (ImGui::IsItemDeactivatedAfterEdit())
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Magic bar height saved (applied live)"
+                                    : "Magic bar height save FAILED";
+                        auto& width = state.settings.player_hud.authored.magic_width;
+                        const auto initial_width = origin.player_hud.authored.magic_width;
+                        bool width_changed = RelativeValue("Magic bar width", width, initial_width,
+                                                           LayoutUnit::Scale);
+                        hover_help("Shares the Width control in F1 HUD → Magic meter.");
+                        ImGui::SameLine();
+                        if (ImGui::Button("Reset magic bar width")) {
+                            width = initial_width;
+                            width_changed = true;
+                        }
+                        if (width_changed) {
+                            ApplyHudLayout(state.settings);
+                            state.status =
+                                state.settings.Save(state.directory + "presentation.json")
+                                    ? "Magic bar width saved"
+                                    : "Magic bar width save FAILED";
+                        }
+                        RelativeValue("D-pad Y", state.settings.dpad_y, origin.dpad_y,
+                                      LayoutUnit::Pixels, -LayoutLimit, LayoutLimit,
+                                      "Moves the D-pad vertically in the Restoration HUD.");
+                        apply |= ImGui::IsItemDeactivatedAfterEdit();
+                        ImGui::SameLine();
+                        if (ImGui::Button("Reset HUD scale")) {
+                            state.settings.restoration_hud_scale = origin.restoration_hud_scale;
+                            apply = true;
+                        }
+                        restart_help("Restore the original HUD scale.");
+                        if (ImGui::Button("Reset magic bar Y")) {
+                            state.settings.magic_bar_y = origin.magic_bar_y;
+                            apply = true;
+                        }
+                        restart_help("Restore the original magic meter position.");
+                        if (apply) {
+                            const auto error = RestorationHud::Install(
+                                state.settings.restoration_hud_scale, state.settings.magic_bar_y,
+                                state.settings.magic_bar_height, state.settings.dpad_y);
+                            if (!error.isEmpty())
+                                state.status = error;
+                            else {
+                                const bool saved =
+                                    state.settings.Save(state.directory + "presentation.json");
+                                state.status = saved ? "HUD layout saved"
+                                                     : "HUD layout updated. Settings save FAILED.";
+                            }
+                        }
+                    }
+                    bool picker_tab = false, advanced_tab = false;
+                    if (ImGui::BeginTabBar("Presentation tabs")) {
+                        if (ImGui::BeginTabItem("Groups")) {
+                            if (ImGui::CollapsingHeader("Create panel copy")) {
+                                static char panel_name[64] = "panel", panel_folder[64] = "menus";
+                                ImGui::InputText("New group name", panel_name, sizeof(panel_name));
+                                ImGui::InputText("Folder", panel_folder, sizeof(panel_folder));
+                                const auto create_panel = [&](bool import_notebook) {
+                                    Profiles::Profile p;
+                                    p.name = panel_name;
+                                    p.id = std::string(panel_folder) + "/" + panel_name + ".json";
+                                    p.panel_copy = true;
+                                    p.presentation = true;
+                                    p.enabled = false;
+                                    p.scale = .5f;
+                                    p.x = .05f;
+                                    p.y = .3f;
+                                    if (import_notebook) {
+                                        p.scale = Notebook::detail_scale.load();
+                                        p.x = Notebook::detail_x.load();
+                                        p.y = Notebook::detail_y.load();
+                                        p.crop = {0.f, Notebook::detail_top.load() / 240.f, 1.f,
+                                                  Notebook::detail_bottom.load() / 240.f};
+                                        p.required_context = "notebook/notebook_open_signal.json";
+                                        std::lock_guard lock(Notebook::exclusions_mutex);
+                                        p.exclusions = Notebook::exclusions;
+                                    }
+                                    for (const auto& existing : Profiles::List())
+                                        if (existing.id == p.id) {
+                                            state.status = "Name already exists; choose a new name";
+                                            return;
+                                        }
+                                    p.layout_origin = {p.x, p.y, p.scale};
+                                    const auto result = Profiles::Save(p);
+                                    state.status = QString::fromStdString(result);
+                                    if (result.starts_with("Saved")) {
+                                        state.active_profile = QString::fromStdString(p.id);
+                                        if (import_notebook)
+                                            Notebook::detail_preview.store(false);
+                                    }
+                                };
+                                if (ImGui::Button("Create saved panel group"))
+                                    create_panel(false);
+                                ImGui::TextWrapped(
+                                    "Created disabled. Select source, crop and visibility below, then enable and save. No texture capture needed except for background exclusions.");
+                            }
+                            const auto profiles = Profiles::List();
+                            ImGui::TextWrapped("%s", Profiles::Status().c_str());
+                            if (Profiles::guest_conflicts.load())
+                                ImGui::TextWrapped(
+                                    "Overlapping guest profiles detected: first filename wins. Disable unwanted duplicate groups.");
+                            if (ImGui::BeginTable("Profile browser", 2,
+                                                  ImGuiTableFlags_Resizable)) {
+                                ImGui::TableNextColumn();
+                                QSet<QString> folders{"title-screen", "file-select", "hud",
+                                                      "menus"};
+                                for (const auto& p : profiles)
+                                    folders.insert(QString::fromStdString(p.id).section('/', 0, 0));
+                                auto sorted_folders = folders.values();
+                                std::sort(sorted_folders.begin(), sorted_folders.end());
+                                for (const auto& folder_name : sorted_folders) {
+                                    const auto folder = folder_name.toStdString();
+                                    if (ImGui::TreeNode(folder.c_str())) {
+                                        for (const auto& p : profiles) {
+                                            if (!p.id.starts_with(std::string(folder) + "/"))
+                                                continue;
+                                            const auto label =
+                                                p.name +
+                                                (p.panel_copy     ? " [Panel copy]"
+                                                 : p.presentation ? " [Copy to top]"
+                                                                  : " [Adjust original]") +
+                                                (p.enabled ? "" : " [Disabled]");
+                                            if (ImGui::Selectable(
+                                                    label.c_str(),
+                                                    state.active_profile.toStdString() == p.id))
+                                                state.active_profile = QString::fromStdString(p.id);
+                                        }
+                                        ImGui::TreePop();
+                                    }
+                                }
+                                if (ImGui::Button("Deselect profile"))
+                                    state.active_profile.clear();
+                                ImGui::TableNextColumn();
+                                for (auto p : profiles) {
+                                    if (state.active_profile.toStdString() != p.id)
+                                        continue;
+                                    ImGui::TextUnformatted(p.name.c_str());
+                                    ImGui::TextUnformatted(p.presentation
+                                                               ? "Copy to top screen"
+                                                               : "Adjust in original screen");
+                                    ImGui::Text("Identity rules: %u", unsigned(p.rules.size()));
+                                    if (p.atlas_selection) {
+                                        unsigned cells = 0, rectangles = 0;
+                                        for (const auto& g : p.atlas_grids) {
+                                            cells += g.cells.size();
+                                            rectangles += g.rectangles.size();
+                                        }
+                                        ImGui::Text("Atlas: %u cells, %u rectangles", cells,
+                                                    rectangles);
+                                    }
+                                    if (p.rules.empty() && !p.panel_copy)
+                                        ImGui::TextWrapped(
+                                            "Needs recapture: select the textures, then Add selected to active profile.");
+                                    bool changed = ImGui::Checkbox("Enabled", &p.enabled);
+                                    if (!p.panel_copy)
+                                        changed |= ImGui::Checkbox("Observe only (no transform)",
+                                                                   &p.signal_only);
+                                    int render_mode = p.panel_copy ? 2 : p.presentation ? 1 : 0;
+                                    if (ImGui::Combo(
+                                            "Placement", &render_mode,
+                                            "Adjust original\0Copy to top screen\0Panel copy\0")) {
+                                        p.presentation = render_mode != 0;
+                                        p.panel_copy = render_mode == 2;
+                                        if (p.panel_copy) {
+                                            p.atlas_selection = false;
+                                            p.atlas_grids.clear();
+                                        }
+                                        changed = true;
+                                    }
+                                    if (p.presentation) {
+                                        int source_screen = p.source_top ? 0 : 1;
+                                        if (ImGui::Combo("Presentation source", &source_screen,
+                                                         "Top screen\0Bottom screen\0")) {
+                                            p.source_top = source_screen == 0;
+                                            changed = true;
+                                        }
+                                    }
+                                    std::vector<const char*> context_items{"None"};
+                                    std::vector<std::string> context_ids{""};
+                                    for (const auto& candidate : profiles) {
+                                        if (candidate.id == p.id || candidate.rules.empty() ||
+                                            candidate.panel_copy)
+                                            continue;
+                                        context_ids.push_back(candidate.id);
+                                    }
+                                    context_items.reserve(context_ids.size());
+                                    if (!p.required_context.empty() &&
+                                        std::find(context_ids.begin(), context_ids.end(),
+                                                  p.required_context) == context_ids.end())
+                                        context_ids.push_back(p.required_context);
+                                    for (size_t i = 1; i < context_ids.size(); ++i)
+                                        context_items.push_back(context_ids[i].c_str());
+                                    int context_index = 0;
+                                    for (int i = 1; i < int(context_ids.size()); ++i)
+                                        if (context_ids[i] == p.required_context)
+                                            context_index = i;
+                                    if (ImGui::Combo("Visible when", &context_index,
+                                                     context_items.data(),
+                                                     int(context_items.size()))) {
+                                        p.required_context = context_ids[context_index];
+                                        changed = true;
+                                    }
+                                    ImGui::TextWrapped(
+                                        "Presentation appears only while this context profile matches.");
+                                    if (ImGui::TreeNode("Fade source and diagnostics")) {
+                                        std::vector<std::string> fade_ids{""};
+                                        for (const auto& candidate : profiles)
+                                            if (candidate.id != p.id && !candidate.panel_copy &&
+                                                !candidate.rules.empty())
+                                                fade_ids.push_back(candidate.id);
+                                        if (!p.fade_source.empty() &&
+                                            std::find(fade_ids.begin(), fade_ids.end(),
+                                                      p.fade_source) == fade_ids.end())
+                                            fade_ids.push_back(p.fade_source);
+                                        std::vector<const char*> labels{"None"};
+                                        int selected = 0;
+                                        for (size_t i = 1; i < fade_ids.size(); ++i) {
+                                            labels.push_back(fade_ids[i].c_str());
+                                            if (fade_ids[i] == p.fade_source)
+                                                selected = int(i);
+                                        }
+                                        if (ImGui::Combo("Fade source group", &selected,
+                                                         labels.data(), int(labels.size()))) {
+                                            p.fade_source = fade_ids[selected];
+                                            p.follow_fade = false;
+                                            changed = true;
+                                        }
+                                        const auto probe = Profiles::LastFadeProbe(
+                                            p.fade_source.empty() ? p.id : p.fade_source);
+                                        ImGui::Text("Source matched draws last frame: %u",
+                                                    probe.draws);
+                                        for (int i = 0; i < 7; ++i)
+                                            ImGui::Text("%s %d alpha: %.3f .. %.3f",
+                                                        i == 6 ? "Blend" : "TEV", i == 6 ? 0 : i,
+                                                        probe.minimum[i], probe.maximum[i]);
+                                        changed |= ImGui::Combo(
+                                            "Alpha channel", &p.fade_channel,
+                                            "TEV 0\0TEV 1\0TEV 2\0TEV 3\0TEV 4\0TEV 5\0Blend constant\0");
+                                        ImGui::BeginDisabled(!p.presentation ||
+                                                             p.fade_source.empty() ||
+                                                             p.signal_only);
+                                        changed |= ImGui::Checkbox("Follow verified alpha channel",
+                                                                   &p.follow_fade);
+                                        ImGui::EndDisabled();
+                                        ImGui::TextWrapped(
+                                            "Raw alpha constants, not measured final opacity. Open/close the menu and verify a channel follows its fade before enabling. Absent or conflicting source draws hide the copy. Applies to copies only; does not stop source scrolling or replace its own fade.");
+                                        ImGui::TreePop();
+                                    }
+                                    if (p.panel_copy) {
+                                        changed |=
+                                            RelativeValue("Panel width", p.scale,
+                                                          p.layout_origin[2], LayoutUnit::Scale);
+                                        changed |= RelativeValue("Panel X", p.x, p.layout_origin[0],
+                                                                 LayoutUnit::ScreenPercent);
+                                        changed |= RelativeValue("Panel Y", p.y, p.layout_origin[1],
+                                                                 LayoutUnit::ScreenPercent);
+                                        const int w = p.source_top ? 400 : 320;
+                                        int l = int(std::lround(p.crop[0] * w)),
+                                            t = int(std::lround(p.crop[1] * 240));
+                                        int r = int(std::lround(p.crop[2] * w)),
+                                            b = int(std::lround(p.crop[3] * 240));
+                                        bool crop =
+                                            ImGui::SliderInt("Source left (pixels)", &l, 0, r - 1);
+                                        crop |=
+                                            ImGui::SliderInt("Source top (pixels)", &t, 0, b - 1);
+                                        crop |=
+                                            ImGui::SliderInt("Source right (pixels)", &r, l + 1, w);
+                                        crop |= ImGui::SliderInt("Source bottom (pixels)", &b,
+                                                                 t + 1, 240);
+                                        if (crop) {
+                                            p.crop = {float(l) / w, float(t) / 240, float(r) / w,
+                                                      float(b) / 240};
+                                            changed = true;
+                                        }
+                                        ImGui::Text("Excluded draw rules: %u",
+                                                    unsigned(p.exclusions.size()));
+                                        if (ImGui::Button("Clear background exclusions")) {
+                                            p.exclusions.clear();
+                                            changed = true;
+                                        }
+                                        ImGui::TextWrapped(
+                                            "To exclude a background: keep this group selected, capture/select its texture in Select, then Exclude selected from panel copy. Return here to Save group. Original screen remains intact. Unsupported draws may be missing.");
+                                    } else
+                                        changed |= EditTransform(p);
+                                    ImGui::TextUnformatted(
+                                        "Transition: instant. Fade / freeze / move are not implemented.");
+                                    if (changed) {
+                                        Profiles::Update(p);
+                                        if (inspection_paused.load())
+                                            step_requested.store(true);
+                                    }
+                                    if (ImGui::Button("Save group"))
+                                        state.status = QString::fromStdString(Profiles::Save(p));
+                                    if (!p.panel_copy &&
+                                        ImGui::Button("Edit selection in Select tab")) {
+                                        const auto keys = Profiles::CapturedKeys(p);
+                                        if (keys.empty())
+                                            state.status =
+                                                "Capture textures while this group is visible first";
+                                        else {
+                                            Textures::SetSelection(keys);
+                                            state.draft = p;
+                                            state.atlas_index = -1;
+                                            const auto folder = p.id.substr(0, p.id.find('/'));
+                                            const char* names[] = {"title-screen", "file-select",
+                                                                   "hud", "menus", "notebook"};
+                                            for (int n = 0; n < 5; ++n)
+                                                if (folder == names[n])
+                                                    state.group_folder = n;
+                                            std::snprintf(state.group_name,
+                                                          sizeof(state.group_name), "%s",
+                                                          p.name.c_str());
+                                            state.status = "Group selected; open Select";
+                                        }
+                                    }
+                                }
+                                ImGui::EndTable();
+                            }
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Select")) {
+                            picker_tab = true;
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Advanced")) {
+                            advanced_tab = true;
+                            ImGui::TextUnformatted("Azahar-derived application | developer slice");
+                            ImGui::TextUnformatted(
+                                "MM3D semantic mode: INACTIVE (cartridge revision unverified)");
+                            ImGui::Text("Host FPS (present submissions): %.2f",
+                                        state.timing.host_fps);
+                            ImGui::Text("Guest FPS (GSP submissions): %.2f",
+                                        state.timing.guest_fps);
+                            ImGui::Text("Host frame: %llu | Guest frame: %llu",
+                                        static_cast<unsigned long long>(state.timing.host_frames),
+                                        static_cast<unsigned long long>(guest_frames.load()));
+                            ImGui::Text("CPU present interval: %.3f ms | max: %.3f ms",
+                                        state.timing.interval_ms, state.timing.max_interval_ms);
+                            ImGui::TextWrapped(
+                                "GSP submissions are not verified simulation ticks. These timings do not measure GPU completion or input-to-photon latency.");
+                            ImGui::BeginDisabled(InterpolationPerformance::pending.load());
+                            if (ImGui::Button("Capture interpolation performance (30 seconds)"))
+                                InterpolationPerformance::Start(CameraMidpoint::enabled.load(),
+                                                                CameraMidpoint::present_60.load());
+                            ImGui::EndDisabled();
+                            ImGui::TextWrapped(
+                                "Starts after 3 seconds. Close settings and stay in the same scene. Capture once with interpolation off, then again with it on, using the same resolution and draw distances. CPU timings and completed GPU submission timings go to the emulator log. GPU timestamps require device support; these are not display latency measurements. Avoid other diagnostic captures during this comparison.");
+                            if (InterpolationPerformance::pending.load())
+                                ImGui::TextUnformatted("Performance capture pending or active.");
+                            if (ImGui::Button("Trace input timing (30 seconds)"))
+                                InputLatency::Start();
+                            ImGui::TextWrapped(
+                                "Close F1, then press and release a keyboard key mapped to A several times, about one second apart. Then repeat with the controller. Timing is written to the emulator log; it does not identify the first visibly responding frame.");
+                            ImGui::TextWrapped(
+                                "For pause opening timing, return to gameplay from Items or Masks before starting the trace. Close F1, open the menu with %s, close it, and repeat. The log records the HUD skip, backdrop draw, first panel submission and first panel in view. To also measure cursor response, tap toward a neighboring slot.",
+                                state.settings.swap_start_select ? "Start" : "Select");
+                            if (InputLatency::Active())
+                                ImGui::TextUnformatted("Input timing capture active.");
+                            ImGui::Separator();
+                            ImGui::TextUnformatted(
+                                "Scene/room, camera matrices, draw identity: unavailable");
+                            ImGui::TextUnformatted(
+                                "Interpolation resets / unsupported draws: not instrumented");
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Overrides")) {
+                            if (ImGui::CollapsingHeader("Live widescreen fade test")) {
+                                ImGui::TextWrapped(
+                                    "Capture, trigger a transition, then choose a candidate. Test removes widescreen compression for matching draws for 30 seconds. Other UI sharing that draw signature can also change.");
+                                if (ImGui::Button("Capture transition draws (30 s)"))
+                                    WidescreenProbe::Capture();
+                                ImGui::SameLine();
+                                if (ImGui::Button("Stop / reset live test"))
+                                    WidescreenProbe::Stop();
+                                std::scoped_lock probe_lock(WidescreenProbe::mutex);
+                                ImGui::Text("Capture: %s | candidates: %u",
+                                            WidescreenProbe::Now() < WidescreenProbe::capture_until
+                                                ? "running"
+                                                : "stopped",
+                                            unsigned(WidescreenProbe::candidates.size()));
+                                if (ImGui::Button("Export widescreen draw report")) {
+                                    QJsonArray draws;
+                                    for (const auto& c : WidescreenProbe::candidates) {
+                                        const auto& d = c.draw;
+                                        QJsonArray scissor;
+                                        for (int v : c.scissor)
+                                            scissor.append(v);
+                                        draws.append(
+                                            QJsonObject{{"shader", QString::number(d.shader, 16)},
+                                                        {"swizzle", QString::number(d.swizzle, 16)},
+                                                        {"vertices", int(d.vertices)},
+                                                        {"width", int(d.width)},
+                                                        {"height", int(d.height)},
+                                                        {"textures", int(d.textures)},
+                                                        {"blend", int(d.blend)},
+                                                        {"depth", int(d.depth)},
+                                                        {"observations", int(c.observations)},
+                                                        {"scissor", scissor}});
+                                    }
+                                    QSaveFile file(state.directory + "widescreen-draws.json");
+                                    const auto data =
+                                        QJsonDocument(QJsonObject{{"draws", draws}}).toJson();
+                                    const bool saved = file.open(QIODevice::WriteOnly) &&
+                                                       file.write(data) == data.size() &&
+                                                       file.commit();
+                                    state.status = saved ? "Widescreen draw report saved"
+                                                         : "Widescreen draw report save FAILED";
+                                }
+                                if (ImGui::BeginListBox("Candidate draw", ImVec2(-1, 140))) {
+                                    for (int i = 0; i < int(WidescreenProbe::candidates.size());
+                                         ++i) {
+                                        const auto& c = WidescreenProbe::candidates[i];
+                                        char label[160];
+                                        std::snprintf(
+                                            label, sizeof(label),
+                                            "#%d %s | %u vertices | shader %016llx | %u sightings",
+                                            i, c.draw.textures ? "Textured" : "Untextured",
+                                            c.draw.vertices,
+                                            static_cast<unsigned long long>(c.draw.shader),
+                                            c.observations);
+                                        if (ImGui::Selectable(label,
+                                                              WidescreenProbe::selected == i)) {
+                                            WidescreenProbe::selected = i;
+                                            WidescreenProbe::test_until = 0;
+                                        }
+                                    }
+                                    ImGui::EndListBox();
+                                }
+                                ImGui::BeginDisabled(WidescreenProbe::selected < 0);
+                                if (ImGui::Button("Test selected: fill widescreen (30 s)")) {
+                                    WidescreenProbe::bypassed = 0;
+                                    WidescreenProbe::test_until = WidescreenProbe::Now() + 30000;
+                                }
+                                ImGui::EndDisabled();
+                                ImGui::BeginDisabled(WidescreenProbe::selected < 0);
+                                if (ImGui::Button("Add selected to saved fullscreen effects")) {
+                                    auto next = state.settings;
+                                    const auto draw =
+                                        WidescreenProbe::candidates[WidescreenProbe::selected].draw;
+                                    if (draw != WidescreenProbe::TransitionOverlay &&
+                                        std::find(next.fullscreen_draws.begin(),
+                                                  next.fullscreen_draws.end(),
+                                                  draw) == next.fullscreen_draws.end())
+                                        next.fullscreen_draws.push_back(draw);
+                                    if (QDir().mkpath(state.directory) &&
+                                        next.Save(state.directory + "presentation.json")) {
+                                        state.settings = next;
+                                        WidescreenProbe::saved_draws = next.fullscreen_draws;
+                                        WidescreenProbe::test_until = 0;
+                                    } else
+                                        state.status = "Fullscreen draw save FAILED";
+                                }
+                                ImGui::EndDisabled();
+                                ImGui::TextUnformatted(
+                                    "Scene-transition fix: built in and always retained.");
+                                ImGui::Text("Saved fullscreen effects: %u",
+                                            unsigned(state.settings.fullscreen_draws.size()));
+                                for (unsigned i = 0; i < state.settings.fullscreen_draws.size();
+                                     ++i) {
+                                    const auto& d = state.settings.fullscreen_draws[i];
+                                    ImGui::PushID(int(i) + 2100);
+                                    ImGui::Text(
+                                        "%u: %u vertices | textures %u | blend %u | depth %u",
+                                        i + 1, d.vertices, d.textures, d.blend, d.depth);
+                                    ImGui::SameLine();
+                                    bool removed = false;
+                                    if (ImGui::Button("Remove this effect")) {
+                                        auto next = state.settings;
+                                        next.fullscreen_draws.erase(next.fullscreen_draws.begin() +
+                                                                    i);
+                                        if (next.Save(state.directory + "presentation.json")) {
+                                            state.settings = next;
+                                            WidescreenProbe::saved_draws = next.fullscreen_draws;
+                                            WidescreenProbe::test_until = 0;
+                                            removed = true;
+                                        } else
+                                            state.status = "Fullscreen effect removal FAILED";
+                                    }
+                                    ImGui::PopID();
+                                    if (removed)
+                                        break;
+                                }
+                                ImGui::Text("Test: %s | draws bypassed: %u",
+                                            WidescreenProbe::Now() < WidescreenProbe::test_until
+                                                ? "active"
+                                                : "off",
+                                            WidescreenProbe::bypassed);
+                                if (WidescreenProbe::selected >= 0) {
+                                    const auto& s =
+                                        WidescreenProbe::candidates[WidescreenProbe::selected]
+                                            .scissor;
+                                    ImGui::Text("Last draw scissor L/T/R/B: %d / %d / %d / %d",
+                                                s[0], s[1], s[2], s[3]);
+                                }
+                                ImGui::TextWrapped(
+                                    "Candidates are small top-screen draws without depth writes. Start with untextured candidates; no match does not prove there is no fade. This live test changes no archive and expires automatically.");
+                            }
+                            ImGui::SeparatorText("Scene transition FadeMask");
+                            ImGui::InputText("FadeMask source GAR", state.fade_source,
+                                             sizeof(state.fade_source));
+                            state.notebook.fade_source = state.fade_source;
+                            RelativeValue("FadeMask width", state.notebook.fade_width,
+                                          state.notebook.fade_width_origin, LayoutUnit::Scale, 400,
+                                          1600);
+                            if (ImGui::Button("800 test width"))
+                                state.notebook.fade_width = 800.f;
+                            ImGui::SameLine();
+                            if (ImGui::Button("16:9 candidate width"))
+                                state.notebook.fade_width = 400.f * 16.f / 15.f;
+                            ImGui::SameLine();
+                            if (ImGui::Button("400 original width"))
+                                state.notebook.fade_width = 400.f;
+                            ImGui::TextWrapped(
+                                "Changes only the 400x240 FadeMask pane width. 800 is a coverage test; 426.667 is the candidate for our 16:9 correction. Original dump remains untouched.");
+                            if (ImGui::Button("Install FadeMask override")) {
+                                const auto result = Notebook::InstallFadeOverride(
+                                    state.notebook.fade_source, state.notebook.fade_width);
+                                state.status = QString::fromStdString(result.message);
+                                if (result.ok &&
+                                    !(QDir().mkpath(state.directory) &&
+                                      Notebook::Save(
+                                          state.notebook,
+                                          (state.directory + "notebook.json").toStdString())))
+                                    state.status += "; settings save FAILED";
+                            }
+                            restart_help("Install the selected width for scene transitions.");
+                            ImGui::SameLine();
+                            if (ImGui::Button("Restore original FadeMask"))
+                                state.status =
+                                    QString::fromStdString(Notebook::RemoveFadeOverride().message);
+                            restart_help("Remove the scene transition override.");
+                            ImGui::TextUnformatted(
+                                QFileInfo(QString::fromStdString(Notebook::FadeOverridePath()))
+                                        .isFile()
+                                    ? "FadeMask override installed"
+                                    : "No FadeMask override installed");
+                            ImGui::TextWrapped("%s", state.status.toUtf8().constData());
+                            ImGui::EndTabItem();
+                        }
+                        ImGui::EndTabBar();
+                    }
+                    if (advanced_tab)
+                        ImGui::Text("Layer draws: matched %u | copied %u | unsupported %u",
+                                    prompt_matches.load(), prompt_replays.load(),
+                                    prompt_unsupported.load());
+                    if (picker_tab) {
+                        ImGui::TextUnformatted(
+                            "Select textures or atlas regions, adjust, then save a group.");
+                        if (ImGui::Button("Exclude selected from panel copy")) {
+                            const auto selected = Profiles::Selection(Textures::SelectedKeys());
+                            bool saved_panel = false;
+                            for (auto p : Profiles::List())
+                                if (p.id == state.active_profile.toStdString() && p.panel_copy) {
+                                    saved_panel = true;
+                                    for (const auto& r : selected.rules)
+                                        if (std::find(p.exclusions.begin(), p.exclusions.end(),
+                                                      r) == p.exclusions.end())
+                                            p.exclusions.push_back(r);
+                                    Profiles::Update(p);
+                                    state.status =
+                                        selected.rules.empty()
+                                            ? "Capture/select the background first"
+                                            : "Exclusions updated; return to Groups and Save group";
+                                }
+                            if (!saved_panel) {
+                                std::lock_guard lock(Notebook::exclusions_mutex);
+                                Notebook::exclusions = selected.rules;
+                                Notebook::excluded_draws.store(0);
+                                state.status =
+                                    selected.rules.empty()
+                                        ? "Capture/select the background first"
+                                        : "Background excluded from transparent panel copy (session only)";
+                            }
+                        }
+                        if (ImGui::Button("Clear panel exclusions")) {
+                            bool saved_panel = false;
+                            for (auto p : Profiles::List())
+                                if (p.id == state.active_profile.toStdString() && p.panel_copy) {
+                                    p.exclusions.clear();
+                                    Profiles::Update(p);
+                                    saved_panel = true;
+                                    state.status =
+                                        "Exclusions cleared; return to Groups and Save group";
+                                }
+                            if (!saved_panel) {
+                                std::lock_guard lock(Notebook::exclusions_mutex);
+                                Notebook::exclusions.clear();
+                            }
+                        }
+                        if (ImGui::Button("Capture textures"))
+                            Textures::Start();
+                        ImGui::SameLine();
+                        if (ImGui::Button("Restore draws")) {
+                            Textures::Restore();
+                        }
+                        ImGui::SameLine();
+                        if (ImGui::Button("Clear captures")) {
+                            Textures::Clear();
+                            // Previous submitted frames may still sample these descriptors.
+                            std::unique_lock<std::mutex> lock;
+                            if (state.submit_mutex)
+                                lock = std::unique_lock<std::mutex>(*state.submit_mutex);
+                            state.instance.GetDevice().waitIdle();
+                            for (auto set : state.thumbnail_sets)
+                                ImGui_ImplVulkan_RemoveTexture(set);
+                            state.thumbnail_sets.clear();
+                            state.thumbnails.clear();
+                            state.atlas_index = -1;
+                        }
+                        const auto captured = Textures::Snapshot();
+                        while (state.thumbnails.size() < captured.size()) {
+                            const auto& thumbnail = captured[state.thumbnails.size()];
+                            state.thumbnail_sets.push_back(ImGui_ImplVulkan_AddTexture(
+                                state.nearest_sampler, thumbnail->view,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+                            state.thumbnails.push_back(thumbnail);
+                        }
+                        ImGui::Text("Textures: %u / %u | hidden draws: %u",
+                                    unsigned(state.thumbnails.size()), Textures::Limit,
+                                    Textures::hidden.load());
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(DrawProbe::Now() < Textures::capture_until.load()
+                                                   ? "Capturing (C)"
+                                                   : "C: capture");
+                        ImGui::TextWrapped(
+                            "Click thumbnails to select/deselect whole textures. Use Edit grid to select atlas cells. Save group stores metadata only.");
+                        if (ImGui::Checkbox("Atlas region selection",
+                                            &state.draft.atlas_selection)) {
+                            if (!state.draft.atlas_selection)
+                                state.draft.atlas_grids.clear();
+                        }
+
+                        if (ImGui::BeginChild("Texture thumbnails", {0, 235},
+                                              ImGuiChildFlags_Borders)) {
+                            static ImGuiID preview_id = 0;
+                            static double preview_started = 0.0;
+                            for (unsigned i = 0; i < state.thumbnails.size(); ++i) {
+                                const auto& thumbnail = state.thumbnails[i];
+                                ImGui::PushID(int(i));
+                                if (i % 3)
+                                    ImGui::SameLine();
+                                ImGui::BeginGroup();
+                                const float scale =
+                                    112.f / std::max(thumbnail->width, thumbnail->height);
+                                const bool selected = Textures::IsSelected(thumbnail->key);
+                                if (selected)
+                                    ImGui::PushStyleColor(ImGuiCol_Button,
+                                                          ImVec4{.15f, .55f, .3f, 1.f});
+                                if (ImGui::ImageButton(
+                                        "texture", (ImTextureID)state.thumbnail_sets[i],
+                                        {thumbnail->width * scale, thumbnail->height * scale},
+                                        {0, 1}, {1, 0}, {0.25f, 0.25f, 0.25f, 1})) {
+                                    Textures::ToggleSelection(thumbnail->key);
+                                }
+                                if (selected)
+                                    ImGui::PopStyleColor();
+                                if (ImGui::IsItemHovered()) {
+                                    const ImGuiID id = ImGui::GetItemID();
+                                    if (preview_id != id) {
+                                        preview_id = id;
+                                        preview_started = ImGui::GetTime();
+                                    }
+                                    if (ImGui::GetTime() - preview_started >= 2.0) {
+                                        ImGui::BeginTooltip();
+                                        const float preview_scale =
+                                            320.f / std::max(thumbnail->width, thumbnail->height);
+                                        ImGui::Image((ImTextureID)state.thumbnail_sets[i],
+                                                     {thumbnail->width * preview_scale,
+                                                      thumbnail->height * preview_scale},
+                                                     {0, 1}, {1, 0});
+                                        ImGui::Text("Texture #%u | %ux%u", i, thumbnail->width,
+                                                    thumbnail->height);
+                                        ImGui::EndTooltip();
+                                    }
+                                } else if (preview_id == ImGui::GetItemID()) {
+                                    preview_id = 0;
+                                }
+                                ImGui::Text("#%u %ux%u%s", i, thumbnail->width, thumbnail->height,
+                                            Textures::IsSelected(thumbnail->key) ? " *" : "");
+                                if (ImGui::Button("Edit grid")) {
+                                    state.atlas_index = int(i);
+                                    state.atlas_editor_open = true;
+                                    state.draft.atlas_selection = true;
+                                    if (!Textures::IsSelected(thumbnail->key))
+                                        Textures::ToggleSelection(thumbnail->key);
+                                }
+                                ImGui::EndGroup();
+                                ImGui::PopID();
+                            }
+                        }
+                        ImGui::EndChild();
+                        if (state.draft.atlas_selection) {
+                            ImGui::TextWrapped(
+                                "Atlas regions: scale on the original screen, or copy lower-screen draws to the top with Presentation layer. Up to 64 regions per draw; unsupported paths stay original.");
+                            if (state.atlas_index >= 0 &&
+                                size_t(state.atlas_index) < state.thumbnails.size()) {
+                                if (ImGui::Button("Open atlas editor"))
+                                    state.atlas_editor_open = true;
+                                ImGui::SetNextWindowSize({850, 750}, ImGuiCond_FirstUseEver);
+                                if (state.atlas_editor_open) {
+                                    if (ImGui::Begin("Atlas grid editor",
+                                                     &state.atlas_editor_open)) {
+                                        {
+                                            std::scoped_lock lock{input_mutex};
+                                            editor_position = ImGui::GetWindowPos();
+                                            editor_size = ImGui::GetWindowSize();
+                                        }
+                                        const auto& t = state.thumbnails[state.atlas_index];
+                                        const auto identity = Profiles::Selection({t->key});
+                                        if (identity.rules.empty())
+                                            ImGui::TextWrapped(
+                                                "Capture this texture again to obtain its content identity.");
+                                        else {
+                                            auto& grids = state.draft.atlas_grids;
+                                            auto it = std::find_if(
+                                                grids.begin(), grids.end(), [&](const auto& g) {
+                                                    return g.hash == identity.rules[0].hash &&
+                                                           g.width == t->width &&
+                                                           g.height == t->height;
+                                                });
+                                            if (it == grids.end()) {
+                                                Profiles::Profile::AtlasGrid g;
+                                                g.hash = identity.rules[0].hash;
+                                                g.width = t->width;
+                                                g.height = t->height;
+                                                grids.push_back(g);
+                                                it = std::prev(grids.end());
+                                            }
+                                            ImGui::Text("Editing atlas #%d", state.atlas_index);
+                                            Textures::RequestDetail(t->key, identity.rules[0].hash);
+                                            const auto detail = Textures::Detail();
+                                            if (detail != state.atlas_detail) {
+                                                if (state.atlas_detail_set) {
+                                                    // Presentations can overlap. Finish readers before
+                                                    // freeing the descriptor and its captured image.
+                                                    std::unique_lock<std::mutex> lock;
+                                                    if (state.submit_mutex)
+                                                        lock = std::unique_lock<std::mutex>(
+                                                            *state.submit_mutex);
+                                                    state.instance.GetDevice().waitIdle();
+                                                    ImGui_ImplVulkan_RemoveTexture(
+                                                        state.atlas_detail_set);
+                                                }
+                                                state.atlas_detail_set = {};
+                                                state.atlas_detail = detail;
+                                                if (detail)
+                                                    state.atlas_detail_set =
+                                                        ImGui_ImplVulkan_AddTexture(
+                                                            state.nearest_sampler, detail->view,
+                                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                            }
+                                            if (detail) {
+                                                ImGui::Text("Full-resolution capture: %u x %u",
+                                                            detail->width, detail->height);
+                                                EditAtlasGrid(*it,
+                                                              (ImTextureID)state.atlas_detail_set,
+                                                              state.atlas_zoom, *detail);
+                                            } else {
+                                                ImGui::TextWrapped(
+                                                    "Waiting for full-resolution capture. The texture must be drawn again; resume or advance while it is visible.");
+                                                if (inspection_paused.load() &&
+                                                    ImGui::Button("Advance 2 frames for detail"))
+                                                    step_requested.store(true);
+                                            }
+                                        }
+                                    }
+                                    ImGui::End();
+                                }
+                            } else
+                                ImGui::TextUnformatted("Choose Edit grid beneath a texture.");
+                        }
+                        ImGui::Text("Selected: %u", Textures::SelectionCount());
+                        ImGui::Text("Bloom texture bindings corrected: %u",
+                                    BloomSampling::bindings.load());
+                        static bool hide_dynamic_buffers = false;
+                        ImGui::Checkbox("Hide by address (animated effects)",
+                                        &hide_dynamic_buffers);
+                        if (hide_dynamic_buffers)
+                            ImGui::TextWrapped(
+                                "Temporary diagnostic: hides draws using the selected address, size and format, even when pixels change. Restore draws cancels it. Recapture after changing scenes.");
+                        if (ImGui::CollapsingHeader("Advanced capture diagnostics")) {
+                            static int recording_phase = 0;
+                            ImGui::Combo("Recording phase", &recording_phase, "Intro\0Return\0");
+                            if (ImGui::Button("Record selected draws")) {
+                                QDir().mkpath(state.directory);
+                                const std::string phase = recording_phase == 0 ? "intro" : "return";
+                                Textures::StartRecording(
+                                    (state.directory +
+                                     QString::fromStdString("logo-" + phase + ".log"))
+                                        .toStdString(),
+                                    phase);
+                            }
+                            ImGui::TextWrapped("%s", Textures::RecordingStatus().c_str());
+                            ImGui::TextWrapped(
+                                "Records 5 running seconds. Resume to record; GPU synchronization may briefly stutter.");
+                        }
+                        ImGui::BeginDisabled(Textures::SelectionCount() == 0 ||
+                                             state.draft.atlas_selection);
+                        if (ImGui::Button(inspection_paused.load()
+                                              ? "Hide selected + advance 2 frames"
+                                              : "Hide selected textures for 5 seconds")) {
+                            if (hide_dynamic_buffers) {
+                                QDir().mkpath(state.directory);
+                                Textures::StartRecording(
+                                    (state.directory + "effect-hide.log").toStdString(),
+                                    "effect-hide");
+                            }
+                            Textures::HideSelected(hide_dynamic_buffers);
+                            // Human-readable record of requested suppression, not visual confirmation.
+                            QByteArray entry =
+                                (QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs) +
+                                 (hide_dynamic_buffers
+                                      ? " Address hide requested (selection below; disappearance not automatically verified)\n"
+                                      : " Content hide requested (selection below; disappearance not automatically verified)\n"))
+                                    .toUtf8();
+                            for (unsigned i = 0; i < state.thumbnails.size(); ++i) {
+                                const auto& texture = state.thumbnails[i];
+                                if (!Textures::IsSelected(texture->key))
+                                    continue;
+                                entry += QString("Hidden: texture #%1 | %2x%3 | key=0x%4\n")
+                                             .arg(i)
+                                             .arg(texture->width)
+                                             .arg(texture->height)
+                                             .arg(qulonglong(texture->key), 0, 16)
+                                             .toUtf8();
+                            }
+                            entry += '\n';
+                            QFile log(state.directory + "hidden-textures.log");
+                            const bool saved = QDir().mkpath(state.directory) &&
+                                               log.open(QIODevice::WriteOnly | QIODevice::Append) &&
+                                               log.write(entry) == entry.size() && log.flush();
+                            state.status = saved ? "Saved hidden-textures.log"
+                                                 : "Could not write hidden-textures.log";
+                        }
+                        ImGui::EndDisabled();
+                        if (!state.draft.atlas_selection)
+                            ImGui::TextUnformatted(
+                                "Selection and transform changes preview automatically. Save group to keep them.");
+                        auto& draft = state.draft;
+                        int mode = draft.presentation ? 1 : 0;
+                        if (ImGui::Combo("Placement", &mode,
+                                         "Adjust original\0Copy to top screen\0"))
+                            draft.presentation = mode == 1;
+                        EditTransform(draft);
+                        auto keys = Textures::SelectedKeys();
+                        std::sort(keys.begin(), keys.end());
+                        const auto identity = Profiles::Selection(keys);
+                        draft.keys = keys;
+                        draft.rules = identity.rules;
+                        if (draft.atlas_selection) {
+                            // Only selected atlases with chosen cells belong to this draft.
+                            std::erase_if(draft.atlas_grids, [&](const auto& g) {
+                                return std::none_of(
+                                    draft.rules.begin(), draft.rules.end(), [&](const auto& r) {
+                                        return r.hash == g.hash && r.width == g.width &&
+                                               r.height == g.height;
+                                    });
+                            });
+                        }
+                        draft.enabled = true;
+                        draft.id = "@preview";
+                        if (!(draft == state.last_preview)) {
+                            const bool had_preview = !state.last_preview.rules.empty();
+                            Profiles::Preview(draft);
+                            state.last_preview = draft;
+                            if (inspection_paused.load() && (had_preview || !draft.rules.empty()))
+                                step_requested.store(true);
+                        }
+                        ImGui::Text("Captured identity rules: %u", unsigned(draft.rules.size()));
+                        if (!keys.empty() && draft.rules.empty())
+                            ImGui::TextWrapped(
+                                "Identity unavailable. Capture again while these textures are visible; no address fallback is applied.");
+                        const char* folders[] = {"title-screen", "file-select", "hud", "menus",
+                                                 "notebook"};
+                        ImGui::InputText("Group name", state.group_name, sizeof(state.group_name));
+                        ImGui::Combo("Folder", &state.group_folder, folders, IM_ARRAYSIZE(folders));
+                        if (ImGui::Button("Save group")) {
+                            auto p = draft;
+                            p.name = state.group_name;
+                            p.id =
+                                std::string(folders[state.group_folder]) + "/" + p.name + ".json";
+                            for (const auto& existing : Profiles::List())
+                                if (existing.id == p.id)
+                                    p.enabled = existing.enabled;
+                            state.status = QString::fromStdString(Profiles::Save(p));
+                        }
+                        bool compatible_profile = false;
+                        for (const auto& p : Profiles::List())
+                            if (p.id == state.active_profile.toStdString())
+                                compatible_profile = p.atlas_selection == draft.atlas_selection;
+                        ImGui::BeginDisabled(state.active_profile.isEmpty() ||
+                                             draft.rules.empty() || !compatible_profile);
+                        if (ImGui::Button("Add selected to active profile")) {
+                            for (auto p : Profiles::List()) {
+                                if (p.id != state.active_profile.toStdString())
+                                    continue;
+                                for (const auto& r : draft.rules)
+                                    if (std::find(p.rules.begin(), p.rules.end(), r) ==
+                                        p.rules.end())
+                                        p.rules.push_back(r);
+                                for (auto k : draft.keys)
+                                    if (std::find(p.keys.begin(), p.keys.end(), k) == p.keys.end())
+                                        p.keys.push_back(k);
+                                for (const auto& grid : draft.atlas_grids) {
+                                    auto it = std::find_if(p.atlas_grids.begin(),
+                                                           p.atlas_grids.end(), [&](const auto& g) {
+                                                               return g.hash == grid.hash &&
+                                                                      g.width == grid.width &&
+                                                                      g.height == grid.height &&
+                                                                      g.columns == grid.columns &&
+                                                                      g.rows == grid.rows;
+                                                           });
+                                    if (it == p.atlas_grids.end())
+                                        p.atlas_grids.push_back(grid);
+                                    else {
+                                        for (int cell : grid.cells)
+                                            if (std::find(it->cells.begin(), it->cells.end(),
+                                                          cell) == it->cells.end())
+                                                it->cells.push_back(cell);
+                                        for (const auto& r : grid.rectangles)
+                                            if (std::find(it->rectangles.begin(),
+                                                          it->rectangles.end(),
+                                                          r) == it->rectangles.end())
+                                                it->rectangles.push_back(r);
+                                    }
+                                }
+                                state.status = QString::fromStdString(Profiles::Save(p));
+                            }
+                        }
+                        ImGui::EndDisabled();
+                        if (inspection_paused.load()) {
+                            ImGui::TextUnformatted(
+                                "Paused: GUI stays live. Hide timer starts when you resume.");
+                            if (ImGui::Button("Advance 2 frames"))
+                                step_requested.store(true);
+                        }
+                    }
+                    ImGui::Separator();
+                    if (advanced_tab) {
+                        ImGui::Checkbox("Developer indicator", &state.settings.indicator);
+                        ImGui::SliderFloat("Opacity", &state.settings.opacity, .2f, 1.f);
+                        RelativeValue("Indicator X", state.settings.x, origin.x,
+                                      LayoutUnit::ScreenPercent);
+                        RelativeValue("Indicator Y", state.settings.y, origin.y,
+                                      LayoutUnit::ScreenPercent);
+                        ImGui::TextUnformatted(
+                            "Settings apply live unless marked as requiring a restart.");
+                        ImGui::Separator();
+                        if (ImGui::Button("Save local settings")) {
+                            const bool ok =
+                                QDir().mkpath(state.directory) &&
+                                state.settings.Save(state.directory + "presentation.json");
+                            state.status = ok ? "Settings saved" : "Settings save FAILED";
+                        }
+                        if (ImGui::Button("Export non-ROM diagnostics")) {
+                            const auto json =
+                                QJsonDocument(
+                                    QJsonObject{
+                                        {"schema", 1},
+                                        {"mm3d_semantic_mode", false},
+                                        {"host_fps", state.timing.host_fps},
+                                        {"guest_gsp_fps", state.timing.guest_fps},
+                                        {"host_frames", double(state.timing.host_frames)},
+                                        {"guest_gsp_frames", double(guest_frames.load())},
+                                        {"present_interval_ms", state.timing.interval_ms},
+                                        {"max_present_interval_ms", state.timing.max_interval_ms},
+                                        {"width", int(width)},
+                                        {"height", int(height)}})
+                                    .toJson();
+                            QDir().mkpath(state.directory);
+                            QSaveFile file(state.directory + "diagnostics.json");
+                            const bool ok = file.open(QIODevice::WriteOnly) &&
+                                            file.write(json) == json.size() && file.commit();
+                            state.status =
+                                ok ? "Exported to " + state.directory + "diagnostics.json"
+                                   : "Export FAILED";
+                        }
+                    }
+                    ImGui::TextWrapped("%s", state.status.toUtf8().constData());
+                    ImGui::EndTabItem();
                 }
-                state.status = QString::fromStdString(Profiles::Save(p));
+                ImGui::EndTabBar();
             }
-        }
-        ImGui::EndDisabled();
-        if (inspection_paused.load()) {
-            ImGui::TextUnformatted("Paused: GUI stays live. Hide timer starts when you resume.");
-            if (ImGui::Button("Advance 2 frames")) step_requested.store(true);
-        }
-        }
-        ImGui::Separator();
-        if (advanced_tab) {
-        ImGui::Checkbox("Developer indicator", &state.settings.indicator);
-        ImGui::SliderFloat("Opacity", &state.settings.opacity, .2f, 1.f);
-        RelativeValue("Indicator X",state.settings.x,origin.x,LayoutUnit::ScreenPercent);
-        RelativeValue("Indicator Y",state.settings.y,origin.y,LayoutUnit::ScreenPercent);
-        ImGui::TextUnformatted("Settings apply live unless marked as requiring a restart.");
-        ImGui::Separator();
-        if (ImGui::Button("Save local settings")) {
-            const bool ok = QDir().mkpath(state.directory) && state.settings.Save(state.directory + "presentation.json");
-            state.status = ok ? "Settings saved" : "Settings save FAILED";
-        }
-        if (ImGui::Button("Export non-ROM diagnostics")) {
-            const auto json = QJsonDocument(QJsonObject{{"schema", 1},
-                {"mm3d_semantic_mode", false}, {"host_fps", state.timing.host_fps},
-                {"guest_gsp_fps", state.timing.guest_fps},
-                {"host_frames", double(state.timing.host_frames)},
-                {"guest_gsp_frames", double(guest_frames.load())},
-                {"present_interval_ms", state.timing.interval_ms},
-                {"max_present_interval_ms", state.timing.max_interval_ms},
-                {"width", int(width)}, {"height", int(height)}}).toJson();
-            QDir().mkpath(state.directory);
-            QSaveFile file(state.directory + "diagnostics.json");
-            const bool ok = file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit();
-            state.status = ok ? "Exported to " + state.directory + "diagnostics.json" : "Export FAILED";
-        }
-        }
-        ImGui::TextWrapped("%s", state.status.toUtf8().constData());
-        ImGui::EndTabItem();}
-        ImGui::EndTabBar();}
         }
 #endif
         }
@@ -4919,9 +6317,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (settings_position.y >= ImGui::GetFrameHeight() * 3.f)
                 ImGui::SetNextWindowPos({settings_position.x, 0.f}, ImGuiCond_FirstUseEver);
             else
-                ImGui::SetNextWindowPos({float(width), float(height)}, ImGuiCond_FirstUseEver, {1.f, 1.f});
+                ImGui::SetNextWindowPos({float(width), float(height)}, ImGuiCond_FirstUseEver,
+                                        {1.f, 1.f});
             ImGui::SetNextWindowSizeConstraints({0.f, 0.f}, {float(width), float(height)});
-            if (ImGui::Begin("Defaults for new players (F3)", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            if (ImGui::Begin("Defaults for new players (F3)", nullptr,
+                             ImGuiWindowFlags_AlwaysAutoResize))
                 state.defaults->DrawActions(state.settings);
             {
                 std::scoped_lock lock{input_mutex};
@@ -4932,38 +6332,44 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         }
 #endif
     }
-    if(!state.camera_writer_path.isEmpty()) {
+    if (!state.camera_writer_path.isEmpty()) {
         CameraWriter::Status();
-        if(!CameraWriter::active.load()) {
-            const bool ok = QDir().mkpath(state.directory) && CameraWriter::Export(state.camera_writer_path);
-            state.status = ok ? "CPU writer trace exported to " + state.camera_writer_path :
-                "CPU writer export FAILED: " + state.camera_writer_path;
+        if (!CameraWriter::active.load()) {
+            const bool ok =
+                QDir().mkpath(state.directory) && CameraWriter::Export(state.camera_writer_path);
+            state.status = ok ? "CPU writer trace exported to " + state.camera_writer_path
+                              : "CPU writer export FAILED: " + state.camera_writer_path;
             state.camera_writer_path.clear();
         }
     }
-    if(!state.effect_capture_path.isEmpty()) {
+    if (!state.effect_capture_path.isEmpty()) {
         EffectCapture::Poll();
-        if(!EffectCapture::active.load()) {
-            const bool ok=QDir().mkpath(state.directory)&&EffectCapture::Export(state.effect_capture_path.toStdString());
-            state.status=ok?"Effect capture exported to "+state.effect_capture_path:"Effect capture FAILED: "+state.effect_capture_path;
+        if (!EffectCapture::active.load()) {
+            const bool ok = QDir().mkpath(state.directory) &&
+                            EffectCapture::Export(state.effect_capture_path.toStdString());
+            state.status = ok ? "Effect capture exported to " + state.effect_capture_path
+                              : "Effect capture FAILED: " + state.effect_capture_path;
             state.effect_capture_path.clear();
         }
     }
-    if(!state.link_pose_path.isEmpty()) {
+    if (!state.link_pose_path.isEmpty()) {
         LinkPoseCapture::Poll();
-        if(!LinkPoseCapture::active.load()) {
-            const bool ok=QDir().mkpath(state.directory)&&LinkPoseCapture::Export(state.link_pose_path.toStdString());
-            state.status=ok?"Link capture exported to "+state.link_pose_path:"Link capture FAILED: "+state.link_pose_path;
+        if (!LinkPoseCapture::active.load()) {
+            const bool ok = QDir().mkpath(state.directory) &&
+                            LinkPoseCapture::Export(state.link_pose_path.toStdString());
+            state.status = ok ? "Link capture exported to " + state.link_pose_path
+                              : "Link capture FAILED: " + state.link_pose_path;
             state.link_pose_path.clear();
         }
     }
-    if(!state.camera_capture_path.isEmpty()) {
+    if (!state.camera_capture_path.isEmpty()) {
         CameraCapture::Status(); // Also enforce timeout while F1 is closed or the guest is paused.
-        if(!CameraCapture::active.load()) {
-            const bool ok = QDir().mkpath(state.directory) &&
+        if (!CameraCapture::active.load()) {
+            const bool ok =
+                QDir().mkpath(state.directory) &&
                 CameraCapture::Export(state.camera_capture_path, state.camera_capture_label);
-            state.status = ok ? "Camera capture exported to " + state.camera_capture_path :
-                "Camera export FAILED: " + state.camera_capture_path;
+            state.status = ok ? "Camera capture exported to " + state.camera_capture_path
+                              : "Camera export FAILED: " + state.camera_capture_path;
             state.camera_capture_path.clear();
         }
     }
@@ -4979,34 +6385,50 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     // entire image fades. Acknowledge black before the guest exits gameplay.
     {
         using ClassicSaving::ExitFade;
-        static ExitFade previous=ExitFade::Idle;
-        static float alpha=0,elapsed=0;
-        const auto phase=ClassicSaving::exit_fade.load();
-        if(phase!=previous){elapsed=0;previous=phase;}
-        const float delta=std::clamp(io.DeltaTime,0.f,0.1f);
-        if(phase!=ExitFade::In)elapsed+=delta;
-        if(phase==ExitFade::Idle)alpha=0;
-        if(phase==ExitFade::Out)alpha=std::min(1.f,elapsed/0.8f);
-        if(phase==ExitFade::Black)alpha=1;
-        if(phase==ExitFade::In) {
-            alpha=ClassicSaving::TitleHandoffAlpha(elapsed,delta,ClassicSaving::exit_title_ready.load());
-            if(alpha==0)ClassicSaving::exit_fade=ExitFade::Idle;
+        static ExitFade previous = ExitFade::Idle;
+        static float alpha = 0, elapsed = 0;
+        const auto phase = ClassicSaving::exit_fade.load();
+        if (phase != previous) {
+            elapsed = 0;
+            previous = phase;
+        }
+        const float delta = std::clamp(io.DeltaTime, 0.f, 0.1f);
+        if (phase != ExitFade::In)
+            elapsed += delta;
+        if (phase == ExitFade::Idle)
+            alpha = 0;
+        if (phase == ExitFade::Out)
+            alpha = std::min(1.f, elapsed / 0.8f);
+        if (phase == ExitFade::Black)
+            alpha = 1;
+        if (phase == ExitFade::In) {
+            alpha = ClassicSaving::TitleHandoffAlpha(elapsed, delta,
+                                                     ClassicSaving::exit_title_ready.load());
+            if (alpha == 0)
+                ClassicSaving::exit_fade = ExitFade::Idle;
         }
         // Gameplay fade is a native black pane BELOW the retained textbox.
         // After exiting gameplay, use the host overlay for the title handoff.
-        ClassicSaving::exit_world_alpha=(phase==ExitFade::Out||phase==ExitFade::Black)?alpha:0.f;
-        Music::transition_gain=1.f-alpha;
-        if(alpha>0 && phase==ExitFade::In)ImGui::GetForegroundDrawList()->AddRectFilled(
-            ImVec2(0,0),io.DisplaySize,IM_COL32(0,0,0,int(alpha*255)));
-        ClassicSaving::exit_black_rendered=(phase==ExitFade::Out && alpha==1 &&
-            ClassicSaving::exit_world_black_drawn.exchange(false));
+        ClassicSaving::exit_world_alpha =
+            (phase == ExitFade::Out || phase == ExitFade::Black) ? alpha : 0.f;
+        Music::transition_gain = 1.f - alpha;
+        if (alpha > 0 && phase == ExitFade::In)
+            ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize,
+                                                          IM_COL32(0, 0, 0, int(alpha * 255)));
+        ClassicSaving::exit_black_rendered =
+            (phase == ExitFade::Out && alpha == 1 &&
+             ClassicSaving::exit_world_black_drawn.exchange(false));
     }
-    const float quit_fade = quit_prompt.phase==PauseQuit::Phase::Black ? 1.f :
-        quit_prompt.phase==PauseQuit::Phase::Fading ? quit_prompt.Progress(PauseQuit::Clock::now(),PauseQuit::FadeSeconds) : 0.f;
-    if (quit_fade>0)
-        ImGui::GetForegroundDrawList()->AddRectFilled({0,0},io.DisplaySize,IM_COL32(0,0,0,int(255*quit_fade)));
-    state.quit_black_drawn=quit_fade==1;
-    if(!editing_songs && state.song_draft) {
+    const float quit_fade =
+        quit_prompt.phase == PauseQuit::Phase::Black ? 1.f
+        : quit_prompt.phase == PauseQuit::Phase::Fading
+            ? quit_prompt.Progress(PauseQuit::Clock::now(), PauseQuit::FadeSeconds)
+            : 0.f;
+    if (quit_fade > 0)
+        ImGui::GetForegroundDrawList()->AddRectFilled({0, 0}, io.DisplaySize,
+                                                      IM_COL32(0, 0, 0, int(255 * quit_fade)));
+    state.quit_black_drawn = quit_fade == 1;
+    if (!editing_songs && state.song_draft) {
         state.song_draft.reset();
         std::scoped_lock lock(SongList::layout_mutex);
         SongList::preview.reset();
@@ -5016,29 +6438,34 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         state.sun_picker_open = false;
         Textures::sun_request.store(0);
         SubmenuHeader::editor_sun_angle.store(-1.f);
-        if (inspection_paused.load()) step_requested.store(true);
+        if (inspection_paused.load())
+            step_requested.store(true);
     }
 #endif
     // Publish after the controls, before requesting a paused inspection step.
-    const bool use_clock=state.settings.player_hud.use_n64_clock && clock_tiles && top.GetWidth() && top.GetHeight();
-    if(use_clock!=N64Clock::enabled.load()) {
+    const bool use_clock =
+        state.settings.player_hud.use_n64_clock && clock_tiles && top.GetWidth() && top.GetHeight();
+    if (use_clock != N64Clock::enabled.load()) {
         N64Clock::Publish({});
-        N64Clock::enabled=use_clock;
-        if(inspection_paused.load())step_requested.store(true);
+        N64Clock::enabled = use_clock;
+        if (inspection_paused.load())
+            step_requested.store(true);
     }
     ImGui::Render();
     text_input_active.store(overlay_visible.load() && io.WantTextInput);
-    const vk::RenderPassBeginInfo begin{.renderPass = state.renderpass, .framebuffer = framebuffer,
-        .renderArea = {{0, 0}, {width, height}}};
+    const vk::RenderPassBeginInfo begin{.renderPass = state.renderpass,
+                                        .framebuffer = framebuffer,
+                                        .renderArea = {{0, 0}, {width, height}}};
     command.beginRenderPass(begin, vk::SubpassContents::eInline);
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), command);
     command.endRenderPass();
 }
 void Overlay::Presented(bool new_output) {
-    if (impl->quit_black_drawn) PauseQuit::prompt.PresentedBlack();
-    if(ClassicSaving::exit_black_rendered.exchange(false)) {
-        auto expected=ClassicSaving::ExitFade::Out;
-        ClassicSaving::exit_fade.compare_exchange_strong(expected,ClassicSaving::ExitFade::Black);
+    if (impl->quit_black_drawn)
+        PauseQuit::prompt.PresentedBlack();
+    if (ClassicSaving::exit_black_rendered.exchange(false)) {
+        auto expected = ClassicSaving::ExitFade::Out;
+        ClassicSaving::exit_fade.compare_exchange_strong(expected, ClassicSaving::ExitFade::Black);
     }
     impl->timing.Present(Now(), guest_frames.load(), new_output);
     output_fps.store(impl->timing.rendered_fps, std::memory_order_relaxed);

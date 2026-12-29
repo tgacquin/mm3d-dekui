@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include "mm3d/classic_fairies.h"
 #include "mm3d/native_snapshot.h"
 
 namespace MM3D::ClassicFairies {
+
 // The native game resets meter size on load, then animates the meter to the
 // saved fill. A Snowhead-only player can carry more than 48 in classic mode.
 // Keep their live meter intact and make the outgoing copy safe for vanilla.
@@ -43,22 +45,22 @@ inline bool NormalizeSnapshot(std::span<std::uint8_t> copy) {
     return true;
 }
 
-template <class M>
-void PrepareSave(M& m, U32 writer) {
+template <class Memory>
+void PrepareSave(Memory& memory, U32 writer) {
     // ClassicSaving site 2 is shared by the normal owl and cycle writers.
     // A file-select copy uses a different writer and must pass through untouched.
     if (!active || !Pointer(writer, 12))
         return;
-    const U32 address = m.Read(writer + 8).value_or(0);
+    const U32 address = memory.Read(writer + 8).value_or(0);
     if (!Pointer(address, NativeSnapshot::Size) ||
         (address < Common + NativeSnapshot::Size && address + NativeSnapshot::Size > Common) ||
-        m.Read(address) != 0x08524a4d || m.Read(address + 4) != NativeSnapshot::Size ||
-        m.Read(address + NativeSnapshot::ChecksumOffset) !=
-            m.Read(Common + NativeSnapshot::ChecksumOffset))
+        memory.Read(address) != 0x08524a4d || memory.Read(address + 4) != NativeSnapshot::Size ||
+        memory.Read(address + NativeSnapshot::ChecksumOffset) !=
+            memory.Read(Common + NativeSnapshot::ChecksumOffset))
         return;
     std::vector<std::uint8_t> bytes(NativeSnapshot::Size);
     for (U32 at = 0; at < bytes.size(); at += 4) {
-        const auto word = m.Read(address + at);
+        const auto word = memory.Read(address + at);
         if (!word)
             return;
         for (unsigned i = 0; i < 4; ++i)
@@ -73,8 +75,8 @@ void PrepareSave(M& m, U32 writer) {
         U32 word = 0;
         for (unsigned i = 0; i < 4; ++i)
             word |= U32(bytes[at + i]) << (8 * i);
-        if (m.Read(address + at) != word)
-            m.Write(address + at, word);
+        if (memory.Read(address + at) != word)
+            memory.Write(address + at, word);
     }
 }
 } // namespace MM3D::ClassicFairies

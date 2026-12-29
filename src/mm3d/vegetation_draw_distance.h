@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include "mm3d/actor_draw_distance.h"
 
 namespace MM3D::VegetationDrawDistance {
+
 using U32 = std::uint32_t;
 constexpr U32 FirstSVC = 0xfffc90;
+
 // Obj_Grass (B2) draws its patches separately from Actor_DrawAll. Its
 // squared-distance gates are 980/1080/1180/1280 units; shift them together
 // to retain the 100-unit alpha ramp. The frustum's 1200-unit far limit
@@ -18,120 +21,305 @@ struct Hook {
     float distance;
     bool squared, negate;
     float shift_base;
-    std::array<U32,16> code, stock_code;
+    std::array<U32, 16> code, stock_code;
 };
-constexpr std::array<Hook,15> Hooks{{
-    {0x436bd8,0x436d30,11,false,980.f,true,false,980.f,
-        {0xe3510000,0xda000032,0xe59fb31c,0xe2870b31,0xe2800074,0xed9f9ac2,0xeddf8ac2,0xeddf9ac3,0xed9faac3,0xe287ac0a,0xe3a090ff,0xe58d0014,0xe59d0010,0xe0800408,0xe2804f7e,0xe1da07f8},
-        {0xe3510000,0xda000032,0xe59fb31c,0xe2870b31,0xe2800074,0xed9f9ac2,0xeddf8ac2,0xeddf9ac3,0xed9faac3,0xe287ac0a,0xe3a090ff,0xe58d0014,0xe59d0010,0xe0800408,0xe2804f7e,0xe1da07f8}},
-    {0x436be8,0x436d40,17,true,1200.f,false,false,980.f,
-        {0xe2800074,0xed9f9ac2,0xeddf8ac2,0xeddf9ac3,0xed9faac3,0xe287ac0a,0xe3a090ff,0xe58d0014,0xe59d0010,0xe0800408,0xe2804f7e,0xe1da07f8,0xe0870100,0xe5900a68,0xe280105c,0xe1a00004},
-        {0xe2800074,0xed9f9ac2,0xeddf8ac2,0xeddf9ac3,0xed9faac3,0xe287ac0a,0xe3a090ff,0xe58d0014,0xe59d0010,0xe0800408,0xe2804f7e,0xe1da07f8,0xe0870100,0xe5900a68,0xe280105c,0xe1a00004}},
-    {0x436bec,0x436d44,19,true,1180.f,false,false,980.f,
-        {0xed9f9ac2,0xeddf8ac2,0xeddf9ac3,0xed9faac3,0xe287ac0a,0xe3a090ff,0xe58d0014,0xe59d0010,0xe0800408,0xe2804f7e,0xe1da07f8,0xe0870100,0xe5900a68,0xe280105c,0xe1a00004,0xebf66185},
-        {0xed9f9ac2,0xeddf8ac2,0xeddf9ac3,0xed9faac3,0xe287ac0a,0xe3a090ff,0xe58d0014,0xe59d0010,0xe0800408,0xe2804f7e,0xe1da07f8,0xe0870100,0xe5900a68,0xe280105c,0xe1a00004,0xebf660ad}},
-    {0x436c28,0x436d80,1,false,1280.f,true,false,980.f,
-        {0xebf66185,0xeeb08a40,0xe59f12d8,0xee100a10,0xe1500001,0xaa00000e,0xe59d0014,0xe1a01004,0xe28d3004,0xe28d2024,0xebf56666,0xeef00a49,0xeeb00a68,0xeddd1a01,0xe28d1024,0xe1a00007},
-        {0xebf660ad,0xeeb08a40,0xe59f12d8,0xee100a10,0xe1500001,0xaa00000e,0xe59d0014,0xe1a01004,0xe28d3004,0xe28d2024,0xebf565b9,0xeef00a49,0xeeb00a68,0xeddd1a01,0xe28d1024,0xe1a00007}},
-    {0x436ec0,0x437018,0,false,1080.f,true,false,980.f,
-        {0xe1a00005,0xebf660de,0xe59f0050,0xee101a10,0xe1510000,0xda000006,0xe5d5000f,0xe3100008,0x0a000010,0xe59f1038,0xee100a10,0xe1700001,0xaa00000c,0xe5c59010,0xea000015,0x43480000},
-        {0xe1a00005,0xebf66006,0xe59f0050,0xee101a10,0xe1510000,0xda000006,0xe5d5000f,0xe3100008,0x0a000010,0xe59f1038,0xee100a10,0xe1700001,0xaa00000c,0xe5c59010,0xea000015,0x43480000}},
-    {0x436edc,0x437034,1,false,1180.f,true,true,980.f,
-        {0xe3100008,0x0a000010,0xe59f1038,0xee100a10,0xe1700001,0xaa00000c,0xe5c59010,0xea000015,0x43480000,0x44960000,0x496a7900,0x44938000,0x40233333,0x49c80000,0x3b808081,0x3dcccccd},
-        {0xe3100008,0x0a000010,0xe59f1038,0xee100a10,0xe1700001,0xaa00000c,0xe5c59010,0xea000015,0x43480000,0x44960000,0x496a7900,0x44938000,0x40233333,0x49c80000,0x3b808081,0x3dcccccd}},
-    {0x436f20,0x437078,1,false,1180.f,true,true,980.f,
-        {0x498e6200,0xb6560780,0xe51f100c,0xee100a10,0xe1700001,0xa3a00000,0xaa000004,0xeef10ac0,0xee390ae0,0xee200a0a,0xeebc0ac0,0xee100a10,0xe5c50010,0xe1d40ffc,0xe2866001,0xe1500006},
-        {0x498e6200,0xb6560780,0xe51f100c,0xee100a10,0xe1700001,0xa3a00000,0xaa000004,0xeef10ac0,0xee390ae0,0xee200a0a,0xeebc0ac0,0xee100a10,0xe5c50010,0xe1d40ffc,0xe2866001,0xe1500006}},
-    {0x519960,0x519ad0,1,true,0.f,true,false,980.f,
-        {0xe2001003,0xe0821101,0xedd10a00,0xee600a81,0xeeb40ae0,0xeef1fa10,0x2a000043,0xe5941004,0xe2007003,0xe2820048,0xe3811010,0xe5841004,0xe58d501c,0xe7902107,0xe1a01004,0xe28d0020},
-        {0xe2001003,0xe0821101,0xedd10a00,0xee600a81,0xeeb40ae0,0xeef1fa10,0x2a000043,0xe5941004,0xe2007003,0xe2820048,0xe3811010,0xe5841004,0xe58d501c,0xe7902107,0xe1a01004,0xe28d0020}},
-    {0x517d8c,0x517efc,1,true,0.f,true,false,980.f,
-        {0xe2000003,0xe0811100,0xedd10a00,0xee600a81,0xeef40ac0,0xeef1fa10,0x8a00002a,0xe5941004,0xe0850080,0xe1a0b00a,0xe3c11010,0xe5841004,0xe1d000f0,0xe3a08000,0xe3500000,0xc2849c02},
-        {0xe2000003,0xe0811100,0xedd10a00,0xee600a81,0xeef40ac0,0xeef1fa10,0x8a00002a,0xe5941004,0xe0850080,0xe1a0b00a,0xe3c11010,0xe5841004,0xe1d000f0,0xe3a08000,0xe3500000,0xc2849c02}},
-    {0x518290,0x518400,1,false,1200.0f,false,false,1200.f,
-        {0xebf39a08,0xed940a3e,0xe59f10f8,0xee100a10,0xe1500001,0xda000005,0xe5d41258,0xe59f00e8,0xe3110001,0x1e101a10,0x11500001,0xda00000d,0xe594017c,0xe3a01000,0xebf27911,0xe5940260},
-        {0xebf39928,0xed940a3e,0xe59f10f8,0xee100a10,0xe1500001,0xda000005,0xe5d41258,0xe59f00e8,0xe3110001,0x1e101a10,0x11500001,0xda00000d,0xe594017c,0xe3a01000,0xebf27838,0xe5940260}},
-    {0x5182a4,0x518414,0,false,1300.0f,false,false,1200.f,
-        {0xda000005,0xe5d41258,0xe59f00e8,0xe3110001,0x1e101a10,0x11500001,0xda00000d,0xe594017c,0xe3a01000,0xebf27911,0xe5940260,0xe3500000,0x0a000004,0xe28d1018,0xebf399f3,0xe5940260},
-        {0xda000005,0xe5d41258,0xe59f00e8,0xe3110001,0x1e101a10,0x11500001,0xda00000d,0xe594017c,0xe3a01000,0xebf27838,0xe5940260,0xe3500000,0x0a000004,0xe28d1018,0xebf39913,0xe5940260}},
-    {0x518300,0x518470,2,true,1300.0f,false,false,1200.f,
-        {0xaafffff9,0xe5940264,0xed9f1a24,0xeddf0a24,0xee310a40,0xee200a20,0xeebd8ac0,0xebf3696f,0xeef80ac8,0xe59f3080,0xed9f0a1e,0xe1a05000,0xe28dc008,0xe893000f,0xe88c000f,0xee200a80},
-        {0xaafffff9,0xe5940264,0xed9f1a24,0xeddf0a24,0xee310a40,0xee200a20,0xeebd8ac0,0xebf3688f,0xeef80ac8,0xe59f3080,0xed9f0a1e,0xe1a05000,0xe28dc008,0xe893000f,0xe88c000f,0xee200a80}},
-    {0x534ea4,0x535014,1,false,2150.0f,false,false,2150.f,
-        {0xebf32703,0xed940a3e,0xe59f1100,0xee100a10,0xe1500001,0xda000005,0xe5d41258,0xe59f00f0,0xe3110001,0x1e101a10,0x11500001,0xda00000f,0xe3a010a0,0xe5c410d4,0xe594017c,0xe3a01000},
-        {0xebf32623,0xed940a3e,0xe59f1100,0xee100a10,0xe1500001,0xda000005,0xe5d41258,0xe59f00f0,0xe3110001,0x1e101a10,0x11500001,0xda00000f,0xe3a010a0,0xe5c410d4,0xe594017c,0xe3a01000}},
-    {0x534eb8,0x535028,0,false,2250.0f,false,false,2150.f,
-        {0xda000005,0xe5d41258,0xe59f00f0,0xe3110001,0x1e101a10,0x11500001,0xda00000f,0xe3a010a0,0xe5c410d4,0xe594017c,0xe3a01000,0xebf2060a,0xe5940268,0xe3500000,0x0a000004,0xe28d1018},
-        {0xda000005,0xe5d41258,0xe59f00f0,0xe3110001,0x1e101a10,0x11500001,0xda00000f,0xe3a010a0,0xe5c410d4,0xe594017c,0xe3a01000,0xebf20531,0xe5940268,0xe3500000,0x0a000004,0xe28d1018}},
-    {0x534f20,0x535090,2,true,2250.0f,false,false,2150.f,
-        {0xa5c400d4,0xaafffff7,0xed9f1a23,0xeddf1a23,0xeddf0a23,0xee310a40,0xee208a21,0xee280a20,0xeebc0ac0,0xee100a10,0xe5c400d4,0xe5940268,0xebf2f662,0xe59f3070,0xed9f0a1a,0xe1a05000},
-        {0xa5c400d4,0xaafffff7,0xed9f1a23,0xeddf1a23,0xeddf0a23,0xee310a40,0xee208a21,0xee280a20,0xeebc0ac0,0xee100a10,0xe5c400d4,0xe5940268,0xebf2f582,0xe59f3070,0xed9f0a1a,0xe1a05000}},
+
+constexpr std::array<Hook, 15> Hooks{{
+    {0x436bd8,
+     0x436d30,
+     11,
+     false,
+     980.f,
+     true,
+     false,
+     980.f,
+     {0xe3510000, 0xda000032, 0xe59fb31c, 0xe2870b31, 0xe2800074, 0xed9f9ac2, 0xeddf8ac2,
+      0xeddf9ac3, 0xed9faac3, 0xe287ac0a, 0xe3a090ff, 0xe58d0014, 0xe59d0010, 0xe0800408,
+      0xe2804f7e, 0xe1da07f8},
+     {0xe3510000, 0xda000032, 0xe59fb31c, 0xe2870b31, 0xe2800074, 0xed9f9ac2, 0xeddf8ac2,
+      0xeddf9ac3, 0xed9faac3, 0xe287ac0a, 0xe3a090ff, 0xe58d0014, 0xe59d0010, 0xe0800408,
+      0xe2804f7e, 0xe1da07f8}},
+    {0x436be8,
+     0x436d40,
+     17,
+     true,
+     1200.f,
+     false,
+     false,
+     980.f,
+     {0xe2800074, 0xed9f9ac2, 0xeddf8ac2, 0xeddf9ac3, 0xed9faac3, 0xe287ac0a, 0xe3a090ff,
+      0xe58d0014, 0xe59d0010, 0xe0800408, 0xe2804f7e, 0xe1da07f8, 0xe0870100, 0xe5900a68,
+      0xe280105c, 0xe1a00004},
+     {0xe2800074, 0xed9f9ac2, 0xeddf8ac2, 0xeddf9ac3, 0xed9faac3, 0xe287ac0a, 0xe3a090ff,
+      0xe58d0014, 0xe59d0010, 0xe0800408, 0xe2804f7e, 0xe1da07f8, 0xe0870100, 0xe5900a68,
+      0xe280105c, 0xe1a00004}},
+    {0x436bec,
+     0x436d44,
+     19,
+     true,
+     1180.f,
+     false,
+     false,
+     980.f,
+     {0xed9f9ac2, 0xeddf8ac2, 0xeddf9ac3, 0xed9faac3, 0xe287ac0a, 0xe3a090ff, 0xe58d0014,
+      0xe59d0010, 0xe0800408, 0xe2804f7e, 0xe1da07f8, 0xe0870100, 0xe5900a68, 0xe280105c,
+      0xe1a00004, 0xebf66185},
+     {0xed9f9ac2, 0xeddf8ac2, 0xeddf9ac3, 0xed9faac3, 0xe287ac0a, 0xe3a090ff, 0xe58d0014,
+      0xe59d0010, 0xe0800408, 0xe2804f7e, 0xe1da07f8, 0xe0870100, 0xe5900a68, 0xe280105c,
+      0xe1a00004, 0xebf660ad}},
+    {0x436c28,
+     0x436d80,
+     1,
+     false,
+     1280.f,
+     true,
+     false,
+     980.f,
+     {0xebf66185, 0xeeb08a40, 0xe59f12d8, 0xee100a10, 0xe1500001, 0xaa00000e, 0xe59d0014,
+      0xe1a01004, 0xe28d3004, 0xe28d2024, 0xebf56666, 0xeef00a49, 0xeeb00a68, 0xeddd1a01,
+      0xe28d1024, 0xe1a00007},
+     {0xebf660ad, 0xeeb08a40, 0xe59f12d8, 0xee100a10, 0xe1500001, 0xaa00000e, 0xe59d0014,
+      0xe1a01004, 0xe28d3004, 0xe28d2024, 0xebf565b9, 0xeef00a49, 0xeeb00a68, 0xeddd1a01,
+      0xe28d1024, 0xe1a00007}},
+    {0x436ec0,
+     0x437018,
+     0,
+     false,
+     1080.f,
+     true,
+     false,
+     980.f,
+     {0xe1a00005, 0xebf660de, 0xe59f0050, 0xee101a10, 0xe1510000, 0xda000006, 0xe5d5000f,
+      0xe3100008, 0x0a000010, 0xe59f1038, 0xee100a10, 0xe1700001, 0xaa00000c, 0xe5c59010,
+      0xea000015, 0x43480000},
+     {0xe1a00005, 0xebf66006, 0xe59f0050, 0xee101a10, 0xe1510000, 0xda000006, 0xe5d5000f,
+      0xe3100008, 0x0a000010, 0xe59f1038, 0xee100a10, 0xe1700001, 0xaa00000c, 0xe5c59010,
+      0xea000015, 0x43480000}},
+    {0x436edc,
+     0x437034,
+     1,
+     false,
+     1180.f,
+     true,
+     true,
+     980.f,
+     {0xe3100008, 0x0a000010, 0xe59f1038, 0xee100a10, 0xe1700001, 0xaa00000c, 0xe5c59010,
+      0xea000015, 0x43480000, 0x44960000, 0x496a7900, 0x44938000, 0x40233333, 0x49c80000,
+      0x3b808081, 0x3dcccccd},
+     {0xe3100008, 0x0a000010, 0xe59f1038, 0xee100a10, 0xe1700001, 0xaa00000c, 0xe5c59010,
+      0xea000015, 0x43480000, 0x44960000, 0x496a7900, 0x44938000, 0x40233333, 0x49c80000,
+      0x3b808081, 0x3dcccccd}},
+    {0x436f20,
+     0x437078,
+     1,
+     false,
+     1180.f,
+     true,
+     true,
+     980.f,
+     {0x498e6200, 0xb6560780, 0xe51f100c, 0xee100a10, 0xe1700001, 0xa3a00000, 0xaa000004,
+      0xeef10ac0, 0xee390ae0, 0xee200a0a, 0xeebc0ac0, 0xee100a10, 0xe5c50010, 0xe1d40ffc,
+      0xe2866001, 0xe1500006},
+     {0x498e6200, 0xb6560780, 0xe51f100c, 0xee100a10, 0xe1700001, 0xa3a00000, 0xaa000004,
+      0xeef10ac0, 0xee390ae0, 0xee200a0a, 0xeebc0ac0, 0xee100a10, 0xe5c50010, 0xe1d40ffc,
+      0xe2866001, 0xe1500006}},
+    {0x519960,
+     0x519ad0,
+     1,
+     true,
+     0.f,
+     true,
+     false,
+     980.f,
+     {0xe2001003, 0xe0821101, 0xedd10a00, 0xee600a81, 0xeeb40ae0, 0xeef1fa10, 0x2a000043,
+      0xe5941004, 0xe2007003, 0xe2820048, 0xe3811010, 0xe5841004, 0xe58d501c, 0xe7902107,
+      0xe1a01004, 0xe28d0020},
+     {0xe2001003, 0xe0821101, 0xedd10a00, 0xee600a81, 0xeeb40ae0, 0xeef1fa10, 0x2a000043,
+      0xe5941004, 0xe2007003, 0xe2820048, 0xe3811010, 0xe5841004, 0xe58d501c, 0xe7902107,
+      0xe1a01004, 0xe28d0020}},
+    {0x517d8c,
+     0x517efc,
+     1,
+     true,
+     0.f,
+     true,
+     false,
+     980.f,
+     {0xe2000003, 0xe0811100, 0xedd10a00, 0xee600a81, 0xeef40ac0, 0xeef1fa10, 0x8a00002a,
+      0xe5941004, 0xe0850080, 0xe1a0b00a, 0xe3c11010, 0xe5841004, 0xe1d000f0, 0xe3a08000,
+      0xe3500000, 0xc2849c02},
+     {0xe2000003, 0xe0811100, 0xedd10a00, 0xee600a81, 0xeef40ac0, 0xeef1fa10, 0x8a00002a,
+      0xe5941004, 0xe0850080, 0xe1a0b00a, 0xe3c11010, 0xe5841004, 0xe1d000f0, 0xe3a08000,
+      0xe3500000, 0xc2849c02}},
+    {0x518290,
+     0x518400,
+     1,
+     false,
+     1200.0f,
+     false,
+     false,
+     1200.f,
+     {0xebf39a08, 0xed940a3e, 0xe59f10f8, 0xee100a10, 0xe1500001, 0xda000005, 0xe5d41258,
+      0xe59f00e8, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000d, 0xe594017c, 0xe3a01000,
+      0xebf27911, 0xe5940260},
+     {0xebf39928, 0xed940a3e, 0xe59f10f8, 0xee100a10, 0xe1500001, 0xda000005, 0xe5d41258,
+      0xe59f00e8, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000d, 0xe594017c, 0xe3a01000,
+      0xebf27838, 0xe5940260}},
+    {0x5182a4,
+     0x518414,
+     0,
+     false,
+     1300.0f,
+     false,
+     false,
+     1200.f,
+     {0xda000005, 0xe5d41258, 0xe59f00e8, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000d,
+      0xe594017c, 0xe3a01000, 0xebf27911, 0xe5940260, 0xe3500000, 0x0a000004, 0xe28d1018,
+      0xebf399f3, 0xe5940260},
+     {0xda000005, 0xe5d41258, 0xe59f00e8, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000d,
+      0xe594017c, 0xe3a01000, 0xebf27838, 0xe5940260, 0xe3500000, 0x0a000004, 0xe28d1018,
+      0xebf39913, 0xe5940260}},
+    {0x518300,
+     0x518470,
+     2,
+     true,
+     1300.0f,
+     false,
+     false,
+     1200.f,
+     {0xaafffff9, 0xe5940264, 0xed9f1a24, 0xeddf0a24, 0xee310a40, 0xee200a20, 0xeebd8ac0,
+      0xebf3696f, 0xeef80ac8, 0xe59f3080, 0xed9f0a1e, 0xe1a05000, 0xe28dc008, 0xe893000f,
+      0xe88c000f, 0xee200a80},
+     {0xaafffff9, 0xe5940264, 0xed9f1a24, 0xeddf0a24, 0xee310a40, 0xee200a20, 0xeebd8ac0,
+      0xebf3688f, 0xeef80ac8, 0xe59f3080, 0xed9f0a1e, 0xe1a05000, 0xe28dc008, 0xe893000f,
+      0xe88c000f, 0xee200a80}},
+    {0x534ea4,
+     0x535014,
+     1,
+     false,
+     2150.0f,
+     false,
+     false,
+     2150.f,
+     {0xebf32703, 0xed940a3e, 0xe59f1100, 0xee100a10, 0xe1500001, 0xda000005, 0xe5d41258,
+      0xe59f00f0, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000f, 0xe3a010a0, 0xe5c410d4,
+      0xe594017c, 0xe3a01000},
+     {0xebf32623, 0xed940a3e, 0xe59f1100, 0xee100a10, 0xe1500001, 0xda000005, 0xe5d41258,
+      0xe59f00f0, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000f, 0xe3a010a0, 0xe5c410d4,
+      0xe594017c, 0xe3a01000}},
+    {0x534eb8,
+     0x535028,
+     0,
+     false,
+     2250.0f,
+     false,
+     false,
+     2150.f,
+     {0xda000005, 0xe5d41258, 0xe59f00f0, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000f,
+      0xe3a010a0, 0xe5c410d4, 0xe594017c, 0xe3a01000, 0xebf2060a, 0xe5940268, 0xe3500000,
+      0x0a000004, 0xe28d1018},
+     {0xda000005, 0xe5d41258, 0xe59f00f0, 0xe3110001, 0x1e101a10, 0x11500001, 0xda00000f,
+      0xe3a010a0, 0xe5c410d4, 0xe594017c, 0xe3a01000, 0xebf20531, 0xe5940268, 0xe3500000,
+      0x0a000004, 0xe28d1018}},
+    {0x534f20,
+     0x535090,
+     2,
+     true,
+     2250.0f,
+     false,
+     false,
+     2150.f,
+     {0xa5c400d4, 0xaafffff7, 0xed9f1a23, 0xeddf1a23, 0xeddf0a23, 0xee310a40, 0xee208a21,
+      0xee280a20, 0xeebc0ac0, 0xee100a10, 0xe5c400d4, 0xe5940268, 0xebf2f662, 0xe59f3070,
+      0xed9f0a1a, 0xe1a05000},
+     {0xa5c400d4, 0xaafffff7, 0xed9f1a23, 0xeddf1a23, 0xeddf0a23, 0xee310a40, 0xee208a21,
+      0xee280a20, 0xeebc0ac0, 0xee100a10, 0xe5c400d4, 0xe5940268, 0xebf2f582, 0xe59f3070,
+      0xed9f0a1a, 0xe1a05000}},
 }};
-inline U32 Instruction(U32 pc,U32 word) {
-    for(unsigned i=0;i<Hooks.size();++i) {
-        const auto& h=Hooks[i];
-        if((pc==h.pc&&word==h.code[2])||(pc==h.stock_pc&&word==h.stock_code[2]))
-            return 0xef000000|FirstSVC+i;
+
+inline U32 Instruction(U32 pc, U32 word) {
+    for (unsigned i = 0; i < Hooks.size(); ++i) {
+        const auto& h = Hooks[i];
+        if ((pc == h.pc && word == h.code[2]) || (pc == h.stock_pc && word == h.stock_code[2]))
+            return 0xef000000 | FirstSVC + i;
     }
     return word;
 }
-template<class M> bool CodeMatches(M& m,U32 pc) {
-    for(const auto& h:Hooks) {
-        if(pc!=h.pc&&pc!=h.stock_pc)continue;
-        const bool stock=pc==h.stock_pc;
-        const auto& code=stock?h.stock_code:h.code;
-        for(unsigned j=0;j<code.size();++j)
-            if(m.Read(pc-8+4*j)!=std::optional<U32>(code[j]))return false;
-        if(h.distance!=0.f&&h.shift_base==980.f) {
+
+template <class Memory>
+bool CodeMatches(Memory& memory, U32 pc) {
+    for (const auto& h : Hooks) {
+        if (pc != h.pc && pc != h.stock_pc)
+            continue;
+        const bool stock = pc == h.stock_pc;
+        const auto& code = stock ? h.stock_code : h.code;
+        for (unsigned j = 0; j < code.size(); ++j)
+            if (memory.Read(pc - 8 + 4 * j) != std::optional<U32>(code[j]))
+                return false;
+        if (h.distance != 0.f && h.shift_base == 980.f) {
             // Verify the literal pool as well as the load/comparison sites.
-            constexpr std::array<U32,11> pool{0x43480000,0x44960000,0x496a7900,0x44938000,0x40233333,0x49c80000,0x3b808081,0x3dcccccd,0x00000000,0x498e6200,0xb6560780};
-            const U32 at=0x436ef4+(stock?0x158:0);
-            for(unsigned j=0;j<pool.size();++j)
-                if(m.Read(at+4*j)!=std::optional<U32>(pool[j]))return false;
+            constexpr std::array<U32, 11> pool{0x43480000, 0x44960000, 0x496a7900, 0x44938000,
+                                               0x40233333, 0x49c80000, 0x3b808081, 0x3dcccccd,
+                                               0x00000000, 0x498e6200, 0xb6560780};
+            const U32 at = 0x436ef4 + (stock ? 0x158 : 0);
+            for (unsigned j = 0; j < pool.size(); ++j)
+                if (memory.Read(at + 4 * j) != std::optional<U32>(pool[j]))
+                    return false;
         }
-        if(h.distance!=0.f) {
-            const U32 word=code[2];
-            const U32 displacement=h.floating?(word&255)*4:word&4095;
-            const U32 literal=pc+8+((word&(1u<<23))?displacement:0u-displacement);
-            const float native=h.squared?h.distance*h.distance:h.distance;
-            U32 bits=std::bit_cast<U32>(native);
-            if(h.negate)bits=0u-bits;
-            if(m.Read(literal)!=std::optional<U32>(bits))return false;
+        if (h.distance != 0.f) {
+            const U32 word = code[2];
+            const U32 displacement = h.floating ? (word & 255) * 4 : word & 4095;
+            const U32 literal = pc + 8 + ((word & (1u << 23)) ? displacement : 0u - displacement);
+            const float native = h.squared ? h.distance * h.distance : h.distance;
+            U32 bits = std::bit_cast<U32>(native);
+            if (h.negate)
+                bits = 0u - bits;
+            if (memory.Read(literal) != std::optional<U32>(bits))
+                return false;
         }
         return true;
     }
     return false;
 }
-inline U32 Threshold(const Hook& h,float factor) {
-    const float distance=h.distance+h.shift_base*(ActorDrawDistance::Clamp(factor)-1.f);
-    const U32 bits=std::bit_cast<U32>(h.squared?distance*distance:distance);
-    return h.negate?0u-bits:bits;
+
+inline U32 Threshold(const Hook& h, float factor) {
+    const float distance = h.distance + h.shift_base * (ActorDrawDistance::Clamp(factor) - 1.f);
+    const U32 bits = std::bit_cast<U32>(h.squared ? distance * distance : distance);
+    return h.negate ? 0u - bits : bits;
 }
-template<class M,class Registers,class Floats>
-void Load(M& m,unsigned index,Registers& regs,Floats& floats,float factor) {
-    if(index>=Hooks.size())return;
-    const auto& h=Hooks[index];
+
+template <class Memory, class Registers, class Floats>
+void Load(Memory& memory, unsigned index, Registers& regs, Floats& floats, float factor) {
+    if (index >= Hooks.size())
+        return;
+    const auto& h = Hooks[index];
     U32 value;
-    if(h.distance!=0.f) {
-        value=Threshold(h,factor);
+    if (h.distance != 0.f) {
+        value = Threshold(h, factor);
     } else {
         // Displaced VLDR S1,[R1]. Default and excluded types replay exactly.
-        const auto original=m.Read(regs[1]);
-        if(!original)return;
-        value=*original;
-        const auto actor=m.Read(regs[4]);
-        const auto params=m.Read(regs[4]+0x1c);
-        if(actor&&(*actor&0x00ffffff)==0x6007f&&params&&(*params&3)<3) {
-            factor=ActorDrawDistance::Clamp(factor);
+        const auto original = memory.Read(regs[1]);
+        if (!original)
+            return;
+        value = *original;
+        const auto actor = memory.Read(regs[4]);
+        const auto params = memory.Read(regs[4] + 0x1c);
+        if (actor && (*actor & 0x00ffffff) == 0x6007f && params && (*params & 3) < 3) {
+            factor = ActorDrawDistance::Clamp(factor);
             // Squared radii require up to 9x; the slider itself remains 1..3x.
-            if(factor>1.f) {
-                const float radius_squared=std::bit_cast<float>(*original);
-                const float extended=radius_squared*factor*factor;
-                value=std::isfinite(radius_squared)&&radius_squared>0.f&&std::isfinite(extended)
-                    ?std::bit_cast<U32>(extended):*original;
+            if (factor > 1.f) {
+                const float radius_squared = std::bit_cast<float>(*original);
+                const float extended = radius_squared * factor * factor;
+                value =
+                    std::isfinite(radius_squared) && radius_squared > 0.f && std::isfinite(extended)
+                        ? std::bit_cast<U32>(extended)
+                        : *original;
             }
         }
     }
-    if(h.floating)floats[h.reg]=value;else regs[h.reg]=value;
+    if (h.floating)
+        floats[h.reg] = value;
+    else
+        regs[h.reg] = value;
 }
 }

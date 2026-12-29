@@ -7,7 +7,9 @@
 #include "mm3d/diagnostics.h"
 
 namespace MM3D::N64Clock {
-inline constexpr char TextureFolder[]="dekui-clock";
+
+inline constexpr char TextureFolder[] = "dekui-clock";
+
 // The guest draw hook never suppresses a clock until the host
 // has loaded all sprites and has a supported top-screen viewport.
 struct View {
@@ -16,18 +18,24 @@ struct View {
     float x{}, bottom{}, scale{}, opacity{};
     std::uint64_t frame{};
     bool expired{};
-    bool FinalHours() const { return expired || (day==3 && ticks<0x4000); }
+
+    bool FinalHours() const {
+        return expired || (day == 3 && ticks < 0x4000);
+    }
 };
+
 inline std::atomic_bool enabled{false};
 inline std::atomic_bool open_texture_folder{false};
 inline std::mutex mutex;
 inline View current;
+
 inline void Publish(View view) {
     std::scoped_lock lock(mutex);
-    current=view;
+    current = view;
 }
+
 inline View Snapshot() {
     std::scoped_lock lock(mutex);
-    return guest_frames.load()-current.frame<=1 ? current : View{};
+    return guest_frames.load() - current.frame <= 1 ? current : View{};
 }
 } // namespace MM3D::N64Clock

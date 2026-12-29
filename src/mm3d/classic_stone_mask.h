@@ -5,6 +5,7 @@
 #include <cstdint>
 
 namespace MM3D::ClassicStoneMask {
+
 using U32 = std::uint32_t;
 inline std::atomic_bool requested{}, enabled{};
 
@@ -26,8 +27,8 @@ constexpr Patch Patches[]{
     {0x571f58, 0xe5950024, 0xea000015},
 };
 
-template <class M>
-bool CodeMatches(M& memory) {
+template <class Memory>
+bool CodeMatches(Memory& memory) {
     for (const auto& patch : Patches)
         if (memory.Read32OrNullopt(patch.pc) != patch.original)
             return false;
@@ -41,8 +42,8 @@ bool CodeMatches(M& memory) {
            memory.Read32OrNullopt(0x571fb4) == 0xe5c489a6;
 }
 
-template <class M>
-U32 Instruction(M& memory, U32 pc, U32 word) {
+template <class Memory>
+U32 Instruction(Memory& memory, U32 pc, U32 word) {
     for (const auto& patch : Patches)
         if (pc == patch.pc && word == patch.original && CodeMatches(memory))
             return patch.replacement;

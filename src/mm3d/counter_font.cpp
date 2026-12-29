@@ -15,6 +15,7 @@
 #include <cstring>
 
 namespace MM3D::CounterFont {
+
 namespace {
 constexpr int Scale = HDFont::Scale;
 constexpr std::array Digests{
@@ -86,29 +87,43 @@ constexpr std::array Digests{
     "c51c7f2a8dd4613575cad784a0ef116a1bc7e0a76388de1f6ef4a9892d218097", // Perfect EU_Italian
     "730144a8cf9a488e9746eed1acdbfdf99b86ab32f94176ab8314a0048e79fc50", // Perfect EU_Spanish
 };
-static_assert(Digests.size()==Variants);
+static_assert(Digests.size() == Variants);
 
-struct LabelPatch { Sheet sheet; Region region; };
-constexpr std::array LabelPatches{
-    LabelPatch{Sheet::FileDetails, FileMasks}, LabelPatch{Sheet::FileDetails, FileDay(0)},
-    LabelPatch{Sheet::MenuTitle, EventNotesText}, LabelPatch{Sheet::MenuTitle, {144,104,144,24}},
-    LabelPatch{Sheet::MenuTitle, {144,80,144,24}}, LabelPatch{Sheet::MenuTitle, {144,56,144,24}},
-    LabelPatch{Sheet::MenuTitle, {0,104,144,24}}, LabelPatch{Sheet::MenuTitle, {28,56,116,24}},
-    LabelPatch{Sheet::MenuTitle, DoubleTimeTitle}, LabelPatch{Sheet::MenuTitle, {144,32,144,24}},
-    LabelPatch{Sheet::MenuTitle, {288,56,144,24}}, LabelPatch{Sheet::MenuTitle, {288,80,144,24}},
-    LabelPatch{Sheet::MenuTitle, {288,104,144,24}},
-    LabelPatch{Sheet::MenuDay, {0,0,42,24}}, LabelPatch{Sheet::MenuDay, {42,0,42,24}},
-    LabelPatch{Sheet::MenuDay, {84,0,42,24}}
+struct LabelPatch {
+    Sheet sheet;
+    Region region;
 };
-constexpr size_t PatchBytes(Region r) { return size_t(r.width)*r.height*Scale*Scale*2; }
+
+constexpr std::array LabelPatches{LabelPatch{Sheet::FileDetails, FileMasks},
+                                  LabelPatch{Sheet::FileDetails, FileDay(0)},
+                                  LabelPatch{Sheet::MenuTitle, EventNotesText},
+                                  LabelPatch{Sheet::MenuTitle, {144, 104, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {144, 80, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {144, 56, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {0, 104, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {28, 56, 116, 24}},
+                                  LabelPatch{Sheet::MenuTitle, DoubleTimeTitle},
+                                  LabelPatch{Sheet::MenuTitle, {144, 32, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {288, 56, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {288, 80, 144, 24}},
+                                  LabelPatch{Sheet::MenuTitle, {288, 104, 144, 24}},
+                                  LabelPatch{Sheet::MenuDay, {0, 0, 42, 24}},
+                                  LabelPatch{Sheet::MenuDay, {42, 0, 42, 24}},
+                                  LabelPatch{Sheet::MenuDay, {84, 0, 42, 24}}};
+
+constexpr size_t PatchBytes(Region r) {
+    return size_t(r.width) * r.height * Scale * Scale * 2;
+}
 
 const QByteArray& LabelData() {
     static const QByteArray data = qUncompress(MenuLettering, sizeof(MenuLettering));
     return data;
 }
+
 constexpr size_t LocaleStride = [] {
     size_t total = 0;
-    for (auto patch : LabelPatches) total += PatchBytes(patch.region);
+    for (auto patch : LabelPatches)
+        total += PatchBytes(patch.region);
     return total;
 }();
 constexpr size_t ClockOffset = LabelLocales * LocaleStride;
@@ -116,12 +131,16 @@ constexpr size_t FileDaysOffset = ClockOffset + PatchBytes(MenuClockInk);
 constexpr size_t LabelBytes = FileDaysOffset + 4 * PatchBytes(FileDay(1));
 
 void CopyLabel(const u8* src, Region cell, Region target, std::span<u8> rgba, float scale) {
-    const unsigned left = HDFont::PixelBoundary(cell.x, scale) - HDFont::PixelBoundary(target.x, scale);
-    const unsigned y = HDFont::PixelBoundary(target.y + target.height, scale) - HDFont::PixelBoundary(cell.y, scale) - 1;
-    const unsigned stride = (HDFont::PixelBoundary(target.x + target.width, scale) - HDFont::PixelBoundary(target.x, scale)) * 4;
+    const unsigned left =
+        HDFont::PixelBoundary(cell.x, scale) - HDFont::PixelBoundary(target.x, scale);
+    const unsigned y = HDFont::PixelBoundary(target.y + target.height, scale) -
+                       HDFont::PixelBoundary(cell.y, scale) - 1;
+    const unsigned stride = (HDFont::PixelBoundary(target.x + target.width, scale) -
+                             HDFont::PixelBoundary(target.x, scale)) *
+                            4;
     auto* top = rgba.data() + y * stride + left * 4;
-    HDFont::CopyInk({src, PatchBytes(cell)}, cell.width * Scale, cell.height * Scale,
-                    scale, top, -std::ptrdiff_t(stride), cell.x, cell.y);
+    HDFont::CopyInk({src, PatchBytes(cell)}, cell.width * Scale, cell.height * Scale, scale, top,
+                    -std::ptrdiff_t(stride), cell.x, cell.y);
 }
 
 bool PaintFinalHours(unsigned atlas_width, unsigned atlas_height, float scale, std::span<u8> rgba) {
@@ -131,11 +150,13 @@ bool PaintFinalHours(unsigned atlas_width, unsigned atlas_height, float scale, s
         const unsigned rows = HDFont::PixelBoundary(FinalHoursStrip.height, level);
         const unsigned pitch = 4 * HDFont::PixelBoundary(FinalHoursStrip.width, level);
         if (level == scale) {
-            if (offset + rows * pitch > size_t(art.size())) return false;
+            if (offset + rows * pitch > size_t(art.size()))
+                return false;
             const unsigned stride = 4 * HDFont::PixelBoundary(atlas_width, scale);
             const unsigned top = HDFont::PixelBoundary(atlas_height - FinalHoursStrip.y, scale) - 1;
             for (unsigned y = 0; y < rows; ++y)
-                std::memcpy(rgba.data() + (top-y)*stride, art.constData() + offset + y*pitch, pitch);
+                std::memcpy(rgba.data() + (top - y) * stride, art.constData() + offset + y * pitch,
+                            pitch);
             return true;
         }
         offset += rows * pitch;
@@ -144,20 +165,22 @@ bool PaintFinalHours(unsigned atlas_width, unsigned atlas_height, float scale, s
 }
 
 bool PaintWorldMap(int variant, Region target, std::span<u8> rgba, float scale) {
-    static constexpr std::array<std::span<const u8>,RegionalLabelLocales> artwork{
-        WorldMapLabelsEN, WorldMapLabelsFR, WorldMapLabelsES, WorldMapLabelsDE, WorldMapLabelsIT,
-        WorldMapLabelsEU_FR, WorldMapLabelsEU_ES
-    };
+    static constexpr std::array<std::span<const u8>, RegionalLabelLocales> artwork{
+        WorldMapLabelsEN, WorldMapLabelsFR,    WorldMapLabelsES,   WorldMapLabelsDE,
+        WorldMapLabelsIT, WorldMapLabelsEU_FR, WorldMapLabelsEU_ES};
     const int locale = variant - WorldMapFirst;
-    if (locale < 0 || locale >= int(artwork.size())) return false;
+    if (locale < 0 || locale >= int(artwork.size()))
+        return false;
     const auto compressed = artwork[locale];
     const auto pixels = qUncompress(compressed.data(), compressed.size());
     constexpr size_t expected = [] {
         size_t bytes = 0;
-        for (auto column : WorldMapColumns) bytes += column.rows * PatchBytes(column.first);
+        for (auto column : WorldMapColumns)
+            bytes += column.rows * PatchBytes(column.first);
         return bytes;
     }();
-    if (pixels.size() != expected) return false;
+    if (pixels.size() != expected)
+        return false;
     const auto* src = reinterpret_cast<const u8*>(pixels.constData());
     for (auto [cell, rows] : WorldMapColumns) {
         for (unsigned row = 0; row < rows; ++row) {
@@ -169,21 +192,25 @@ bool PaintWorldMap(int variant, Region target, std::span<u8> rgba, float scale) 
     return true;
 }
 
-bool PaintActionPrompts(int variant, Region target, std::span<u8> rgba, float scale, unsigned types) {
+bool PaintActionPrompts(int variant, Region target, std::span<u8> rgba, float scale,
+                        unsigned types) {
     constexpr size_t tile_bytes = PatchBytes(ActionRegion(0, 0));
     constexpr size_t stride = [] {
         size_t count = 0;
-        for (unsigned row = 0; row < ActionRows; ++row) count += ActionColumns(row);
+        for (unsigned row = 0; row < ActionRows; ++row)
+            count += ActionColumns(row);
         return count * tile_bytes;
     }();
     // Keep only the uploaded surface resident between atlas builds.
     const auto data = qUncompress(ActionPrompts, sizeof(ActionPrompts));
     constexpr size_t digit_bytes = PatchBytes(ActionDigitRegion(0));
     if (variant < HudClockFirst || variant >= WorldMapFirst ||
-        data.size() != RegionalLabelLocales * stride + ActionDigitCount * digit_bytes) return false;
+        data.size() != RegionalLabelLocales * stride + ActionDigitCount * digit_bytes)
+        return false;
     const auto* bytes = reinterpret_cast<const u8*>(data.constData());
     if (variant != NativeHud && (types & HDFont::ActionLabels)) {
-        const int locale = variant >= PalHudFirst ? LabelLocales + variant - PalHudFirst : variant - HudClockFirst;
+        const int locale =
+            variant >= PalHudFirst ? LabelLocales + variant - PalHudFirst : variant - HudClockFirst;
         auto* src = bytes + locale * stride;
         for (unsigned row = 0; row < ActionRows; ++row) {
             for (unsigned col = 0; col < ActionColumns(row); ++col) {
@@ -193,13 +220,17 @@ bool PaintActionPrompts(int variant, Region target, std::span<u8> rgba, float sc
         }
     }
     if (variant != NativeHud && (types & HDFont::WorldMap)) {
-        const int locale = variant >= PalHudFirst ? 1 + variant - PalHudFirst : variant - HudClockFirst;
+        const int locale =
+            variant >= PalHudFirst ? 1 + variant - PalHudFirst : variant - HudClockFirst;
         constexpr size_t size = PatchBytes(NoMapLabel);
         static const auto labels = qUncompress(NoMapArt, sizeof(NoMapArt));
-        if (locale < 0 || locale >= LabelLocales || labels.size() != size * LabelLocales) return false;
-        CopyLabel(reinterpret_cast<const u8*>(labels.constData()) + locale * size, NoMapLabel, target, rgba, scale);
+        if (locale < 0 || locale >= LabelLocales || labels.size() != size * LabelLocales)
+            return false;
+        CopyLabel(reinterpret_cast<const u8*>(labels.constData()) + locale * size, NoMapLabel,
+                  target, rgba, scale);
     }
-    if (!(types & HDFont::ActionNumbers)) return true;
+    if (!(types & HDFont::ActionNumbers))
+        return true;
     const auto* digits = bytes + RegionalLabelLocales * stride;
     for (unsigned index = 0; index < ActionDigitCount; ++index)
         CopyLabel(digits + index * digit_bytes, ActionDigitRegion(index), target, rgba, scale);
@@ -209,31 +240,34 @@ bool PaintActionPrompts(int variant, Region target, std::span<u8> rgba, float sc
 bool PaintLabels(Sheet sheet, int variant, int width, int height, std::span<u8> rgba, float scale) {
     const auto& data = LabelData();
     // The regional sheets retain their native artwork and share only the authored lettering.
-    const int first = sheet == Sheet::FileDetails && variant >= PalFileDetailFirst ? PalFileDetailFirst :
-                      sheet == Sheet::MenuDay && variant == PalEnglishDay ? PalEnglishDay :
-                      sheet == Sheet::FileDetails ? FileDetailFirst :
-                      sheet == Sheet::MenuTitle ? MenuTitleFirst : MenuDayFirst;
+    const int first = sheet == Sheet::FileDetails && variant >= PalFileDetailFirst
+                          ? PalFileDetailFirst
+                      : sheet == Sheet::MenuDay && variant == PalEnglishDay ? PalEnglishDay
+                      : sheet == Sheet::FileDetails                         ? FileDetailFirst
+                      : sheet == Sheet::MenuTitle                           ? MenuTitleFirst
+                                                                            : MenuDayFirst;
     const int locale = variant - first;
-    if (locale < 0 || locale >= LabelLocales || data.size() != LabelBytes) return false;
-    const auto* src = reinterpret_cast<const u8*>(data.constData()) + locale*LocaleStride;
+    if (locale < 0 || locale >= LabelLocales || data.size() != LabelBytes)
+        return false;
+    const auto* src = reinterpret_cast<const u8*>(data.constData()) + locale * LocaleStride;
     for (const auto& patch : LabelPatches) {
         const Region r = patch.region;
         if (patch.sheet == sheet)
-            CopyLabel(src,r,{0,0,unsigned(width),unsigned(height)},rgba,scale);
+            CopyLabel(src, r, {0, 0, unsigned(width), unsigned(height)}, rgba, scale);
         // File select has a dedicated first-day patch. Its remaining days
         // use the same localized lettering as the green banner, centered
         // in a 44-pixel pane instead of the banner's 42-pixel pane.
         if (sheet == Sheet::FileDetails && patch.sheet == Sheet::MenuDay && r.x != 0) {
             const Region cell = FileDay(r.x / r.width);
-            const Region ink{cell.x + (cell.width-r.width)/2, cell.y, r.width, r.height};
+            const Region ink{cell.x + (cell.width - r.width) / 2, cell.y, r.width, r.height};
             if (locale < 3) {
-                CopyLabel(src,ink,{0,0,unsigned(width),unsigned(height)},rgba,scale);
+                CopyLabel(src, ink, {0, 0, unsigned(width), unsigned(height)}, rgba, scale);
             } else {
                 // The European file stone positions the ordinals independently of the banner.
                 const size_t index = 2 * (locale - 3) + r.x / r.width - 1;
                 const auto* file_day = reinterpret_cast<const u8*>(data.constData()) +
                                        FileDaysOffset + index * PatchBytes(cell);
-                CopyLabel(file_day,cell,{0,0,unsigned(width),unsigned(height)},rgba,scale);
+                CopyLabel(file_day, cell, {0, 0, unsigned(width), unsigned(height)}, rgba, scale);
             }
         }
         src += PatchBytes(r);
@@ -243,12 +277,17 @@ bool PaintLabels(Sheet sheet, int variant, int width, int height, std::span<u8> 
 
 int FindVariant(std::span<const std::uint8_t> tiled, int first, int end) {
     const auto hash = QCryptographicHash::hash(
-        QByteArrayView(reinterpret_cast<const char*>(tiled.data()), tiled.size()),
-        QCryptographicHash::Sha256).toHex();
+                          QByteArrayView(reinterpret_cast<const char*>(tiled.data()), tiled.size()),
+                          QCryptographicHash::Sha256)
+                          .toHex();
     // These Japanese sheets use the same cell rectangles as the first
     // variant of each family. Keep the original controls and non-text art.
     if (FanText::Japanese()) {
-        struct SheetKey { int variant; const char* digest; };
+        struct SheetKey {
+            int variant;
+            const char* digest;
+        };
+
         constexpr SheetKey keys[] = {
             {FileDetailFirst, "d79befdae1dfbcaea299eb07a3681b1a5327d55055c3a91987c07a512bed1f1c"},
             {PictogramFirst, "4e7d90d627864b4145bf950c634346f455a6f42e7cf804a9b25e5ee64653e183"},
@@ -261,10 +300,12 @@ int FindVariant(std::span<const std::uint8_t> tiled, int first, int end) {
             {PerfectFirst, "704227f4dd8478209ea223daf0fb46454eba34f406d27373ae0107364ed67c09"},
         };
         for (const auto& key : keys)
-            if (first <= key.variant && key.variant < end && hash == key.digest) return key.variant;
+            if (first <= key.variant && key.variant < end && hash == key.digest)
+                return key.variant;
     }
     for (int i = first; i < end; ++i)
-        if (hash == Digests[i]) return i;
+        if (hash == Digests[i])
+            return i;
     return -1;
 }
 }
@@ -276,36 +317,80 @@ int IdentifyHudMapOrPhoto(std::span<const std::uint8_t> tiled) {
 int Identify(Sheet sheet, std::span<const std::uint8_t> tiled) {
     int first, end;
     switch (sheet) {
-    case Sheet::Numbers: first=0; end=1; break;
-    case Sheet::Timestamp: first=1; end=2; break;
-    case Sheet::FileDetails: first=FileDetailFirst; end=PictogramFirst; break;
-    case Sheet::Pictogram: first=PictogramFirst; end=HudClockFirst; break;
-    case Sheet::HudClock: first=HudClockFirst; end=WorldMapFirst; break;
-    case Sheet::WorldMap: first=WorldMapFirst; end=NoPictureFirst; break;
-    case Sheet::NoPicture: first=NoPictureFirst; end=MenuTitleFirst; break;
-    case Sheet::MenuTitle: first=MenuTitleFirst; end=MenuDayFirst; break;
-    case Sheet::MenuDay: first=MenuDayFirst; end=PressStartFirst; break;
-    case Sheet::PressStart: first=PressStartFirst; end=CountdownFirst; break;
-    case Sheet::Countdown: first=CountdownFirst; end=PerfectFirst; break;
-    case Sheet::Perfect: first=PerfectFirst; end=Variants; break;
-    default: return -1;
+    case Sheet::Numbers:
+        first = 0;
+        end = 1;
+        break;
+    case Sheet::Timestamp:
+        first = 1;
+        end = 2;
+        break;
+    case Sheet::FileDetails:
+        first = FileDetailFirst;
+        end = PictogramFirst;
+        break;
+    case Sheet::Pictogram:
+        first = PictogramFirst;
+        end = HudClockFirst;
+        break;
+    case Sheet::HudClock:
+        first = HudClockFirst;
+        end = WorldMapFirst;
+        break;
+    case Sheet::WorldMap:
+        first = WorldMapFirst;
+        end = NoPictureFirst;
+        break;
+    case Sheet::NoPicture:
+        first = NoPictureFirst;
+        end = MenuTitleFirst;
+        break;
+    case Sheet::MenuTitle:
+        first = MenuTitleFirst;
+        end = MenuDayFirst;
+        break;
+    case Sheet::MenuDay:
+        first = MenuDayFirst;
+        end = PressStartFirst;
+        break;
+    case Sheet::PressStart:
+        first = PressStartFirst;
+        end = CountdownFirst;
+        break;
+    case Sheet::Countdown:
+        first = CountdownFirst;
+        end = PerfectFirst;
+        break;
+    case Sheet::Perfect:
+        first = PerfectFirst;
+        end = Variants;
+        break;
+    default:
+        return -1;
     }
     return FindVariant(tiled, first, end);
 }
 
 static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool linear,
-               std::span<std::uint8_t> bottom_up_rgba, int border, bool items_enabled, bool menu_clock, bool hud_clock, float scale, bool swap_shoulders, bool native_only, unsigned types, int glow_percent) {
-    if (!std::ranges::count(HDFont::TextScales, scale)) return false;
+                      std::span<std::uint8_t> bottom_up_rgba, int border, bool items_enabled,
+                      bool menu_clock, bool hud_clock, float scale, bool swap_shoulders,
+                      bool native_only, unsigned types, int glow_percent) {
+    if (!std::ranges::count(HDFont::TextScales, scale))
+        return false;
     if (sheet == Sheet::Countdown || sheet == Sheet::Perfect) {
         const int page = Identify(sheet, tiled);
-        if (page < CountdownFirst || !(types & HDFont::MinigameLettering)) return false;
+        if (page < CountdownFirst || !(types & HDFont::MinigameLettering))
+            return false;
         // Each block is a bottom-up RGBA upload at one supported text resolution.
-        const size_t index = size_t(page - CountdownFirst) * HDFont::TextScales.size() + HDFont::ScaleIndex(scale);
+        const size_t index =
+            size_t(page - CountdownFirst) * HDFont::TextScales.size() + HDFont::ScaleIndex(scale);
         const auto begin = qFromBigEndian<quint32>(MinigameArt + 4 * index);
         const auto end = qFromBigEndian<quint32>(MinigameArt + 4 * (index + 1));
-        if (end > sizeof(MinigameArt) || end <= begin) return false;
+        if (end > sizeof(MinigameArt) || end <= begin)
+            return false;
         const auto pixels = qUncompress(MinigameArt + begin, end - begin);
-        if (pixels.isEmpty() || size_t(pixels.size()) != bottom_up_rgba.size()) return false;
+        if (pixels.isEmpty() || size_t(pixels.size()) != bottom_up_rgba.size())
+            return false;
         std::memcpy(bottom_up_rgba.data(), pixels.constData(), bottom_up_rgba.size());
         return true;
     }
@@ -318,11 +403,14 @@ static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool lin
     const bool press = sheet == Sheet::PressStart;
     const bool photo = sheet == Sheet::NoPicture;
     const bool etc = clock || map || title || day || press || photo;
-    const int width = (details || clock || map || title || photo) ? 512 : (pictogram || press) ? 256 : 128;
+    const int width = (details || clock || map || title || photo) ? 512
+                      : (pictogram || press)                      ? 256
+                                                                  : 128;
     const int height = (details || clock || map || photo) ? 256 : day ? 32 : 128;
     const int bpp = details ? 4 : (pictogram || sheet == Sheet::Timestamp) ? 2 : 1;
-    if (tiled.size() != size_t(width*height*bpp) ||
-        bottom_up_rgba.size() != size_t(width*height*scale*scale*4)) return false;
+    if (tiled.size() != size_t(width * height * bpp) ||
+        bottom_up_rgba.size() != size_t(width * height * scale * scale * 4))
+        return false;
 
     std::vector<Common::Vec4<u8>> native(width * height);
     Pica::Texture::TextureInfo etc_texture{};
@@ -335,22 +423,27 @@ static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool lin
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             if (etc) {
-                native[y * width + x] = Pica::Texture::LookupTexture(tiled.data(), x, y, etc_texture);
+                native[y * width + x] =
+                    Pica::Texture::LookupTexture(tiled.data(), x, y, etc_texture);
                 continue;
             }
             const auto offset = VideoCore::GetMortonOffset(x, y, bpp) + (y / 8) * width * 8 * bpp;
             const auto* pixel = tiled.data() + offset;
             using namespace Common::Color;
-            native[y * width + x] = details ? DecodeRGBA8(pixel) :
-                pictogram ? DecodeRGBA4(pixel) : sheet == Sheet::Timestamp ? DecodeRGB5A1(pixel) : DecodeIA4(pixel);
+            native[y * width + x] = details                     ? DecodeRGBA8(pixel)
+                                    : pictogram                 ? DecodeRGBA4(pixel)
+                                    : sheet == Sheet::Timestamp ? DecodeRGB5A1(pixel)
+                                                                : DecodeIA4(pixel);
         }
     }
+
     // A clock/digit batch can also contain a score icon. Clean the native
     // copy before interpolating it into the HD page, just as for an ordinary upload.
     const int clock_variant = clock ? Identify(sheet, tiled) : -1;
     if (clock_variant == NativeHud) {
-        HudSampling::CleanMinigameIconEdges(0, 0, width, height,
-            [&](unsigned x, unsigned y) { return native[y * width + x].AsArray(); });
+        HudSampling::CleanMinigameIconEdges(0, 0, width, height, [&](unsigned x, unsigned y) {
+            return native[y * width + x].AsArray();
+        });
     }
     if (pictogram && swap_shoulders) {
         for (unsigned y = 0; y < ShoulderLR.height; ++y) {
@@ -359,6 +452,7 @@ static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool lin
             std::swap_ranges(lr, lr + ShoulderLR.width, z);
         }
     }
+
     // Mixed layout batches may sample native artwork beside the redrawn cells.
     // Follow the active sampler when expanding that artwork onto the host surface.
     const int hd_width = width * scale, hd_height = height * scale;
@@ -377,43 +471,49 @@ static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool lin
             if (linear) {
                 const float sx = (x + .5f) / scale - .5f;
                 const int ix = static_cast<int>(std::floor(sx));
-                color = Common::BilinearInterp(sample(ix, iy), sample(ix+1, iy),
-                    sample(ix, iy+1), sample(ix+1, iy+1), sx-ix, sy-iy).Cast<u8>();
+                color =
+                    Common::BilinearInterp(sample(ix, iy), sample(ix + 1, iy), sample(ix, iy + 1),
+                                           sample(ix + 1, iy + 1), sx - ix, sy - iy)
+                        .Cast<u8>();
             }
-            std::memcpy(dest + x*4, color.AsArray(), 4);
+            std::memcpy(dest + x * 4, color.AsArray(), 4);
         }
     }
-    if (native_only) return true;
+    if (native_only)
+        return true;
     if (photo) {
-        if (!(types & HDFont::NoPicture)) return true;
+        if (!(types & HDFont::NoPicture))
+            return true;
         const int variant = Identify(sheet, tiled) - NoPictureFirst;
         constexpr size_t stride = PatchBytes(NoPictureLabel);
         static const auto ink = qUncompress(NoPictureArt, sizeof(NoPictureArt));
         if (variant < 0 || variant >= MenuTitleFirst - NoPictureFirst ||
-            ink.size() != (MenuTitleFirst - NoPictureFirst) * stride) return false;
-        CopyLabel(reinterpret_cast<const u8*>(ink.constData()) + variant * stride,
-                  NoPictureLabel, {0,0,unsigned(width),unsigned(height)}, bottom_up_rgba, scale);
+            ink.size() != (MenuTitleFirst - NoPictureFirst) * stride)
+            return false;
+        CopyLabel(reinterpret_cast<const u8*>(ink.constData()) + variant * stride, NoPictureLabel,
+                  {0, 0, unsigned(width), unsigned(height)}, bottom_up_rgba, scale);
         return true;
     }
     if (pictogram && (types & HDFont::MenuDays)) {
         const int variant = Identify(sheet, tiled) - PictogramFirst;
-        constexpr std::array<int,PictogramVariants> locales{0,1,2,3,4,1,2};
+        constexpr std::array<int, PictogramVariants> locales{0, 1, 2, 3, 4, 1, 2};
         static const auto ink = qUncompress(DoubleTimeArt, sizeof(DoubleTimeArt));
         constexpr auto size = PatchBytes(DoubleTimeCaptions);
         if (variant < 0 || variant >= PictogramVariants || ink.size() != LabelLocales * size)
             return false;
         CopyLabel(reinterpret_cast<const u8*>(ink.constData()) + locales[variant] * size,
-                  DoubleTimeCaptions, {0,0,256,128}, bottom_up_rgba, scale);
+                  DoubleTimeCaptions, {0, 0, 256, 128}, bottom_up_rgba, scale);
     }
     if (press) {
         const int variant = Identify(sheet, tiled) - PressStartFirst;
-        constexpr Region idle{0,0,208,32}, flash{0,32,208,32}, target{0,0,256,128};
+        constexpr Region idle{0, 0, 208, 32}, flash{0, 32, 208, 32}, target{0, 0, 256, 128};
         constexpr size_t cell_bytes = PatchBytes(idle);
         // Two intensity/alpha cells followed by face-only and wide-glow alpha masks.
         constexpr size_t stride = 3 * cell_bytes;
         static const auto ink = qUncompress(PressStartArt, sizeof(PressStartArt));
         if (variant < 0 || variant >= PressStartVariants ||
-            ink.size() != PressStartVariants * stride) return false;
+            ink.size() != PressStartVariants * stride)
+            return false;
         const auto* base = reinterpret_cast<const u8*>(ink.constData()) + variant * stride;
         CopyLabel(base, idle, target, bottom_up_rgba, scale);
         const auto* pressed = base + cell_bytes;
@@ -428,111 +528,161 @@ static bool BaseImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool lin
         const int weight = std::abs(glow_percent - 100);
         std::vector<u8> adjusted(pressed, pressed + cell_bytes);
         for (size_t i = 0; i < cell_bytes / 2; ++i) {
-            auto& alpha = adjusted[2*i + 1];
-            alpha = (alpha * (range - weight) + endpoint[i] * weight + range/2) / range;
+            auto& alpha = adjusted[2 * i + 1];
+            alpha = (alpha * (range - weight) + endpoint[i] * weight + range / 2) / range;
         }
         CopyLabel(adjusted.data(), flash, target, bottom_up_rgba, scale);
         return true;
     }
-    if (map) return PaintWorldMap(Identify(sheet, tiled), {0,0,unsigned(width),unsigned(height)}, bottom_up_rgba, scale);
-    if (((details && (types & HDFont::FileLabels)) || title || day) && !PaintLabels(sheet, Identify(sheet, tiled), width, height, bottom_up_rgba, scale))
+    if (map)
+        return PaintWorldMap(Identify(sheet, tiled), {0, 0, unsigned(width), unsigned(height)},
+                             bottom_up_rgba, scale);
+    if (((details && (types & HDFont::FileLabels)) || title || day) &&
+        !PaintLabels(sheet, Identify(sheet, tiled), width, height, bottom_up_rgba, scale))
         return false;
     if (clock) {
         const int variant = clock_variant;
-        if (variant < HudClockFirst) return false;
-        if (!PaintActionPrompts(variant, {0, 0, unsigned(width), unsigned(height)}, bottom_up_rgba, scale, types))
+        if (variant < HudClockFirst)
             return false;
-        if (!hud_clock) return true;
-        if (!PaintFinalHours(width, height, scale, bottom_up_rgba)) return false;
+        if (!PaintActionPrompts(variant, {0, 0, unsigned(width), unsigned(height)}, bottom_up_rgba,
+                                scale, types))
+            return false;
+        if (!hud_clock)
+            return true;
+        if (!PaintFinalHours(width, height, scale, bottom_up_rgba))
+            return false;
     }
-    return day || title || PaintArtwork(sheet, {0, 0, unsigned(width), unsigned(height)}, border, bottom_up_rgba, items_enabled, menu_clock, scale, types);
+    return day || title ||
+           PaintArtwork(sheet, {0, 0, unsigned(width), unsigned(height)}, border, bottom_up_rgba,
+                        items_enabled, menu_clock, scale, types);
 }
 
 bool MakeImage(Sheet sheet, std::span<const std::uint8_t> tiled, bool linear,
-               std::span<std::uint8_t> bottom_up_rgba, int border, bool items_enabled, bool menu_clock, bool hud_clock, float scale, bool swap_shoulders, bool native_only, unsigned types, int glow_percent) {
-    if (!BaseImage(sheet,tiled,linear,bottom_up_rgba,border,items_enabled,menu_clock,hud_clock,
-                   scale,swap_shoulders,native_only,types,glow_percent)) return false;
+               std::span<std::uint8_t> bottom_up_rgba, int border, bool items_enabled,
+               bool menu_clock, bool hud_clock, float scale, bool swap_shoulders, bool native_only,
+               unsigned types, int glow_percent) {
+    if (!BaseImage(sheet, tiled, linear, bottom_up_rgba, border, items_enabled, menu_clock,
+                   hud_clock, scale, swap_shoulders, native_only, types, glow_percent))
+        return false;
 #ifndef ANDROID
     if (!native_only && FanText::HasArtwork()) {
         const char* name = nullptr;
         switch (sheet) {
-        case Sheet::MenuTitle: name="MenuTitle"; break;
-        case Sheet::MenuDay: name="MenuDay"; break;
-        case Sheet::WorldMap: name="WorldMap"; break;
-        case Sheet::HudClock:
-            if (Identify(sheet,tiled)!=NativeHud) name="HudClock";
+        case Sheet::MenuTitle:
+            name = "MenuTitle";
             break;
-        case Sheet::Pictogram: if (types & HDFont::MenuDays) name="Pictogram"; break;
-        case Sheet::FileDetails: if (types & HDFont::FileLabels) name="FileDetails"; break;
-        case Sheet::NoPicture: if (types & HDFont::NoPicture) name="NoPicture"; break;
-        case Sheet::PressStart: name="PressStart"; break;
+        case Sheet::MenuDay:
+            name = "MenuDay";
+            break;
+        case Sheet::WorldMap:
+            name = "WorldMap";
+            break;
+        case Sheet::HudClock:
+            if (Identify(sheet, tiled) != NativeHud)
+                name = "HudClock";
+            break;
+        case Sheet::Pictogram:
+            if (types & HDFont::MenuDays)
+                name = "Pictogram";
+            break;
+        case Sheet::FileDetails:
+            if (types & HDFont::FileLabels)
+                name = "FileDetails";
+            break;
+        case Sheet::NoPicture:
+            if (types & HDFont::NoPicture)
+                name = "NoPicture";
+            break;
+        case Sheet::PressStart:
+            name = "PressStart";
+            break;
         case Sheet::Countdown:
             // Japan uses the same complete, resolution-specific 3-2-1-Go! page as US English.
-            if (!FanText::Japanese()) name="Countdown";
+            if (!FanText::Japanese())
+                name = "Countdown";
             break;
-        case Sheet::Perfect: name="Perfect"; break;
-        default: break;
+        case Sheet::Perfect:
+            name = "Perfect";
+            break;
+        default:
+            break;
         }
-        if (name) return FanText::Paint(name,bottom_up_rgba,scale,types,glow_percent);
+        if (name)
+            return FanText::Paint(name, bottom_up_rgba, scale, types, glow_percent);
     }
 #endif
     return true;
 }
 
-static void PaintGlyph(const u8* ia, Region cell, int border, Region target, std::span<u8> rgba, float scale) {
+static void PaintGlyph(const u8* ia, Region cell, int border, Region target, std::span<u8> rgba,
+                       float scale) {
     const size_t count = PatchBytes(cell) / 2;
     std::vector<u8> face(count), coverage(count), ink(2 * count);
-    for (size_t i = 0; i < count; ++i) face[i] = ia[2*i+1];
+    for (size_t i = 0; i < count; ++i)
+        face[i] = ia[2 * i + 1];
     HDFont::StrokeGlyph(face, cell.width * Scale, coverage, border);
     for (size_t i = 0; i < count; ++i) {
         const unsigned a = coverage[i];
-        ink[2*i] = a ? (255u * face[i] + a/2) / a : 0;
-        ink[2*i+1] = a;
+        ink[2 * i] = a ? (255u * face[i] + a / 2) / a : 0;
+        ink[2 * i + 1] = a;
     }
     CopyLabel(ink.data(), cell, target, rgba, scale);
 }
 
-bool PaintArtwork(Sheet sheet, Region region, int border, std::span<std::uint8_t> bottom_up_rgba, bool items_enabled, bool menu_clock, float scale, unsigned types) {
-    if (!std::ranges::count(HDFont::TextScales, scale)) return false;
+bool PaintArtwork(Sheet sheet, Region region, int border, std::span<std::uint8_t> bottom_up_rgba,
+                  bool items_enabled, bool menu_clock, float scale, unsigned types) {
+    if (!std::ranges::count(HDFont::TextScales, scale))
+        return false;
     using HDFont::PixelBoundary;
-    const unsigned width = PixelBoundary(region.x + region.width, scale) - PixelBoundary(region.x, scale);
-    const unsigned height = PixelBoundary(region.y + region.height, scale) - PixelBoundary(region.y, scale);
-    if (bottom_up_rgba.size() != size_t(width) * height * 4) return false;
-    border=std::clamp(border,0,MaxStrokeRadius);
-    static const QByteArray artwork=qUncompress(SariaCounterArt,sizeof(SariaCounterArt));
-    if(artwork.isEmpty())return false;
-    const auto* p=reinterpret_cast<const std::uint8_t*>(artwork.constData());
-    const auto* end=p+artwork.size();
-    const auto word=[](const std::uint8_t* at){return int(at[0]) | int(at[1])<<8;};
-    while(p<end) {
-        if(end-p<9)return false;
-        const auto target=static_cast<Sheet>(*p);
-        const Region cell{unsigned(word(p+1)),unsigned(word(p+3)),unsigned(word(p+5)),unsigned(word(p+7))};
-        const int x=int(cell.x)-int(region.x), y=int(cell.y)-int(region.y);
-        const int w=int(cell.width), h=int(cell.height);
-        p+=9;
-        const size_t size=PatchBytes(cell);
-        if(size>size_t(end-p))return false;
-        const bool item=target==Sheet::ItemFaces && sheet==Sheet::Numbers && items_enabled;
-        const int rw=int(region.width),rh=int(region.height);
-        const bool include = target == sheet && (sheet != Sheet::Numbers || (types & HDFont::Counters)) &&
+    const unsigned width =
+        PixelBoundary(region.x + region.width, scale) - PixelBoundary(region.x, scale);
+    const unsigned height =
+        PixelBoundary(region.y + region.height, scale) - PixelBoundary(region.y, scale);
+    if (bottom_up_rgba.size() != size_t(width) * height * 4)
+        return false;
+    border = std::clamp(border, 0, MaxStrokeRadius);
+    static const QByteArray artwork = qUncompress(SariaCounterArt, sizeof(SariaCounterArt));
+    if (artwork.isEmpty())
+        return false;
+    const auto* p = reinterpret_cast<const std::uint8_t*>(artwork.constData());
+    const auto* end = p + artwork.size();
+    const auto word = [](const std::uint8_t* at) { return int(at[0]) | int(at[1]) << 8; };
+    while (p < end) {
+        if (end - p < 9)
+            return false;
+        const auto target = static_cast<Sheet>(*p);
+        const Region cell{unsigned(word(p + 1)), unsigned(word(p + 3)), unsigned(word(p + 5)),
+                          unsigned(word(p + 7))};
+        const int x = int(cell.x) - int(region.x), y = int(cell.y) - int(region.y);
+        const int w = int(cell.width), h = int(cell.height);
+        p += 9;
+        const size_t size = PatchBytes(cell);
+        if (size > size_t(end - p))
+            return false;
+        const bool item = target == Sheet::ItemFaces && sheet == Sheet::Numbers && items_enabled;
+        const int rw = int(region.width), rh = int(region.height);
+        const bool include = target == sheet &&
+                             (sheet != Sheet::Numbers || (types & HDFont::Counters)) &&
                              (sheet != Sheet::FileDetails || (types & HDFont::FileNumbers)) &&
                              (sheet != Sheet::Pictogram || (types & HDFont::PromptNumbers));
-        if((item || include) && x<rw && y<rh && x+w>0 && y+h>0) {
-            if(x<0 || y<0 || x+w>rw || y+h>rh)return false;
-            if(target==Sheet::Timestamp || target==Sheet::HudClock)
-                CopyLabel(p,cell,region,bottom_up_rgba,scale);
+        if ((item || include) && x < rw && y < rh && x + w > 0 && y + h > 0) {
+            if (x < 0 || y < 0 || x + w > rw || y + h > rh)
+                return false;
+            if (target == Sheet::Timestamp || target == Sheet::HudClock)
+                CopyLabel(p, cell, region, bottom_up_rgba, scale);
             else
-                PaintGlyph(p,cell,border,region,bottom_up_rgba,scale);
+                PaintGlyph(p, cell, border, region, bottom_up_rgba, scale);
         }
-        p+=size;
+        p += size;
     }
-    if (menu_clock && sheet==Sheet::Numbers && region.x==0 && region.width==MenuClockInk.width &&
-        region.y<=MenuClockInk.y && region.y+region.height>=MenuClockInk.y+MenuClockInk.height) {
+    if (menu_clock && sheet == Sheet::Numbers && region.x == 0 &&
+        region.width == MenuClockInk.width && region.y <= MenuClockInk.y &&
+        region.y + region.height >= MenuClockInk.y + MenuClockInk.height) {
         const auto& data = LabelData();
-        if (data.size()!=LabelBytes) return false;
+        if (data.size() != LabelBytes)
+            return false;
         const auto* pixels = reinterpret_cast<const u8*>(data.constData()) + ClockOffset;
-        CopyLabel(pixels,MenuClockInk,region,bottom_up_rgba,scale);
+        CopyLabel(pixels, MenuClockInk, region, bottom_up_rgba, scale);
     }
     return true;
 }

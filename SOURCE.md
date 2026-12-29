@@ -30,6 +30,9 @@ and macOS targets Apple Silicon. The scripts configure Dekui, build the applicat
 run tests and prepare portable packages. The embedded crypto-key fallback has been
 removed; no built-in key blob is included.
 
+The [gameplay contributor guide](docs/mm3d/contributing.md) traces a setting
+through the emulator, maps features to tests and explains how to compare builds.
+
 Current implementation references are in `tools/mm3d/INTERPOLATION.md` and
 `docs/mm3d/classic-saving.md`. Release checks are in `tools/mm3d/RELEASE-CHECKS.txt`;
 opt-in performance capture instructions are in `tools/mm3d/deck/DIAGNOSTICS.md`.

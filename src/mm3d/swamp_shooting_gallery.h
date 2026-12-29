@@ -5,6 +5,7 @@
 #include <cstdint>
 
 namespace MM3D::SwampShootingGallery {
+
 using U32 = std::uint32_t;
 inline std::atomic_bool enabled{false};
 
@@ -16,12 +17,14 @@ constexpr U32 Instruction(U32 pc, U32 word) {
     return pc == PC && word == Word ? 0xef000000 | SVC : word;
 }
 
-template<class M> bool CodeMatches(M& m) {
-    return m.Read(PC) == Word && m.Read(PC + 4) == 0xe3a00001 &&
-           m.Read(PC + 8) == 0xe1c45bb6 && m.Read(PC + 12) == 0xebfd2a29;
+template <class Memory>
+bool CodeMatches(Memory& memory) {
+    return memory.Read(PC) == Word && memory.Read(PC + 4) == 0xe3a00001 &&
+           memory.Read(PC + 8) == 0xe1c45bb6 && memory.Read(PC + 12) == 0xebfd2a29;
 }
 
-template<class R> void Handle(R& regs) {
+template <class Registers>
+void Handle(Registers& regs) {
     regs[1] = enabled.load() ? 72 : 100;
 }
 } // namespace MM3D::SwampShootingGallery

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
 
 namespace MM3D::BossTitles {
+
 inline std::atomic<float> scale{1.f};
 
 struct Card {
@@ -13,6 +15,7 @@ struct Card {
     float u, v;
     int index;
 };
+
 // Native ETC1A4 base-level hashes and centers of the nontransparent lettering,
 // in PICA texture coordinates. Localizations with identical art share a row.
 inline constexpr std::array Cards{
@@ -73,34 +76,41 @@ inline constexpr std::array Cards{
 
 struct Draw {
     const Card* card{};
-    float scale=1;
+    float scale = 1;
 
     // Project the artwork's center through the triangle's UV mapping. This
     // gives both halves of the card the same anchor even for cropped textures.
-    template<class Vertex> void Resize(std::array<Vertex,3>& vertices) const {
-        const auto& a=vertices[0];
-        const auto& b=vertices[1];
-        const auto& c=vertices[2];
-        const float u=a.tc0.x.ToFloat32(), v=a.tc0.y.ToFloat32();
-        const float bu=b.tc0.x.ToFloat32()-u, bv=b.tc0.y.ToFloat32()-v;
-        const float cu=c.tc0.x.ToFloat32()-u, cv=c.tc0.y.ToFloat32()-v;
-        const float det=bu*cv-bv*cu;
-        if(std::abs(det)<1e-8f)return;
-        const float wb=((card->u-u)*cv-(card->v-v)*cu)/det;
-        const float wc=(bu*(card->v-v)-bv*(card->u-u))/det;
-        const auto center=[&](auto component) {
-            const float origin=component(a.pos).ToFloat32();
-            return origin+wb*(component(b.pos).ToFloat32()-origin)+wc*(component(c.pos).ToFloat32()-origin);
+    template <class Vertex>
+    void Resize(std::array<Vertex, 3>& vertices) const {
+        const auto& a = vertices[0];
+        const auto& b = vertices[1];
+        const auto& c = vertices[2];
+        const float u = a.tc0.x.ToFloat32(), v = a.tc0.y.ToFloat32();
+        const float bu = b.tc0.x.ToFloat32() - u, bv = b.tc0.y.ToFloat32() - v;
+        const float cu = c.tc0.x.ToFloat32() - u, cv = c.tc0.y.ToFloat32() - v;
+        const float det = bu * cv - bv * cu;
+        if (std::abs(det) < 1e-8f)
+            return;
+        const float wb = ((card->u - u) * cv - (card->v - v) * cu) / det;
+        const float wc = (bu * (card->v - v) - bv * (card->u - u)) / det;
+        const auto center = [&](auto component) {
+            const float origin = component(a.pos).ToFloat32();
+            return origin + wb * (component(b.pos).ToFloat32() - origin) +
+                   wc * (component(c.pos).ToFloat32() - origin);
         };
-        const float w=center([](const auto& p){return p.w;});
-        if(!std::isfinite(w)||std::abs(w)<1e-8f)return;
-        const float x=center([](const auto& p){return p.x;})/w;
-        const float y=center([](const auto& p){return p.y;})/w;
-        if(!std::isfinite(x)||!std::isfinite(y))return;
-        for(auto& vertex:vertices) {
-            auto& p=vertex.pos;
-            p.x=decltype(p.x)::FromFloat32(std::lerp(x*p.w.ToFloat32(),p.x.ToFloat32(),scale));
-            p.y=decltype(p.y)::FromFloat32(std::lerp(y*p.w.ToFloat32(),p.y.ToFloat32(),scale));
+        const float w = center([](const auto& p) { return p.w; });
+        if (!std::isfinite(w) || std::abs(w) < 1e-8f)
+            return;
+        const float x = center([](const auto& p) { return p.x; }) / w;
+        const float y = center([](const auto& p) { return p.y; }) / w;
+        if (!std::isfinite(x) || !std::isfinite(y))
+            return;
+        for (auto& vertex : vertices) {
+            auto& p = vertex.pos;
+            p.x =
+                decltype(p.x)::FromFloat32(std::lerp(x * p.w.ToFloat32(), p.x.ToFloat32(), scale));
+            p.y =
+                decltype(p.y)::FromFloat32(std::lerp(y * p.w.ToFloat32(), p.y.ToFloat32(), scale));
         }
     }
 };

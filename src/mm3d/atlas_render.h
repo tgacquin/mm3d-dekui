@@ -1,6 +1,7 @@
 // Copyright 2026 MM3D presentation contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -11,91 +12,123 @@
 #include "mm3d/file_particles.h"
 
 namespace MM3D::Atlas {
+
 constexpr unsigned Limit = 64;
-static_assert(FileParticles::MaxParticles==Limit && Limit==2*32);
+static_assert(FileParticles::MaxParticles == Limit && Limit == 2 * 32);
+
 struct alignas(16) Uniforms {
-    std::array<int,4> info{}; // count, inverse (keep unselected), normalized scene copy, HUD effect flags
-    std::array<std::array<float,4>,Limit> regions{};
-    std::array<int,4> pause{}; // Texture bindings: 1/2 dark pause, 3/4 full-bright photo; odd values flip Y.
+    std::array<int, 4>
+        info{}; // count, inverse (keep unselected), normalized scene copy, HUD effect flags
+    std::array<std::array<float, 4>, Limit> regions{};
+    std::array<int, 4>
+        pause{}; // Texture bindings: 1/2 dark pause, 3/4 full-bright photo; odd values flip Y.
     HudAppearance::Uniforms hud{};
     // Each 32-bit word identifies particles in native blend order. Intersect
     // the column and row masks in the shader to get a tile's candidates.
-    using ParticleMask=std::array<std::uint32_t,4>;
-    std::array<ParticleMask,12> particle_columns{};
-    std::array<ParticleMask,8> particle_rows{};
+    using ParticleMask = std::array<std::uint32_t, 4>;
+    std::array<ParticleMask, 12> particle_columns{};
+    std::array<ParticleMask, 8> particle_rows{};
+
     struct {
-        std::array<float,4> meter{},softness{};
-        std::array<std::array<float,4>,3> colors{};
-        std::array<std::array<float,4>,Limit> regions{};
+        std::array<float, 4> meter{}, softness{};
+        std::array<std::array<float, 4>, 3> colors{};
+        std::array<std::array<float, 4>, Limit> regions{};
     } secondary_particles{};
 
     void BuildParticleGrid() {
-        particle_columns={};
-        particle_rows={};
-        for(unsigned layer=0;layer<2;++layer) {
-            const auto& meter=layer?secondary_particles.meter:hud.meter;
-            const auto& softness=layer?secondary_particles.softness:hud.softness;
-            const auto& motes=layer?secondary_particles.regions:regions;
-            const unsigned count=unsigned(std::clamp(meter[0],0.f,float(Limit)));
+        particle_columns = {};
+        particle_rows = {};
+        for (unsigned layer = 0; layer < 2; ++layer) {
+            const auto& meter = layer ? secondary_particles.meter : hud.meter;
+            const auto& softness = layer ? secondary_particles.softness : hud.softness;
+            const auto& motes = layer ? secondary_particles.regions : regions;
+            const unsigned count = unsigned(std::clamp(meter[0], 0.f, float(Limit)));
             // The shader's core fits within one radius. Glow and background
             // light have separate finite supports and may be disabled.
-            const float support=std::max({1.f,meter[2]>0?1.7f:0.f,meter[3]>0?7.5f*softness[0]:0.f});
-            for(unsigned i=0;i<count;++i) {
-                const auto& mote=motes[i];
-                if(mote[3]<=0 || mote[2]<=0)continue;
-                const float radius=mote[2]*support+.01f;
-                const unsigned word=2*layer+i/32;
-                const auto bit=std::uint32_t{1}<<(i%32);
-                const auto mark=[&](auto& bins,float center,float span) {
-                    const float scale=float(bins.size())/span;
-                    const auto index=[&](float position) {
-                        return unsigned(std::clamp(position*scale,0.f,float(bins.size()-1)));
+            const float support =
+                std::max({1.f, meter[2] > 0 ? 1.7f : 0.f, meter[3] > 0 ? 7.5f * softness[0] : 0.f});
+            for (unsigned i = 0; i < count; ++i) {
+                const auto& mote = motes[i];
+                if (mote[3] <= 0 || mote[2] <= 0)
+                    continue;
+                const float radius = mote[2] * support + .01f;
+                const unsigned word = 2 * layer + i / 32;
+                const auto bit = std::uint32_t{1} << (i % 32);
+                const auto mark = [&](auto& bins, float center, float span) {
+                    const float scale = float(bins.size()) / span;
+                    const auto index = [&](float position) {
+                        return unsigned(std::clamp(position * scale, 0.f, float(bins.size() - 1)));
                     };
-                    const auto last=index(center+radius);
-                    for(unsigned b=index(center-radius);b<=last;++b)bins[b][word]|=bit;
+                    const auto last = index(center + radius);
+                    for (unsigned b = index(center - radius); b <= last; ++b)
+                        bins[b][word] |= bit;
                 };
-                mark(particle_columns,mote[0],std::max(hud.meter[1],1.f));
-                mark(particle_rows,mote[1],240.f);
+                mark(particle_columns, mote[0], std::max(hud.meter[1], 1.f));
+                mark(particle_rows, mote[1], 240.f);
             }
         }
     }
 };
-static_assert(sizeof(Uniforms)==32+16*Limit+sizeof(HudAppearance::Uniforms)+16*(12+8+5+Limit));
-inline bool Add(Uniforms& u,std::array<float,4> r) {
-    for(float v:r) if(!std::isfinite(v) || v<0 || v>1) return false;
-    if(r[0]>=r[2] || r[1]>=r[3]) return false;
-    for(int i=0;i<u.info[0];++i) if(u.regions[i]==r) return true;
-    if(u.info[0]>=int(Limit)) return false;
-    u.regions[u.info[0]++]=r; return true;
+
+static_assert(sizeof(Uniforms) ==
+              32 + 16 * Limit + sizeof(HudAppearance::Uniforms) + 16 * (12 + 8 + 5 + Limit));
+
+inline bool Add(Uniforms& u, std::array<float, 4> r) {
+    for (float v : r)
+        if (!std::isfinite(v) || v < 0 || v > 1)
+            return false;
+    if (r[0] >= r[2] || r[1] >= r[3])
+        return false;
+    for (int i = 0; i < u.info[0]; ++i)
+        if (u.regions[i] == r)
+            return true;
+    if (u.info[0] >= int(Limit))
+        return false;
+    u.regions[u.info[0]++] = r;
+    return true;
 }
-inline bool Build(const Profiles::Profile& p,Uniforms& u) {
-    u={};
-    for(const auto& g:p.atlas_grids) {
-        if(g.columns<1 || g.rows<1) return false;
-        for(int cell:g.cells) {
-            if(cell<0 || cell>=g.columns*g.rows) return false;
-            const int x=cell%g.columns,y=cell/g.columns;
-            if(!Add(u,{float(x)/g.columns,float(y)/g.rows,float(x+1)/g.columns,float(y+1)/g.rows})) return false;
+
+inline bool Build(const Profiles::Profile& p, Uniforms& u) {
+    u = {};
+    for (const auto& g : p.atlas_grids) {
+        if (g.columns < 1 || g.rows < 1)
+            return false;
+        for (int cell : g.cells) {
+            if (cell < 0 || cell >= g.columns * g.rows)
+                return false;
+            const int x = cell % g.columns, y = cell / g.columns;
+            if (!Add(u, {float(x) / g.columns, float(y) / g.rows, float(x + 1) / g.columns,
+                         float(y + 1) / g.rows}))
+                return false;
         }
-        for(auto r:g.rectangles) if(!Add(u,r)) return false;
+        for (auto r : g.rectangles)
+            if (!Add(u, r))
+                return false;
     }
-    return u.info[0]>0;
+    return u.info[0] > 0;
 }
-inline bool Overlaps(const Uniforms& a,const Uniforms& b) {
-    for(int i=0;i<a.info[0];++i) for(int j=0;j<b.info[0];++j) {
-        const auto& x=a.regions[i]; const auto& y=b.regions[j];
-        if(x[0]<y[2] && y[0]<x[2] && x[1]<y[3] && y[1]<x[3]) return true;
-    }
+
+inline bool Overlaps(const Uniforms& a, const Uniforms& b) {
+    for (int i = 0; i < a.info[0]; ++i)
+        for (int j = 0; j < b.info[0]; ++j) {
+            const auto& x = a.regions[i];
+            const auto& y = b.regions[j];
+            if (x[0] < y[2] && y[0] < x[2] && x[1] < y[3] && y[1] < x[3])
+                return true;
+        }
     return false;
 }
-inline constexpr int PhotoFrameMask=32768;
-inline constexpr int FireArrowMask=1<<19, IceArrowMask=1<<20, NotebookFlagMask=1<<21;
+
+inline constexpr int PhotoFrameMask = 32768;
+inline constexpr int FireArrowMask = 1 << 19, IceArrowMask = 1 << 20, NotebookFlagMask = 1 << 21;
+
 // Specialize only the runtime Vulkan shader variant, leaving upstream shader caches intact.
 inline std::string Shader(std::string source) {
-    const auto block=source.find("vec4 blend_color;");
-    const auto main=source.find("void main() {");
-    if(block==std::string::npos || main==std::string::npos) throw std::runtime_error("Atlas shader interface changed");
-    source.insert(main+13,R"(
+    const auto block = source.find("vec4 blend_color;");
+    const auto main = source.find("void main() {");
+    if (block == std::string::npos || main == std::string::npos)
+        throw std::runtime_error("Atlas shader interface changed");
+    source.insert(main + 13, R"(
     // Only the gradient rim has colored vertices. A black backdrop can
     // share this draw and should remain visible behind the fading picture.
     if ((mm3d_atlas_info.w & 32768) != 0 && any(greaterThan(primary_color.rgb,vec3(0.))) &&
@@ -109,22 +142,28 @@ inline std::string Shader(std::string source) {
     }
     if (mm3d_atlas_info.x > 0 && (mm3d_atlas_info.y != 0 ? atlas_selected : !atlas_selected)) discard;
 )");
-    source.insert(block+17,"\n    ivec4 mm3d_atlas_info;\n    vec4 mm3d_atlas_regions[64];\n    ivec4 mm3d_pause_info;\n    vec4 hud_meter, hud_softness, hud_shape[3], hud_color[3], hud_pigment, hud_fill_uv[2], hud_meter_extent[3], hud_icon_shadow[2];\n    uvec4 particle_columns[12], particle_rows[8];\n    vec4 particle_meter, particle_softness, particle_colors[3], particle_regions[64];\n");
-    const auto blend=source.find("combiner_output = byteround(combiner_output);");
-    if(blend!=std::string::npos)source.insert(blend,R"(
+    source.insert(
+        block + 17,
+        "\n    ivec4 mm3d_atlas_info;\n    vec4 mm3d_atlas_regions[64];\n    ivec4 mm3d_pause_info;\n    vec4 hud_meter, hud_softness, hud_shape[3], hud_color[3], hud_pigment, hud_fill_uv[2], hud_meter_extent[3], hud_icon_shadow[2];\n    uvec4 particle_columns[12], particle_rows[8];\n    vec4 particle_meter, particle_softness, particle_colors[3], particle_regions[64];\n");
+    const auto blend = source.find("combiner_output = byteround(combiner_output);");
+    if (blend != std::string::npos)
+        source.insert(blend, R"(
     if ((mm3d_atlas_info.w & 16384) != 0) {
         vec2 distanceToEdge=min(gl_FragCoord.xy-hud_shape[0].xy,hud_shape[0].zw-gl_FragCoord.xy);
         vec2 edge=distanceToEdge*hud_shape[1].xy;
         combiner_output.a*=smoothstep(0.,1.,min(edge.x,edge.y));
     }
 )");
-    for(unsigned unit=0;unit<3;++unit) {
+    for (unsigned unit = 0; unit < 3; ++unit) {
         // Cube/shadow tex0 has a different sampler signature; it never qualifies.
-        if(unit==0&&source.find("uniform sampler2D tex0;")==std::string::npos)continue;
-        const std::string name="vec4 sampleTexUnit"+std::to_string(unit)+"() {";
-        const auto at=source.find(name);if(at==std::string::npos)continue;
-        if(unit==0) {
-            source.insert(at+name.size(),R"(
+        if (unit == 0 && source.find("uniform sampler2D tex0;") == std::string::npos)
+            continue;
+        const std::string name = "vec4 sampleTexUnit" + std::to_string(unit) + "() {";
+        const auto at = source.find(name);
+        if (at == std::string::npos)
+            continue;
+        if (unit == 0) {
+            source.insert(at + name.size(), R"(
     if ((mm3d_atlas_info.w & 128) != 0 && texcoord0.x>=128. && texcoord0.x<130.) {
         vec4 icon=hud_icon_shadow[int(texcoord0.x)-128];
         vec2 texel=1./vec2(512.,256.);
@@ -311,23 +350,35 @@ inline std::string Shader(std::string source) {
             // scene. At normalized scale this resamples/shifts only native
             // frames, while midpoint replay preserves the original pixels.
             // Expand to the full copied rectangle for this verified draw only.
-            source.insert(at+name.size(),
-                "\nif (mm3d_atlas_info.z != 0) return textureLod(tex0, "
-                "texcoord0 * vec2(240.0/239.0, 400.0/399.0), 0.0);\n");
+            source.insert(at + name.size(), "\nif (mm3d_atlas_info.z != 0) return textureLod(tex0, "
+                                            "texcoord0 * vec2(240.0/239.0, 400.0/399.0), 0.0);\n");
         }
-        const auto index=std::to_string(unit);
-        std::string coord="texcoord"+index;
-        if(unit==2&&source.find("textureLod(tex2, texcoord1")!=std::string::npos)coord="texcoord1";
-        source.insert(at+name.size(),"\nif (mm3d_pause_info["+index+"] != 0) {\n"
-            // LayoutShader flips V at instruction 0xfc: the photo's incoming
-            // V range is 16/256..1, not the MFL resource's 0..240/256.
-            // Resolve orientation within those 240 image rows in both cases.
-            "float v_start = mm3d_pause_info["+index+"] > 2 ? 16.0/256.0 : 0.0;\n"
-            "vec2 raw = vec2("+coord+".x * 512.0, (mm3d_pause_info["+index+"] % 2 == 1 ? 1.0-"+coord+".y : "+coord+".y-v_start) * 256.0);\n"
-            "if (raw.x < 0.0 || raw.x > 400.0 || raw.y < 0.0 || raw.y > 240.0) return vec4(0,0,0,1);\n"
-            "vec3 rgb = textureLod(tex"+index+", clamp(raw.yx / vec2(240.0,400.0), vec2(0.0), vec2(1.0)), 0.0).rgb;\n"
-            "return vec4(rgb * (mm3d_pause_info["+index+"] > 2 ? 1.0 : 0.25), 1.0);\n}\n");
-        if(unit==0)source.insert(source.find(name),R"(
+        const auto index = std::to_string(unit);
+        std::string coord = "texcoord" + index;
+        if (unit == 2 && source.find("textureLod(tex2, texcoord1") != std::string::npos)
+            coord = "texcoord1";
+        source.insert(
+            at + name.size(),
+            "\nif (mm3d_pause_info[" + index +
+                "] != 0) {\n"
+                // LayoutShader flips V at instruction 0xfc: the photo's incoming
+                // V range is 16/256..1, not the MFL resource's 0..240/256.
+                // Resolve orientation within those 240 image rows in both cases.
+                "float v_start = mm3d_pause_info[" +
+                index +
+                "] > 2 ? 16.0/256.0 : 0.0;\n"
+                "vec2 raw = vec2(" +
+                coord + ".x * 512.0, (mm3d_pause_info[" + index + "] % 2 == 1 ? 1.0-" + coord +
+                ".y : " + coord +
+                ".y-v_start) * 256.0);\n"
+                "if (raw.x < 0.0 || raw.x > 400.0 || raw.y < 0.0 || raw.y > 240.0) return vec4(0,0,0,1);\n"
+                "vec3 rgb = textureLod(tex" +
+                index +
+                ", clamp(raw.yx / vec2(240.0,400.0), vec2(0.0), vec2(1.0)), 0.0).rgb;\n"
+                "return vec4(rgb * (mm3d_pause_info[" +
+                index + "] > 2 ? 1.0 : 0.25), 1.0);\n}\n");
+        if (unit == 0)
+            source.insert(source.find(name), R"(
 float hudBox(vec2 pos, vec2 halfSize, float radius) {
     vec2 q=abs(pos)-halfSize+radius;
     return length(max(q,0.0))+min(max(q.x,q.y),0.0)-radius;

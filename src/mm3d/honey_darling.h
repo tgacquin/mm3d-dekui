@@ -6,6 +6,7 @@
 #include <cstdint>
 
 namespace MM3D::HoneyDarling {
+
 using U32 = std::uint32_t;
 inline std::atomic_bool enabled{false};
 
@@ -13,9 +14,11 @@ inline std::atomic_bool enabled{false};
 // the seconds argument to StartTimer(4, 60) in each round's warm-up.
 constexpr U32 FirstSVC = 0xfff93c;
 constexpr U32 Word = 0xe3a0103c; // mov r1, #60
+
 struct Site {
     U32 pc, call, seconds;
 };
+
 constexpr std::array Sites{
     Site{0x49cb14, 0xebfc6ce3, 30}, // Bombchu Gallery
     Site{0x425d18, 0xebfe4862, 25}, // Basket Bomb
@@ -31,15 +34,17 @@ constexpr U32 Instruction(U32 pc, U32 word) {
     return word;
 }
 
-template<class M> bool CodeMatches(M& m) {
+template <class Memory>
+bool CodeMatches(Memory& memory) {
     for (auto site : Sites)
-        if (m.Read(site.pc) != Word || m.Read(site.pc + 4) != 0xe3a00004 ||
-            m.Read(site.pc + 8) != site.call)
+        if (memory.Read(site.pc) != Word || memory.Read(site.pc + 4) != 0xe3a00004 ||
+            memory.Read(site.pc + 8) != site.call)
             return false;
     return true;
 }
 
-template<class R> void Handle(R& regs, U32 index) {
+template <class Registers>
+void Handle(Registers& regs, U32 index) {
     regs[1] = enabled.load() ? Sites[index].seconds : 60;
 }
 } // namespace MM3D::HoneyDarling

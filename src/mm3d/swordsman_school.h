@@ -5,6 +5,7 @@
 #include <cstdint>
 
 namespace MM3D::SwordsmanSchool {
+
 using U32 = std::uint32_t;
 inline std::atomic_bool enabled{false};
 
@@ -13,13 +14,15 @@ inline std::atomic_bool enabled{false};
 constexpr U32 PC = 0x49e6bc, Word = 0xe1c497b4, SVC = 0xfff943;
 constexpr std::uint16_t SkipTicks = 2 * 30;
 
-template<class M> bool CodeMatches(M& m) {
-    return m.Read(PC) == Word && m.Read(PC - 8) == 0xeb000065 && // Spawn second log
-           m.Read(PC + 4) == 0xe2800001 &&                      // Advance round
-           m.Read(0x49e74c) == 0xe35000b4 && m.Read(0x49e640) == 0xe35000d2;
+template <class Memory>
+bool CodeMatches(Memory& memory) {
+    return memory.Read(PC) == Word && memory.Read(PC - 8) == 0xeb000065 && // Spawn second log
+           memory.Read(PC + 4) == 0xe2800001 &&                            // Advance round
+           memory.Read(0x49e74c) == 0xe35000b4 && memory.Read(0x49e640) == 0xe35000d2;
 }
 
-template<class M, class R> void Handle(M& memory, const R& regs) {
+template <class Memory, class Registers>
+void Handle(Memory& memory, const Registers& regs) {
     // STRH r9, [r4, #116]. Only advance this pair's timer, leaving r9 zero
     // for the host's other flags and the initial course countdown untouched.
     memory.Write16(regs[4] + 116, enabled.load() ? SkipTicks : static_cast<std::uint16_t>(regs[9]));

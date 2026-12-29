@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include <bit>
 #include <mutex>
 #include "mm3d/message_interpolation.h"
 #include "mm3d/message_layout.h"
 #include "mm3d/notebook_popup_paper.h"
 #include "mm3d/notebook_popups.h"
+
 namespace MM3D::NotebookPopups {
+
 namespace MI = MM3D::MessageInterpolation;
+
 struct Plate {
     MI::Panel pane{};
     std::uint64_t frame{};
     std::uint32_t epoch{};
 };
+
 inline std::mutex lock;
 inline Plate active;
+
 inline bool Fits(const Plate& p, const MI::Values& u, std::uint64_t frame, unsigned epoch) {
     if (p.epoch != epoch || p.frame > frame || frame - p.frame > 1 || !p.pane.source[0])
         return false;
@@ -28,10 +34,11 @@ inline bool Fits(const Plate& p, const MI::Values& u, std::uint64_t frame, unsig
                 return false;
     return true;
 }
+
 // MessageWindow's plate material has a separate 224/255 alpha multiplier.
 // Neutralize that constant for this draw only. Leave animated pane alpha alone.
-template <class M, class Edits>
-void NeutralizePlateAlpha(M& guest, Edits& edits, std::uint32_t geo) {
+template <class Memory, class Edits>
+void NeutralizePlateAlpha(Memory& guest, Edits& edits, std::uint32_t geo) {
     const auto flags = guest.Read(geo + 0xc);
     if (!flags)
         return;
@@ -45,6 +52,7 @@ void NeutralizePlateAlpha(M& guest, Edits& edits, std::uint32_t geo) {
         guest.Write(addr, 0x3f800000);
     }
 }
+
 // Set the solid paper to 94% while preserving edge coverage. The native
 // pane still multiplies this mask by its animated fade each frame.
 inline constexpr unsigned char PaperAlpha(unsigned alpha, unsigned center) {
@@ -53,14 +61,17 @@ inline constexpr unsigned char PaperAlpha(unsigned alpha, unsigned center) {
                                                center)
                   : 0;
 }
+
 inline std::array<unsigned char, 4> Ink(float v, unsigned char alpha) {
     // One period of the dark stripe behind the notebook's Event Notes.
     constexpr int red[] = {45, 45, 45, 45, 44, 42, 40, 39, 39, 39, 39, 40, 41, 44};
     const auto r = static_cast<unsigned char>(red[int(v * 16 * 14) % 14]);
     return {r, static_cast<unsigned char>(r - 12), static_cast<unsigned char>(r - 20), alpha};
 }
-template <class M, class Edits>
-void CapturePlate(M& guest, Edits& edits, U window, T now, std::uint64_t frame, unsigned epoch) {
+
+template <class Memory, class Edits>
+void CapturePlate(Memory& guest, Edits& edits, U window, T now, std::uint64_t frame,
+                  unsigned epoch) {
     if (!displayed.id || displayed.box != window ||
         !displayed.Matches(window, guest.Read(window + 0x444).value_or(0),
                            guest.Read(window + 0x3f4).value_or(0),

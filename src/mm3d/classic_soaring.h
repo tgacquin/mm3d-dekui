@@ -4,8 +4,10 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include "mm3d/guest_addresses.h"
 
 namespace MM3D::ClassicSoaring {
+
 using U32 = std::uint32_t;
 inline std::atomic_bool requested{}, enabled{};
 
@@ -14,8 +16,8 @@ inline std::atomic_bool requested{}, enabled{};
 // message and waits for the owl. Select the first reading (text ID zero)
 // from the live quest bit instead, after the distance and facing checks.
 constexpr U32 Offer = 0x2877f4;
-constexpr std::array<U32, 7> Original{
-    0xe5d4001c, 0xe200107f, 0xe1a00005, 0xebfbbcef, 0xe3500000, 0xe320f000, 0x1a000005};
+constexpr std::array<U32, 7> Original{0xe5d4001c, 0xe200107f, 0xe1a00005, 0xebfbbcef,
+                                      0xe3500000, 0xe320f000, 0x1a000005};
 constexpr std::array<U32, 7> ReadStone{
     0xe59f005c, // ldr r0, [pc, #0x5c] (save context)
     0xe59001f8, // ldr r0, [r0, #0x1f8]
@@ -32,6 +34,7 @@ constexpr std::array<U32, 7> ReadStone{
 struct Patch {
     U32 pc, original, replacement;
 };
+
 constexpr std::array<Patch, 5> OwlPatches{{
     {0x2aec88, 0xe590002c, 0xe5d00094}, // ldrb r0, [player, #0x94]
     {0x2aec8c, 0xe1500001, 0xe3100001}, // tst r0, #1
@@ -42,8 +45,8 @@ constexpr std::array<Patch, 5> OwlPatches{{
     {0x289bac, 0x0a000009, 0xe320f000}, // nop
 }};
 
-template <class M>
-bool CodeMatches(M& memory) {
+template <class Memory>
+bool CodeMatches(Memory& memory) {
     for (unsigned i = 0; i < Original.size(); ++i)
         if (memory.Read32OrNullopt(Offer + 4 * i) != Original[i])
             return false;
@@ -56,7 +59,7 @@ bool CodeMatches(M& memory) {
            memory.Read32OrNullopt(0x289ba8) == 0xe25000fd &&
            memory.Read32OrNullopt(0x289bb4) == 0x0a00002a &&
            memory.Read32OrNullopt(0x289cb0) == 0x544f2c &&
-           memory.Read32OrNullopt(0x287858) == 0x7751d8 &&
+           memory.Read32OrNullopt(0x287858) == GuestAddress::ActiveSave &&
            memory.Read32OrNullopt(0x626c78) == 0x8000 &&
            memory.Read32OrNullopt(0x287848) == 0x11a &&
            memory.Read32OrNullopt(0x28784c) == 0x3c0b88 &&
@@ -64,8 +67,8 @@ bool CodeMatches(M& memory) {
            memory.Read32OrNullopt(0x343e2c) == 0xe3a0106a;
 }
 
-template <class M>
-U32 Instruction(M& memory, U32 pc, U32 word) {
+template <class Memory>
+U32 Instruction(Memory& memory, U32 pc, U32 word) {
     const auto index = (pc - Offer) / 4;
     if (index < Original.size() && word == Original[index] && CodeMatches(memory))
         return ReadStone[index];

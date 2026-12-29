@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -9,7 +10,9 @@
 #include <vector>
 
 namespace MM3D::ClassicFairies {
+
 using U32 = std::uint32_t;
+
 inline bool Pointer(U32 p, U32 size = 4) {
     return p >= 0x100000 && !(p & 3) && size <= 0x1000000 && p <= 0x40000000 - size;
 }
@@ -18,11 +21,13 @@ inline bool Pointer(U32 p, U32 size = 4) {
 // The first two cuts follow the second page break. The last two separate the
 // completed quest from its reward. Keep the fairy's identity and temple intact.
 enum class ClauseStyle { Standard, FrenchUS, FrenchEU, German, Japanese };
+
 struct Recipe {
     std::uint64_t hash;
     unsigned power, wisdom, swamp, mountain;
     ClauseStyle style = ClauseStyle::Standard;
 };
+
 inline constexpr Recipe Recipes[]{
     {0x5e3d26a0ea638591ULL, 154, 152, 108, 108},                        // English
     {0x9f73a0e264850e08ULL, 170, 192, 95, 90, ClauseStyle::FrenchUS},   // US French
@@ -45,6 +50,7 @@ inline std::string Join(std::string head, const std::string& other, unsigned cut
         head.push_back(0);
     return head + other.substr((control + 2) & ~size_t(1));
 }
+
 inline void SwapClauses(std::string& swamp, std::string& mountain, const Recipe& recipe) {
     const auto swampCut = recipe.swamp, mountainCut = recipe.mountain;
     auto newSwamp = swamp.substr(0, swampCut), newMountain = mountain.substr(0, mountainCut);
@@ -85,35 +91,37 @@ struct Text {
     struct Edit {
         U32 address, original, swapped;
     };
+
     struct Row {
         U32 entry, offset, size;
         std::string bytes;
     };
+
     U32 base = 0, self = 0;
     std::vector<Edit> edits;
     bool swapped = false;
 
-    template <class M>
-    bool Select(M& m, bool on) {
-        if (edits.empty() || m.Read(self + 4) != base)
+    template <class Memory>
+    bool Select(Memory& memory, bool on) {
+        if (edits.empty() || memory.Read(self + 4) != base)
             return false;
         if (swapped == on)
             return true;
         for (const auto& e : edits)
-            if (m.Read(e.address) != (swapped ? e.swapped : e.original))
+            if (memory.Read(e.address) != (swapped ? e.swapped : e.original))
                 return false;
         for (const auto& e : edits)
-            m.Write(e.address, on ? e.swapped : e.original);
+            memory.Write(e.address, on ? e.swapped : e.original);
         swapped = on;
         return true;
     }
 
-    template <class M>
-    static std::optional<Row> ReadRow(M& m, U32 start, U32 size, U32 count, U32 id) {
+    template <class Memory>
+    static std::optional<Row> ReadRow(Memory& memory, U32 start, U32 size, U32 count, U32 id) {
         U32 lo = 0, hi = count;
         while (lo < hi) {
             const U32 mid = (lo + hi) / 2, entry = start + 16 + mid * 20;
-            auto key = m.Read(entry);
+            auto key = memory.Read(entry);
             if (!key)
                 return {};
             if ((*key & 65535) < id) {
@@ -124,13 +132,14 @@ struct Text {
                 hi = mid;
                 continue;
             }
-            const auto off = m.Read(entry + 12).value_or(0), n = m.Read(entry + 16).value_or(0);
+            const auto off = memory.Read(entry + 12).value_or(0),
+                       n = memory.Read(entry + 16).value_or(0);
             if (off % 4 || off < 16 + 20 * count || off >= size || !n || n % 2 || n > 2048 ||
                 n > size - off)
                 return {};
             std::string bytes;
             for (U32 j = 0; j < n; j += 4) {
-                auto w = m.Read(start + off + j);
+                auto w = memory.Read(start + off + j);
                 if (!w)
                     return {};
                 for (U32 b = 0; b < 4 && j + b < n; ++b)
@@ -143,8 +152,8 @@ struct Text {
 
     // Reuse the original contiguous storage. The seven intervening
     // greetings are relocated byte-for-byte, with their row offsets.
-    template <class M>
-    static bool StageRows(M& m, U32 start, const std::vector<Row>& rows,
+    template <class Memory>
+    static bool StageRows(Memory& memory, U32 start, const std::vector<Row>& rows,
                           std::vector<Edit>& changes) {
         U32 begin = rows.front().offset, cursor = begin;
         for (const auto& item : rows) {
@@ -167,7 +176,7 @@ struct Text {
             cursor += n;
         }
         for (U32 i = 0; i < output.size(); i += 4) {
-            auto old = m.Read(start + begin + i);
+            auto old = memory.Read(start + begin + i);
             if (!old)
                 return false;
             U32 next = *old;
@@ -179,19 +188,20 @@ struct Text {
         return true;
     }
 
-    template <class M>
-    bool Bind(M& m, U32 owner) {
+    template <class Memory>
+    bool Bind(Memory& memory, U32 owner) {
         if (!Pointer(owner, 20))
             return false;
-        const auto start = m.Read(owner + 4).value_or(0);
-        const auto size = m.Read(owner + 12).value_or(0);
-        if (size < 16 || !Pointer(start, size) || m.Read(owner + 8) != start + 16 ||
-            m.Read(owner + 16) != 20 || m.Read(start) != 0x47534d47 || m.Read(start + 4) != 1)
+        const auto start = memory.Read(owner + 4).value_or(0);
+        const auto size = memory.Read(owner + 12).value_or(0);
+        if (size < 16 || !Pointer(start, size) || memory.Read(owner + 8) != start + 16 ||
+            memory.Read(owner + 16) != 20 || memory.Read(start) != 0x47534d47 ||
+            memory.Read(start + 4) != 1)
             return false;
-        const auto count = m.Read(start + 8).value_or(0);
+        const auto count = memory.Read(start + 8).value_or(0);
         if (!count || count > 20000 || 16 + 20 * count > size)
             return false;
-        auto row = [&](U32 id) { return ReadRow(m, start, size, count, id); };
+        auto row = [&](U32 id) { return ReadRow(memory, start, size, count, id); };
         auto power = row(0x595), wisdom = row(0x5a3), swamp = row(0x5162), mountain = row(0x5163);
         auto spin = row(0xca), magic = row(0xcc);
         if (!power || !wisdom || !swamp || !mountain || !spin || !magic)
@@ -222,14 +232,14 @@ struct Text {
         }
         greetings.push_back(*wisdom);
         SwapClauses(swamp->bytes, mountain->bytes, *recipe);
-        if (!StageRows(m, start, greetings, changes) ||
-            !StageRows(m, start, {*swamp, *mountain}, changes))
+        if (!StageRows(memory, start, greetings, changes) ||
+            !StageRows(memory, start, {*swamp, *mountain}, changes))
             return false;
         // The two item notices have matching display attributes. Leave the
         // original cutscene IDs in place so message completion still fires.
         for (U32 off : {4u, 8u})
-            if (!m.Read(spin->entry + off) ||
-                m.Read(spin->entry + off) != m.Read(magic->entry + off))
+            if (!memory.Read(spin->entry + off) ||
+                memory.Read(spin->entry + off) != memory.Read(magic->entry + off))
                 return false;
         changes.push_back({spin->entry + 12, spin->offset, magic->offset});
         changes.push_back({spin->entry + 16, spin->size, magic->size});

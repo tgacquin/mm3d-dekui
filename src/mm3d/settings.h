@@ -1,6 +1,7 @@
 // Copyright 2026 MM3D presentation contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include "mm3d/depth_of_field.h"
 #include "mm3d/project_restoration.h"
 #include "mm3d/textbox_indicator.h"
@@ -37,11 +38,13 @@
 #include "mm3d/show_pictograph.h"
 #include "mm3d/native_startup.h"
 #include "mm3d/widescreen_probe.h"
+
 namespace MM3D {
+
 struct Settings {
     SubmenuHeader::Options submenu_header;
     SubmenuHeader::ClockMotionOptions header_clock;
-    bool live_submenu_header=false;
+    bool live_submenu_header = false;
     InventoryMenu::Options inventory_menu;
     ItemsMapPrompt::ReturnOptions map_items_prompt;
     NativeNotebook::Options notebook_live;
@@ -54,21 +57,23 @@ struct Settings {
     HudButtons::Options hud_buttons;
     HudAdjustments::Options player_hud;
     Banners::Options banners;
-    float boss_title_scale=1.f;
-    bool banners_migrated=false;
+    float boss_title_scale = 1.f;
+    bool banners_migrated = false;
     DungeonMap::Options dungeon_map;
     NativeInventory::ButtonPose world_map_banner;
-    NativeInventory::ButtonPose soaring_native_select=WorldMapPrompt::DefaultNativeSelect;
-    NativeInventory::ButtonPose soaring_select_prompt=WorldMapPrompt::DefaultSelect;
+    NativeInventory::ButtonPose soaring_native_select = WorldMapPrompt::DefaultNativeSelect;
+    NativeInventory::ButtonPose soaring_select_prompt = WorldMapPrompt::DefaultSelect;
     // Retain retired individual dungeon poses for profile roundtrips only.
     // Rendering uses dungeon_map.prompts for all four rows.
-    NativeInventory::ButtonPose world_map_zoom_prompt{0,0,.8f},world_map_native_zoom,
-        dungeon_map_zoom_prompt{0,-28,.69f},dungeon_map_move_prompt{0,-44,.69f};
+    NativeInventory::ButtonPose world_map_zoom_prompt{0, 0, .8f}, world_map_native_zoom,
+        dungeon_map_zoom_prompt{0, -28, .69f}, dungeon_map_move_prompt{0, -44, .69f};
     NativeFileSelect::Options file_select;
-    int show_pictograph_dimness=ShowPictograph::DefaultDimness;
-    int show_pictograph_speed=ShowPictograph::DefaultSpeed, show_pictograph_ease_out=ShowPictograph::DefaultEaseOut;
-    int show_pictograph_fade_ms=ShowPictograph::DefaultDurationMs, show_pictograph_move_ms=ShowPictograph::DefaultDurationMs;
-    ShowPictograph::Options show_pictograph=ShowPictograph::Defaults;
+    int show_pictograph_dimness = ShowPictograph::DefaultDimness;
+    int show_pictograph_speed = ShowPictograph::DefaultSpeed,
+        show_pictograph_ease_out = ShowPictograph::DefaultEaseOut;
+    int show_pictograph_fade_ms = ShowPictograph::DefaultDurationMs,
+        show_pictograph_move_ms = ShowPictograph::DefaultDurationMs;
+    ShowPictograph::Options show_pictograph = ShowPictograph::Defaults;
     NativeItemPresent::Options item_present;
     NativeItemPresent::Options mask_present;
     NativeStartup::Options startup;
@@ -97,14 +102,15 @@ struct Settings {
     bool fast_target_recenter = false;
     bool double_prices = false;
     int price_multiplier = 2;
-    int hle_audio_accuracy = 1; // 1: Balanced, 2: Accurate HLE. All pre-migration preferences become 1.
+    int hle_audio_accuracy =
+        1; // 1: Balanced, 2: Accurate HLE. All pre-migration preferences become 1.
     bool mute_music = false;
     bool disable_low_health_beep = false;
     bool disable_tatl_reminders = false;
     bool single_screen_text = true;
     bool controller_rumble = true;
     int rumble_strength = 100;
-    GameControls::Values game_controls=GameControls::Defaults;
+    GameControls::Values game_controls = GameControls::Defaults;
     bool swap_start_select = false, swap_shoulders = false;
     bool shoulder_fire = false;
     bool controller_deadzones_only = false;
@@ -174,10 +180,11 @@ struct Settings {
     bool use_c_stick_distance = false;
     bool smooth_camera_pullback = true;
     float camera_distance = 1.f;
-    std::array<int,5> form_camera_distance_percent{};
+    std::array<int, 5> form_camera_distance_percent{};
     CameraResponse::Options camera_response;
     float first_person_sensitivity = 1.f;
-    float first_person_acceleration = FirstPersonAim::StockSmoothing, first_person_deceleration = FirstPersonAim::StockSmoothing;
+    float first_person_acceleration = FirstPersonAim::StockSmoothing,
+          first_person_deceleration = FirstPersonAim::StockSmoothing;
     bool first_person_mouse = false;
     float first_person_mouse_sensitivity = 1.f;
     float cutscene_camera_fov = 49.f;
@@ -187,7 +194,7 @@ struct Settings {
     ItemShadow::CarrotOptions carrot_shadow;
     HudAppearance::Hearts hearts{};
     MinigameHud::Options minigame_hud;
-    NativeInventory::ButtonPose rupee_keys,carrots;
+    NativeInventory::ButtonPose rupee_keys, carrots;
     float carrots_final_hours_y = HudAdjustments::FinalHoursCarrotY;
     bool rupee_leading_zeros = false;
     float magic_bar_y = 0.f;
@@ -207,11 +214,14 @@ struct Settings {
     bool Load(const QJsonObject& object);
     bool Save(const QString& path) const;
     // Created after startup migrations so the actual installed layout is zero.
-    std::shared_ptr<const Settings> LayoutOrigin(const SubmenuHeader::Options* installed_header=nullptr);
+    std::shared_ptr<const Settings> LayoutOrigin(
+        const SubmenuHeader::Options* installed_header = nullptr);
+
     float HudReferenceScale() const {
-        const auto& original=layout_origin?layout_origin->player_hud:player_hud;
-        return HudAdjustments::Baseline().overall*original.authored.overall;
+        const auto& original = layout_origin ? layout_origin->player_hud : player_hud;
+        return HudAdjustments::Baseline().overall * original.authored.overall;
     }
+
 private:
     void ReadValues(const QJsonObject& object);
     std::shared_ptr<const Settings> layout_origin;

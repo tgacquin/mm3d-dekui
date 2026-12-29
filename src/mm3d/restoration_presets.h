@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include "mm3d/settings.h"
 
 namespace MM3D::RestorationPresets {
+
 enum class Style { MM3D, Project, Classic, Custom };
 
 struct Availability {
@@ -15,9 +17,10 @@ struct Availability {
 // Keep the individual settings as the only persisted state. This also lets
 // existing profiles and manual changes show the matching preset immediately.
 struct Option {
-    bool Settings::*setting;
-    bool Availability::*available = nullptr;
+    bool Settings::* setting;
+    bool Availability::* available = nullptr;
 };
+
 inline constexpr Option ClassicOptions[] = {
     {&Settings::classic_saving},
     {&Settings::classic_double_time},
@@ -61,13 +64,15 @@ inline Style Current(const Settings& settings, Availability support) {
         none &= !value;
         all &= value == Enabled(option, support);
     }
-    if (settings.sword_activate_owls && settings.restoration_save_prompt && settings.project_restoration == ProjectRestoration::Defaults) {
+    if (settings.sword_activate_owls && settings.restoration_save_prompt &&
+        settings.project_restoration == ProjectRestoration::Defaults) {
         if (none)
             return Style::Project;
         if (all)
             return Style::Classic;
     }
-    if (none && !settings.sword_activate_owls && !settings.restoration_save_prompt && settings.project_restoration == ProjectRestoration::Options{})
+    if (none && !settings.sword_activate_owls && !settings.restoration_save_prompt &&
+        settings.project_restoration == ProjectRestoration::Options{})
         return Style::MM3D;
     return Style::Custom;
 }

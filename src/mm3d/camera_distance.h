@@ -1,308 +1,423 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+
 #include "mm3d/form_camera.h"
+#include "mm3d/guest_addresses.h"
 #include "mm3d/third_person_aim.h"
 #include "mm3d/widescreen.h"
 
 namespace MM3D::CameraDistance {
+
 using CameraLive::U32;
 using Vec = std::array<float, 3>;
 inline constexpr float Minimum = .5f, Maximum = 2.f;
+
 // Indexed by the player actor's transformation byte.
-struct FormControl { const char* label; const char* key; };
-inline constexpr std::array<FormControl,5> Forms{{
-    {"Fierce Deity","fierce_deity"}, {"Goron","goron"}, {"Zora","zora"},
-    {"Deku","deku"}, {"Human","human"},
+struct FormControl {
+    const char* label;
+    const char* key;
+};
+
+inline constexpr std::array<FormControl, 5> Forms{{
+    {"Fierce Deity", "fierce_deity"},
+    {"Goron", "goron"},
+    {"Zora", "zora"},
+    {"Deku", "deku"},
+    {"Human", "human"},
 }};
+
 inline constexpr int MaxFormPercent = 50;
-inline std::array<std::atomic<int>,Forms.size()> form_percent{}; // zero inherits the general settings
+inline std::array<std::atomic<int>, Forms.size()>
+    form_percent{}; // zero inherits the general settings
 inline std::atomic<float> multiplier{1.f};
 inline std::atomic<bool> smooth_pullback{true};
-inline constexpr U32 QueryPC=0x46ff98, ResultPC=0x46ffa0;
-inline constexpr U32 QuerySVC=0xfffb76, ResultSVC=0xfffb77;
+inline constexpr U32 QueryPC = 0x46ff98, ResultPC = 0x46ffa0;
+inline constexpr U32 QuerySVC = 0xfffb76, ResultSVC = 0xfffb77;
 
-template<class M> bool OrbitQueryMatches(M& m) {
+template <class Memory>
+bool OrbitQueryMatches(Memory& memory) {
     // Native free orbit copies its desired eye to sp+0x18, tests that copy,
     // then selects either the tested eye or the original for its final view.
-    return m.Read(QueryPC-4)==0xe58d0020 && m.Read(QueryPC)==0xe1a00004 &&
-           m.Read(QueryPC+4)==0xebf9381b && m.Read(ResultPC)==0xed940a04 &&
-           m.Read(ResultPC+4)==0xe3500000 && m.Read(ResultPC+20)==0x128d0018 &&
-           m.Read(ResultPC+24)==0x01a00005;
+    return memory.Read(QueryPC - 4) == 0xe58d0020 && memory.Read(QueryPC) == 0xe1a00004 &&
+           memory.Read(QueryPC + 4) == 0xebf9381b && memory.Read(ResultPC) == 0xed940a04 &&
+           memory.Read(ResultPC + 4) == 0xe3500000 && memory.Read(ResultPC + 20) == 0x128d0018 &&
+           memory.Read(ResultPC + 24) == 0x01a00005;
 }
 
-struct Site { U32 publish, look_at, collision; };
+struct Site {
+    U32 publish, look_at, collision;
+};
+
 inline constexpr Site Retail{0x181ac0, 0x1844bc, 0x2bdf58};
 inline constexpr Site Restoration{0x181c1c, 0x184618, 0x2be010};
 inline constexpr U32 FirstSVC = 0xfffb70;
-template<class M> bool Matches(M& m, const Site& s) {
+
+template <class Memory>
+bool Matches(Memory& memory, const Site& s) {
     // Camera_Update builds the eye, target and up vectors on its stack and
     // calls View_LookAt. Both revisions use the same argument layout.
-    return m.Read(s.publish - 0x18) == 0xe28d3028 &&
-           m.Read(s.publish - 0x14) == 0xe28d2040 &&
-           m.Read(s.publish - 0x10) == 0xe28d1034 &&
-           m.Read(s.publish - 8) == 0xe59400a0 &&
-           m.Read(s.publish - 4) == 0xe2800f7e &&
-           m.Read(s.publish) == 0xeb000a7d &&
-           m.Read(s.look_at) == 0xed910a00 && m.Read(s.look_at + 4) == 0xedd20a00 &&
-           m.Read(s.collision) == 0xe92d47f0 && m.Read(s.collision + 0x14) == 0xed2d8b06;
+    return memory.Read(s.publish - 0x18) == 0xe28d3028 &&
+           memory.Read(s.publish - 0x14) == 0xe28d2040 &&
+           memory.Read(s.publish - 0x10) == 0xe28d1034 &&
+           memory.Read(s.publish - 8) == 0xe59400a0 && memory.Read(s.publish - 4) == 0xe2800f7e &&
+           memory.Read(s.publish) == 0xeb000a7d && memory.Read(s.look_at) == 0xed910a00 &&
+           memory.Read(s.look_at + 4) == 0xedd20a00 && memory.Read(s.collision) == 0xe92d47f0 &&
+           memory.Read(s.collision + 0x14) == 0xed2d8b06;
 }
 
-template<class M> bool ReadVec(M& m, U32 address, Vec& result) {
+template <class Memory>
+bool ReadVec(Memory& memory, U32 address, Vec& result) {
     for (unsigned i = 0; i < 3; ++i) {
-        const auto bits = m.Read(address + 4*i);
-        if (!bits) return false;
+        const auto bits = memory.Read(address + 4 * i);
+        if (!bits)
+            return false;
         result[i] = std::bit_cast<float>(*bits);
-        if (!std::isfinite(result[i]) || std::abs(result[i]) > 1e7f) return false;
+        if (!std::isfinite(result[i]) || std::abs(result[i]) > 1e7f)
+            return false;
     }
     return true;
 }
-template<class M> void WriteVec(M& m, U32 address, const Vec& v) {
-    for (unsigned i = 0; i < 3; ++i) m.Write(address + 4*i, std::bit_cast<U32>(v[i]));
+
+template <class Memory>
+void WriteVec(Memory& memory, U32 address, const Vec& v) {
+    for (unsigned i = 0; i < 3; ++i)
+        memory.Write(address + 4 * i, std::bit_cast<U32>(v[i]));
 }
 
-inline float Distance(const Vec& a,const Vec& b) {
-    return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+inline float Distance(const Vec& a, const Vec& b) {
+    return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 }
 
 struct WallRecovery {
-    std::array<U32,4> owner{};
+    std::array<U32, 4> owner{};
     std::uint64_t frame{};
-    Vec pivot{},request{};
-    float distance{},intended{},requested{};
+    Vec pivot{}, request{};
+    float distance{}, intended{}, requested{};
     unsigned hold{};
-    bool pending{},recovering{};
+    bool pending{}, recovering{};
 
-    bool Begin(std::array<U32,4> id,std::uint64_t tick,const Vec& at,Vec& eye) {
-        if(owner!=id || tick!=frame+1 || Distance(pivot,at)>32.f)*this={};
-        owner=id; frame=tick; pivot=at;
-        intended=requested=Distance(eye,at);
-        if(!std::isfinite(intended) || intended<1.f){*this={};return false;}
-        if(recovering && distance<intended) {
-            const float step=hold?0.f:std::min(2.5f,(intended-distance)*.25f);
-            requested=distance+step;
-            if(intended-requested<.05f)requested=intended;
-            if(requested<intended)for(unsigned i=0;i<3;++i)
-                eye[i]=at[i]+(eye[i]-at[i])*(requested/intended);
+    bool Begin(std::array<U32, 4> id, std::uint64_t tick, const Vec& at, Vec& eye) {
+        if (owner != id || tick != frame + 1 || Distance(pivot, at) > 32.f)
+            *this = {};
+        owner = id;
+        frame = tick;
+        pivot = at;
+        intended = requested = Distance(eye, at);
+        if (!std::isfinite(intended) || intended < 1.f) {
+            *this = {};
+            return false;
         }
-        pending=true;request=eye;
-        return requested<intended;
+        if (recovering && distance < intended) {
+            const float step = hold ? 0.f : std::min(2.5f, (intended - distance) * .25f);
+            requested = distance + step;
+            if (intended - requested < .05f)
+                requested = intended;
+            if (requested < intended)
+                for (unsigned i = 0; i < 3; ++i)
+                    eye[i] = at[i] + (eye[i] - at[i]) * (requested / intended);
+        }
+        pending = true;
+        request = eye;
+        return requested < intended;
     }
-    void Finish(bool hit,const Vec& tested) {
-        if(!pending)return;
-        pending=false;
-        distance=hit?Distance(tested,pivot):requested;
-        if(!std::isfinite(distance) || distance<1.f){*this={};return;}
-        if(hit && distance<requested-.05f)hold=2;
-        else if(hold)--hold;
-        recovering=distance<intended-.05f;
+
+    void Finish(bool hit, const Vec& tested) {
+        if (!pending)
+            return;
+        pending = false;
+        distance = hit ? Distance(tested, pivot) : requested;
+        if (!std::isfinite(distance) || distance < 1.f) {
+            *this = {};
+            return;
+        }
+        if (hit && distance < requested - .05f)
+            hold = 2;
+        else if (hold)
+            --hold;
+        recovering = distance < intended - .05f;
     }
 };
 
-template<class M> std::optional<std::array<U32,4>> OrbitOwner(M& m,U32 cam) {
-    const U32 game=m.Read(cam+0xa0).value_or(0);
-    if(!game || cam!=game+0x408 || (m.Read(game+0xa78).value_or(~0u)>>16)!=0 ||
-       (m.Read(cam+0x158).value_or(~0u)&0xffff)!=31)return {};
-    const U32 player=m.Read(game+0x20dc).value_or(0);
-    const auto scene=m.Read(game+0x148);
-    if(!scene || !player || m.Read(cam+0xa4)!=player ||
-       (m.Read(player).value_or(~0u)&0xffffff)!=0x020000)return {};
-    const U32 form=m.Read(player+0x1fc).value_or(~0u)>>24;
-    if(form>4)return {};
-    return std::array<U32,4>{cam,player,form,*scene&0xffff};
+template <class Memory>
+std::optional<std::array<U32, 4>> OrbitOwner(Memory& memory, U32 cam) {
+    const U32 game = memory.Read(cam + 0xa0).value_or(0);
+    if (!game || cam != game + 0x408 || (memory.Read(game + 0xa78).value_or(~0u) >> 16) != 0 ||
+        (memory.Read(cam + 0x158).value_or(~0u) & 0xffff) != 31)
+        return {};
+    const U32 player = memory.Read(game + 0x20dc).value_or(0);
+    const auto scene = memory.Read(game + 0x148);
+    if (!scene || !player || memory.Read(cam + 0xa4) != player ||
+        (memory.Read(player).value_or(~0u) & 0xffffff) != 0x020000)
+        return {};
+    const U32 form = memory.Read(player + 0x1fc).value_or(~0u) >> 24;
+    if (form > 4)
+        return {};
+    return std::array<U32, 4>{cam, player, form, *scene & 0xffff};
 }
 
 // Keep the established gameplay radius across temporary camera ownership.
 // Confirm the handoff in the free-camera handler, before radius smoothing and collision.
 struct GameplayOrbitReturn {
-    using Owner = std::array<U32,4>; // main camera, player, form, scene
+    using Owner = std::array<U32, 4>; // main camera, player, form, scene
     std::optional<Owner> owner;
     std::optional<float> proposed;
     const char* reason = "none";
     bool free_view = false, consumed = false, from_subcamera = false;
 
-    template<class M> bool Observe(M& m,U32 cam,const FormCamera::PullbackReturnAim& history,
-                                   bool live_return) {
-        const U32 game=m.Read(cam+0xa0).value_or(0);
-        const U32 index=m.Read(game+0xa78).value_or(~0u)>>16;
-        const U32 main=game+0x408;
-        if(!game || index>3){*this={};return false;}
-        if(cam!=main+index*0x198)return false;
-        const auto player=FormCamera::Hook::Player(m,game,main,true);
-        const auto scene=m.Read(game+0x148);
-        if(!player || !scene){*this={};return false;}
-        const Owner next{main,(*player)[0],(*player)[1],*scene&65535};
-        if(owner!=next){*this={};owner=next;}
-        const U32 mode=m.Read(cam+0x158).value_or(~0u)&65535;
-        const U32 setting=m.Read(cam+0x154).value_or(0)>>16;
-        const bool was_free=free_view;
-        free_view=index==0 && mode==31;
-        if(!free_view)consumed=false;
-        if(!FormCamera::SupportedForm(next[2]))return false;
-        const auto baseline=[&]{return history.GameplayOrbit(main,next[1],next[2],next[3]);};
-        if(index!=0 || setting==8 || mode==11 || FormCamera::EntryRecoveryOrbit::Aiming(mode) ||
-           (mode==0 && FormCamera::FixedView(m,setting))) {
-            if(index!=0)from_subcamera=true;
-            if(was_free || !proposed)proposed=baseline();
-            reason="temporary_view";
+    template <class Memory>
+    bool Observe(Memory& memory, U32 cam, const FormCamera::PullbackReturnAim& history,
+                 bool live_return) {
+        const U32 game = memory.Read(cam + 0xa0).value_or(0);
+        const U32 index = memory.Read(game + 0xa78).value_or(~0u) >> 16;
+        const U32 main = game + 0x408;
+        if (!game || index > 3) {
+            *this = {};
             return false;
         }
-        if(!free_view && !(mode==0 && live_return)) {
-            proposed.reset();reason="none";from_subcamera=false;return false;
+        if (cam != main + index * 0x198)
+            return false;
+        const auto player = FormCamera::Hook::Player(memory, game, main, true);
+        const auto scene = memory.Read(game + 0x148);
+        if (!player || !scene) {
+            *this = {};
+            return false;
         }
-        const auto flags=m.Read(next[1]+0x11db0);
-        const auto ground=m.Read(next[1]+0x94);
-        if(!flags || !ground || (*flags&0x08800000) || m.Read(next[1]+0xdfc)!=0u ||
-           !FormCamera::NormalParams(m,setting) ||
-           (next[2]==1 && (m.Read(next[1]+0x11db8).value_or(~0u)&FormCamera::GoronCurled))) {
-            proposed.reset();reason="none";from_subcamera=false;return false;
+        const Owner next{main, (*player)[0], (*player)[1], *scene & 65535};
+        if (owner != next) {
+            *this = {};
+            owner = next;
         }
+        const U32 mode = memory.Read(cam + 0x158).value_or(~0u) & 65535;
+        const U32 setting = memory.Read(cam + 0x154).value_or(0) >> 16;
+        const bool was_free = free_view;
+        free_view = index == 0 && mode == 31;
+        if (!free_view)
+            consumed = false;
+        if (!FormCamera::SupportedForm(next[2]))
+            return false;
+        const auto baseline = [&] {
+            return history.GameplayOrbit(main, next[1], next[2], next[3]);
+        };
+        if (index != 0 || setting == 8 || mode == 11 ||
+            FormCamera::EntryRecoveryOrbit::Aiming(mode) ||
+            (mode == 0 && FormCamera::FixedView(memory, setting))) {
+            if (index != 0)
+                from_subcamera = true;
+            if (was_free || !proposed)
+                proposed = baseline();
+            reason = "temporary_view";
+            return false;
+        }
+        if (!free_view && !(mode == 0 && live_return)) {
+            proposed.reset();
+            reason = "none";
+            from_subcamera = false;
+            return false;
+        }
+        const auto flags = memory.Read(next[1] + 0x11db0);
+        const auto ground = memory.Read(next[1] + 0x94);
+        if (!flags || !ground || (*flags & 0x08800000) || memory.Read(next[1] + 0xdfc) != 0u ||
+            !FormCamera::NormalParams(memory, setting) ||
+            (next[2] == 1 &&
+             (memory.Read(next[1] + 0x11db8).value_or(~0u) & FormCamera::GoronCurled))) {
+            proposed.reset();
+            reason = "none";
+            from_subcamera = false;
+            return false;
+        }
+
         // On an accepted airborne release the target actor is gone even
         // when the player's targeting bit lingers through landing.
-        if(free_view && history.target_view && !(*ground&1) && history.camera==main &&
-           history.player==next[1] && history.form==next[2] && history.scene==next[3]) {
-            proposed=baseline();
-            if(!proposed)proposed=FormCamera::NormalRadius(m,FormCamera::GameplaySetting,next[1],next[2]);
-            reason="airborne_release";
+        if (free_view && history.target_view && !(*ground & 1) && history.camera == main &&
+            history.player == next[1] && history.form == next[2] && history.scene == next[3]) {
+            proposed = baseline();
+            if (!proposed)
+                proposed =
+                    FormCamera::NormalRadius(memory, FormCamera::GameplaySetting, next[1], next[2]);
+            reason = "airborne_release";
         }
         return free_view;
     }
 
-    template<class M> bool Enter(M& m,U32 cam,const FormCamera::PullbackReturnAim& history,
-                                 FormCamera::EntryRecoveryOrbit& recovery) {
-        using Source=FormCamera::EntryRecoveryOrbit::DestinationSource;
-        if(Observe(m,cam,history,true)) {
-            const auto [camera,player,form,scene]=*owner;
-            const bool same_return=(recovery.pending || recovery.active) && recovery.camera==camera &&
-                recovery.player==player && recovery.form==form &&
-                (!recovery.return_scene || recovery.return_scene==scene);
-            if(!consumed) {
+    template <class Memory>
+    bool Enter(Memory& memory, U32 cam, const FormCamera::PullbackReturnAim& history,
+               FormCamera::EntryRecoveryOrbit& recovery) {
+        using Source = FormCamera::EntryRecoveryOrbit::DestinationSource;
+        if (Observe(memory, cam, history, true)) {
+            const auto [camera, player, form, scene] = *owner;
+            const bool same_return = (recovery.pending || recovery.active) &&
+                                     recovery.camera == camera && recovery.player == player &&
+                                     recovery.form == form &&
+                                     (!recovery.return_scene || recovery.return_scene == scene);
+            if (!consumed) {
                 // Keep an explicit destination (particularly a form change).
                 // Without a goal a native return can keep varying with pitch.
-                if(same_return && recovery.return_radius) consumed=true;
+                if (same_return && recovery.return_radius)
+                    consumed = true;
                 else {
-                    auto goal=proposed;
+                    auto goal = proposed;
                     // A temporary slot can hand back a startup or action radius.
                     // Check it against the returning form before retaining it.
                     // The visible eye may still be closer because of a wall.
-                    if(from_subcamera) {
-                        const auto low=FormCamera::NormalRadius(m,FormCamera::GameplaySetting,player,form,true);
-                        if(low && (!goal || *goal<*low-.1f)) {
-                            goal=FormCamera::NormalRadius(m,FormCamera::GameplaySetting,player,form);
-                            if(goal){proposed=goal;reason="standing_follow";}
+                    if (from_subcamera) {
+                        const auto low = FormCamera::NormalRadius(
+                            memory, FormCamera::GameplaySetting, player, form, true);
+                        if (low && (!goal || *goal < *low - .1f)) {
+                            goal = FormCamera::NormalRadius(memory, FormCamera::GameplaySetting,
+                                                            player, form);
+                            if (goal) {
+                                proposed = goal;
+                                reason = "standing_follow";
+                            }
                         }
                     }
-                    if(!goal && same_return)
-                        goal=FormCamera::NormalRadius(m,FormCamera::GameplaySetting,player,form);
-                    if(goal) {
-                        recovery={};
-                        recovery.camera=camera;recovery.player=player;recovery.form=form;
-                        recovery.return_scene=scene;recovery.return_radius=goal;
-                        recovery.source=Source::GameplayOrbit;recovery.pending=true;
-                        consumed=true;
+                    if (!goal && same_return)
+                        goal = FormCamera::NormalRadius(memory, FormCamera::GameplaySetting, player,
+                                                        form);
+                    if (goal) {
+                        recovery = {};
+                        recovery.camera = camera;
+                        recovery.player = player;
+                        recovery.form = form;
+                        recovery.return_scene = scene;
+                        recovery.return_radius = goal;
+                        recovery.source = Source::GameplayOrbit;
+                        recovery.pending = true;
+                        consumed = true;
                     }
                 }
-                if(consumed)from_subcamera=false;
+                if (consumed)
+                    from_subcamera = false;
             }
-        } else if(recovery.source==Source::GameplayOrbit)recovery={};
-        return recovery.Native(m,cam);
+        } else if (recovery.source == Source::GameplayOrbit)
+            recovery = {};
+        return recovery.Native(memory, cam);
     }
 };
 
-template<class M,class R,class F> void OrbitQuery(M& m,R& r,F& fp,WallRecovery& recovery,
-                                                  std::uint64_t tick,bool begin,bool enabled) {
-    const U32 cam=r[4],scratch=r[13]+0x18;
+template <class Memory, class Registers, class FloatRegisters>
+void OrbitQuery(Memory& memory, Registers& regs, FloatRegisters& fp, WallRecovery& recovery,
+                std::uint64_t tick, bool begin, bool enabled) {
+    const U32 cam = regs[4], scratch = regs[13] + 0x18;
     Vec tested;
-    if(begin) {
-        r[0]=cam; // displaced MOV
-        const auto owner=enabled?OrbitOwner(m,cam):std::nullopt;
+    if (begin) {
+        regs[0] = cam; // displaced MOV
+        const auto owner = enabled ? OrbitOwner(memory, cam) : std::nullopt;
         Vec at;
-        if(!owner || r[1]!=cam+0x50 || r[2]!=scratch ||
-           !ReadVec(m,r[1],at) || !ReadVec(m,scratch,tested)){recovery={};return;}
-        if(recovery.Begin(*owner,tick,at,tested))WriteVec(m,scratch,tested);
+        if (!owner || regs[1] != cam + 0x50 || regs[2] != scratch ||
+            !ReadVec(memory, regs[1], at) || !ReadVec(memory, scratch, tested)) {
+            recovery = {};
+            return;
+        }
+        if (recovery.Begin(*owner, tick, at, tested))
+            WriteVec(memory, scratch, tested);
     } else {
-        fp[0]=m.Read(cam+0x10).value_or(0); // displaced VLDR
-        if(!recovery.pending || recovery.owner[0]!=cam || recovery.frame!=tick ||
-           !ReadVec(m,scratch,tested)){recovery={};return;}
-        const bool hit=r[0]!=0;
-        recovery.Finish(hit,tested);
-        if(!hit && recovery.requested<recovery.intended) {
+        fp[0] = memory.Read(cam + 0x10).value_or(0); // displaced VLDR
+        if (!recovery.pending || recovery.owner[0] != cam || recovery.frame != tick ||
+            !ReadVec(memory, scratch, tested)) {
+            recovery = {};
+            return;
+        }
+        const bool hit = regs[0] != 0;
+        recovery.Finish(hit, tested);
+        if (!hit && recovery.requested < recovery.intended) {
             // The limited request just passed the native wall test. The next
             // CMP/MOV pair selects this scratch vector instead of cam+0x74.
-            WriteVec(m,scratch,recovery.request);
-            r[0]=1;
+            WriteVec(memory, scratch, recovery.request);
+            regs[0] = 1;
         }
     }
 }
 
-template<class M> bool AdjustEye(M& m, U32 cam, float scale, const Vec& at, Vec& eye,
-                                 bool use_orbit_distance = false) {
-    const auto game = m.Read(cam + 0xa0).value_or(0);
-    const auto main = m.Read(0x656b04).value_or(0);
-    if (!main || m.Read(0x72f5c4) != main || !game || cam != game + 0x408 ||
-        (m.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
-        (m.Read(game + 0xa78).value_or(~0u) >> 16) != 0) return false;
-    const U32 player = m.Read(game + 0x20dc).value_or(0);
-    if (!player || m.Read(cam + 0xa4) != player) return false;
-    const U32 mode = m.Read(cam + 0x158).value_or(~0u) & 0xffff;
-    const U32 setting = m.Read(cam + 0x154).value_or(0) >> 16;
+template <class Memory>
+bool AdjustEye(Memory& memory, U32 cam, float scale, const Vec& at, Vec& eye,
+               bool use_orbit_distance = false) {
+    const auto game = memory.Read(cam + 0xa0).value_or(0);
+    const auto main = memory.Read(GuestAddress::GameplayPagePointer).value_or(0);
+    if (!main || memory.Read(GuestAddress::CurrentPagePointer) != main || !game ||
+        cam != game + 0x408 || (memory.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
+        (memory.Read(game + 0xa78).value_or(~0u) >> 16) != 0)
+        return false;
+    const U32 player = memory.Read(game + 0x20dc).value_or(0);
+    if (!player || memory.Read(cam + 0xa4) != player)
+        return false;
+    const U32 mode = memory.Read(cam + 0x158).value_or(~0u) & 0xffff;
+    const U32 setting = memory.Read(cam + 0x154).value_or(0) >> 16;
     // Follow settings expose the native NORMAL1/3 radius parameters. Fixed,
     // door, first-person and dialogue views keep their own authored poses.
-    if (!FormCamera::NormalParams(m, setting)) return false;
-    if (scale == 1.f && mode != 0 && mode != 31) return false;
+    if (!FormCamera::NormalParams(memory, setting))
+        return false;
+    if (scale == 1.f && mode != 0 && mode != 31)
+        return false;
     const bool targeting = mode == 9 || mode == 10 || mode == 14;
-    if (!targeting && mode != 0 && mode != 1 && mode != 5 && mode != 31) return false;
+    if (!targeting && mode != 0 && mode != 1 && mode != 5 && mode != 31)
+        return false;
     Vec ray;
-    for (unsigned i = 0; i < 3; ++i) ray[i] = eye[i] - at[i];
+    for (unsigned i = 0; i < 3; ++i)
+        ray[i] = eye[i] - at[i];
     const float radius = std::hypot(ray[0], ray[1], ray[2]);
-    if (radius < 1.f) return false;
+    if (radius < 1.f)
+        return false;
     float desired = radius;
     if (use_orbit_distance && (mode == 0 || mode == 31)) {
         // Follow can publish an eye beyond its orbit radius. This excess eases
         // away after C-stick entry. Remove it on both sides of the handoff.
-        const auto orbit = FormCamera::Hook::DesiredRadius(m, cam);
+        const auto orbit = FormCamera::Hook::DesiredRadius(memory, cam);
         Vec native_eye, native_at;
-        if (orbit && *orbit >= 30.f && ReadVec(m, cam + 0x5c, native_eye) &&
-            ReadVec(m, cam + 0x50, native_at)) {
+        if (orbit && *orbit >= 30.f && ReadVec(memory, cam + 0x5c, native_eye) &&
+            ReadVec(memory, cam + 0x50, native_at)) {
             const float clear = Distance(native_eye, native_at);
-            if (clear >= 1.f) desired = std::min(*orbit, clear);
+            if (clear >= 1.f)
+                desired = std::min(*orbit, clear);
         }
     }
+
     float change = scale - 1.f;
-    if (std::abs(desired - radius) > .01f) change = desired * scale / radius - 1.f;
+    if (std::abs(desired - radius) > .01f)
+        change = desired * scale / radius - 1.f;
     if (targeting) {
-        const U32 form = m.Read(player + 0x1fc).value_or(~0u) >> 24;
-        if(form==0)return false; // Keep Fierce Deity's native lock-on framing.
-        const auto normal = FormCamera::NormalRadius(m, setting, player, form);
+        const U32 form = memory.Read(player + 0x1fc).value_or(~0u) >> 24;
+        if (form == 0)
+            return false; // Keep Fierce Deity's native lock-on framing.
+        const auto normal = FormCamera::NormalRadius(memory, setting, player, form);
         Vec head;
-        if (!normal || !ReadVec(m, player + 0x3c, head)) return false;
+        if (!normal || !ReadVec(memory, player + 0x3c, head))
+            return false;
         // Protect Link's depth along the native viewing direction. A distant
         // target can already require more room than the configured orbit.
         float depth = 0;
-        for (unsigned i = 0; i < 3; ++i) depth += (eye[i] - head[i]) * (ray[i] / radius);
+        for (unsigned i = 0; i < 3; ++i)
+            depth += (eye[i] - head[i]) * (ray[i] / radius);
         change = (*normal * scale - depth) / radius;
-        if (change <= 0.f) return false;
+        if (change <= 0.f)
+            return false;
     }
-    if (change == 0.f) return false;
-    for (unsigned i = 0; i < 3; ++i) eye[i] += ray[i] * change;
+    if (change == 0.f)
+        return false;
+    for (unsigned i = 0; i < 3; ++i)
+        eye[i] += ray[i] * change;
     return true;
 }
 
 // Only third-person views driven by the player use a distance preference.
-template<class M> bool GameplayDistanceView(M& m,U32 cam,U32 player,U32 index,U32 setting,U32 mode,bool continuing_orbit=false) {
-    if (index!=0 || m.Read(cam+0xa4)!=player ||
-        (!continuing_orbit && (m.Read(player+0x11db0).value_or(0)&0x20000001)))
+template <class Memory>
+bool GameplayDistanceView(Memory& memory, U32 cam, U32 player, U32 index, U32 setting, U32 mode,
+                          bool continuing_orbit = false) {
+    if (index != 0 || memory.Read(cam + 0xa4) != player ||
+        (!continuing_orbit && (memory.Read(player + 0x11db0).value_or(0) & 0x20000001)))
         return false;
     // The Treasure Chest Shop maze uses a regular follow row during play.
     // Horse and Zora swimming have dedicated follow handlers.
-    if (setting!=4 && setting!=5 && !FormCamera::NormalParams(m,setting))
+    if (setting != 4 && setting != 5 && !FormCamera::NormalParams(memory, setting))
         return false;
     // First person, weapon aiming and TALK own their own framing.
-    return mode<=2 || mode==5 || (mode>=7 && mode<=10) || (mode>=14 && mode<=29) || mode==31;
+    return mode <= 2 || mode == 5 || (mode >= 7 && mode <= 10) || (mode >= 14 && mode <= 29) ||
+           mode == 31;
 }
 
 // Preserve the wall-tested gameplay eye when a shot inherits it at entry.
 struct GameplayViewHandoff {
-    using Owner = std::array<U32,4>; // camera, player, form, scene
+    using Owner = std::array<U32, 4>; // camera, player, form, scene
     Owner owner{};
     std::uint64_t frame{};
     float shown{};
@@ -310,77 +425,98 @@ struct GameplayViewHandoff {
     U32 subject{};
     Vec native_eye{}, visible_eye{}, native_at{};
     U32 gameplay_mode{}, gameplay_setting{}, copied_camera{};
-    bool fixed=false;
+    bool fixed = false;
 
-    bool Recent(const Owner& current,std::uint64_t tick) const {
-        return owner==current && tick>=frame && tick-frame<=1 && shown>0.f;
+    bool Recent(const Owner& current, std::uint64_t tick) const {
+        return owner == current && tick >= frame && tick - frame <= 1 && shown > 0.f;
     }
 
     // Locking the player to perform an action need not change the camera.
-    bool ContinuesOrbit(const Owner& current,std::uint64_t tick,U32 setting,U32 mode) const {
-        return mode==31 && mode==gameplay_mode && setting==gameplay_setting &&
-               !fixed && !subject && !copied_camera && Recent(current,tick);
+    bool ContinuesOrbit(const Owner& current, std::uint64_t tick, U32 setting, U32 mode) const {
+        return mode == 31 && mode == gameplay_mode && setting == gameplay_setting && !fixed &&
+               !subject && !copied_camera && Recent(current, tick);
     }
 
-    bool CopiesGameplayEye(const Owner& main,std::uint64_t tick,U32 camera,const Vec& at,const Vec& eye) {
-        if (!Recent(main,tick) || subject || fixed || (copied_camera && copied_camera!=camera) ||
-            Distance(native_eye,eye)>.05f || Distance(native_at,at)>.05f) return false;
+    bool CopiesGameplayEye(const Owner& main, std::uint64_t tick, U32 camera, const Vec& at,
+                           const Vec& eye) {
+        if (!Recent(main, tick) || subject || fixed || (copied_camera && copied_camera != camera) ||
+            Distance(native_eye, eye) > .05f || Distance(native_at, at) > .05f)
+            return false;
         // The pickup subcamera first republishes the gameplay pose. Once its
         // own shot moves, the native eye and lens take over.
-        copied_camera=camera;frame=tick;
+        copied_camera = camera;
+        frame = tick;
         return true;
     }
 
-    template<class M> bool HoldEye(M& m,const Owner& current,U32 setting,std::uint64_t tick,const Vec& at,Vec& eye) {
-        if (!Recent(current,tick) || copied_camera || subject || setting>=0x5b) return false;
+    template <class Memory>
+    bool HoldEye(Memory& memory, const Owner& current, U32 setting, std::uint64_t tick,
+                 const Vec& at, Vec& eye) {
+        if (!Recent(current, tick) || copied_camera || subject || setting >= 0x5b)
+            return false;
         // A player action can lock input and switch FREECAMERA to NORMAL one
         // update before its subcamera starts. NORMAL still has the gameplay
         // pose, with sub-unit settling of the eye and aim. Compare to the last
         // gameplay sample throughout the hold so a moving shot can take over.
-        const bool held_follow=setting==gameplay_setting && (gameplay_mode==0 || gameplay_mode==31) &&
-            FormCamera::NormalParams(m,setting) && Distance(native_eye,eye)<=.5f && Distance(native_at,at)<=.5f;
+        const bool held_follow = setting == gameplay_setting &&
+                                 (gameplay_mode == 0 || gameplay_mode == 31) &&
+                                 FormCamera::NormalParams(memory, setting) &&
+                                 Distance(native_eye, eye) <= .5f && Distance(native_at, at) <= .5f;
         if (!held_follow) {
-            if (Distance(native_eye,eye)>.05f) return false;
-            const auto modes=m.Read(0x667894+setting*12+8);
-            if (!modes || !*modes) return false;
-            const auto handler=m.Read(*modes);
+            if (Distance(native_eye, eye) > .05f)
+                return false;
+            const auto modes = memory.Read(GuestAddress::CameraSettingsTable + setting * 12 + 8);
+            if (!modes || !*modes)
+                return false;
+            const auto handler = memory.Read(*modes);
             // Fixed entrances and phase 1 of DOORC hold the eye while the aim
             // moves. Phase 2 places the shutter camera across the threshold.
-            if (handler!=0x0004002b && !(handler==0x00030046 &&
-                (m.Read(current[0]+0x170).value_or(~0u)>>16)==1)) return false;
+            if (handler != 0x0004002b &&
+                !(handler == 0x00030046 &&
+                  (memory.Read(current[0] + 0x170).value_or(~0u) >> 16) == 1))
+                return false;
         }
-        eye=visible_eye;
-        frame=tick;
-        fixed=true;
+        eye = visible_eye;
+        frame = tick;
+        fixed = true;
         return true;
     }
 
-    template<class M> bool Adjust(M& m,const Owner& current,U32 setting,std::uint64_t tick,
-                                  const Vec& at,Vec& eye) {
-        const U32 cam=current[0];
-        const U32 target=m.Read(cam+0xbc).value_or(0);
-        const U32 phase=m.Read(cam+0x170).value_or(~0u)>>16;
-        if (!Recent(current,tick) || copied_camera || !target || (subject && subject!=target) ||
-            fixed || phase>1 || setting>=0x5b) return false;
-        const auto modes=m.Read(0x667894+setting*12+8);
-        if (!modes || !*modes || m.Read(*modes+11*8)!=0x000d000e) return false;
+    template <class Memory>
+    bool Adjust(Memory& memory, const Owner& current, U32 setting, std::uint64_t tick,
+                const Vec& at, Vec& eye) {
+        const U32 cam = current[0];
+        const U32 target = memory.Read(cam + 0xbc).value_or(0);
+        const U32 phase = memory.Read(cam + 0x170).value_or(~0u) >> 16;
+        if (!Recent(current, tick) || copied_camera || !target || (subject && subject != target) ||
+            fixed || phase > 1 || setting >= 0x5b)
+            return false;
+        const auto modes = memory.Read(GuestAddress::CameraSettingsTable + setting * 12 + 8);
+        if (!modes || !*modes || memory.Read(*modes + 11 * 8) != 0x000d000e)
+            return false;
 
-        const float radius=Distance(eye,at);
-        if (radius<1.f) return false;
-        float weight=1.f;
-        if (phase==1) {
-            const U32 total=m.Read(cam+0x2c).value_or(0)&0xffff;
-            const U32 left=m.Read(cam+0x4c).value_or(0)&0xffff;
-            if (!left || left>total || total>0x7fff) return false;
+        const float radius = Distance(eye, at);
+        if (radius < 1.f)
+            return false;
+        float weight = 1.f;
+        if (phase == 1) {
+            const U32 total = memory.Read(cam + 0x2c).value_or(0) & 0xffff;
+            const U32 left = memory.Read(cam + 0x4c).value_or(0) & 0xffff;
+            if (!left || left > total || total > 0x7fff)
+                return false;
             // The native radius increments are proportional to the remaining
             // ticks (N, N-1, ... 1). Their remaining sum is triangular.
-            weight=(float(left)*(left+1))/(float(total)*(total+1));
+            weight = (float(left) * (left + 1)) / (float(total) * (total + 1));
         }
-        if (!difference) difference=shown-radius;
-        const float distance=radius+*difference*weight;
-        if (distance<1.f || std::abs(distance-radius)<.001f) return false;
-        for(unsigned i=0;i<3;++i) eye[i]=at[i]+(eye[i]-at[i])*(distance/radius);
-        frame=tick; subject=target;
+        if (!difference)
+            difference = shown - radius;
+        const float distance = radius + *difference * weight;
+        if (distance < 1.f || std::abs(distance - radius) < .001f)
+            return false;
+        for (unsigned i = 0; i < 3; ++i)
+            eye[i] = at[i] + (eye[i] - at[i]) * (distance / radius);
+        frame = tick;
+        subject = target;
         return true;
     }
 };
@@ -397,43 +533,57 @@ struct FormOffset {
         std::optional<std::uint64_t> released;
         U32 destination;
     };
+
     std::optional<ScriptedView> handoff;
 
     bool Enabled() const {
-        return target || applied != 0.f || handoff || std::any_of(form_percent.begin(),form_percent.end(),
-            [](const auto& percent){return percent.load(std::memory_order_relaxed) != 0;});
+        return target || applied != 0.f || handoff ||
+               std::any_of(form_percent.begin(), form_percent.end(), [](const auto& percent) {
+                   return percent.load(std::memory_order_relaxed) != 0;
+               });
     }
 
-    template<class M> float Update(M& m,U32 game,U32 player,U32 form,U32 mode,bool gameplay,
-                                   std::uint64_t tick,float radius,float scale) {
-        if (tick < last) *this = {};
-        const auto scene = m.Read(game + 0x148);
+    template <class Memory>
+    float Update(Memory& memory, U32 game, U32 player, U32 form, U32 mode, bool gameplay,
+                 std::uint64_t tick, float radius, float scale) {
+        if (tick < last)
+            *this = {};
+        const auto scene = memory.Read(game + 0x148);
         if (!gameplay) {
             *this = {};
-            if (scene) handoff = ScriptedView{game,*scene & 0xffff,radius,{},form};
+            if (scene)
+                handoff = ScriptedView{game, *scene & 0xffff, radius, {}, form};
             last = tick;
             return 0;
         }
         const int wanted = form_percent[form].load(std::memory_order_relaxed);
         if (handoff) {
-            const bool same = game == handoff->game && scene && (*scene & 0xffff) == handoff->scene &&
+            const bool same = game == handoff->game && scene &&
+                              (*scene & 0xffff) == handoff->scene &&
                               (!handoff->released || form == handoff->destination);
             if (same && applied != wanted && (mode == 0 || mode == 31)) {
-                const auto normal = FormCamera::NormalRadius(m,FormCamera::GameplaySetting,player,form);
+                const auto normal =
+                    FormCamera::NormalRadius(memory, FormCamera::GameplaySetting, player, form);
                 const float goal = normal.value_or(0.f) * scale;
                 const float span = goal - handoff->radius;
-                if (!handoff->released) { handoff->released = tick; handoff->destination = form; }
-                if (normal && radius > 0.f && std::abs(span) > 1.f && tick - *handoff->released < 60) {
+                if (!handoff->released) {
+                    handoff->released = tick;
+                    handoff->destination = form;
+                }
+                if (normal && radius > 0.f && std::abs(span) > 1.f &&
+                    tick - *handoff->released < 60) {
                     const float progress = std::clamp((radius - handoff->radius) / span, 0.f, 1.f);
                     // Interpolate the two *visible radii* over the game's own
                     // movement. Express that result as a percentage for Publish.
                     const float weight = std::clamp(progress * goal / radius, 0.f, 1.f);
                     applied = float(wanted) * weight;
                     last = tick;
-                    if (progress < 1.f && std::abs(radius-goal) > .001f) return applied;
+                    if (progress < 1.f && std::abs(radius - goal) > .001f)
+                        return applied;
                     applied = float(wanted);
                 }
             }
+
             // Resume the regular blend from the last shown framing if gameplay
             // changes cameras, or if a wall keeps the return from finishing.
             handoff.reset();
@@ -461,25 +611,28 @@ struct DekuShoulder {
     std::int64_t last_us = -1, elapsed_us{};
     static constexpr std::int64_t Duration = 150'000;
 
-    template<class M>
-    float Blend(M& m, U32 cam, U32 view, std::int64_t now) {
-        const U32 mode = m.Read(cam + 0x158).value_or(~0u) & 0xffff;
-        if (mode != 4 && last_us < 0) return 0;
-        const U32 game = m.Read(cam + 0xa0).value_or(0);
-        const U32 player = m.Read(game + 0x20dc).value_or(0);
-        const U32 setting = m.Read(cam + 0x154).value_or(0) >> 16;
-        const auto scene = m.Read(game + 0x148);
+    template <class Memory>
+    float Blend(Memory& memory, U32 cam, U32 view, std::int64_t now) {
+        const U32 mode = memory.Read(cam + 0x158).value_or(~0u) & 0xffff;
+        if (mode != 4 && last_us < 0)
+            return 0;
+        const U32 game = memory.Read(cam + 0xa0).value_or(0);
+        const U32 player = memory.Read(game + 0x20dc).value_or(0);
+        const U32 setting = memory.Read(cam + 0x154).value_or(0) >> 16;
+        const auto scene = memory.Read(game + 0x148);
         if (!game || !player || !scene || cam != game + 0x408 || view != game + 0x1f8 ||
-            m.Read(cam + 0xa4) != player || (m.Read(game + 0xa78).value_or(~0u) >> 16) ||
-            (m.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
-            (m.Read(player + 0x1fc).value_or(0) >> 24) != 3 || m.Read(player + 0xdfc) != 0u ||
-            (mode != 4 && mode != 0 && mode != 31 && mode != 9 && mode != 10) ||
-            setting == 8 || setting == 9 || setting == 10) {
+            memory.Read(cam + 0xa4) != player || (memory.Read(game + 0xa78).value_or(~0u) >> 16) ||
+            (memory.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
+            (memory.Read(player + 0x1fc).value_or(0) >> 24) != 3 ||
+            memory.Read(player + 0xdfc) != 0u ||
+            (mode != 4 && mode != 0 && mode != 31 && mode != 9 && mode != 10) || setting == 8 ||
+            setting == 9 || setting == 10) {
             *this = {};
             return 0;
         }
         const GameplayViewHandoff::Owner next{cam, player, 3, *scene & 0xffff};
-        const bool aiming = ThirdPersonAim::Current(m, game, player) == ThirdPersonAim::AimState::Bubble;
+        const bool aiming =
+            ThirdPersonAim::Current(memory, game, player) == ThirdPersonAim::AimState::Bubble;
         if (owner != next || now < last_us || now - last_us > Duration) {
             owner = next;
             elapsed_us = 0;
@@ -488,201 +641,255 @@ struct DekuShoulder {
         const auto dt = now - last_us;
         last_us = now;
         elapsed_us = std::clamp<std::int64_t>(elapsed_us + (aiming ? dt : -dt), 0, Duration);
-        if (!aiming && !elapsed_us) *this = {};
+        if (!aiming && !elapsed_us)
+            *this = {};
         const float t = float(elapsed_us) / Duration;
         return t * t * (3.f - 2.f * t);
     }
 
-    template<class M>
-    bool FloorProbe(M& m, U32 result) const {
+    template <class Memory>
+    bool FloorProbe(Memory& memory, U32 result) const {
         // After a clear lateral sweep, MM3D probes from five units above the
         // endpoint. A floor hit returns that probe origin plus the polygon
         // normal. A hit along the sweep returns the impact point plus normal.
         Vec point, normal;
-        if (!ReadVec(m, result, point) || !ReadVec(m, result + 0xc, normal) || normal[1] <= 0.f)
+        if (!ReadVec(memory, result, point) || !ReadVec(memory, result + 0xc, normal) ||
+            normal[1] <= 0.f)
             return false;
         const Vec probe{requested[0] + normal[0], requested[1] + 5.f + normal[1],
                         requested[2] + normal[2]};
         return Distance(point, probe) < .01f;
     }
 
-    template<class M>
-    bool Request(M& m, U32 view, U32 eye_ptr, U32 at_ptr, U32 up_ptr) {
+    template <class Memory>
+    bool Request(Memory& memory, U32 view, U32 eye_ptr, U32 at_ptr, U32 up_ptr) {
         Vec eye, at, up, head;
-        if (!ReadVec(m, eye_ptr, eye) || !ReadVec(m, at_ptr, at) || !ReadVec(m, up_ptr, up) ||
-            !ReadVec(m, owner[1] + 0x3c, head)) return false;
+        if (!ReadVec(memory, eye_ptr, eye) || !ReadVec(memory, at_ptr, at) ||
+            !ReadVec(memory, up_ptr, up) || !ReadVec(memory, owner[1] + 0x3c, head))
+            return false;
         const float length = Distance(at, eye);
-        if (length < .01f || length > 2000.f) return false;
+        if (length < .01f || length > 2000.f)
+            return false;
         Vec dir;
         float depth = 0;
         for (unsigned i = 0; i < 3; ++i) {
             dir[i] = (at[i] - eye[i]) / length;
             depth += (head[i] - eye[i]) * dir[i];
         }
-        const Vec left{up[1]*dir[2] - up[2]*dir[1], up[2]*dir[0] - up[0]*dir[2],
-                       up[0]*dir[1] - up[1]*dir[0]};
+        const Vec left{up[1] * dir[2] - up[2] * dir[1], up[2] * dir[0] - up[0] * dir[2],
+                       up[0] * dir[1] - up[1] * dir[0]};
         const float norm = Distance(left, {});
         // Projection [5] includes the gameplay FOV. Convert 6% of the
         // displayed width at Deku's head depth to a world-space distance.
-        const float lens = std::bit_cast<float>(m.Read(view + 0xd0).value_or(0));
+        const float lens = std::bit_cast<float>(memory.Read(view + 0xd0).value_or(0));
         if (!(lens > .1f && lens < 20.f && norm > .01f && depth > 0.f && depth < 2000.f))
             return false;
         const float aspect = Widescreen::Active() ? Widescreen::Aspect : Widescreen::NativeAspect;
-        const float zoom = Widescreen::supported_layout.load() ?
-            std::clamp(Widescreen::camera_zoom_out.load(), 1.f, 1.5f) : 1.f;
+        const float zoom = Widescreen::supported_layout.load()
+                               ? std::clamp(Widescreen::camera_zoom_out.load(), 1.f, 1.5f)
+                               : 1.f;
         const float shift = .06f * 2.f * depth * aspect * zoom / lens;
-        if (!std::isfinite(shift)) return false;
-        for (unsigned i = 0; i < 3; ++i) requested[i] = eye[i] + left[i] * (shift / norm);
+        if (!std::isfinite(shift))
+            return false;
+        for (unsigned i = 0; i < 3; ++i)
+            requested[i] = eye[i] + left[i] * (shift / norm);
         return true;
     }
 };
 
 constexpr U32 ViewScratch = 0x38, DistanceCookie = 0x44495354, ShoulderCookie = 0x44454b55;
 
-template<class M, class R, class F>
-void QueryWall(M& m, R& r, F& fp, const Site& site, U32 base, U32 cookie, U32 pivot, const Vec& eye) {
-    WriteVec(m, base, eye);
-    m.Write(base + 0x28, base ^ cookie);
-    m.Write(base + 0x2c, r[4]);
-    m.Write(base + 0x30, r[0]);
-    r[0] = r[4];
-    r[1] = pivot;
-    r[2] = base;
-    r[3] = 0;
+template <class Memory, class Registers, class FloatRegisters>
+void QueryWall(Memory& memory, Registers& regs, FloatRegisters& fp, const Site& site, U32 base,
+               U32 cookie, U32 pivot, const Vec& eye) {
+    WriteVec(memory, base, eye);
+    memory.Write(base + 0x28, base ^ cookie);
+    memory.Write(base + 0x2c, regs[4]);
+    memory.Write(base + 0x30, regs[0]);
+    regs[0] = regs[4];
+    regs[1] = pivot;
+    regs[2] = base;
+    regs[3] = 0;
     fp[0] = std::bit_cast<U32>(14.8f);
-    r[13] = base;
-    r[14] = site.publish;
-    r[15] = site.collision;
+    regs[13] = base;
+    regs[14] = site.publish;
+    regs[15] = site.collision;
 }
 
-template<class M, class R> void RestoreView(M& m, R& r, const Site& site, U32 sp) {
-    m.Write(sp + 0x28, 0);
+template <class Memory, class Registers>
+void RestoreView(Memory& memory, Registers& regs, const Site& site, U32 sp) {
+    memory.Write(sp + 0x28, 0);
     const U32 parent = sp + ViewScratch;
-    r[13] = parent;
-    r[0] = m.Read(sp + 0x30).value();
-    r[1] = parent + 0x34;
-    r[2] = parent + 0x40;
-    r[3] = parent + 0x28;
-    r[14] = site.publish + 4;
-    r[15] = site.look_at;
+    regs[13] = parent;
+    regs[0] = memory.Read(sp + 0x30).value();
+    regs[1] = parent + 0x34;
+    regs[2] = parent + 0x40;
+    regs[3] = parent + 0x28;
+    regs[14] = site.publish + 4;
+    regs[15] = site.look_at;
 }
 
-template<class M, class R, class F> void PublishDistance(M& m, R& r, F& fp, const Site& site, FormOffset& form_offset, GameplayViewHandoff& view,
-    WallRecovery* scaled_recovery=nullptr,std::uint64_t tick=0) {
+template <class Memory, class Registers, class FloatRegisters>
+void PublishDistance(Memory& memory, Registers& regs, FloatRegisters& fp, const Site& site,
+                     FormOffset& form_offset, GameplayViewHandoff& view,
+                     WallRecovery* scaled_recovery = nullptr, std::uint64_t tick = 0) {
     constexpr U32 scratch = ViewScratch, cookie = DistanceCookie;
-    const U32 sp = r[13], cam = r[4];
-    const bool returning = m.Read(sp + 0x28) == (sp ^ cookie) && m.Read(sp + 0x2c) == cam;
+    const U32 sp = regs[13], cam = regs[4];
+    const bool returning = memory.Read(sp + 0x28) == (sp ^ cookie) && memory.Read(sp + 0x2c) == cam;
     // Execute the displaced BL on every ordinary path. The collision query
     // returns to this site with its result and continuation on the guest stack.
-    r[14] = site.publish + 4;
-    r[15] = site.look_at;
+    regs[14] = site.publish + 4;
+    regs[15] = site.look_at;
     if (returning) {
         Vec tested;
         const U32 parent = sp + scratch;
-        if (ReadVec(m, sp, tested)) {
-            if(scaled_recovery)scaled_recovery->Finish(r[0]!=0,tested);
-            WriteVec(m, parent + 0x34, tested);
+        if (ReadVec(memory, sp, tested)) {
+            if (scaled_recovery)
+                scaled_recovery->Finish(regs[0] != 0, tested);
+            WriteVec(memory, parent + 0x34, tested);
             Vec pivot;
-            if (view.owner[0]==cam && view.frame==tick && ReadVec(m,parent+0x40,pivot)) {
-                const float shown=Distance(tested,pivot);
-                if (!view.subject && !view.fixed) { view.shown=shown; view.visible_eye=tested; }
-                else if (form_offset.handoff) form_offset.handoff->radius=shown;
+            if (view.owner[0] == cam && view.frame == tick &&
+                ReadVec(memory, parent + 0x40, pivot)) {
+                const float shown = Distance(tested, pivot);
+                if (!view.subject && !view.fixed) {
+                    view.shown = shown;
+                    view.visible_eye = tested;
+                } else if (form_offset.handoff)
+                    form_offset.handoff->radius = shown;
             }
         }
-        RestoreView(m, r, site, sp);
+        RestoreView(memory, regs, site, sp);
         return;
     }
     const float scale = multiplier.load(std::memory_order_relaxed);
     const bool match_orbit = FormCamera::use_c_stick_distance.load(std::memory_order_relaxed);
     const bool form_enabled = form_offset.Enabled();
-    if (!std::isfinite(scale) || scale<Minimum || scale>Maximum ||
-        (scale==1.f && !match_orbit && !form_enabled)) { view={}; return; }
-    Vec eye, at;
-    if (!ReadVec(m, r[1], eye) || !ReadVec(m, r[2], at)) return;
-    const U32 game=m.Read(cam+0xa0).value_or(0);
-    if (!game || ((m.Read(game+0x13c).value_or(0)>>8)&255)!=4) return;
-    const U32 index=m.Read(game+0xa78).value_or(~0u)>>16;
-    if (index>=4 || cam!=game+0x408+index*0x198) return;
-    const U32 player=m.Read(game+0x20dc).value_or(0);
-    if (!player || (m.Read(player).value_or(~0u)&0xffffff)!=0x020000) return;
-    const U32 form=m.Read(player+0x1fc).value_or(~0u)>>24;
-    if (form>=Forms.size()) return;
-    const U32 mode=m.Read(cam+0x158).value_or(~0u)&0xffff;
-    const U32 setting=m.Read(cam+0x154).value_or(0)>>16;
-    const auto scene=m.Read(game+0x148);
-    const GameplayViewHandoff::Owner owner{game+0x408,player,form,scene.value_or(~0u)&0xffff};
-    const bool gameplay=GameplayDistanceView(m,cam,player,index,setting,mode,
-        scene && view.ContinuesOrbit(owner,tick,setting,mode));
-    const Vec native_eye=eye;
-    const bool adjusted=gameplay && (scale!=1.f || match_orbit) && AdjustEye(m,cam,scale,at,eye,match_orbit);
-    const float percent=form_enabled ? form_offset.Update(m,game,player,form,mode,gameplay,tick,Distance(eye,at),scale) : 0.f;
-    if (percent != 0.f) {
-        const float factor = 1.f + percent / 100.f;
-        for (unsigned i = 0; i < 3; ++i) eye[i] = at[i] + (eye[i] - at[i]) * factor;
-    }
-    if (index!=0 && scene && view.CopiesGameplayEye(owner,tick,cam,at,eye)) {
-        WriteVec(m,r[1],view.visible_eye);
-        if(form_offset.handoff)form_offset.handoff->radius=Distance(view.visible_eye,at);
+    if (!std::isfinite(scale) || scale < Minimum || scale > Maximum ||
+        (scale == 1.f && !match_orbit && !form_enabled)) {
+        view = {};
         return;
     }
-    const bool handoff=!gameplay && index==0 && scene && m.Read(cam+0xa4)==player &&
-        ((mode==11 && view.Adjust(m,owner,setting,tick,at,eye)) ||
-         (mode==0 && view.HoldEye(m,owner,setting,tick,at,eye)));
-    if (!handoff) view={};
-    if (!adjusted && percent==0.f && !handoff) return;
+    Vec eye, at;
+    if (!ReadVec(memory, regs[1], eye) || !ReadVec(memory, regs[2], at))
+        return;
+    const U32 game = memory.Read(cam + 0xa0).value_or(0);
+    if (!game || ((memory.Read(game + 0x13c).value_or(0) >> 8) & 255) != 4)
+        return;
+    const U32 index = memory.Read(game + 0xa78).value_or(~0u) >> 16;
+    if (index >= 4 || cam != game + 0x408 + index * 0x198)
+        return;
+    const U32 player = memory.Read(game + 0x20dc).value_or(0);
+    if (!player || (memory.Read(player).value_or(~0u) & 0xffffff) != 0x020000)
+        return;
+    const U32 form = memory.Read(player + 0x1fc).value_or(~0u) >> 24;
+    if (form >= Forms.size())
+        return;
+    const U32 mode = memory.Read(cam + 0x158).value_or(~0u) & 0xffff;
+    const U32 setting = memory.Read(cam + 0x154).value_or(0) >> 16;
+    const auto scene = memory.Read(game + 0x148);
+    const GameplayViewHandoff::Owner owner{game + 0x408, player, form,
+                                           scene.value_or(~0u) & 0xffff};
+    const bool gameplay =
+        GameplayDistanceView(memory, cam, player, index, setting, mode,
+                             scene && view.ContinuesOrbit(owner, tick, setting, mode));
+    const Vec native_eye = eye;
+    const bool adjusted = gameplay && (scale != 1.f || match_orbit) &&
+                          AdjustEye(memory, cam, scale, at, eye, match_orbit);
+    const float percent = form_enabled
+                              ? form_offset.Update(memory, game, player, form, mode, gameplay, tick,
+                                                   Distance(eye, at), scale)
+                              : 0.f;
+    if (percent != 0.f) {
+        const float factor = 1.f + percent / 100.f;
+        for (unsigned i = 0; i < 3; ++i)
+            eye[i] = at[i] + (eye[i] - at[i]) * factor;
+    }
+    if (index != 0 && scene && view.CopiesGameplayEye(owner, tick, cam, at, eye)) {
+        WriteVec(memory, regs[1], view.visible_eye);
+        if (form_offset.handoff)
+            form_offset.handoff->radius = Distance(view.visible_eye, at);
+        return;
+    }
+    const bool handoff = !gameplay && index == 0 && scene && memory.Read(cam + 0xa4) == player &&
+                         ((mode == 11 && view.Adjust(memory, owner, setting, tick, at, eye)) ||
+                          (mode == 0 && view.HoldEye(memory, owner, setting, tick, at, eye)));
+    if (!handoff)
+        view = {};
+    if (!adjusted && percent == 0.f && !handoff)
+        return;
     // The same 0x28-byte wall query used by MM3D's orbit camera can shorten
     // the requested ray. The view gets the result; simulation keeps its own
     // unscaled eye, so the multiplier cannot compound on later updates.
-    if (sp < scratch || (sp & 3)) return;
+    if (sp < scratch || (sp & 3))
+        return;
     const U32 base = sp - scratch;
-    for (unsigned i = 0; i < scratch; i += 4) if (!m.Read(base + i)) return;
-    if(scaled_recovery) {
-        if(auto id=OrbitOwner(m,cam))scaled_recovery->Begin(*id,tick,at,eye);
-        else *scaled_recovery={};
+    for (unsigned i = 0; i < scratch; i += 4)
+        if (!memory.Read(base + i))
+            return;
+    if (scaled_recovery) {
+        if (auto id = OrbitOwner(memory, cam))
+            scaled_recovery->Begin(*id, tick, at, eye);
+        else
+            *scaled_recovery = {};
     }
     if (gameplay && scene) {
-        view.owner=owner;view.frame=tick;view.native_eye=native_eye;view.native_at=at;
-        view.gameplay_mode=mode;view.gameplay_setting=setting;
+        view.owner = owner;
+        view.frame = tick;
+        view.native_eye = native_eye;
+        view.native_at = at;
+        view.gameplay_mode = mode;
+        view.gameplay_setting = setting;
     }
-    QueryWall(m, r, fp, site, base, cookie, r[2], eye);
+    QueryWall(memory, regs, fp, site, base, cookie, regs[2], eye);
 }
 
-template<class M, class R, class F>
-void Publish(M& m, R& r, F& fp, const Site& site, FormOffset& form_offset, GameplayViewHandoff& view,
-             WallRecovery* scaled_recovery=nullptr, std::uint64_t tick=0,
-             DekuShoulder* shoulder=nullptr, std::int64_t now_us=0) {
-    const U32 sp = r[13];
-    if (shoulder && m.Read(sp + 0x28) == (sp ^ ShoulderCookie) && m.Read(sp + 0x2c) == r[4]) {
-        const bool blocked = r[0] != 0;
-        RestoreView(m, r, site, sp);
+template <class Memory, class Registers, class FloatRegisters>
+void Publish(Memory& memory, Registers& regs, FloatRegisters& fp, const Site& site,
+             FormOffset& form_offset, GameplayViewHandoff& view,
+             WallRecovery* scaled_recovery = nullptr, std::uint64_t tick = 0,
+             DekuShoulder* shoulder = nullptr, std::int64_t now_us = 0) {
+    const U32 sp = regs[13];
+    if (shoulder && memory.Read(sp + 0x28) == (sp ^ ShoulderCookie) &&
+        memory.Read(sp + 0x2c) == regs[4]) {
+        const bool blocked = regs[0] != 0;
+        RestoreView(memory, regs, site, sp);
         // Keep native camera height on floor contact. A real obstruction
         // still cancels the lateral shift and restarts the blend when clear.
         Vec eye, at;
-        if (!ThirdPersonAim::enabled.load() || (blocked && !shoulder->FloorProbe(m, sp)) ||
-            !ReadVec(m, r[1], eye) || !ReadVec(m, r[2], at)) {
+        if (!ThirdPersonAim::enabled.load() || (blocked && !shoulder->FloorProbe(memory, sp)) ||
+            !ReadVec(memory, regs[1], eye) || !ReadVec(memory, regs[2], at)) {
             shoulder->elapsed_us = 0;
             return;
         }
-        const float blend = std::bit_cast<float>(m.Read(sp + 0x34).value_or(0));
-        if (!(blend > 0.f && blend <= 1.f)) return;
+        const float blend = std::bit_cast<float>(memory.Read(sp + 0x34).value_or(0));
+        if (!(blend > 0.f && blend <= 1.f))
+            return;
         for (unsigned i = 0; i < 3; ++i) {
             const float delta = (shoulder->requested[i] - eye[i]) * blend;
             eye[i] += delta;
             at[i] += delta;
         }
-        WriteVec(m, r[1], eye);
-        WriteVec(m, r[2], at);
+        WriteVec(memory, regs[1], eye);
+        WriteVec(memory, regs[2], at);
         return;
     }
-    PublishDistance(m, r, fp, site, form_offset, view, scaled_recovery, tick);
-    if (!shoulder || r[15] != site.look_at) return;
-    if (!ThirdPersonAim::enabled.load()) { *shoulder = {}; return; }
-    const float blend = shoulder->Blend(m, r[4], r[0], now_us);
-    if (blend <= 0.f || r[13] < ViewScratch || (r[13] & 3)) return;
-    if (!shoulder->Request(m, r[0], r[1], r[2], r[3])) return;
-    const U32 base = r[13] - ViewScratch;
-    for (unsigned i = 0; i < ViewScratch; i += 4) if (!m.Read(base + i)) return;
-    m.Write(base + 0x34, std::bit_cast<U32>(blend));
-    QueryWall(m, r, fp, site, base, ShoulderCookie, r[1], shoulder->requested);
+    PublishDistance(memory, regs, fp, site, form_offset, view, scaled_recovery, tick);
+    if (!shoulder || regs[15] != site.look_at)
+        return;
+    if (!ThirdPersonAim::enabled.load()) {
+        *shoulder = {};
+        return;
+    }
+    const float blend = shoulder->Blend(memory, regs[4], regs[0], now_us);
+    if (blend <= 0.f || regs[13] < ViewScratch || (regs[13] & 3))
+        return;
+    if (!shoulder->Request(memory, regs[0], regs[1], regs[2], regs[3]))
+        return;
+    const U32 base = regs[13] - ViewScratch;
+    for (unsigned i = 0; i < ViewScratch; i += 4)
+        if (!memory.Read(base + i))
+            return;
+    memory.Write(base + 0x34, std::bit_cast<U32>(blend));
+    QueryWall(memory, regs, fp, site, base, ShoulderCookie, regs[1], shoulder->requested);
 }
 } // namespace MM3D::CameraDistance
