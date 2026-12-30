@@ -1564,7 +1564,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     changed |= ImGui::SliderInt("Bloom intensity", &settings.bloom_intensity, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 }
             }
-            if ((!player_menu || authoring) && ImGui::CollapsingHeader("Color grading")) {
+            if (!player_menu && ImGui::CollapsingHeader("Color grading")) {
                 ImGui::TextWrapped("Applies to the 3D world throughout the game. Requires Vulkan.");
                 auto& grade = settings.color_grading;
                 const auto slider = [&](const char* label, std::int8_t& value, const char* hint,
