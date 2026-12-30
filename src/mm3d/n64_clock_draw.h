@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <numbers>
+#include <QDir>
 #include <QImageReader>
 #include <imgui.h>
 #include "common/math_util.h"
@@ -22,70 +23,34 @@ struct Art : Sprites {
     };
 
     using Tiles = std::array<Tile, Count>;
-    using Images = std::array<QImage, Count>;
-    Tiles originals{}, replacements{};
-    bool reserved = false, originals_ready = false, replacements_ready = false;
-
-    const Tiles* Select(bool custom_textures) const {
-        if (custom_textures && replacements_ready)
-            return &replacements;
-        return originals_ready ? &originals : nullptr;
-    }
+    Tiles tiles{};
+    bool ready = false;
 
     void Invalidate() {
-        originals_ready = replacements_ready = false;
+        ready = false;
     }
 
-    // Optional local files only. Upscaled replacements occupy the same
-    // logical rectangle as their original, even in a mixed-resolution set.
-    void Load(ImFontAtlas& atlas, const QString& directory, const QString& texture_directory) {
+    // Keep one set of slots large enough for any accepted scale. Reimporting
+    // only updates pixels and UVs, so other HUD rectangles never move.
+    void Load(ImFontAtlas& atlas, const QString& directory) {
         Invalidate();
-        const QString overrides = texture_directory + QString::fromLatin1(TextureFolder) + "/";
-        Images images, custom;
-        for (int i = 0; i < Count; ++i) {
-            const auto [name, w, h] = Describe(i);
-            const auto read = [&](const QString& file) -> QImage {
-                QImageReader reader(file, "png");
-                return ReadPng(i, reader);
-            };
-            const QString file = name + ".png";
-            images[i] = read(directory + file);
-            custom[i] = read(overrides + file);
-            if (custom[i].isNull())
-                custom[i] = read(overrides + RiceFile(i));
-            if (custom[i].isNull())
-                custom[i] = read(directory + "hd/" + file);
-            // A manually upscaled file in the import directory is also HD art.
-            if (!images[i].isNull() && images[i].size() != QSize(w, h)) {
-                if (custom[i].isNull())
-                    custom[i] = images[i];
-                images[i] = {};
-            }
-
-            // Keep both versions in the same atlas for live texture toggles.
-            // Reserve native slots even before the first import.
-            if (!reserved) {
-                originals[i] = {atlas.AddCustomRectRegular(w + 2, h + 2), float(w), float(h)};
-                if (!custom[i].isNull())
-                    replacements[i] = {
-                        atlas.AddCustomRectRegular(custom[i].width() + 2, custom[i].height() + 2),
-                        float(w), float(h)};
+        if (tiles.front().id < 0) {
+            for (int i = 0; i < Count; ++i) {
+                const auto part = Describe(i);
+                const auto id = atlas.AddCustomRectRegular(part.w * MaxScale + 2, part.h * MaxScale + 2);
+                tiles[i] = {id, float(part.w), float(part.h)};
             }
         }
-        reserved = true;
+        const QDir folder(directory);
         unsigned char* pixels;
         int width, height;
         atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
-        originals_ready = replacements_ready = true;
         for (int i = 0; i < Count; ++i) {
-            const bool original = Fill(atlas, originals[i], images[i], pixels, width, height);
-            originals_ready &= original;
-            if (replacements[i].id == originals[i].id ||
-                !Fill(atlas, replacements[i], custom[i], pixels, width, height)) {
-                replacements[i] = originals[i];
-                replacements_ready &= original;
-            }
+            QImageReader reader(folder.filePath(Describe(i).name + ".png"), "png");
+            if (!Fill(atlas, tiles[i], ReadPng(i, reader), pixels, width, height))
+                return;
         }
+        ready = true;
     }
 
     static bool Fill(ImFontAtlas& atlas, Tile& tile, const QImage& image, unsigned char* pixels,

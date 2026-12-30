@@ -24,7 +24,7 @@ struct Sprites {
     };
 
     // N64 Rice texture IDs, in Sprite order. The clock uses 12 in place of 0.
-    // Scope these aliases to the game's dedicated n64-clock-hd folder.
+    // Only the importer reads Rice names. Installed files use Describe().
     static QString RiceFile(int i) {
         static constexpr const char* ids[] = {
             "9B964006", "C453BD2B", "462949A7", "A3C9D775", "87315E8F", "F1B3E7A5", "2D63FD92",
@@ -45,6 +45,29 @@ struct Sprites {
             .arg(QString::fromLatin1(ids[i]), QString::fromLatin1(format));
     }
 
+    // 2Ship packs also include 3DS clock art and hours 13–24. Match only the
+    // original clock symbols from parameter_static and week_static.
+    static QString TwoShipFile(int i) {
+        static constexpr const char* face[] = {
+            "Diamond", "MoonHour", "SunHour", "Border", "HourLines", "StarMinute",
+        };
+        static constexpr const char* days[] = {"1st", "2nd", "Final"};
+        static_assert(std::size(face) == Hour && std::size(days) == Count - Day);
+        if (i < Hour)
+            return QStringLiteral("gThreeDayClock%1Tex.png").arg(QString::fromLatin1(face[i]));
+        if (i < Digit)
+            return QStringLiteral("gThreeDayClockHour%1Tex.png").arg(i == Hour ? 12 : i - Hour);
+        if (i < Colon)
+            return QStringLiteral("gFinalHoursClockDigit%1Tex.png").arg(i - Digit);
+        if (i == Colon)
+            return QStringLiteral("gFinalHoursClockColonTex.png");
+        if (i == Frame)
+            return QStringLiteral("gFinalHoursClockFrameTex.png");
+        return QStringLiteral("gClockDay%1Tex.png").arg(QString::fromLatin1(days[i - Day]));
+    }
+
+    static constexpr int MaxScale = 8;
+
     // Import and rendering must agree on which PNGs the HUD can display.
     static QImage ReadPng(int i, QImageReader& reader) {
         const auto [name, w, h] = Describe(i);
@@ -53,7 +76,7 @@ struct Sprites {
         // Sample the native 64x48 area without changing the PNG.
         if (i == Border && size == QSize(512, 400))
             reader.setClipRect(QRect(0, 0, 512, 384));
-        else if (size.width() < w || size.width() > w * 8 || size.width() % w ||
+        else if (size.width() < w || size.width() > w * MaxScale || size.width() % w ||
                  size.height() != h * (size.width() / w))
             return {};
         return reader.read().convertToFormat(QImage::Format_RGBA8888);

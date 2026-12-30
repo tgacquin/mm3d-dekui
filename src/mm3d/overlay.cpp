@@ -668,7 +668,6 @@ struct Overlay::Impl {
     std::shared_ptr<HudPreset::Dialog> hud_dialog;
     QString hud_preset_status;
     std::future<QString> clock_import;
-    bool importing_hd_clock = false;
 #endif
     QString clock_status;
     QString active_profile;
@@ -696,11 +695,11 @@ struct Overlay::Impl {
     std::mutex* submit_mutex{};
     vk::Sampler nearest_sampler{};
     VkDescriptorSet nearest_font_set{};
-    static QString TextureDirectory() {
-        return QtUserPath(FileUtil::UserPath::LoadDir) + "textures/" + TitleDirectory() + "/";
+    QString ClockDirectory() const {
+        return directory + QString::fromLatin1(N64Clock::TextureFolder);
     }
     void LoadClock() {
-        clock_art.Load(*ImGui::GetIO().Fonts, directory + "n64-clock/", TextureDirectory());
+        clock_art.Load(*ImGui::GetIO().Fonts, ClockDirectory());
     }
     bool UploadFonts() {
         // Rebuilding waits for prior draws and replaces the atlas image view.
@@ -981,13 +980,10 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         const auto dialog = std::move(state.hud_dialog);
         if (!dialog->path.isEmpty()) {
             using Action = HudPreset::Action;
-            if (dialog->action == Action::ImportClock || dialog->action == Action::ImportClockFolder ||
-                dialog->action == Action::ImportClockZip) {
-                const bool hd = dialog->action != Action::ImportClock;
-                state.importing_hd_clock = hd;
-                state.clock_status = hd ? "Importing HD clock..." : "Importing N64 clock...";
-                state.clock_import = std::async(std::launch::async, hd ? N64Clock::ImportHd : N64Clock::Import,
-                    dialog->path, hd ? state.TextureDirectory() : state.directory + "n64-clock");
+            if (dialog->action == Action::ImportClockFile || dialog->action == Action::ImportClockFolder) {
+                state.clock_status = "Importing clock textures...";
+                state.clock_import = std::async(std::launch::async, N64Clock::Import,
+                                                dialog->path, state.ClockDirectory());
             } else if (dialog->action == HudPreset::Action::ImportHud) {
                 const auto error = HudPreset::Import(state.settings, dialog->path,
                                                      state.directory + "presentation.json");
@@ -1075,13 +1071,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     if (state.clock_import.valid() &&
         state.clock_import.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         state.clock_status = state.clock_import.get();
-        if (state.clock_status.isEmpty() && state.importing_hd_clock) {
-            // Unlike the native slots, HD rectangles are sized when the atlas is created.
-            state.clock_status = "HD clock imported. Restart the game, then enable Graphics > "
-                                 "Use custom textures and HUD > Elements > Clock > N64 clock.";
-        } else if (state.clock_status.isEmpty()) {
+        if (state.clock_status.isEmpty()) {
             state.LoadClock();
-            add_clock = state.clock_art.originals_ready;
+            add_clock = state.clock_art.ready;
             if (!add_clock)
                 state.clock_status = "Clock saved. Restart the game to load the textures.";
         }
@@ -1127,6 +1119,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             state.cursor_uploaded|=add_cursor;
             state.reticle_uploaded|=add_reticle;
             if (add_clock) {
+                state.clock_status = "Clock textures imported.";
                 state.settings.player_hud.use_n64_clock = true;
                 if (!state.settings.Save(state.directory + "presentation.json"))
                     state.clock_status = "Clock imported, but the setting could not be saved.";
@@ -1203,7 +1196,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
         }
     }
-    const auto* clock_tiles=state.clock_art.Select(::Settings::values.custom_textures.GetValue());
+    const auto* clock_tiles = state.clock_art.ready ? &state.clock_art.tiles : nullptr;
     const bool draw_clock=clock_tiles && N64Clock::enabled.load() && top.GetWidth() && top.GetHeight();
     if(draw_clock || (NameKeyboard::ready && keyboard.fade>0)) {
         const auto filtering=HudSampling::active.load(std::memory_order_relaxed);
@@ -1876,24 +1869,16 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             }
 #ifndef __ANDROID__
                             if (i == HudAdjustments::Clock && !authoring) {
-                                if (!state.clock_art.originals_ready) {
-                                    ImGui::BeginDisabled(bool(state.hud_dialog) || state.clock_import.valid());
-                                    if (ImGui::Button("Import N64 clock...")) {
-                                        state.clock_status.clear();
-                                        state.hud_dialog = HudPreset::RequestDialog(HudPreset::Action::ImportClock);
-                                    }
-                                    ImGui::EndDisabled();
-                                    ImGui::TextWrapped("Choose your US Majora's Mask N64 ROM or ZIP once. "
-                                                       "DekUI keeps only the clock textures.");
-                                }
                                 ImGui::BeginDisabled(bool(state.hud_dialog) || state.clock_import.valid());
-                                if (ImGui::Button("Import HD clock..."))
-                                    ImGui::OpenPopup("HD clock source");
-                                hover_help("Select a ZIP or folder. A complete pack replaces only the 33 HD clock textures.");
-                                if (ImGui::BeginPopup("HD clock source")) {
+                                if (ImGui::Button("Import clock textures..."))
+                                    ImGui::OpenPopup("Clock texture source");
+                                hover_help("Select a US Majora's Mask N64 ROM, ZIP, or PNG pack folder. "
+                                           "A successful import replaces all 33 clock textures.\n"
+                                           "For MM Reloaded, choose the full 2Ship or GLideN64 / rt64 Source PNG pack.");
+                                if (ImGui::BeginPopup("Clock texture source")) {
                                     using Action = HudPreset::Action;
-                                    if (ImGui::MenuItem("Choose ZIP..."))
-                                        state.hud_dialog = HudPreset::RequestDialog(Action::ImportClockZip);
+                                    if (ImGui::MenuItem("Choose file..."))
+                                        state.hud_dialog = HudPreset::RequestDialog(Action::ImportClockFile);
                                     if (ImGui::MenuItem("Choose folder..."))
                                         state.hud_dialog = HudPreset::RequestDialog(Action::ImportClockFolder);
                                     ImGui::EndPopup();
@@ -1903,12 +1888,12 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                     ImGui::TextWrapped("%s", state.clock_status.toUtf8().constData());
                                 if (ImGui::Button("Open clock texture folder"))
                                     N64Clock::open_texture_folder = true;
-                                hover_help("Put replacement clock PNGs here and restart the game. Enable Use custom textures to display them.");
+                                hover_help("Opens the folder containing the imported clock PNGs. Restart after manual edits.");
                             }
 #endif
                             if(i==HudAdjustments::Clock && (clock_tiles || hud.use_n64_clock || authoring)) {
                                 changed|=ImGui::Checkbox("N64 clock",&hud.use_n64_clock);
-                                hover_help("Uses the imported N64 clock. Turn on Use custom textures to display replacement clock artwork.");
+                                hover_help("Uses the imported clock textures. Turn off to use the MM3D clock.");
                                 if(hud.use_n64_clock) {
                                     auto& dial=layout.n64_clock;
                                     const auto& base=initial.n64_clock;

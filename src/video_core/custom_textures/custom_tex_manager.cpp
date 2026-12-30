@@ -17,7 +17,6 @@
 #include "video_core/custom_textures/custom_tex_manager.h"
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/keyboard_texture.h"
-#include "mm3d/n64_clock.h"
 #include "mm3d/notebook_popup_paper.h"
 #include "mm3d/notebook_popups.h"
 #include "mm3d/region.h"
@@ -448,16 +447,6 @@ std::vector<FileUtil::FSTEntry> CustomTexManager::GetTextures(u64 title_id) {
     FileUtil::FSTEntry texture_dir;
     std::vector<FileUtil::FSTEntry> textures;
     FileUtil::ScanDirectoryTree(load_path, texture_dir, 64);
-#ifdef ENABLE_MM3D_PRESENTATION
-    // pack.json aliases are keyed by basename. Exclude only the clock folder
-    // at the title root so a clock sprite cannot replace an unrelated map.
-    if (MM3D::Region::Supported(title_id)) {
-        std::erase_if(texture_dir.children, [](const auto& entry) {
-            return entry.isDirectory &&
-                   Common::ToLower(entry.virtualName) == MM3D::N64Clock::TextureFolder;
-        });
-    }
-#endif
     FileUtil::GetAllFilesFromNestedEntries(texture_dir, textures);
     return textures;
 }

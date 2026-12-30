@@ -8,7 +8,7 @@
 
 namespace MM3D::N64Clock {
 
-inline constexpr char TextureFolder[] = "n64-clock-hd";
+inline constexpr char TextureFolder[] = "n64-clock";
 
 // The guest draw hook never suppresses a clock until the host
 // has loaded all sprites and has a supported top-screen viewport.

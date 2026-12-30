@@ -58,165 +58,123 @@ static void WritePack(const QString& path, const QString& source) {
     Require(file.open(QIODevice::WriteOnly) && file.write(zip) == zip.size(), "write ZIP fixture");
 }
 
-static void TestHdImport(const QString& source, const QString& originals, const QString& external) {
-    QTemporaryDir destination;
-    Require(destination.isValid(), "HD test directory");
-    const auto root = destination.path() + "/";
-    const auto folder = root + TextureFolder + "/";
-    const auto zip = root + "clock.zip";
-    WritePack(zip, source);
-    const auto install = [&](const QString& path) {
-        const auto error = ImportHd(path, root);
-        Require(error.isEmpty(), error);
-        Require(QDir(folder).entryList(QDir::Files).size() == Art::Count, "only clock sprites installed");
-        ImFontAtlas atlas;
-        atlas.AddFontDefault();
-        Art art;
-        art.Load(atlas, originals, root);
-        Require(art.Select(true) == &art.replacements && art.Select(false) == &art.originals,
-                "imported clock switches with custom textures");
-        for (int i = 0; i < Art::Count; ++i)
-            Require(art.replacements[i].id != art.originals[i].id, "all HD sprites loaded");
-    };
-    install(zip);
-    const auto diamond = folder + "diamond.png";
-    const QImage before(diamond);
-    const auto installed_moon = folder + "moon_hour.png";
-    const QImage before_moon(installed_moon);
-    const auto moon = source + Art::RiceFile(Art::Moon);
-    Require(QFile::rename(moon, moon + ".bak"), "remove one source sprite");
-    const auto missing = ImportHd(source, root);
-    Require(missing.contains("moon_hour.png") && QImage(installed_moon) == before_moon,
-            "missing sprite reported without replacing installed clock");
-    QImage wrong_size(13, 13, QImage::Format_RGB32);
-    wrong_size.fill(Qt::red);
-    Require(wrong_size.save(moon) && !ImportHd(source, root).isEmpty() && QImage(diamond) == before, "reject wrong dimensions");
-    Require(QFile::remove(moon) && QFile::rename(moon + ".bak", moon), "restore source");
-    Require(QFile::remove(diamond), "simulate incomplete install");
-    install(source);
-    Require(QImage(diamond) == before, "folder import repairs the HD clock");
-    if (!external.isEmpty())
-        install(external);
-}
-
 int main(int argc, char** argv) {
     QTemporaryDir temp;
     Require(temp.isValid(), "temp");
-    const auto dir = temp.filePath("n64-clock/");
-    const auto root = temp.path() + "/";
+    const auto dir = temp.filePath(TextureFolder);
+    const QDir installed(dir);
     QFile bad(temp.filePath("bad.zip"));
     Require(bad.open(QIODevice::WriteOnly), "bad fixture");
     bad.write("PK\x03\x04truncated");
     bad.close();
-    Require(!Import(bad.fileName(), dir).isEmpty() && !QDir(dir).exists(), "reject truncated ZIP");
-    Require(!ImportHd(bad.fileName(), root).isEmpty(), "reject truncated HD ZIP");
-    Require(bad.resize(32 * 1024 * 1024) && !Import(bad.fileName(), dir).isEmpty() &&
-            !QDir(dir).exists(), "reject unrelated ROMs before writing files");
+    Require(!Import(bad.fileName(), dir).isEmpty() && !installed.exists(), "reject truncated ZIP");
+    Require(bad.resize(0) && bad.resize(32 * 1024 * 1024) && !Import(bad.fileName(), dir).isEmpty() &&
+            !installed.exists(), "reject unrelated ROMs before writing files");
+
+    const auto native = temp.filePath("native/");
+    const auto pack = temp.filePath("pack/");
+    const auto source = pack + "nested/UI/";
+    Require(QDir().mkpath(native) && QDir().mkpath(source), "create test sources");
+    for (int i = 0; i < Art::Count; ++i) {
+        const auto part = Art::Describe(i);
+        QImage base(part.w, part.h, QImage::Format_ARGB32);
+        base.fill(Qt::cyan);
+        Require(base.save(native + part.name + ".png"), part.name);
+        QImage hd(part.w * 8, i == Art::Border ? 400 : part.h * 8, QImage::Format_RGBA8888);
+        hd.fill(qRgb(i, 0, 0));
+        Require(hd.save(source + Art::RiceFile(i)), part.name);
+    }
+    const auto zip = temp.filePath("clock.zip");
+    WritePack(zip, source);
 
     ImGui::CreateContext();
     ImFontAtlas atlas;
     atlas.AddFontDefault();
     Art art;
-    art.Load(atlas, dir, root);
-    Require(!art.Select(false) && !art.Select(true), "keep native clock before import");
+    art.Load(atlas, dir);
+    Require(!art.ready, "use MM3D clock before import");
     unsigned char* pixels;
     int width, height;
     atlas.GetTexDataAsRGBA32(&pixels, &width, &height);
     const auto count = atlas.CustomRects.Size;
-    // Optionally verify a local ROM against an independent set of PNGs.
-    if (argc >= 3) {
-        const auto error = Import(QString::fromUtf8(argv[1]), dir);
+    const auto install = [&](const QString& path, int scale = 0) {
+        const auto error = Import(path, dir);
         Require(error.isEmpty(), error);
-        Require(QDir(dir).entryList(QDir::Files).size() == Art::Count, "only clock PNGs");
+        Require(QDir(dir).entryList(QDir::Files).size() == Art::Count, "one complete set");
+        art.Load(atlas, dir);
+        Require(art.ready && atlas.CustomRects.Size == count && atlas.TexPixelsRGBA32 == (void*)pixels,
+                "live import reuses the atlas");
+        for (int i = 0; i < Art::Count; ++i) {
+            const auto part = Art::Describe(i);
+            const auto& tile = art.tiles[i];
+            const auto* rect = atlas.GetCustomRectByIndex(tile.id);
+            const auto image = QImage(installed.filePath(part.name + ".png")).convertToFormat(QImage::Format_RGBA8888);
+            const int w = image.width(), h = part.h * (w / part.w);
+            Require(w && (!scale || w == part.w * scale) && image.height() >= h, part.name);
+            Require(std::lround((tile.uv1.x - tile.uv0.x) * width) == w &&
+                    std::lround((tile.uv1.y - tile.uv0.y) * height) == h, "UVs for " + part.name);
+            for (int row = 0; row < h; ++row)
+                Require(!std::memcmp(pixels + ((rect->Y + 1 + row) * width + rect->X + 1) * 4,
+                                     image.constScanLine(row), w * 4), "loaded pixels for " + part.name);
+        }
+    };
+    install(zip, 8);
+    install(native, 1);
+    const auto diamond = installed.filePath("diamond.png");
+    const QImage before(diamond);
+    const auto moon = source + Art::RiceFile(Art::Moon);
+    Require(QFile::rename(moon, moon + ".bak"), "remove one source sprite");
+    Require(Import(pack, dir).contains("moon_hour.png") && QImage(diamond) == before,
+            "report missing sprite without replacing installed clock");
+    QImage invalid(13, 13, QImage::Format_RGB32);
+    invalid.fill(Qt::red);
+    Require(invalid.save(moon) && !Import(pack, dir).isEmpty() && QImage(diamond) == before,
+            "reject wrong dimensions");
+    Require(QFile::remove(moon) && QFile::rename(moon + ".bak", moon), "restore source");
+    Require(QFile::copy(native + "diamond.png", pack + "diamond.png") &&
+            !Import(pack, dir).isEmpty() && QImage(diamond) == before &&
+            QFile::remove(pack + "diamond.png"), "reject ambiguous pack");
+    const auto final = installed.filePath("day_final.png");
+    Require(QFile::remove(final) && QDir().mkdir(final) && !Import(zip, dir).isEmpty() &&
+            QImage(diamond) == before && QDir().rmdir(final), "preserve other files on conflict");
+    art.Load(atlas, dir);
+    Require(!art.ready, "incomplete install falls back to the MM3D clock");
+    install(pack, 8);
+    install(native, 1);
+    install(zip, 8);
+
+    // 2Ship splits the clock between two folders and includes other clock variants.
+    const auto ship = temp.filePath("2Ship/");
+    const auto face = ship + "parameter_static/";
+    const auto days = ship + "week_static/";
+    Require(QDir().mkpath(face) && QDir().mkpath(days), "create 2Ship folders");
+    for (int i = 0; i < Art::Count; ++i) {
+        const auto folder = i < Art::Day ? face : days;
+        Require(QFile::copy(source + Art::RiceFile(i), folder + Art::TwoShipFile(i)), "2Ship fixture");
+    }
+    Require(QFile::exists(days + "gClockDay1stTex.png") &&
+            QFile::exists(face + "gThreeDayClockHour12Tex.png") &&
+            QFile::exists(face + "gFinalHoursClockDigit0Tex.png"), "2Ship clock names");
+    Require(invalid.save(face + "gThreeDayClock3DSFinalHoursDigit0Tex.png") &&
+            invalid.save(face + "gThreeDayClockHour13Tex.png"), "unrelated 2Ship art");
+    install(native, 1);
+    Require(Import(face, dir).contains("day_1st.png") && QImage(diamond) == before,
+            "2Ship face alone leaves previous clock intact");
+    install(ship, 8);
+
+    // Optional local ROM and independent reference PNGs, then an external pack.
+    if (argc >= 3) {
+        install(QString::fromUtf8(argv[1]), 1);
         for (int i = 0; i < Art::Count; ++i) {
             const QString file = Art::Describe(i).name + ".png";
             const QImage reference(QDir(QString::fromUtf8(argv[2])).filePath(file));
             Require(!reference.isNull() && reference.convertToFormat(QImage::Format_RGBA8888) ==
-                    QImage(dir + file).convertToFormat(QImage::Format_RGBA8888), file);
-        }
-        Require(Import(QString::fromUtf8(argv[1]), dir).isEmpty(), "repeat import");
-        Require(QFile::remove(dir + "diamond.png"), "simulate missing sprite");
-        QFile custom(dir + "day_final.png");
-        Require(custom.rename(dir + "preserved.png"), "keep original sprite");
-        QFile occupied(dir + "day_final.png");
-        Require(occupied.open(QIODevice::WriteOnly) && occupied.write("custom") == 6, "occupied path");
-        occupied.close();
-        Require(!Import(QString::fromUtf8(argv[1]), dir).isEmpty() &&
-                !QFile::exists(dir + "diamond.png") && occupied.open(QIODevice::ReadOnly) &&
-                occupied.readAll() == "custom", "no partial writes or replacements on conflict");
-        occupied.close();
-        Require(occupied.remove() && custom.rename(dir + "day_final.png") &&
-                Import(QString::fromUtf8(argv[1]), dir).isEmpty(), "repair incomplete set");
-    } else {
-        Require(QDir().mkpath(dir), "make test directory");
-        for (int i = 0; i < Art::Count; ++i) {
-            const auto part = Art::Describe(i);
-            QImage texture(part.w, part.h, QImage::Format_ARGB32);
-            texture.fill(Qt::cyan);
-            Require(texture.save(dir + part.name + ".png"), part.name);
+                    QImage(installed.filePath(file)).convertToFormat(QImage::Format_RGBA8888), file);
         }
     }
-    art.Load(atlas, dir, root);
-    Require(art.Select(false) && art.Select(true) && atlas.CustomRects.Size == count && atlas.TexPixelsRGBA32 == (void*)pixels,
-            "first import reuses existing atlas");
-    // Run the same loader used by the HUD with either a user pack or
-    // synthetic 8x replacements. No game assets are needed for CI.
-    const QString pack = argc >= 4 ? QString::fromUtf8(argv[3]) + "/" : root;
-    const QString folder = pack + TextureFolder + "/";
-    if (argc < 4) {
-        Require(QDir().mkpath(folder), "make texture directory");
-        for (int id = 0; id < Art::Count; ++id) {
-            const auto part = Art::Describe(id);
-            QImage image(part.w * 8, id == Art::Border ? 400 : part.h * 8, QImage::Format_RGBA8888);
-            image.fill(qRgb(id, 0, 0));
-            Require(image.save(folder + Art::RiceFile(id)), part.name);
-        }
-    }
-    ImFontAtlas hd;
-    hd.AddFontDefault();
-    Art loaded;
-    loaded.Load(hd, temp.filePath("no-originals/"), pack);
-    Require(!loaded.Select(false) && loaded.Select(true),
-            "HD-only install falls back to MM3D when custom textures are disabled");
-    const int slot_count = hd.CustomRects.Size;
-    loaded.Load(hd, dir, pack);
-    Require(loaded.Select(false) && loaded.Select(true) && hd.CustomRects.Size == slot_count,
-            "import adds the originals alongside the HD clock without repacking");
-    hd.GetTexDataAsRGBA32(&pixels, &width, &height);
-    for (int id = 0; id < Art::Count; ++id) {
-        const auto part = Art::Describe(id);
-        const auto* rect = hd.GetCustomRectByIndex(loaded.Select(true)->at(id).id);
-        const auto* original = hd.GetCustomRectByIndex(loaded.Select(false)->at(id).id);
-        Require(original != rect && original->Width == part.w + 2 && original->Height == part.h + 2,
-                "live switch to native resolution for " + part.name);
-        const auto base = QImage(dir + part.name + ".png").convertToFormat(QImage::Format_RGBA8888);
-        for (int row = 0; row < part.h; ++row)
-            Require(!std::memcmp(pixels + ((original->Y + 1 + row) * width + original->X + 1) * 4,
-                                 base.constScanLine(row), part.w * 4), "original pixels for " + part.name);
-        Require(rect->Width == part.w * 8 + 2 && rect->Height == part.h * 8 + 2,
-                "8x dimensions for " + part.name);
-        const auto image = QImage(folder + Art::RiceFile(id)).convertToFormat(QImage::Format_RGBA8888);
-        Require(image.width() == part.w * 8 && image.height() >= part.h * 8, part.name);
-        for (int row = 0; row < part.h * 8; ++row)
-            Require(!std::memcmp(pixels + ((rect->Y + 1 + row) * width + rect->X + 1) * 4,
-                                 image.constScanLine(row), image.width() * 4), "loaded pixels for " + part.name);
-    }
-    if (argc < 4) {
-        TestHdImport(folder, dir, argc == 2 ? QString::fromUtf8(argv[1]) : QString{});
-        // Only remove fixtures generated in the temporary test directory.
-        Require(QFile::remove(folder + Art::RiceFile(Art::Moon)), "simulate missing HD moon");
-        loaded.Load(hd, dir, pack);
-        const auto* native = loaded.Select(false);
-        const auto* mixed = loaded.Select(true);
-        Require(native && mixed && mixed->at(Art::Moon).id == native->at(Art::Moon).id &&
-                mixed->at(Art::Sun).id != native->at(Art::Sun).id,
-                "missing HD moon uses only the original moon");
-        Require(QFile::remove(dir + Art::Describe(Art::Moon).name + ".png"), "simulate missing original moon");
-        loaded.Load(hd, dir, pack);
-        Require(!loaded.Select(true) && !loaded.Select(false),
-                "missing both versions falls back to the MM3D clock");
-    }
-    loaded.Invalidate();
-    Require(!loaded.Select(false) && !loaded.Select(true), "upload failure leaves MM3D clock visible");
+    if (argc == 2 || argc >= 4)
+        install(QString::fromUtf8(argv[argc == 2 ? 1 : 3]));
+    art.Invalidate();
+    Require(!art.ready, "upload failure leaves MM3D clock visible");
     ImGui::DestroyContext();
 }

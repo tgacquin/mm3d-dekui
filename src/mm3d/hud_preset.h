@@ -13,7 +13,7 @@ QString Import(Settings& settings, const QString& path, const QString& profile_p
 
 // Qt owns the native dialog. Only the requesting overlay can consume its result,
 // so a dialog left open during shutdown cannot modify a subsequent game.
-enum class Action { ImportHud, ExportHud, ImportClock, ImportClockZip, ImportClockFolder };
+enum class Action { ImportHud, ExportHud, ImportClockFile, ImportClockFolder };
 struct Dialog {
     explicit Dialog(Action action_) : action(action_) {}
     const Action action;
