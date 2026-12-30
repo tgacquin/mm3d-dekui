@@ -375,7 +375,7 @@ void CheckTownOneHit() {
         for (bool cheat : {false, true}) {
             for (U32 hit : {0, 1, 2}) {
                 Memory m;
-                for (auto [pc, word] : Town::HitGuards) m.Write(pc, word);
+                for (const auto& [pc, word] : Town::HitGuards) m.Write(pc, word);
                 m.Write(host + 0x284, Town::RunGame);
                 m.Write(host + 0xab4, hit << 16 | 1);
                 m.Write(host + 0xac8, 0xabcd0001);
@@ -1331,7 +1331,7 @@ int main(int argc,char** argv) {
             code.words[Swamp::PC + 12] ^= 1;
             assert(!Swamp::CodeMatches(code));
             code.words[Swamp::PC + 12] ^= 1;
-            for (auto [address, expected] : Town::HitGuards) {
+            for (const auto& [address, expected] : Town::HitGuards) {
                 read(address);
                 assert(code.Read(address) == expected);
             }
