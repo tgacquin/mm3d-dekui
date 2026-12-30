@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/translation.h"
+#include "mm3d/doggy_racetrack_text.h"
 #include "mm3d/notebook_popups.h"
 #include "mm3d/boss_titles.h"
 #include "mm3d/classic_bombers.h"
@@ -121,6 +122,86 @@ struct Memory {
         std::abort();
     }
 };
+void CheckDogRaceText(const QByteArray& original, MM3D::FanText::Language fan) {
+    namespace D = MM3D::DoggyRacetrackText;
+    Memory m(original);
+    D::Hook hook;
+    hook.Message(m, Memory::Self, false, fan);
+    Check(!m.writes, "normal racetrack leaves messages untouched");
+    hook.Message(m, Memory::Self, true, fan);
+    Check(m.writes && hook.archive.swapped, "both racetrack rule messages fit");
+    const auto writes = m.writes;
+    hook.Message(m, Memory::Self, true, fan);
+    Check(m.writes == writes, "no repeated race message writes");
+    for (const auto id : {D::Sign, D::Rules}) {
+        const auto row = m.Row(id);
+        const U32 offset = Word(original, row + 12);
+        const auto old = original.mid(offset, Word(original, row + 16));
+        const auto text = m.bytes.mid(offset, Word(m.bytes, row + 16));
+        const auto page = old.indexOf(QByteArray::fromHex("7f000200"));
+        Check(page >= 0 && text.startsWith(old.left(page + 4)) && text != old,
+              "keep the track title and Mamamu Yan's voiced opening");
+        if (id == D::Sign) {
+            const auto pageBreak = QByteArray::fromHex("7f000200");
+            Check(text.count(pageBreak) == 3 &&
+                      text.mid(page + 4).count(QByteArray::fromHex("310001007f000200")) == 2,
+                  "four racetrack sign pages with native continuation commands");
+            if (Word(original, 12) == 1 && old.contains(QByteArray::fromHex("7f003b00"))) {
+                Check(text.contains(QByteArray::fromHex("11ff5eff13ff")) &&
+                          !text.contains(QByteArray::fromHex("5eff15ff")) &&
+                          text.count(QByteArray::fromHex("7f003b00")) ==
+                              old.count(QByteArray::fromHex("7f003b00")),
+                      "Japanese sign keeps furigana and ends the payout range at third");
+            }
+            if (!fan && (Word(original, 12) == 2 || Word(original, 12) == 16)) {
+                const auto payouts = text.indexOf(pageBreak, page + 4);
+                const auto bonus = text.lastIndexOf(pageBreak);
+                const auto entry = text.mid(page + 4, payouts - page - 4);
+                const auto table = text.mid(payouts + 4, bonus - payouts - 4);
+                Check(entry.contains("places first through third.") && entry.contains("10 Rupees"),
+                      "sign keeps entry instructions and the minimum bet");
+                Check(table.contains("1st: Triple your bet") && table.contains("2nd: Double your bet") &&
+                          table.contains("3rd: Keep your bet") && !table.contains("5th"),
+                      "sign keeps the payout table and limits refunds to third");
+                Check(text.mid(bonus).contains("Finish 1st") && text.mid(bonus).contains("150 Rupees"),
+                      "sign explains both bonus requirements on its last page");
+            }
+        }
+        Check(text.endsWith(QByteArray::fromHex(id == D::Sign ? "310000007f000000" : "2b0001007f000000")),
+              "sign closes and host continues to betting");
+        Check(text.contains(Word(original, 12) == 1 ? QByteArray::fromHex("11ff15ff10ff") : QByteArray("150")),
+              "localized prize requirement");
+    }
+    hook.Message(m, Memory::Self, false, fan);
+    Check(m.bytes == original, "restore original racetrack messages byte for byte");
+}
+
+void CheckDogRaceLocales() {
+    namespace D = MM3D::DoggyRacetrackText;
+    namespace Fan = MM3D::FanText;
+    constexpr U32 rowSize = 768; // Four pages, including multi-byte fan translations.
+    QByteArray bytes(56 + 2 * rowSize, 0);
+    Put(bytes, 0, 0x47534d47); Put(bytes, 4, 1); Put(bytes, 8, 2);
+    for (U32 i = 0; i < 2; ++i) {
+        const U32 row = 16 + 20 * i, offset = 56 + i * rowSize;
+        Put(bytes, row, i ? D::Rules : D::Sign);
+        Put(bytes, row + 12, offset); Put(bytes, row + 16, rowSize);
+        Put(bytes, offset + 8, 0x2007f);
+    }
+    for (U32 language : {1, 2, 4, 8, 16, 32, 64, 128, 256}) {
+        Put(bytes, 12, language);
+        CheckDogRaceText(bytes, Fan::Off);
+    }
+    Put(bytes, 12, 2);
+    for (unsigned fan = 1; fan < Fan::Count; ++fan)
+        CheckDogRaceText(bytes, static_cast<Fan::Language>(fan));
+    Put(bytes, 52, 16); // Insufficient space in the second row.
+    Memory m(bytes);
+    D::Hook hook;
+    hook.Message(m, Memory::Self, true, Fan::Off);
+    Check(m.writes == 0, "leave both racetrack rows alone if one cannot fit");
+}
+
 void Dispatch(Memory& m,U32 id,T::Kind kind,unsigned variant) {
     switch (kind) {
     case T::Kind::Controls:
@@ -757,6 +838,15 @@ void GameLanguageSlots(const QString& base) {
 
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
+    CheckDogRaceLocales();
+    if (argc >= 4 && std::string_view(argv[1]) == "--racetrack") {
+        const auto fan = static_cast<MM3D::FanText::Language>(std::stoi(argv[2]));
+        for (int i = 3; i < argc; ++i) {
+            std::cout << argv[i] << std::endl;
+            CheckDogRaceText(Read(QString::fromUtf8(argv[i])), fan);
+        }
+        return 0;
+    }
     for (const auto& line : MM3D::ClassicFan::Lines)
         for (const auto text : line.translations)
             Check(!text.empty() && !Bombers::Dialogue::Encode({line.id, text}).empty(),

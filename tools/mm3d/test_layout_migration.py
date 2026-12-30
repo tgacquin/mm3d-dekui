@@ -32,6 +32,7 @@ class LayoutMigrationTests(unittest.TestCase):
                    'boss_damage_multiplier': 3, 'limit_repeat_chest_rupees': True,
                    'harder_deku_playground': True, 'harder_honey_darling': True,
                    'harder_town_shooting_gallery': True, 'harder_swamp_shooting_gallery': True,
+                   'harder_doggy_racetrack': True,
                    'harder_swordsman_school': True, 'quick_spin_uses_magic': True, 'magic_consumption_multiplier': 1.25,
                    'special_rupee_drop_rate': 3, 'reduce_curiosity_payouts': True, 'reduce_light_arrow_rewards': True,
                    'heart_drop_rate': 0, 'rupee_drop_rate': 4, 'magic_drop_rate': 7, 'ammo_drop_rate': 10,

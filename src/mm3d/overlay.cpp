@@ -52,6 +52,7 @@
 #include "mm3d/pause_control.h"
 #include "mm3d/pause_quit.h"
 #include "mm3d/prompt_layer.h"
+#include "mm3d/doggy_racetrack.h"
 #include "mm3d/deku_playground.h"
 #include "mm3d/honey_darling.h"
 #include "mm3d/town_shooting_gallery.h"
@@ -231,6 +232,7 @@ static void ApplyDifficultyModifiers(const Settings& settings) {
     TownShootingGallery::enabled.store(settings.harder_town_shooting_gallery);
     SwampShootingGallery::enabled.store(settings.harder_swamp_shooting_gallery);
     SwordsmanSchool::enabled.store(settings.harder_swordsman_school);
+    DoggyRacetrack::enabled.store(settings.harder_doggy_racetrack);
     Difficulty::heart_drop_rate.store(settings.heart_drop_rate);
     Difficulty::rupee_drop_rate.store(settings.rupee_drop_rate);
     Difficulty::magic_drop_rate.store(settings.magic_drop_rate);
@@ -2585,6 +2587,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 help_text("Starting next round, you get 72 seconds instead of 100. Scoring and prize requirements stay the same.");
                 changed |= ImGui::Checkbox("Swordsman's School", &menu.harder_swordsman_school);
                 help_text("On the expert course, each pair of logs stays up for 4 seconds instead of 6. Applies from the next pair.");
+                changed |= ImGui::Checkbox("Doggy Racetrack", &menu.harder_doggy_racetrack);
+                help_text("Each race shuffles the dogs' speeds. Third place refunds your bet. Fourth or worse loses it. "
+                          "Finish first and win at least 150 Rupees for the bonus prize.");
                 ImGui::BeginDisabled();
                 bool unavailable = false;
                 ImGui::Checkbox("Beaver Races", &unavailable);
@@ -2603,6 +2608,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu.harder_town_shooting_gallery = false;
                 menu.harder_swamp_shooting_gallery = false;
                 menu.harder_swordsman_school = false;
+                menu.harder_doggy_racetrack = false;
                 menu.weaker_enhanced_defense = false;
                 menu.magic_consumption_multiplier = 1;
                 menu.quick_spin_uses_magic = false;

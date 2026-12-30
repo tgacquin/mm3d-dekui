@@ -12,6 +12,8 @@
 #include "mm3d/classic_fairy_save.h"
 #include "mm3d/classic_koume_text.h"
 #include "mm3d/defense_text.h"
+#include "mm3d/doggy_racetrack.h"
+#include "mm3d/doggy_racetrack_text.h"
 #include "mm3d/fan_text.h"
 #include "mm3d/classic_bomber_glide.h"
 #include "mm3d/classic_bombers.h"
@@ -347,6 +349,8 @@ public:
     MM3D::ClassicKoume::Hook classic_koume_hook;
     MM3D::ClassicKoume::Text classic_koume_text;
     MM3D::DefenseText::Hook defense_text;
+    MM3D::DoggyRacetrack::Hook dog_race;
+    MM3D::DoggyRacetrackText::Hook dog_race_text;
     MM3D::SongReset::Hook song_reset_hook;
     MM3D::HudButtons::Hook hud_buttons_hook;
     MM3D::HudItemBackground::Hook hud_item_background_hook;
@@ -552,6 +556,16 @@ public:
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                 MM3D::SwampShootingGallery::CodeMatches(code))
                 return MM3D::SwampShootingGallery::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::DoggyRacetrack::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::DoggyRacetrack::CodeMatches(code))
+                return MM3D::DoggyRacetrack::Instruction(vaddr, *instruction);
         }
         if (instruction && MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
@@ -1420,6 +1434,15 @@ public:
             MM3D::SwampShootingGallery::Handle(parent.jit->Regs());
             return;
         }
+        if (swi >= MM3D::DoggyRacetrack::FirstSVC &&
+            swi < MM3D::DoggyRacetrack::FirstSVC + MM3D::DoggyRacetrack::Sites.size()) {
+            struct GuestMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } guest{memory};
+            dog_race.Handle(guest, parent.jit->Regs(), swi - MM3D::DoggyRacetrack::FirstSVC);
+            return;
+        }
         if (swi >= MM3D::HoneyDarling::FirstSVC &&
             swi < MM3D::HoneyDarling::FirstSVC + MM3D::HoneyDarling::Sites.size()) {
             MM3D::HoneyDarling::Handle(parent.jit->Regs(), swi - MM3D::HoneyDarling::FirstSVC);
@@ -1869,6 +1892,12 @@ public:
                                              ? MM3D::FanText::mounted.load()
                                              : MM3D::FanText::Off;
             classic_koume_text.Message(guest, r[0], r[1], classic_save_hook.rewards, reward_language);
+            if (r[1] == MM3D::DoggyRacetrackText::Sign || r[1] == MM3D::DoggyRacetrackText::Rules) {
+                const auto fan = MM3D::Translation::Owns(guest, r[0])
+                                     ? MM3D::FanText::mounted.load()
+                                     : MM3D::FanText::Off;
+                dog_race_text.Message(guest, r[0], MM3D::DoggyRacetrack::enabled.load(), fan);
+            }
             if (r[1] == MM3D::DefenseText::Reward || r[1] == MM3D::DefenseText::Note) {
                 const bool chinese = MM3D::FanText::mounted == MM3D::FanText::Chinese &&
                                      MM3D::Translation::Owns(guest, r[0]);

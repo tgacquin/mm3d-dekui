@@ -64,6 +64,7 @@ A custom fork of Azahar is used as the backing engine.
 - Optional harder Town Shooting Gallery. Each game shuffles the 15 waves and keeps their original Octorok positions. Octoroks dive one second sooner, with the usual one-second gap between waves. You get 60 seconds before penalties.
 - Optional harder Swamp Shooting Gallery. The timer drops from 100 to 72 seconds. Scoring and prize requirements stay the same.
 - Optional harder Swordsman's School. On the expert course, each pair of logs stays up for 4 seconds instead of 6. The one-second gap between pairs stays the same.
+- **Difficulty → Harder minigames → Doggy Racetrack** shuffles the dogs' speed profiles each race. The Mask of Truth still tells you each dog's condition. First pays triple, second pays double, third returns your bet, and fourth or worse loses it. Finish first and win at least 150 Rupees for the bonus prize.
 - Difficulty options (damage multiplier with an optional override for direct boss hits, a 5-rupee cap on repeat chest rewards after a time reset, adjustable red potion, blue potion, and bottled fairy healing, independent 0–100% drop rates for rupees, ammo, hearts, and magic (100% is normal), optional fairy drop removal, rupee loss or moon crash on death, and 2×/3× purchase prices)
 - Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience

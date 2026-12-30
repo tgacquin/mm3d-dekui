@@ -427,6 +427,7 @@ int main(int argc, char** argv) {
                 const bool stick = bits & 8;
                 choices.stick_click_controls = stick;
                 choices.harder_swordsman_school = stick;
+                choices.harder_doggy_racetrack = stick;
                 P::Availability support{bool(bits & 1),bool(bits & 2),bool(bits & 4),bool(bits & 16)};
                 // Start with every Classic option active, including preferences left
                 // over from a language that supports more options than the current one.
@@ -483,6 +484,7 @@ int main(int argc, char** argv) {
                     old_profile["project_restoration"] = old_options;
                     Require(loaded.Load(old_profile) && P::Current(loaded, support) == style &&
                             loaded.harder_swordsman_school == stick &&
+                            loaded.harder_doggy_racetrack == stick &&
                             !loaded.Values()["project_restoration"].toObject().contains("fast_transformations") &&
                             !loaded.Values()["project_restoration"].toObject().contains("swordsman_school") &&
                             !loaded.Values()["project_restoration"].toObject().contains("console_audio"),
@@ -1496,6 +1498,7 @@ int main(int argc, char** argv) {
         Require(!settings.harder_town_shooting_gallery, "harder Town Shooting Gallery defaults off");
         Require(!settings.harder_swamp_shooting_gallery, "harder Swamp Shooting Gallery defaults off");
         Require(!settings.harder_swordsman_school, "harder Swordsman's School defaults off");
+        Require(!settings.harder_doggy_racetrack, "harder Doggy Racetrack defaults off");
         Require(!settings.limit_repeat_chest_rupees && settings.boss_damage_multiplier == 0,
                 "default chests and inherited boss damage");
         {
@@ -1514,6 +1517,7 @@ int main(int argc, char** argv) {
             difficulty.harder_town_shooting_gallery = true;
             difficulty.harder_swamp_shooting_gallery = true;
             difficulty.harder_swordsman_school = true;
+            difficulty.harder_doggy_racetrack = true;
             difficulty.magic_consumption_multiplier = 1.75f;
             difficulty.boss_damage_multiplier = 3;
             MM3D::Settings restored;
@@ -1522,6 +1526,7 @@ int main(int argc, char** argv) {
                     restored.harder_town_shooting_gallery &&
                     restored.harder_swamp_shooting_gallery &&
                     restored.harder_swordsman_school &&
+                    restored.harder_doggy_racetrack &&
                     restored.magic_consumption_multiplier == 1.75f &&
                     restored.boss_damage_multiplier == 3 &&
                     restored.damage_multiplier == 4 && restored.limit_repeat_chest_rupees &&

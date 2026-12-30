@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // clang++ -std=c++20 -Isrc tools/mm3d/difficulty_check.cpp -o /tmp/difficulty-check
 #include "mm3d/deku_playground.h"
+#include "mm3d/doggy_racetrack.h"
 #include "mm3d/honey_darling.h"
 #include "mm3d/town_shooting_gallery.h"
 #include "mm3d/swamp_shooting_gallery.h"
@@ -34,6 +35,7 @@ namespace Playground = MM3D::DekuPlayground;
 namespace Shop = MM3D::HoneyDarling;
 namespace Town = MM3D::TownShootingGallery;
 namespace Swamp = MM3D::SwampShootingGallery;
+namespace Dogs = MM3D::DoggyRacetrack;
 namespace School = MM3D::SwordsmanSchool;
 
 namespace Koume = MM3D::ClassicKoume;
@@ -347,6 +349,93 @@ void CheckSwampShootingGallery() {
         Swamp::Handle(r);
         assert(r[1] == (hard ? 72 : 100));
     }
+}
+
+void CheckDoggyRacetrack() {
+    namespace D = Dogs;
+    assert(!D::enabled);
+    Memory code;
+    for (const auto& [pc, word] : D::Guards)
+        code.Write(pc, word);
+    U32 svc = D::FirstSVC;
+    for (const auto& [pc, word, next] : D::Sites) {
+        assert(D::Instruction(pc, word) == (0xef000000 | svc++));
+        assert(D::Instruction(pc, word ^ 1) == (word ^ 1));
+        code.Write(pc, word);
+        code.Write(pc + 4, next);
+    }
+    assert(D::CodeMatches(code));
+    for (auto& entry : code.words) {
+        entry.second ^= 1;
+        assert(!D::CodeMatches(code));
+        entry.second ^= 1;
+    }
+    for (const auto& [pc, word, next] : D::Sites)
+        code.Write(pc, D::Instruction(pc, word));
+    assert(D::CodeMatches(code));
+
+    Memory m;
+    std::array<U32, 16> r{};
+    D::Hook hook;
+    hook.generator.seed(234);
+    auto run = [&](D::SiteIndex site) { hook.Handle(m, r, site); };
+    auto row = [](U32 i) { return D::DogTable + i * D::DogStride; };
+    for (U32 i = 0; i < D::DogCount; ++i) {
+        // Unique profile values expose duplicate picks and mismatched phases.
+        m.Write(row(i) + D::SpeedClass, (i << 16) | (i + 1));
+        m.Write(row(i) + D::SwitchPoint, ((0x3539 + i) << 16) | (i + 8));
+    }
+    const auto original = m.words;
+    std::array<U32, D::DogCount> last{};
+    for (bool hard : {false, true, true, false}) {
+        D::enabled = hard;
+        std::array<U32, D::DogCount> speeds{};
+        U32 seen = 0;
+        for (U32 i = 0; i < D::DogCount; ++i) {
+            r[0] = row(i);
+            run(D::InitialSpeed);
+            assert(r[0] >= 1 && r[0] <= D::DogCount);
+            if (!hard)
+                assert(r[0] == i + 1);
+            speeds[i] = r[0];
+            seen |= 1u << (r[0] - 1);
+        }
+        assert(seen == (1u << D::DogCount) - 1);
+        if (hard)
+            assert(speeds != last);
+        last = speeds;
+        D::enabled = !hard; // Pending changes must wait until the next race.
+        for (U32 i = 0; i < D::DogCount; ++i) {
+            for (auto site : {D::EarlyPace, D::StartingPace, D::EarlySpeed, D::LateSpeed,
+                              D::SwitchPointRead, D::SprintSpeed}) {
+                r[0] = row(i);
+                auto expected = r;
+                expected[site == D::SprintSpeed ? 1 : 0] = speeds[i] + (site == D::SwitchPointRead ? 7 : 0);
+                run(site);
+                assert(r == expected);
+            }
+        }
+        assert(m.words == original);
+        auto result = m;
+        constexpr U32 host = 0x900000;
+        r[4] = host;
+        r[5] = host + 0xb00;
+        for (U32 place = 1; place <= D::DogCount; ++place) {
+            r[1] = (place << 3) | 7;
+            run(D::PayoutPlace);
+            assert(r[1] == (hard && (place == 4 || place == 5) ? 6 : place));
+            for (U32 bet : {10, 40, 50, 70, 80, 90}) {
+                const U32 paid = r[1] == 1 ? 3 * bet : r[1] == 2 ? 2 * bet : r[1] <= 5 ? bet : 0;
+                const U32 message = place == 1 ? 0x352a : place == 2 ? 0x352b : paid ? 0x352c : 0x352d;
+                result.Write(host + D::PayoutOffset, paid);
+                result.Write(r[5] + D::ResultTextOffset, 0xabcd0000 | message);
+                hook.Handle(result, r, D::BonusPayout);
+                assert((r[0] >= 150) == (paid >= 150 && (!hard || place == 1)));
+                assert(result.Read(host + D::PayoutOffset) == paid);
+            }
+        }
+    }
+    D::enabled = false;
 }
 
 using TownLayouts = std::array<U32, Town::Waves>;
@@ -1069,6 +1158,7 @@ int main(int argc,char** argv) {
     CheckHoneyDarling();
     CheckTownShootingGallery();
     CheckSwampShootingGallery();
+    CheckDoggyRacetrack();
     CheckKoume();
     CheckSpiderHouse();
     CheckOctoroks();
@@ -1326,6 +1416,13 @@ int main(int argc,char** argv) {
             code.words[School::PC] ^= 1;
             assert(!School::CodeMatches(code));
             code.words[School::PC] ^= 1;
+            for (const auto& site : Dogs::Sites) {
+                read(site.pc);
+                read(site.pc + 4);
+            }
+            for (const auto& guard : Dogs::Guards)
+                read(guard[0]);
+            assert(Dogs::CodeMatches(code));
             for (U32 offset : {0, 4, 8, 12}) read(Swamp::PC + offset);
             assert(Swamp::CodeMatches(code));
             code.words[Swamp::PC + 12] ^= 1;
@@ -1423,5 +1520,5 @@ int main(int argc,char** argv) {
             assert(word==(0xe3a01000|item));
         }
     }
-    std::cout<<"Deku Playground, Honey & Darling, Town and Swamp Shooting Galleries, Swordsman's School, boss damage, enemy and repeat chest rewards, damage scaling, healing, overflow, heart/rupee/fairy/magic/ammo-drop filtering and code guards passed.\n";
+    std::cout<<"Deku Playground, Honey & Darling, Town and Swamp Shooting Galleries, Doggy Racetrack, Swordsman's School, boss damage, enemy and repeat chest rewards, damage scaling, healing, overflow, heart/rupee/fairy/magic/ammo-drop filtering and code guards passed.\n";
 }

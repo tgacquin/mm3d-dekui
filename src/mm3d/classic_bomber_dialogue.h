@@ -69,7 +69,7 @@ inline constexpr Line Lines[]{
     {0x759, "What? Whaddya mean?! Don't you\nwant to join the [Bombers]?"},
 };
 
-enum class Style { Standard, Tatl };
+enum class Style { Standard, Tatl, Sign };
 
 inline Bytes Encode(const Line& line, bool japanese = false, Style style = Style::Standard) {
     Bytes out;
@@ -87,7 +87,7 @@ inline Bytes Encode(const Line& line, bool japanese = false, Style style = Style
             out.push_back(value >> 8);
         }
     };
-    constexpr std::uint16_t red = 1;
+    const std::uint16_t highlight = style == Style::Sign ? 6 : 1;
     const std::uint16_t normal = style == Style::Tatl ? 5 : 11;
     if (style == Style::Tatl)
         command(0x3a, {normal});
@@ -98,11 +98,11 @@ inline Bytes Encode(const Line& line, bool japanese = false, Style style = Style
         if (c == '\n') {
             command(1);
         } else if (c == '\f') {
-            command(0x31, {0});
+            command(0x31, {static_cast<std::uint16_t>(style == Style::Sign)});
             command(2);
             command(0x3a, {normal});
         } else if (c == '[' || c == ']') {
-            command(0x3a, {c == '[' ? red : normal});
+            command(0x3a, {c == '[' ? highlight : normal});
         } else if (c == '{') {
             const auto end = text.find('}');
             if (end == text.npos)
@@ -136,12 +136,12 @@ inline Bytes Encode(const Line& line, bool japanese = false, Style style = Style
             out.push_back(c);
         }
     }
-    if (style == Style::Tatl) {
+    if (style == Style::Tatl)
         command(0x3a, {11});
+    if (style == Style::Tatl || style == Style::Sign)
         command(0x31, {0});
-    } else {
+    else
         command(0x2b, {static_cast<std::uint16_t>(!line.last)});
-    }
     command(0);
     return out;
 }

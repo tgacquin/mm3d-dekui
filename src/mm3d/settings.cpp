@@ -944,6 +944,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     harder_town_shooting_gallery = object.value("harder_town_shooting_gallery").toBool();
     harder_swamp_shooting_gallery = object.value("harder_swamp_shooting_gallery").toBool();
     harder_swordsman_school = object.value("harder_swordsman_school").toBool();
+    harder_doggy_racetrack = object.value("harder_doggy_racetrack").toBool();
     special_rupee_drop_rate = std::clamp(object.value("special_rupee_drop_rate").toInt(10), 0, 10);
     reduce_curiosity_payouts = object.value("reduce_curiosity_payouts").toBool();
     reduce_light_arrow_rewards = object.value("reduce_light_arrow_rewards").toBool();
@@ -1262,6 +1263,7 @@ QJsonObject Settings::Values() const {
         {"harder_town_shooting_gallery", harder_town_shooting_gallery},
         {"harder_swamp_shooting_gallery", harder_swamp_shooting_gallery},
         {"harder_swordsman_school", harder_swordsman_school},
+        {"harder_doggy_racetrack", harder_doggy_racetrack},
         {"boss_damage_multiplier", boss_damage_multiplier},
         {"limit_repeat_chest_rupees", limit_repeat_chest_rupees},
         {"heart_drop_rate", heart_drop_rate},

@@ -90,6 +90,7 @@ struct Settings {
     bool harder_town_shooting_gallery = false;
     bool harder_swamp_shooting_gallery = false;
     bool harder_swordsman_school = false;
+    bool harder_doggy_racetrack = false;
     bool weaker_enhanced_defense = false;
     float magic_consumption_multiplier = 1.f;
     bool quick_spin_uses_magic = false;
