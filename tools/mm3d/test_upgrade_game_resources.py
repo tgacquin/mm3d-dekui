@@ -176,6 +176,34 @@ class ResourceUpgradeTests(unittest.TestCase):
             self.assertEqual(self.snapshot(), before)
         self.assert_kept()
 
+    def test_v9_updates_editor_values_without_resetting_player_adjustments(self):
+        migration = upgrade.layout_migration
+        ready = json.loads((self.user/upgrade.READY).read_bytes())
+        self.put(upgrade.READY, json.dumps(dict(ready, layout_version=9)).encode())
+        keep = {'scale': 2, 'damage_multiplier': 4, 'player_hud_use_n64_clock': True,
+                'hud_player_layout': {'carrots_x': 3, 'n64_carrots_y': 8, 'clock_x': -2}}
+        old = dict(keep, version=1, carrots_final_hours_y=-6, dialogue_indicator_x=-173.1,
+                   magic_border_thickness=1.23, gear_1_y=27.2, notebook_event_fade_rows=.96,
+                   hud_authored_layout={'hearts_y': 17, 'carrots_x': 0, 'n64_clock_scale': 1},
+                   editor_layout_origin={'gear_1_y': 27.2, 'scale': 1})
+        self.put(migration.CONFIG, json.dumps(old).encode())
+        with self.builders():
+            self.run_upgrade()
+            actual = json.loads((self.user/migration.CONFIG).read_bytes())
+            for key, value in keep.items():
+                self.assertEqual(actual[key], value)
+            self.assertEqual(actual['editor_layout_origin'], {'scale': 1})
+            self.assertEqual(actual['hud_authored_layout']['hearts_y'], 17)
+            for key in ('carrots_x', 'clock_x', 'n64_clock_y', 'n64_clock_scale'):
+                self.assertEqual(actual['hud_authored_layout'][key], self.defaults['hud_authored_layout'][key])
+            for key in ('carrots_final_hours_y', 'dialogue_indicator_x', 'dialogue_indicator_japanese_y_offset',
+                        'gear_1_y', 'inventory_bar_shadow_opacity', 'magic_border_thickness',
+                        'notebook_event_fade_rows'):
+                self.assertEqual(actual[key], self.defaults[key])
+            before = self.snapshot()
+            self.run_upgrade()
+            self.assertEqual(self.snapshot(), before)
+
     def test_missing_profile_receives_new_player_defaults(self):
         config = upgrade.layout_migration.CONFIG
         (self.user/config).unlink()
