@@ -5,6 +5,7 @@
 #include "mm3d/classic_fairies.h"
 #include "mm3d/classic_koume.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/koume_targets.h"
 #include "mm3d/mask_inventory.h"
 #include <algorithm>
 #include <array>
@@ -241,7 +242,8 @@ namespace RewardTests {
 constexpr U32 BoatPC = 0x52daf8, BoatWord = 0xe5940214, BoatSVC = 0xfff976;
 constexpr U32 ChestPC = 0x31cd44, ChestWord = 0xe1a00005, ChestSVC = 0xfff977;
 constexpr U32 FinishCruise = 0x52dac0, VisibleChest = 0x31cd58;
-constexpr U32 Hits = ClassicKoume::Save + 0x3698, WrongHits = Hits + 2, Record = 0x776416;
+constexpr U32 Hits = GuestAddress::KoumeTargetHits, WrongHits = GuestAddress::KoumeWrongHits;
+constexpr U32 Record = GuestAddress::KoumeRecord;
 inline constexpr std::array<std::pair<U32, U32>, 16> Guards{{
     {BoatPC, BoatWord},
     {BoatPC - 4, 0x1a000061},
@@ -250,9 +252,9 @@ inline constexpr std::array<std::pair<U32, U32>, 16> Guards{{
     {0x52dad4, 0xe5cb002f},
     {0x52dadc, 0xe584020c},
     {0x52dd1c, 0x52d84c},
-    {0x52a1b0, 0xe1d119b8},
-    {0x52a1b4, 0xe590223c},
-    {0x52a478, 0x7761d8},
+    {KoumeTargets::ReturnRecordPC - 4, 0xe1d119b8},
+    {KoumeTargets::ReturnRecordPC, 0xe590223c},
+    {KoumeTargets::ReturnBaseLiteral, KoumeTargets::RecordBase},
     {ChestPC, ChestWord},
     {ChestPC + 4, 0xebf9679d},
     {0x31cd54, 0x0a000004},
@@ -296,7 +298,8 @@ void Handle(Memory& memory, Registers& regs, U32 svc) {
     const U32 best = memory.Read16(Record);
     if (best >= 99)
         return;
-    memory.Write16(Hits, std::max({hits, 21u, best + 1}));
+    const U32 minimum = KoumeTargets::enabled.load() ? KoumeTargets::MinimumHits : 21u;
+    memory.Write16(Hits, std::max({hits, minimum, best + 1}));
     regs[15] = FinishCruise;
 }
 } // namespace RewardTests

@@ -3,8 +3,11 @@
 #include "mm3d/deku_playground.h"
 #include "mm3d/doggy_racetrack.h"
 #include "mm3d/honey_darling.h"
+#include "mm3d/koume_targets.h"
 #include "mm3d/town_shooting_gallery.h"
 #include "mm3d/swamp_shooting_gallery.h"
+#include "mm3d/spirit_house.h"
+#include "mm3d/treasure_chest_shop.h"
 #include "mm3d/swordsman_school.h"
 #include "mm3d/classic_tatl.h"
 #include "mm3d/classic_koume.h"
@@ -35,7 +38,9 @@ namespace Playground = MM3D::DekuPlayground;
 namespace Shop = MM3D::HoneyDarling;
 namespace Town = MM3D::TownShootingGallery;
 namespace Swamp = MM3D::SwampShootingGallery;
+namespace Spirit = MM3D::SpiritHouse;
 namespace Dogs = MM3D::DoggyRacetrack;
+namespace ChestShop = MM3D::TreasureChestShop;
 namespace School = MM3D::SwordsmanSchool;
 
 namespace Koume = MM3D::ClassicKoume;
@@ -438,6 +443,47 @@ void CheckDoggyRacetrack() {
     D::enabled = false;
 }
 
+void CheckTreasureChestShop() {
+    namespace T = ChestShop;
+    assert(!T::enabled);
+    assert(T::Instruction(T::DurationPC, T::DurationWord) == (0xef000000 | T::SVC));
+    assert(T::Instruction(T::DurationPC, T::DurationWord ^ 1) == (T::DurationWord ^ 1));
+    assert(T::Instruction(Spirit::PC, T::DurationWord) == T::DurationWord);
+    Memory code;
+    code.Write(T::DurationPC - 4, 0xaafffff9);
+    code.Write(T::DurationPC, 0xe3a0102d);
+    code.Write(T::DurationPC + 4, 0xe3a00004);
+    code.Write(T::DurationPC + 8, 0xeb020505);
+    assert(T::CodeMatches(code));
+    for (auto& [address, word] : code.words) {
+        word ^= 1;
+        assert(!T::CodeMatches(code));
+        word ^= 1;
+    }
+    std::array<U32, 16> regs{};
+    regs.fill(0xfeed);
+    for (bool hard : {false, true, false}) {
+        T::enabled = hard;
+        auto expected = regs;
+        expected[1] = hard ? 35 : 45;
+        T::Handle(regs);
+        assert(regs == expected);
+    }
+}
+
+void CheckSpiritHouse() {
+    std::array<U32, 16> r{};
+    assert(!Spirit::enabled);
+    assert(Spirit::Instruction(Spirit::PC, Spirit::Word) == (0xef000000 | Spirit::SVC));
+    assert(Spirit::Instruction(Spirit::PC, Spirit::Word ^ 1) == (Spirit::Word ^ 1));
+    assert(Spirit::Instruction(0x3b7eb0, Spirit::Word) == Spirit::Word);
+    for (bool hard : {false, true, false}) {
+        Spirit::enabled = hard;
+        Spirit::Handle(r);
+        assert(r[1] == (hard ? 120 : 180));
+    }
+}
+
 using TownLayouts = std::array<U32, Town::Waves>;
 
 TownLayouts CheckTownOrder(Memory& m, Town::Hook& hook, bool hard) {
@@ -548,6 +594,220 @@ void CheckTownShootingGallery() {
     Town::enabled = false;
 }
 
+namespace Cruise = MM3D::KoumeTargets;
+
+void CheckKoumeTargets() {
+    namespace C = Cruise;
+    using Pattern = C::Pattern;
+    namespace Offset = C::Offset;
+    constexpr U32 targetRadius = 0x258, targetAction = 0x2e093c;
+    Memory m;
+    std::array<U32, 16> r{};
+    C::Hook hook;
+    hook.generator.seed(123);
+    constexpr U32 actor = 0x100000, koume = 0x200000, stack = 0x300000;
+    constexpr U32 chain = stack + Offset::ChainMatrixOnStack, model = stack + 128;
+    auto run = [&](C::SiteIndex site) { hook.Handle(m, r, site); };
+    auto put = [&](U32 at, float value) { m.Write(at, std::bit_cast<U32>(value)); };
+    auto get = [&](U32 at) { return std::bit_cast<float>(m.words.at(at)); };
+    auto near = [](float x, float y) { return std::abs(x - y) < 0.001f; };
+    auto spawn = [&] {
+        r[4] = actor;
+        r[0] = targetAction;
+        put(actor + targetRadius, 15.f);
+        m.Write(actor + Offset::DespawnTimer, 38); // Native spawn also clears the hit flag.
+        run(C::Spawn);
+        assert(m.Read(actor + Offset::TargetAction) == targetAction);
+    };
+    assert(!C::enabled);
+    constexpr U32 record = MM3D::GuestAddress::KoumeRecordWord;
+    for (U32 best : {19u, 24u, 29u, 30u, 45u}) {
+        const U32 saved = (best << 16) | 0xabcd;
+        m.Write(record, saved);
+        for (bool hard : {false, true, false}) {
+            C::enabled = hard;
+            const U32 required = hard && best < 30 ? 30 : best + 1;
+            const auto checkRecord = [&](C::SiteIndex site, U32 base, U32 dest) {
+                r[base] = C::RecordBase;
+                auto expected = r;
+                expected[dest] = ((required - 1) << 16) | 0xabcd;
+                run(site);
+                assert(r == expected && m.Read(record) == saved);
+            };
+            checkRecord(C::FinishRecord, 2, 1);
+            checkRecord(C::ReturnRecord, 0, 2);
+            checkRecord(C::DisplayRecord, 0, 0);
+        }
+    }
+    m.Write(koume + Offset::Child, actor);
+    m.Write(koume + Offset::ChainModel, 0x1234);
+    m.Write(actor + Offset::TargetModel, 0x5678);
+    put(koume + Offset::WorldX, 100);
+    put(koume + Offset::WorldY, 200);
+    put(koume + Offset::WorldZ, 300);
+    r[5] = koume;
+    C::enabled = true;
+    constexpr U32 allPatterns = (1u << 6) - 1;
+    U32 seen = 0;
+    for (int i = 0; i < 256 && seen != allPatterns; ++i) {
+        spawn(); // Reuse the address as the game can do after a hit.
+        const auto pattern = hook.target.pattern;
+        assert(hook.target.frame == 0 && !hook.target.drawn);
+        assert(hook.target.drawnSwing == 0 && hook.target.drawnYaw == 0);
+        assert(get(actor + targetRadius) == 15.f);
+        const U32 bit = 1u << static_cast<U32>(pattern);
+        if (seen & bit)
+            continue;
+        seen |= bit;
+        const bool orbit = pattern == Pattern::Clockwise || pattern == Pattern::Counterclockwise;
+        const bool blink = pattern == Pattern::Blink;
+        float lastSide = 0, lastY = 0;
+        for (U32 frame = 0; frame < 3 * 81; ++frame) {
+            const U32 tick = frame % 81;
+            const bool visible = blink ? (tick < 38 || (tick >= 41 && tick < 78))
+                                       : pattern != Pattern::Flash || (frame / 15) % 2 == 0;
+            // Rotate the camera 90 degrees after a full turn. Screen-right
+            // then points down the negative world Z axis.
+            const bool turned = frame >= 48;
+            m.Write(actor + Offset::ShapeRotation, turned ? 0x40000000 : 0);
+            put(chain, turned ? 0 : 0.007f);
+            put(chain + 32, turned ? -0.007f : 0);
+            put(chain + 12, 100);
+            put(chain + 28, 190);
+            put(chain + 44, 300);
+            r[13] = stack;
+            run(C::Chain);
+            assert(r[0] == (visible && !orbit && !blink ? 0x1234u : 0u));
+            // Native child placement copies the chain's translation.
+            for (U32 row = 0; row < 3; ++row)
+                put(model + 12 + row * 16, get(chain + 12 + row * 16));
+            r[13] = model;
+            run(C::Target);
+            assert(r[0] == (visible ? 0x5678u : 0u));
+            if (visible) {
+                // All three local axes stay full size, including during the swing.
+                for (U32 col = 0; col < 12; col += 4) {
+                    const float length = std::hypot(get(model + col), get(model + col + 16),
+                                                    get(model + col + 32));
+                    assert(std::abs(length - 0.008f) < 0.000001f);
+                }
+                assert(near(get(model + 8), turned ? 0.008f : 0));
+                assert(near(get(model + 40), turned ? 0 : 0.008f));
+                const float x = get(model + 12) - 2500 * get(model + 4) - 100;
+                const float y = get(model + 28) - 2500 * get(model + 20) - 200;
+                const float z = get(model + 44) - 2500 * get(model + 36) - 300;
+                const float side = turned ? -z : x;
+                assert(near(turned ? x : z, 0));
+                if (blink) {
+                    assert(near(std::hypot(side, y - 8), 48));
+                    if (frame != 0) {
+                        const bool moved = !near(side, lastSide) || !near(y, lastY);
+                        assert(moved == (tick == 0 || tick == 41));
+                    }
+                    lastSide = side;
+                    lastY = y;
+                } else if (pattern == Pattern::Pendulum) {
+                    for (U32 offset = 0; offset < 48; offset += 4)
+                        assert(near(get(model + offset), get(chain + offset)));
+                    assert(near(std::hypot(side, y + 10), 20) && y < -10);
+                    if (frame % 20 == 0)
+                        assert(near(side, 0) && near(y, -30));
+                    if (frame % 20 == 10)
+                        assert(near(side, frame % 40 == 10 ? 16.383f : -16.383f));
+                } else if (orbit) {
+                    assert(near(std::hypot(side, y - 8), 48));
+                    if (frame == 12 || frame == 36)
+                        assert(near(side, (pattern == Pattern::Clockwise) == (frame == 12) ? -48 : 48));
+                    if (frame % 24 == 0)
+                        assert(near(y, frame % 48 == 24 ? 56 : -40));
+                } else {
+                    assert(near(x, 0) && near(y, -30) && near(z, 0));
+                }
+            }
+            r[15] = 0;
+            run(C::RegisterCollision);
+            assert(r[15] == (visible ? 0 : C::TargetReturnPC));
+            assert(hook.target.frame == frame + 1);
+        }
+
+        // Score on the last visible frame of Flash/Blink or mid-swing.
+        // Registration advances the pattern before the game reports the hit.
+        hook.target.frame = blink ? C::BlinkLong - 1 : pattern == Pattern::Flash ? C::HalfSecond - 1 : 6;
+        r[13] = model;
+        run(C::Target);
+        assert(r[0] == 0x5678);
+        const auto impact = m.words;
+        run(C::RegisterCollision);
+        const U32 frameAfterHit = hook.target.frame;
+        if (blink || pattern == Pattern::Flash)
+            assert(!hook.target.Visible());
+        m.Write(actor + Offset::ShapeRotation, 0);
+        for (U32 remaining = 38; remaining > 0; --remaining) {
+            m.Write(actor + Offset::DespawnTimer, (1u << 16) | remaining);
+            r[13] = stack;
+            const auto beforeChain = m.words;
+            run(C::Chain);
+            assert(m.words == beforeChain);
+            assert(r[0] == (orbit || blink ? 0u : 0x1234u));
+            // The arrow moves the target and then lodges in a wall.
+            const float position = remaining > 30 ? float(remaining) : 30.f;
+            put(model + 12, position);
+            r[13] = model;
+            run(C::Target);
+            assert(r[0] == 0x5678 && get(model + 12) == position);
+            for (U32 row = 0; row < 3; ++row)
+                for (U32 col = 0; col < 3; ++col) {
+                    const U32 at = model + 16 * row + 4 * col;
+                    assert(m.Read(at) == impact.at(at));
+                }
+            r[15] = 0;
+            run(C::RegisterCollision);
+            assert(!r[15] && hook.target.frame == frameAfterHit);
+        }
+    }
+    assert(seen == allPatterns);
+    // Both native ten-hit checks must retain their original load and comparison.
+    for (U32 pc : {0x2b2a84u, 0x52a150u}) {
+        assert(C::Instruction(pc, 0xe1d129ba) == 0xe1d129ba);
+        assert(C::Instruction(pc + 4, 0xe352000a) == 0xe352000a);
+    }
+    C::enabled = false;
+    spawn();
+    assert(get(actor + targetRadius) == 15 && !hook.target.actor);
+    const auto before = m.words;
+    run(C::Chain);
+    assert(r[0] == 0x1234);
+    run(C::Target);
+    assert(r[0] == 0x5678);
+    r[15] = 0;
+    run(C::RegisterCollision);
+    assert(r[1] == koume + Offset::CollisionContext && !r[15] && m.words == before);
+
+    for (const auto& [pc, word] : C::Guards)
+        m.Write(pc, word);
+    for (const auto& [pc, word, next] : C::Sites) {
+        m.Write(pc, word);
+        m.Write(pc + 4, next);
+    }
+    assert(C::CodeMatches(m));
+    U32 svc = C::FirstSVC;
+    for (const auto& [pc, word, next] : C::Sites) {
+        assert(C::Instruction(pc, word) == (0xef000000 | svc++));
+        m.Write(pc, word ^ 1);
+        assert(!C::CodeMatches(m));
+        m.Write(pc, C::Instruction(pc, word));
+        assert(C::CodeMatches(m));
+        m.Write(pc + 4, next ^ 1);
+        assert(!C::CodeMatches(m));
+        m.Write(pc + 4, next);
+    }
+    for (const auto& [pc, word] : C::Guards) {
+        m.Write(pc, word ^ 1);
+        assert(!C::CodeMatches(m));
+        m.Write(pc, word);
+    }
+}
+
 void CheckHoneyDarling() {
     std::array<U32, 16> r{};
     assert(!Shop::enabled);
@@ -573,13 +833,14 @@ void CheckPlayground() {
     std::array<U32, 64> s{};
     auto handle = [&](P::Hook hook) { P::Handle(m, r, s, hook); };
     assert(!P::enabled);
-    for (U32 day = 0; day < 3; ++day) {
+    constexpr std::array<U32, 3> targets{4500, 4000, 3500};
+    for (U32 day = 0; day < targets.size(); ++day) {
         const U32 address = 0x776388 + day * 4;
         const U32 record = 4000 + day * 1000;
         m.Write(address, record);
         for (bool hard : {false, true, false}) {
             P::enabled = hard;
-            const U32 target = hard ? 4500 : record;
+            const U32 target = hard ? targets[day] : record;
             r[0] = address - 0x1b0;
             handle(P::Rules);
             assert(r[0] == target);
@@ -592,29 +853,53 @@ void CheckPlayground() {
             checkTime(P::TimerColor, 0, target);
             checkTime(P::Finish, 1, target);
             checkTime(P::Reward, 2, target);
-            checkTime(P::ResultText, 0, hard ? 4499 : record);
+            checkTime(P::ResultText, 0, hard ? target - 1 : record);
             assert(m.Read(address) == record);
-            r[4] = 0x200000 + 0x220;
-            m.Write(0x200000 + 0x70, std::bit_cast<U32>(12.f));
+            constexpr U32 lift = 0x200000;
+            constexpr U32 normal = std::bit_cast<U32>(0.1f);
+            constexpr U32 height = std::bit_cast<U32>(0.15f);
+            const U32 horizontal = hard ? std::bit_cast<U32>(0.085f) : normal;
+            r[4] = lift;
+            m.Write(lift + 0x58, normal);
+            m.Write(lift + 0x5c, height);
+            m.Write(lift + 0x60, normal);
+            for (int pass = 0; pass < 2; ++pass) {
+                r[5] = ~0u;
+                handle(P::PlatformInit);
+                assert(r[5] == 0 && r[4] == lift);
+                assert(m.Read(lift + 0x58) == horizontal && m.Read(lift + 0x60) == horizontal);
+                assert(m.Read(lift + 0x5c) == height);
+            }
+            r[4] = lift + 0x220;
+            m.Write(lift + 0x70, std::bit_cast<U32>(12.f));
             for (int frame = 0; frame < 3; ++frame) {
                 handle(P::Platform);
                 assert(std::bit_cast<float>(s[0]) == (hard ? 15.f : 12.f));
             }
-            assert(m.Read(0x200000 + 0x70) == std::bit_cast<U32>(12.f));
+            assert(m.Read(lift + 0x70) == std::bit_cast<U32>(12.f));
+            assert(m.Read(lift + 0x58) == horizontal && m.Read(lift + 0x60) == horizontal);
         }
         P::enabled = true;
         r[0] = address;
-        r[3] = 4400;
+        const U32 win = targets[day] - 1;
+        r[3] = win;
         r[15] = 0;
         handle(P::SaveRecord);
-        assert(m.Read(address) == (day ? 4400 : record));
+        assert(m.Read(address) == (day ? win : record));
         assert(r[15] == (day ? 0 : P::RecordReturn));
         P::enabled = false;
-        r[3] = 4450; // Option switched off after the finish
+        r[3] = win; // Option switched off after the finish
         r[15] = 0;
         handle(P::SaveRecord);
         assert(r[15] == P::RecordReturn);
-        assert(m.Read(address) == (day ? 4400 : record));
+        assert(m.Read(address) == (day ? win : record));
+    }
+    P::enabled = true;
+    for (U32 address : {0x776384u, 0x776389u, 0x776394u}) {
+        m.Write(address, 1234);
+        r[0] = address;
+        handle(P::ResultText);
+        assert(r[0] == 1234);
     }
     P::enabled = false;
     m.Write(P::RecordReturn, 0xe49d4004);
@@ -1155,10 +1440,13 @@ int main(int argc,char** argv) {
     CheckMagicConsumption();
     CheckQuickSpin();
     CheckPlayground();
+    CheckKoumeTargets();
     CheckHoneyDarling();
     CheckTownShootingGallery();
     CheckSwampShootingGallery();
+    CheckSpiritHouse();
     CheckDoggyRacetrack();
+    CheckTreasureChestShop();
     CheckKoume();
     CheckSpiderHouse();
     CheckOctoroks();
@@ -1388,6 +1676,13 @@ int main(int argc,char** argv) {
             read(Playground::RecordReturn);
             read(Playground::RecordReturn + 4);
             assert(Playground::CodeMatches(code));
+            for (const auto& site : Cruise::Sites) {
+                read(site.pc);
+                read(site.pc + 4);
+            }
+            for (const auto& guard : Cruise::Guards)
+                read(guard[0]);
+            assert(Cruise::CodeMatches(code));
             for (auto site : Shop::Sites)
                 for (U32 offset : {0, 4, 8}) read(site.pc + offset);
             assert(Shop::CodeMatches(code));
@@ -1416,6 +1711,12 @@ int main(int argc,char** argv) {
             code.words[School::PC] ^= 1;
             assert(!School::CodeMatches(code));
             code.words[School::PC] ^= 1;
+            for (U32 at = Spirit::PC - 4; at <= Spirit::PC + 8; at += 4)
+                read(at);
+            assert(Spirit::CodeMatches(code));
+            for (U32 at = ChestShop::DurationPC - 4; at <= ChestShop::DurationPC + 8; at += 4)
+                read(at);
+            assert(ChestShop::CodeMatches(code));
             for (const auto& site : Dogs::Sites) {
                 read(site.pc);
                 read(site.pc + 4);
@@ -1423,6 +1724,11 @@ int main(int argc,char** argv) {
             for (const auto& guard : Dogs::Guards)
                 read(guard[0]);
             assert(Dogs::CodeMatches(code));
+            for (U32 at = Spirit::PC - 4; at <= Spirit::PC + 8; at += 4) {
+                code.words[at] ^= 1;
+                assert(!Spirit::CodeMatches(code));
+                code.words[at] ^= 1;
+            }
             for (U32 offset : {0, 4, 8, 12}) read(Swamp::PC + offset);
             assert(Swamp::CodeMatches(code));
             code.words[Swamp::PC + 12] ^= 1;
@@ -1520,5 +1826,5 @@ int main(int argc,char** argv) {
             assert(word==(0xe3a01000|item));
         }
     }
-    std::cout<<"Deku Playground, Honey & Darling, Town and Swamp Shooting Galleries, Doggy Racetrack, Swordsman's School, boss damage, enemy and repeat chest rewards, damage scaling, healing, overflow, heart/rupee/fairy/magic/ammo-drop filtering and code guards passed.\n";
+    std::cout<<"Deku Playground, Honey & Darling, Koume targets, Town and Swamp Shooting Galleries, Spirit House, Doggy Racetrack, Treasure Chest Shop, Swordsman's School, boss damage, enemy and repeat chest rewards, damage scaling, healing, overflow, heart/rupee/fairy/magic/ammo-drop filtering and code guards passed.\n";
 }

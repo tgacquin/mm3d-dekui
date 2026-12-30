@@ -106,6 +106,7 @@ struct Memory {
     std::optional<U32> Read(U32 at) const {
         if (at==denied) return {};
         if (at==MM3D::ClassicKoume::Slot) return 0;
+        if (at==MM3D::GuestAddress::KoumeRecordWord) return 30u << 16;
         if (at==Self+4) return Base;
         if (at==Self+8) return Base+16;
         if (at==Self+12) return U32(bytes.size());
@@ -330,6 +331,13 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
                           QByteArray(reinterpret_cast<const char*>(note.data()), note.size()),
                       "both translated notes follow the swapped reward");
             }
+            const auto swapped = patched.bytes;
+            MM3D::KoumeTargets::enabled = true;
+            rewards.Message(patched, Memory::Self, K::CruiseText, history, language);
+            Check(payload(patched, K::CruiseText).contains("30"), "translated hard cruise score");
+            MM3D::KoumeTargets::enabled = false;
+            rewards.Message(patched, Memory::Self, K::CruiseText, history, language);
+            Check(patched.bytes == swapped, "restore imported 20-hit note with swapped reward");
             history.SelectSlot(1);
             rewards.Message(patched, Memory::Self, K::CruiseText, history, language);
             Check(patched.bytes == before_rewards, "another slot restores the exact imported notes");

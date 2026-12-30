@@ -941,10 +941,13 @@ void Settings::ReadValues(const QJsonObject& object) {
     boss_damage_multiplier = std::clamp(object.value("boss_damage_multiplier").toInt(), 0, 16);
     harder_deku_playground = object.value("harder_deku_playground").toBool();
     harder_honey_darling = object.value("harder_honey_darling").toBool();
+    harder_koume_targets = object.value("harder_koume_targets").toBool();
     harder_town_shooting_gallery = object.value("harder_town_shooting_gallery").toBool();
     harder_swamp_shooting_gallery = object.value("harder_swamp_shooting_gallery").toBool();
+    harder_spirit_house = object.value("harder_spirit_house").toBool();
     harder_swordsman_school = object.value("harder_swordsman_school").toBool();
     harder_doggy_racetrack = object.value("harder_doggy_racetrack").toBool();
+    harder_treasure_chest_shop = object.value("harder_treasure_chest_shop").toBool();
     special_rupee_drop_rate = std::clamp(object.value("special_rupee_drop_rate").toInt(10), 0, 10);
     reduce_curiosity_payouts = object.value("reduce_curiosity_payouts").toBool();
     reduce_light_arrow_rewards = object.value("reduce_light_arrow_rewards").toBool();
@@ -1260,10 +1263,13 @@ QJsonObject Settings::Values() const {
         {"reduce_light_arrow_rewards", reduce_light_arrow_rewards},
         {"harder_deku_playground", harder_deku_playground},
         {"harder_honey_darling", harder_honey_darling},
+        {"harder_koume_targets", harder_koume_targets},
         {"harder_town_shooting_gallery", harder_town_shooting_gallery},
         {"harder_swamp_shooting_gallery", harder_swamp_shooting_gallery},
+        {"harder_spirit_house", harder_spirit_house},
         {"harder_swordsman_school", harder_swordsman_school},
         {"harder_doggy_racetrack", harder_doggy_racetrack},
+        {"harder_treasure_chest_shop", harder_treasure_chest_shop},
         {"boss_damage_multiplier", boss_damage_multiplier},
         {"limit_repeat_chest_rupees", limit_repeat_chest_rupees},
         {"heart_drop_rate", heart_drop_rate},

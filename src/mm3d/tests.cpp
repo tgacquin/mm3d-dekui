@@ -428,6 +428,7 @@ int main(int argc, char** argv) {
                 choices.stick_click_controls = stick;
                 choices.harder_swordsman_school = stick;
                 choices.harder_doggy_racetrack = stick;
+                choices.harder_treasure_chest_shop = stick;
                 P::Availability support{bool(bits & 1),bool(bits & 2),bool(bits & 4),bool(bits & 16)};
                 // Start with every Classic option active, including preferences left
                 // over from a language that supports more options than the current one.
@@ -485,6 +486,7 @@ int main(int argc, char** argv) {
                     Require(loaded.Load(old_profile) && P::Current(loaded, support) == style &&
                             loaded.harder_swordsman_school == stick &&
                             loaded.harder_doggy_racetrack == stick &&
+                            loaded.harder_treasure_chest_shop == stick &&
                             !loaded.Values()["project_restoration"].toObject().contains("fast_transformations") &&
                             !loaded.Values()["project_restoration"].toObject().contains("swordsman_school") &&
                             !loaded.Values()["project_restoration"].toObject().contains("console_audio"),
@@ -1495,10 +1497,13 @@ int main(int argc, char** argv) {
         Require(!settings.reduce_light_arrow_rewards, "Light Arrow reward reduction defaults off");
         Require(!settings.harder_deku_playground, "harder Deku Playground defaults off");
         Require(!settings.harder_honey_darling, "harder Honey & Darling defaults off");
+        Require(!settings.harder_koume_targets, "harder Koume targets defaults off");
         Require(!settings.harder_town_shooting_gallery, "harder Town Shooting Gallery defaults off");
         Require(!settings.harder_swamp_shooting_gallery, "harder Swamp Shooting Gallery defaults off");
+        Require(!settings.harder_spirit_house, "harder Spirit House defaults off");
         Require(!settings.harder_swordsman_school, "harder Swordsman's School defaults off");
         Require(!settings.harder_doggy_racetrack, "harder Doggy Racetrack defaults off");
+        Require(!settings.harder_treasure_chest_shop, "harder Treasure Chest Shop defaults off");
         Require(!settings.limit_repeat_chest_rupees && settings.boss_damage_multiplier == 0,
                 "default chests and inherited boss damage");
         {
@@ -1514,19 +1519,25 @@ int main(int argc, char** argv) {
             difficulty.reduce_light_arrow_rewards = true;
             difficulty.harder_deku_playground = true;
             difficulty.harder_honey_darling = true;
+            difficulty.harder_koume_targets = true;
             difficulty.harder_town_shooting_gallery = true;
             difficulty.harder_swamp_shooting_gallery = true;
+            difficulty.harder_spirit_house = true;
             difficulty.harder_swordsman_school = true;
             difficulty.harder_doggy_racetrack = true;
+            difficulty.harder_treasure_chest_shop = true;
             difficulty.magic_consumption_multiplier = 1.75f;
             difficulty.boss_damage_multiplier = 3;
             MM3D::Settings restored;
             Require(restored.Load(difficulty.Values()) && restored.harder_deku_playground &&
                     restored.harder_honey_darling &&
+                    restored.harder_koume_targets &&
                     restored.harder_town_shooting_gallery &&
                     restored.harder_swamp_shooting_gallery &&
+                    restored.harder_spirit_house &&
                     restored.harder_swordsman_school &&
                     restored.harder_doggy_racetrack &&
+                    restored.harder_treasure_chest_shop &&
                     restored.magic_consumption_multiplier == 1.75f &&
                     restored.boss_damage_multiplier == 3 &&
                     restored.damage_multiplier == 4 && restored.limit_repeat_chest_rupees &&

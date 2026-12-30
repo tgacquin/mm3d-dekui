@@ -47,8 +47,12 @@ inline constexpr std::uint32_t QuestFlags = ActiveSave + 0x1f8;
 inline constexpr std::uint32_t DungeonItems = ActiveSave + 0x1fc;
 inline constexpr std::uint32_t SmallKeyCounts = ActiveSave + 0x206;
 inline constexpr std::uint32_t FairyCounts = ActiveSave + 0x210;
+inline constexpr std::uint32_t KoumeRecordWord = ActiveSave + 0x123c;
+inline constexpr std::uint32_t KoumeRecord = KoumeRecordWord + 2; // Upper halfword
 inline constexpr std::uint32_t WeekEventFlags = ActiveSave + 0x1250;
 inline constexpr std::uint32_t NotebookEvents = ActiveSave + 0x18ac;
 inline constexpr std::uint32_t NotebookPeople = ActiveSave + 0x19cc;
+inline constexpr std::uint32_t KoumeTargetHits = ActiveSave + 0x3698;
+inline constexpr std::uint32_t KoumeWrongHits = KoumeTargetHits + 2;
 
 } // namespace MM3D::GuestAddress

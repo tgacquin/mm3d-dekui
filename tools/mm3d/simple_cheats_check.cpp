@@ -154,6 +154,11 @@ void TestRewardShortcuts() {
         check_boat(R::Hits, 1, 21);
         check_boat(R::Hits, 35, 35);
         check_boat(R::Record, 24, 25);
+        MM3D::KoumeTargets::enabled = true;
+        check_boat(R::Hits, 1, 30);
+        check_boat(R::Record, 30, 31);
+        check_boat(R::WrongHits, 10, 0);
+        MM3D::KoumeTargets::enabled = false;
         check_boat(R::Record, 0xffff, 0);
         check_boat(R::WrongHits, 10, 0);
         check_boat(actor + 0x214, 0, 0);

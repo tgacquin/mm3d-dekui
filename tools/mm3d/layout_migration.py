@@ -16,9 +16,11 @@ PRESERVE = frozenset("""
     stick_click_controls single_screen_text
     damage_multiplier boss_damage_multiplier limit_repeat_chest_rupees special_rupee_drop_rate reduce_curiosity_payouts
     reduce_light_arrow_rewards
-    harder_deku_playground harder_honey_darling harder_town_shooting_gallery harder_swamp_shooting_gallery
+    harder_deku_playground harder_honey_darling harder_koume_targets harder_town_shooting_gallery harder_swamp_shooting_gallery
+    harder_spirit_house
     harder_swordsman_school
     harder_doggy_racetrack
+    harder_treasure_chest_shop
     red_potion_hearts blue_potion_hearts bottled_fairy_hearts weaker_enhanced_defense
     magic_consumption_multiplier quick_spin_uses_magic
     heart_drop_rate rupee_drop_rate magic_drop_rate ammo_drop_rate

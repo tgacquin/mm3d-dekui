@@ -45,8 +45,11 @@
 #include "mm3d/effect_capture.h"
 #include "mm3d/deku_playground.h"
 #include "mm3d/honey_darling.h"
+#include "mm3d/koume_targets.h"
 #include "mm3d/town_shooting_gallery.h"
 #include "mm3d/swamp_shooting_gallery.h"
+#include "mm3d/spirit_house.h"
+#include "mm3d/treasure_chest_shop.h"
 #include "mm3d/swordsman_school.h"
 #include "mm3d/classic_tatl.h"
 #include "mm3d/classic_spider_house.h"
@@ -365,6 +368,7 @@ public:
     MM3D::Difficulty::ScriptedHit scripted_hit;
     MM3D::MagicConsumption::Drain magic_drain;
     MM3D::TownShootingGallery::Hook town_gallery_hook;
+    MM3D::KoumeTargets::Hook koume_targets_hook;
     MM3D::ClassicSaving::Hook classic_save_hook;
     MM3D::DeathPenalties::RespawnSound death_respawn_sound;
     MM3D::ClassicSaving::OwlDraw classic_owl_draw;
@@ -479,6 +483,16 @@ public:
                 MM3D::DekuPlayground::CodeMatches(code))
                 return MM3D::DekuPlayground::Instruction(vaddr, *instruction);
         }
+        if (instruction && MM3D::KoumeTargets::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::KoumeTargets::CodeMatches(code))
+                return MM3D::KoumeTargets::Instruction(vaddr, *instruction);
+        }
         if (instruction && MM3D::HoneyDarling::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {
                 Memory::MemorySystem& memory;
@@ -557,6 +571,16 @@ public:
                 MM3D::SwampShootingGallery::CodeMatches(code))
                 return MM3D::SwampShootingGallery::Instruction(vaddr, *instruction);
         }
+        if (instruction && MM3D::SpiritHouse::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::SpiritHouse::CodeMatches(code))
+                return MM3D::SpiritHouse::Instruction(vaddr, *instruction);
+        }
         if (instruction && MM3D::DoggyRacetrack::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {
                 Memory::MemorySystem& memory;
@@ -566,6 +590,16 @@ public:
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                 MM3D::DoggyRacetrack::CodeMatches(code))
                 return MM3D::DoggyRacetrack::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::TreasureChestShop::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::TreasureChestShop::CodeMatches(code))
+                return MM3D::TreasureChestShop::Instruction(vaddr, *instruction);
         }
         if (instruction && MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
@@ -1434,6 +1468,10 @@ public:
             MM3D::SwampShootingGallery::Handle(parent.jit->Regs());
             return;
         }
+        if (swi == MM3D::SpiritHouse::SVC) {
+            MM3D::SpiritHouse::Handle(parent.jit->Regs());
+            return;
+        }
         if (swi >= MM3D::DoggyRacetrack::FirstSVC &&
             swi < MM3D::DoggyRacetrack::FirstSVC + MM3D::DoggyRacetrack::Sites.size()) {
             struct GuestMemory {
@@ -1443,9 +1481,23 @@ public:
             dog_race.Handle(guest, parent.jit->Regs(), swi - MM3D::DoggyRacetrack::FirstSVC);
             return;
         }
+        if (swi == MM3D::TreasureChestShop::SVC) {
+            MM3D::TreasureChestShop::Handle(parent.jit->Regs());
+            return;
+        }
         if (swi >= MM3D::HoneyDarling::FirstSVC &&
             swi < MM3D::HoneyDarling::FirstSVC + MM3D::HoneyDarling::Sites.size()) {
             MM3D::HoneyDarling::Handle(parent.jit->Regs(), swi - MM3D::HoneyDarling::FirstSVC);
+            return;
+        }
+        if (swi >= MM3D::KoumeTargets::FirstSVC &&
+            swi < MM3D::KoumeTargets::FirstSVC + MM3D::KoumeTargets::Sites.size()) {
+            struct GuestMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+            } guest{memory};
+            koume_targets_hook.Handle(guest, parent.jit->Regs(), swi - MM3D::KoumeTargets::FirstSVC);
             return;
         }
         if (swi >= MM3D::DekuPlayground::FirstSVC &&

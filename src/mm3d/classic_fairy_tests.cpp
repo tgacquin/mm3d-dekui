@@ -295,6 +295,38 @@ void CheckKoumeNotices() {
 }
 
 // Optional integration check using a local, unmodified GMSG.
+void CheckCruiseScore() {
+    namespace K = MM3D::ClassicKoume;
+    Memory m;
+    K::Text text;
+    constexpr U32 entry = Base + 16, note = Base + 36;
+    m.Write(Owner + 8, entry);
+    m.Write(Owner + 12, 40);
+    m.Write(Owner + 16, 20);
+    m.Write(Base, 0x47534d47);
+    m.Write(Base + 4, 1);
+    m.Write(Base + 8, 1);
+    m.Write(entry, K::CruiseText);
+    m.Write(entry + 12, note - Base);
+    m.Write(entry + 16, 4);
+    constexpr U32 record = MM3D::GuestAddress::KoumeRecordWord;
+    for (auto [normal, hard] : {std::pair{0x002b3032u, 0x002b3033u}, // 20+
+                                std::pair{0xff10ff12u, 0xff10ff13u}}) { // ２０
+        m.Write(note, normal);
+        MM3D::KoumeTargets::enabled = true;
+        m.Write(record, 29 << 16);
+        text.Message(m, Owner, K::CruiseText, {});
+        Check(m.Read(note) == normal, "earlier win below 30 keeps its original note");
+        m.Write(record, 30 << 16);
+        const auto before = m.words;
+        text.Message(m, Owner, K::CruiseText, {});
+        Check(m.Read(note) == hard, "30 hits updates the completed note");
+        MM3D::KoumeTargets::enabled = false;
+        text.Message(m, Owner, K::CruiseText, {});
+        Check(m.words == before, "turning difficulty off restores the note but keeps the record");
+    }
+}
+
 void CheckKoumeNotes(Memory& m, U32 size) {
     namespace K = MM3D::ClassicKoume;
     K::Text text;
@@ -332,6 +364,27 @@ void CheckKoumeNotes(Memory& m, U32 size) {
     text.Message(m, Owner, K::CruiseText, {});
     text.Message(m, Owner, K::GraveNotice, {});
     Check(m.words == before, "stock save restores exact original notes and icons");
+    constexpr U32 record = MM3D::GuestAddress::KoumeRecordWord;
+    m.Write(record, 30 << 16);
+    for (bool swap : {false, true}) {
+        history.koume_swapped = swap;
+        text.Message(m, Owner, K::CruiseText, history);
+        const auto normal = m.words;
+        const auto at = Base + rows.front().offset;
+        MM3D::KoumeTargets::enabled = true;
+        text.Message(m, Owner, K::GraveText, history);
+        std::string note;
+        for (U32 i = 0; i < *m.Read(rows.front().entry + 16); ++i)
+            note.push_back(char(read(at + i)));
+        Check(note.find("30") != std::string::npos || note.find("più di 29") != std::string::npos ||
+                  note.find("\x13\xff\x10\xff") != std::string::npos, "localized hard cruise score");
+        MM3D::KoumeTargets::enabled = false;
+        text.Message(m, Owner, K::CruiseText, history);
+        Check(m.words == normal, "turning off hard mode preserves the selected reward");
+    }
+    text.Message(m, Owner, K::CruiseText, {});
+    m.words.erase(record);
+    Check(m.words == before, "score and reward edits are reversible together");
     auto at = Base + rows.front().offset;
     m.Write(at, *m.Read(at) ^ 1);
     auto modified = m.words;
@@ -436,6 +489,7 @@ int main(int argc, char** argv) {
     CheckToggle();
     CheckSaves();
     CheckKoumeNotices();
+    CheckCruiseScore();
     CheckDefenseEncoding();
     const bool defense_only = argc > 1 && std::string_view(argv[1]) == "--defense";
     for (int i = defense_only ? 2 : 1; i < argc; ++i) {

@@ -4,6 +4,7 @@
 #include "mm3d/classic_fairy_text.h"
 #include "mm3d/classic_fan_dialogue.h"
 #include "mm3d/classic_koume.h"
+#include "mm3d/koume_targets.h"
 
 namespace MM3D::ClassicKoume {
 
@@ -67,9 +68,29 @@ inline bool SwapNotes(std::string& cruise, std::string& grave) {
 // Popup GMSG item IDs differ from the Event Notes reward icons.
 constexpr U32 CruiseNotice = 0x219a, GraveNotice = 0x21bb;
 
+// The completed note spells out the score. Change only its digits after
+// recognizing the reward clauses so row lengths and ruby controls stay intact.
+inline void SetHardCruiseScore(std::string& note) {
+    static_assert(KoumeTargets::MinimumHits == 30);
+    constexpr auto japanese = "\x12\xff\x10\xff"; // UTF-16LE ２０
+    if (const auto at = note.find(japanese); at != std::string::npos) {
+        note[at] = '\x13'; // ３０
+        return;
+    }
+    const auto at = note.find("20");
+    if (at == std::string::npos || at != note.rfind("20"))
+        return;
+    // These translations say "more than", so use the score to beat.
+    const bool exclusive = note.find("più di 20") != std::string::npos ||
+                           note.find("более 20") != std::string::npos ||
+                           note.find("ponad 20") != std::string::npos;
+    note.replace(at, 2, exclusive ? "29" : "30");
+}
+
 struct Text {
     using Archive = ClassicFairies::Text;
     Archive archive, notices;
+    bool hardNote = false, swappedRewards = false;
 
     template <class Memory>
     void Message(Memory& memory, U32 owner, U32 id, const RewardHistory& history,
@@ -80,14 +101,23 @@ struct Text {
         auto& current = notice ? notices : archive;
         const U32 start = memory.Read(owner + 4).value_or(0);
         const bool on = Swapped(history, memory.Read(Slot).value_or(3) & 0xffff);
+        // An older win below 30 still qualifies only for the original wording.
+        const bool hard = !notice && KoumeTargets::enabled.load() &&
+                          (memory.Read(GuestAddress::KoumeRecordWord).value_or(0) >> 16) >=
+                              KoumeTargets::MinimumHits;
         if (current.self == owner && current.base == start && !current.edits.empty()) {
             const auto& first = current.edits.front();
-            if (memory.Read(first.address) == (current.swapped ? first.swapped : first.original) &&
-                current.Select(memory, on))
-                return;
+            if (memory.Read(first.address) == (current.swapped ? first.swapped : first.original)) {
+                if (notice || (hard == hardNote && on == swappedRewards)) {
+                    if (current.Select(memory, on || hard))
+                        return;
+                } else if (!current.Select(memory, false)) {
+                    return;
+                }
+            }
         }
         current = {};
-        if (!on)
+        if (!on && !hard)
             return;
         const auto size = memory.Read(owner + 12).value_or(0);
         if (size < 16 || !ClassicFairies::Pointer(start, size) ||
@@ -111,6 +141,13 @@ struct Text {
                 heart != (0x700000 | (bottle & 0xffff)))
                 return;
             next.edits = {{cruise->entry + 8, bottle, heart}, {grave->entry + 8, heart, bottle}};
+        } else if (!on) {
+            auto cruise = Archive::ReadRow(memory, start, size, count, CruiseText);
+            if (!cruise)
+                return;
+            SetHardCruiseScore(cruise->bytes);
+            if (!Archive::StageRows(memory, start, {*cruise}, next.edits))
+                return;
         } else if (fan) {
             // Imports can leave gaps between notes. Stage each separately and
             // apply both together, retaining the originals for other save slots.
@@ -120,6 +157,8 @@ struct Text {
                 if (!row || note.empty())
                     return;
                 row->bytes.assign(note.begin(), note.end());
+                if (hard && key == CruiseText)
+                    SetHardCruiseScore(row->bytes);
                 if (!Archive::StageRows(memory, start, {*row}, next.edits))
                     return;
             }
@@ -133,14 +172,22 @@ struct Text {
                     return;
                 rows.push_back(std::move(*row));
             }
-            if (!SwapNotes(rows.front().bytes, rows.back().bytes) ||
-                !Archive::StageRows(memory, start, rows, next.edits))
+            if (!SwapNotes(rows.front().bytes, rows.back().bytes))
+                return;
+            if (hard)
+                SetHardCruiseScore(rows.front().bytes);
+            if (!Archive::StageRows(memory, start, rows, next.edits))
                 return;
         }
         next.base = start;
         next.self = owner;
-        if (next.Select(memory, true))
+        if (next.Select(memory, true)) {
             current = std::move(next);
+            if (!notice) {
+                hardNote = hard;
+                swappedRewards = on;
+            }
+        }
     }
 };
 } // namespace MM3D::ClassicKoume

@@ -55,8 +55,11 @@
 #include "mm3d/doggy_racetrack.h"
 #include "mm3d/deku_playground.h"
 #include "mm3d/honey_darling.h"
+#include "mm3d/koume_targets.h"
 #include "mm3d/town_shooting_gallery.h"
 #include "mm3d/swamp_shooting_gallery.h"
+#include "mm3d/spirit_house.h"
+#include "mm3d/treasure_chest_shop.h"
 #include "mm3d/swordsman_school.h"
 #include "mm3d/classic_boss_warps.h"
 #include "mm3d/classic_octoroks.h"
@@ -229,10 +232,13 @@ static void ApplyDifficultyModifiers(const Settings& settings) {
     Difficulty::reduce_light_arrow_rewards.store(settings.reduce_light_arrow_rewards);
     DekuPlayground::enabled.store(settings.harder_deku_playground);
     HoneyDarling::enabled.store(settings.harder_honey_darling);
+    KoumeTargets::enabled.store(settings.harder_koume_targets);
     TownShootingGallery::enabled.store(settings.harder_town_shooting_gallery);
     SwampShootingGallery::enabled.store(settings.harder_swamp_shooting_gallery);
+    SpiritHouse::enabled.store(settings.harder_spirit_house);
     SwordsmanSchool::enabled.store(settings.harder_swordsman_school);
     DoggyRacetrack::enabled.store(settings.harder_doggy_racetrack);
+    TreasureChestShop::enabled.store(settings.harder_treasure_chest_shop);
     Difficulty::heart_drop_rate.store(settings.heart_drop_rate);
     Difficulty::rupee_drop_rate.store(settings.rupee_drop_rate);
     Difficulty::magic_drop_rate.store(settings.magic_drop_rate);
@@ -2577,19 +2583,30 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 
             if (ImGui::TreeNode("Harder minigames")) {
                 changed |= ImGui::Checkbox("Deku Playground", &menu.harder_deku_playground);
-                help_text("Finish in under 45 seconds on all three days. Platforms move 25% faster.");
+                help_text("Finish in under 45 seconds on Day 1, 40 on Day 2, and 35 on Day 3. "
+                          "Platforms move 25% faster and are 15% narrower in both directions. "
+                          "Re-enter the playground to apply size changes.");
                 changed |= ImGui::Checkbox("Honey & Darling", &menu.harder_honey_darling);
                 help_text("Starting next round, you get 30 seconds for Bombchu Gallery (Day 1), 25 for Basket Bomb (Day 2), and 17 for Target Shooting (Day 3).");
+                changed |= ImGui::Checkbox("Koume's Boat Cruise", &menu.harder_koume_targets);
+                help_text("Score at least 30 hits and beat your record to win. "
+                          "Each target randomly hangs still, circles Koume in either direction, "
+                          "flashes, swings like a pendulum, or teleports after 1.25 seconds. "
+                          "Hidden targets can't be hit. The round ends on the tenth hit on Koume.");
                 changed |= ImGui::Checkbox("Town Shooting Gallery", &menu.harder_town_shooting_gallery);
                 help_text("Each game shuffles the 15 waves and keeps their original Octorok positions. "
                       "Octoroks dive one second sooner, giving you 60 seconds before penalties.");
                 changed |= ImGui::Checkbox("Swamp Shooting Gallery", &menu.harder_swamp_shooting_gallery);
                 help_text("Starting next round, you get 72 seconds instead of 100. Scoring and prize requirements stay the same.");
+                changed |= ImGui::Checkbox("Spirit House", &menu.harder_spirit_house);
+                help_text("Starting next round, defeat the four Poe Sisters in 2 minutes instead of 3.");
                 changed |= ImGui::Checkbox("Swordsman's School", &menu.harder_swordsman_school);
                 help_text("On the expert course, each pair of logs stays up for 4 seconds instead of 6. Applies from the next pair.");
                 changed |= ImGui::Checkbox("Doggy Racetrack", &menu.harder_doggy_racetrack);
                 help_text("Each race shuffles the dogs' speeds. Third place refunds your bet. Fourth or worse loses it. "
                           "Finish first and win at least 150 Rupees for the bonus prize.");
+                changed |= ImGui::Checkbox("Treasure Chest Shop", &menu.harder_treasure_chest_shop);
+                help_text("Starting next round, you get 35 seconds instead of 45 to open the chest.");
                 ImGui::BeginDisabled();
                 bool unavailable = false;
                 ImGui::Checkbox("Beaver Races", &unavailable);
@@ -2605,10 +2622,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu.reduce_light_arrow_rewards = false;
                 menu.harder_deku_playground = false;
                 menu.harder_honey_darling = false;
+                menu.harder_koume_targets = false;
                 menu.harder_town_shooting_gallery = false;
                 menu.harder_swamp_shooting_gallery = false;
+                menu.harder_spirit_house = false;
                 menu.harder_swordsman_school = false;
                 menu.harder_doggy_racetrack = false;
+                menu.harder_treasure_chest_shop = false;
                 menu.weaker_enhanced_defense = false;
                 menu.magic_consumption_multiplier = 1;
                 menu.quick_spin_uses_magic = false;

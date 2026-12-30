@@ -87,10 +87,13 @@ struct Settings {
     bool reduce_light_arrow_rewards = false;
     bool harder_deku_playground = false;
     bool harder_honey_darling = false;
+    bool harder_koume_targets = false;
     bool harder_town_shooting_gallery = false;
     bool harder_swamp_shooting_gallery = false;
+    bool harder_spirit_house = false;
     bool harder_swordsman_school = false;
     bool harder_doggy_racetrack = false;
+    bool harder_treasure_chest_shop = false;
     bool weaker_enhanced_defense = false;
     float magic_consumption_multiplier = 1.f;
     bool quick_spin_uses_magic = false;
