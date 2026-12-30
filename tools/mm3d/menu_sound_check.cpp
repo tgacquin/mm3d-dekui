@@ -66,16 +66,14 @@ int main(int argc,char** argv){
         constexpr U32 stack=0x9000000;
         std::array<U32,16> regs{};
         regs[13]=stack;
-        for(U32 effect:{CloseEffect,CloseEffect-1,0x01000775u,QuestClear})
-            for(U32 caller:{AfterPageUpdate+4,0x5a5824u,0x597310u,0x123456u,RewindSaveCaller}) {
+        for(U32 effect:{CloseEffect,CloseEffect-1,0x01000775u,0x0100078fu,0x010007ddu})
+            for(U32 caller:{AfterPageUpdate+4,0x5a5824u,0x597310u,0x123456u,0x7d1b14u}) {
                 regs[6]=effect;regs[3]=~0u;
                 m.Write(stack+0x3c,caller);
                 const auto before=m.words;
                 StartOptionsForCue(m,regs);
                 if(effect==CloseEffect && (caller==AfterPageUpdate+4 || caller==0x5a5824)) {
                     assert(regs[3]==stack && m.Read(stack)==1 && m.Read(stack+4)==1 && m.Read(stack+8)==12);
-                } else if(effect==QuestClear && caller==RewindSaveCaller) {
-                    assert(regs[3]==stack && m.Read(stack)==1 && m.Read(stack+4)==1 && m.Read(stack+8)==47);
                 } else assert(!regs[3] && m.words==before);
                 m.words=before;
             }
@@ -145,35 +143,9 @@ int main(int argc,char** argv){
             }
         }
     }
-    {
-        constexpr U32 sp=0x9001000, options=sp+0x100;
-        std::array<U32,16> regs{};
-        regs[13]=sp; regs[0]=1;
-        Memory launch;
-        launch.words={{sp+0xac,QuestClear},{sp+0x80,47},{sp+0x84,1},{sp+0xe0,options},
-                      {options+0x3c,RewindSaveCaller},{sp+0x18,0x1519},{sp+0x2c,0x3f}};
-        for (auto [address,value]:launch.words) {
-            auto other=launch;
-            other.Write(address,value^1);
-            const auto before=other.words;
-            FilterSaveChime(other,regs);
-            assert(other.words==before);
-        }
-        auto failed=launch;
-        regs[0]=0;
-        FilterSaveChime(failed,regs);
-        assert(failed.words==launch.words);
-        regs[0]=1;
-        FilterSaveChime(launch,regs);
-        failed.Write(sp+0x2c,0x1d);
-        assert(launch.words==failed.words);
-    }
     assert(argc==2);std::ifstream file(argv[1],std::ios::binary);assert(file);
     U32 word;for(U32 a=0x100000;file.read(reinterpret_cast<char*>(&word),4);a+=4)m.words[a]=word;
     assert(CloseCodeMatches(m));
-    assert(SequenceCodeMatches(m));
-    assert(MM3D::MenuSound::Instruction(SequenceReady,m.words.at(SequenceReady))==(0xef000000|SequenceSVC));
-    m.words[0x5d2a00]^=1;assert(!SequenceCodeMatches(m));m.words[0x5d2a00]^=1;
     // The saved return addresses used for keyboard repeats depend on these frames.
     assert(m.Read(0x1391d0)==0xe92d4038 && m.Read(0x198230)==0xe12fff38);
     assert(m.Read(MM3D::NativeMenuRate::FileInputResume)==0xe5940020);

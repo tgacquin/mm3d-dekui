@@ -783,7 +783,6 @@ public:
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
             if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&
                (vaddr==MM3D::MenuSound::ReturnPanelOpen ? MM3D::MenuSound::ReturnPanelCodeMatches(code) :
-                vaddr==MM3D::MenuSound::SequenceReady ? MM3D::MenuSound::SequenceCodeMatches(code) :
                 vaddr==MM3D::MenuSound::ActiveCloseVoice ? MM3D::MenuSound::CloseVoiceCodeMatches(code) :
                 vaddr==MM3D::MenuSound::PC ? MM3D::MenuSound::CodeMatches(code) : MM3D::MenuSound::CloseCodeMatches(code)))
                 return MM3D::MenuSound::Instruction(vaddr,*instruction);
@@ -1773,7 +1772,6 @@ public:
             MM3D::Music::Store(guest,regs[4],regs[5],parent.jit->ExtRegs()[16]);return;
         }
         if(swi==MM3D::MenuSound::SVC || swi==MM3D::MenuSound::UpdateSVC || swi==MM3D::MenuSound::InventorySVC ||
-           swi==MM3D::MenuSound::SequenceSVC ||
            swi==MM3D::MenuSound::StartSVC || swi==MM3D::MenuSound::TextSVC || swi==MM3D::MenuSound::CloseVoiceSVC) {
             struct SoundMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
@@ -1793,8 +1791,6 @@ public:
                     pause_popup.TextArgument(guest,r);
             }
             else if(swi==MM3D::MenuSound::InventorySVC)menu_close_cue.InventoryCall(guest,r);
-            else if (swi == MM3D::MenuSound::SequenceSVC)
-                MM3D::MenuSound::FilterSaveChime(guest, r);
             else if (swi == MM3D::MenuSound::StartSVC) {
                 if (MM3D::NotebookPopups::enabled)
                     MM3D::NotebookPopups::Sound(r[6], r[1],

@@ -9,7 +9,9 @@ namespace MM3D::ClassicSaving {
 // the popup and pad, while StateEnding still owns the snapshot and disk I/O.
 struct RewindPopup {
     using U32 = std::uint32_t;
-    static constexpr U32 UpdateSite = MenuSound::RewindSaveCaller;
+    static constexpr U32 UpdateSite = 0x7d1b14;
+    // Native PopupWindow's Complete mode uses NA_SE_SY_PIECE_OF_HEART (0x5ffa2c).
+    static constexpr U32 SavedEffect = 0x0100078f;
     static constexpr U32 SavingText = 0x5728;
     static constexpr unsigned MinSavingFrames = 10; // visible time at 30 Hz
 
@@ -155,7 +157,7 @@ struct RewindPopup {
         case Step::Shown:
             visible = true;
             if (page == Page::Saved)
-                return Call(regs, Step::Tick, MenuSound::PlayEffect, MenuSound::QuestClear);
+                return Call(regs, Step::Tick, MenuSound::PlayEffect, SavedEffect);
             break;
         case Step::Moved:
             return sound(Step::Tick, Cue::Move);

@@ -97,7 +97,8 @@ void RewindChecks(const std::vector<unsigned char>& binary) {
                 case P::Tick: ++ticks; r[0]=0; break;
                 case MM3D::MenuSound::PlayEffect:
                     Check(modes.back()!=11,"saving is silent");
-                    chimes+=r[0]==0x010007dd;
+                    Check(r[0]!=0x010007dd,"no notebook stamp on rewind");
+                    chimes+=r[0]==guest.Read(0x5ffa2c); // native Complete mode
                     decisions+=r[0]==U32(MM3D::PauseQuit::Cue::Decide);
                     backs+=r[0]==U32(MM3D::PauseQuit::Cue::Back);
                     break;
