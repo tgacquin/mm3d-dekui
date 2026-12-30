@@ -668,6 +668,7 @@ struct Overlay::Impl {
     std::shared_ptr<HudPreset::Dialog> hud_dialog;
     QString hud_preset_status;
     std::future<QString> clock_import;
+    bool importing_hd_clock = false;
 #endif
     QString clock_status;
     QString active_profile;
@@ -695,9 +696,11 @@ struct Overlay::Impl {
     std::mutex* submit_mutex{};
     vk::Sampler nearest_sampler{};
     VkDescriptorSet nearest_font_set{};
+    static QString TextureDirectory() {
+        return QtUserPath(FileUtil::UserPath::LoadDir) + "textures/" + TitleDirectory() + "/";
+    }
     void LoadClock() {
-        clock_art.Load(*ImGui::GetIO().Fonts, directory + "n64-clock/",
-                       QtUserPath(FileUtil::UserPath::LoadDir) + "textures/" + TitleDirectory() + "/");
+        clock_art.Load(*ImGui::GetIO().Fonts, directory + "n64-clock/", TextureDirectory());
     }
     bool UploadFonts() {
         // Rebuilding waits for prior draws and replaces the atlas image view.
@@ -977,10 +980,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     if (state.hud_dialog && state.hud_dialog->ready.load()) {
         const auto dialog = std::move(state.hud_dialog);
         if (!dialog->path.isEmpty()) {
-            if (dialog->action == HudPreset::Action::ImportClock) {
-                state.clock_status = "Importing N64 clock...";
-                state.clock_import = std::async(std::launch::async, N64Clock::Import, dialog->path,
-                                                state.directory + "n64-clock");
+            using Action = HudPreset::Action;
+            if (dialog->action == Action::ImportClock || dialog->action == Action::ImportClockFolder ||
+                dialog->action == Action::ImportClockZip) {
+                const bool hd = dialog->action != Action::ImportClock;
+                state.importing_hd_clock = hd;
+                state.clock_status = hd ? "Importing HD clock..." : "Importing N64 clock...";
+                state.clock_import = std::async(std::launch::async, hd ? N64Clock::ImportHd : N64Clock::Import,
+                    dialog->path, hd ? state.TextureDirectory() : state.directory + "n64-clock");
             } else if (dialog->action == HudPreset::Action::ImportHud) {
                 const auto error = HudPreset::Import(state.settings, dialog->path,
                                                      state.directory + "presentation.json");
@@ -1068,7 +1075,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     if (state.clock_import.valid() &&
         state.clock_import.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         state.clock_status = state.clock_import.get();
-        if (state.clock_status.isEmpty()) {
+        if (state.clock_status.isEmpty() && state.importing_hd_clock) {
+            // Unlike the native slots, HD rectangles are sized when the atlas is created.
+            state.clock_status = "HD clock imported. Restart the game, then enable Graphics > "
+                                 "Use custom textures and HUD > Elements > Clock > N64 clock.";
+        } else if (state.clock_status.isEmpty()) {
             state.LoadClock();
             add_clock = state.clock_art.originals_ready;
             if (!add_clock)
@@ -1875,6 +1886,19 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                     ImGui::TextWrapped("Choose your US Majora's Mask N64 ROM or ZIP once. "
                                                        "DekUI keeps only the clock textures.");
                                 }
+                                ImGui::BeginDisabled(bool(state.hud_dialog) || state.clock_import.valid());
+                                if (ImGui::Button("Import HD clock..."))
+                                    ImGui::OpenPopup("HD clock source");
+                                hover_help("Select a ZIP or folder. A complete pack replaces only the 33 HD clock textures.");
+                                if (ImGui::BeginPopup("HD clock source")) {
+                                    using Action = HudPreset::Action;
+                                    if (ImGui::MenuItem("Choose ZIP..."))
+                                        state.hud_dialog = HudPreset::RequestDialog(Action::ImportClockZip);
+                                    if (ImGui::MenuItem("Choose folder..."))
+                                        state.hud_dialog = HudPreset::RequestDialog(Action::ImportClockFolder);
+                                    ImGui::EndPopup();
+                                }
+                                ImGui::EndDisabled();
                                 if (!state.clock_status.isEmpty())
                                     ImGui::TextWrapped("%s", state.clock_status.toUtf8().constData());
                                 if (ImGui::Button("Open clock texture folder"))
@@ -2634,7 +2658,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if(!available)ImGui::TextWrapped("Load a save in the supported Restoration build to use cheats.");
             ImGui::BeginDisabled(!available);
             for(unsigned i=0;i<Count;++i) {
-                if (player_menu && i == ForgetLullaby)
+                if (player_menu && (i == ForgetLullaby || i == ResetOwlStatues))
                     continue;
                 if(i==0)ImGui::SeparatorText("Health, magic and rupees");
                 if(i==Masks)ImGui::SeparatorText("Inventory and gear");
@@ -2763,11 +2787,12 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu_status = save_settings() ? "Restoration settings saved" : "Restoration save FAILED";
             };
             const auto current = Presets::Current(menu, support);
-            constexpr const char* labels[] = {"MM3D style", "Project Restoration", "Classic", "Custom"};
+            constexpr const char* labels[] = {"MM3D style", "Project Restoration", "Restoration+",
+                                              "Classic", "Custom"};
             ImGui::TextWrapped("Thank you to leoetlino, creator of Project Restoration, "
                                "whose work this project builds upon.");
             if (ImGui::BeginCombo("Preset *", labels[static_cast<unsigned>(current)])) {
-                for (auto style : {Style::MM3D, Style::Project, Style::Classic}) {
+                for (auto style : {Style::MM3D, Style::Project, Style::Plus, Style::Classic}) {
                     if (ImGui::Selectable(labels[static_cast<unsigned>(style)], current == style))
                         apply_preset(style);
                     if (current == style)
@@ -2776,6 +2801,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                         hover_help("Enables all available N64 restorations.\n"
                                    "Some restorations undo quality-of-life improvements introduced in the remake. "
                                    "Adjust individual settings to suit your preferences.");
+                    else if (style == Style::Plus)
+                        hover_help("Adds more restorations while keeping QOL features from MM3D");
                     else if (style == Style::Project)
                         hover_help("Enables Project Restoration and turns off all Classic options. "
                                    "Recommended for first-time players.");
@@ -2809,7 +2836,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                         ApplyLiveRestorations(menu);
                     save_settings();
                 }
-                hover_help("Strike each owl once with a sword or Deku Stick to activate it. "
+                hover_help("Check a closed owl to read its inscription. Strike it with a sword or Deku Stick to activate it. "
                            "Then use Talk to save, including on your first visit. Turn this off to use Talk "
                            "for both activation and saving. Quill statues ignore strikes.");
 
@@ -2941,11 +2968,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 !ClassicDekuPalace::enabled)
                 ImGui::TextWrapped("Classic Deku Palace requires compatible game scenes.");
 
-            if (ImGui::Checkbox("Classic Bottom of the Well *", &menu.classic_well))
+            if (ImGui::Checkbox("Classic Beneath the Well *", &menu.classic_well))
                 save_settings();
             hover_help("Restores the original trade requirements.");
             if (!authoring && menu.classic_well && ClassicWell::requested && !ClassicWell::enabled)
-                ImGui::TextWrapped("Classic Bottom of the Well requires a compatible game version.");
+                ImGui::TextWrapped("Classic Beneath the Well requires a compatible game version.");
 
             if (ImGui::Checkbox("Classic Octoroks", &menu.classic_octoroks)) {
                 if (!authoring)
@@ -2958,18 +2985,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::SeparatorText("Rewards");
             if (ImGui::Checkbox("Classic Goron Elder *", &menu.classic_goron_elder))
                 save_settings();
-            hover_help("The Goron Elder is trapped inside a snowball each day. He moves through "
-                       "Twin Islands on the first two days and reaches Mountain Village on the Final Day.");
+            hover_help("Restores the Goron Elder's original location for each day.");
             if (!authoring && menu.classic_goron_elder && ClassicGoronElder::requested &&
                 !ClassicGoronElder::enabled)
                 ImGui::TextWrapped("Classic Goron Elder requires compatible winter scenes.");
 
             if (ImGui::Checkbox("Classic Anju and Kafei *", &menu.classic_anju_kafei))
                 save_settings();
-            hover_help("Claim the room key as human Link before the Goron guest arrives on Day 1. "
-                       "On the Final Day, the Laundry Pool door opens at 1 PM for the Keaton Mask "
-                       "and Special Delivery to Mama. Give the letter to Madame Aroma or the Postman "
-                       "from 6 PM. The Notebook shows all three times.");
+            hover_help("Restores schedule and requirements for Anju and Kafei.");
             if (!authoring && menu.classic_anju_kafei && ClassicAnjuKafei::requested) {
                 if (!ClassicAnjuKafei::room_key)
                     ImGui::TextWrapped("The room key change requires compatible game scripts and dialogue.");

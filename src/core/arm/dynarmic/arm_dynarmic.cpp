@@ -1722,7 +1722,8 @@ public:
             return;
         }
         if(swi==MM3D::OwlSword::FirstSVC||swi==MM3D::OwlSword::FirstSVC+1||
-           swi==MM3D::OwlSword::TriggerSVC||swi==MM3D::OwlSword::SpawnSVC) {
+           swi==MM3D::OwlSword::TriggerSVC||swi==MM3D::OwlSword::SpawnSVC||
+           swi==MM3D::OwlSword::AcceptedSVC) {
             struct Guest {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
@@ -1746,8 +1747,14 @@ public:
                     if(owl_trace_ticks<=3||owl_trace_ticks%30==0)TraceOwlState("actor-update");
                 }
             }
-            else if(MM3D::OwlSword::Locked(guest,r[0]) ||
-                    MM3D::OwlSword::FeatherBlocked(guest,r[0],MM3D::ClassicSaving::enabled.load()))r[0]=0;
+            else if (swi == MM3D::OwlSword::AcceptedSVC) {
+                if (const auto pc = MM3D::OwlSword::AcceptedDestination(guest, r[4]))
+                    r[15] = pc;
+                else
+                    r[0] = static_cast<u32>(static_cast<s16>(memory.Read16(r[4] + 0x1c))); // LDRSH
+            }
+            else if (!MM3D::OwlSword::PrepareOffer(guest, r[0], MM3D::ClassicSaving::enabled.load()))
+                r[0] = 0;
             else {r[14]=MM3D::OwlSword::OfferPC+4;r[15]=0x3c322c;}
             return;
         }

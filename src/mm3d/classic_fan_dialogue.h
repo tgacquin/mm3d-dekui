@@ -103,7 +103,7 @@ inline constexpr Line Lines[]{
         "To wszystko, co mam.\nOby wystarczyło...",
         ".ﻲﻌﻣ ﺎﻣ ﻞﻛ ﺍﺬﻫ\n...ﻲﻔﻜﻳ ﻥﺃ ﻞﻣﺁ",
         "我身上只有这么多了。\n希望够用……"}},
-    // Bottom of the Well
+    // Beneath the Well
     {0x138c, {
         "Deixe algo azul que\ndevolva a saúde!",
         "Оставь мне что-нибудь\nсинее и целебное!",

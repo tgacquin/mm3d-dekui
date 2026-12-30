@@ -22,6 +22,7 @@
 #include "mm3d/classic_well_dialogue.h"
 #include "mm3d/classic_bomber_fan.h"
 #include "mm3d/classic_owl_text_data.h"
+#include "mm3d/owl_sword_text.h"
 #include "mm3d/classic_owl_return_text.h"
 #include "mm3d/classic_double_time_text.h"
 #include "mm3d/price_text_data.h"
@@ -233,7 +234,7 @@ Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {
         e.kind = kind;
         e.variants.push_back({original.text, original.metadata, original.flags});
         e.variants.insert(e.variants.end(), replacements.begin(), replacements.end());
-        if (!dialogue.isEmpty()) {
+        if (!dialogue.isEmpty() && id != OwlSword::WaterfallId) {
             const auto forms = dialogue.value(QString::number(id, 16).rightJustified(4, '0')).toObject();
             for (unsigned i = 1; i < e.variants.size(); ++i) {
                 QString name;
@@ -280,6 +281,22 @@ Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {
     if (!dialogue.isEmpty() && messages.contains(0x1b94)) {
         const auto& limit = messages.at(0x1b94);
         add(0x1b94, Kind::Controls, {{"", limit.metadata, limit.flags}});
+    }
+    // Keep the pack's original when strikes are off. Build the alternative
+    // only in the temporary localized layer, leaving legacy imports intact.
+    if (profile != FanText::Off && messages.contains(OwlSword::WaterfallId)) {
+        const auto& line = messages.at(OwlSword::WaterfallId);
+        auto text = line.text;
+        if (profile == FanText::Chinese) {
+            const auto encoded = ClassicBombers::Dialogue::Encode({OwlSword::WaterfallId,
+                "如果你曾敲击我的石像，\n让它[展开双翼]……\f"
+                "那么，刻在我脚下[石碑]上的\n[曲子]一定能帮上你的忙……"});
+            text.assign(encoded.begin(), encoded.end());
+        } else {
+            OwlSword::WaterfallText(text, true);
+        }
+        if (text != line.text)
+            add(OwlSword::WaterfallId, Kind::Owl, {{text, line.metadata, line.flags}});
     }
     const auto owl = messages.find(0xc01), song = messages.find(0x1b8a);
     Require(owl != messages.end() && song != messages.end() && owl->second.flags == 0xff0001 &&

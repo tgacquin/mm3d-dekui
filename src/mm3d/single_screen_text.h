@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/region.h"
+#include "mm3d/owl_sword_text.h"
 #include <optional>
 #include <atomic>
 #include <vector>
@@ -46,7 +47,11 @@ inline bool Pointer(U32 p, U32 n = 4) {
 
 template <class Memory>
 bool Apply(Memory& memory, U32 self, U32 id) {
+    const bool waterfall = id == OwlSword::WaterfallId;
     if (Translation::Owns(memory, self)) {
+        if (waterfall)
+            return Translation::Apply(memory, self, id, Translation::Kind::Owl,
+                                      OwlSword::enabled.load() ? 1 : 0);
         if (id == 0x1b94)
             return Translation::Apply(memory, self, id, Translation::Kind::Controls,
                                       ClassicDoubleTime::enabled ? 1 : 0);
@@ -79,7 +84,7 @@ bool Apply(Memory& memory, U32 self, U32 id) {
     const bool camera = id == 0x170d;
     const bool pickup = id == 0x004c;
     const bool inline_button = camera || pickup;
-    if ((!replacement && !notebook && !inline_button) || !Pointer(self, 20))
+    if ((!replacement && !notebook && !inline_button && !waterfall) || !Pointer(self, 20))
         return false;
     auto base = memory.Read(self + 4), entries = memory.Read(self + 8),
          size = memory.Read(self + 12), stride = memory.Read(self + 16);
@@ -90,8 +95,8 @@ bool Apply(Memory& memory, U32 self, U32 id) {
         return false;
     const auto archive = *memory.Read(*base + 12);
     const auto language = Region::TextLanguage(archive);
-    if (archive == 1 ||
-        (!inline_button && (archive == 32 || archive == 64 || archive == 128 || archive == 256))) {
+    if (!waterfall && (archive == 1 ||
+        (!inline_button && (archive == 32 || archive == 64 || archive == 128 || archive == 256)))) {
         if (id == 0xc01)
             return EuropeanDialogue::Select(memory, self, id, 3,
                                             return_notice ? 2
@@ -104,7 +109,7 @@ bool Apply(Memory& memory, U32 self, U32 id) {
         for (const auto& row : EuropeanEnglishOverrides)
             if (row.id == id)
                 replacement = &row;
-    if (language != 2 && !notebook && !inline_button) {
+    if (!waterfall && language != 2 && !notebook && !inline_button) {
         if (id == 0xc01) {
             const ClassicLocalizedText::Dialogue* dialogue = nullptr;
             for (const auto& d : ClassicLocalizedText::Dialogues)
@@ -196,13 +201,16 @@ bool Apply(Memory& memory, U32 self, U32 id) {
             continue;
         }
         auto offset = memory.Read(entry + 12), length = memory.Read(entry + 16);
-        if (!offset || !length ||
-            *length != (inline_button ? binding->size
-                        : recipe      ? recipe->size
-                                      : replacement->size) ||
-            (!inline_button && !recipe && replacement->text.size() > *length) || (*offset & 1) ||
-            *offset < 16 + *count * 20 || *offset > *size || *length > *size - *offset)
+        if (!offset || !length || (*offset & 1) || *offset < 16 + *count * 20 ||
+            *offset > *size || *length > *size - *offset)
             return false;
+        if (waterfall) {
+            if (!*length || *length > 4096)
+                return false;
+        } else if (*length != (inline_button ? binding->size : recipe ? recipe->size : replacement->size) ||
+                   (!inline_button && !recipe && replacement->text.size() > *length)) {
+            return false;
+        }
         const U32 start = *base + *offset, end = start + *length;
         std::string current(*length, 0);
 
@@ -221,7 +229,11 @@ bool Apply(Memory& memory, U32 self, U32 id) {
         }
         const auto hash = ControlSwap::Hash(current, *length);
         std::string desired;
-        if (inline_button) {
+        if (waterfall) {
+            desired = current;
+            if (!OwlSword::WaterfallText(desired, OwlSword::enabled.load()))
+                return false;
+        } else if (inline_button) {
             auto next = pickup ? ControlSwap::OcarinaPickupText(*binding, current, active)
                                : ControlSwap::CameraText(*binding, current, active,
                                                          StickControls::enabled.load());
@@ -256,7 +268,7 @@ bool Apply(Memory& memory, U32 self, U32 id) {
             if (hash == desired)
                 return true;
             writes.push_back({entry + 8, after_flags});
-        } else if (!inline_button && !recipe && hash != replacement->hash &&
+        } else if (!waterfall && !inline_button && !recipe && hash != replacement->hash &&
                    hash != replacement->edited_hash && (!stick || hash != stick->edited_hash)) {
             bool recognized = false;
             for (auto source : {replacement->original, replacement->text,

@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "n64_clock_import.h"
+#include "n64_clock.h"
 #include "n64_clock_sprites.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <memory>
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
+#include <QHash>
 #include <QImage>
 #include <QTemporaryDir>
 #include <QtEndian>
@@ -17,48 +22,56 @@ namespace MM3D::N64Clock {
 namespace {
 constexpr int RomSize = 32 * 1024 * 1024;
 
-// Read only a ROM-sized member. Never unpack archive paths to disk. Support
-// ordinary single-disk ZIPs, including writers that use data descriptors.
-QByteArray ReadZip(const QByteArray& zip) {
-    const auto u16 = [&](qsizetype p) { return qFromLittleEndian<quint16>(zip.constData() + p); };
-    const auto u32 = [&](qsizetype p) { return qFromLittleEndian<quint32>(zip.constData() + p); };
+// Visit central-directory entries without unpacking paths or inflating unrelated
+// textures. The ROM importer and the HD pack importer share this ZIP reader.
+bool VisitZip(QByteArrayView zip, auto visit) {
+    const auto u16 = [&](qsizetype p) { return qFromLittleEndian<quint16>(zip.data() + p); };
+    const auto u32 = [&](qsizetype p) { return qFromLittleEndian<quint32>(zip.data() + p); };
     const auto end = zip.lastIndexOf("PK\x05\x06");
-    if (end < 0 || end + 22 > zip.size() || u32(end + 4) != 0)
-        return {};
+    if (end < 0 || end + 22 > zip.size() || u32(end + 4) != 0 ||
+        u16(end + 8) != u16(end + 10) || u32(end + 16) == 0xffffffff)
+        return false;
     qsizetype pos = u32(end + 16);
     for (int i = 0; i < u16(end + 10); ++i) {
         if (pos + 46 > end || u32(pos) != 0x02014b50)
-            return {};
+            return false;
         const auto next = pos + 46 + u16(pos + 28) + u16(pos + 30) + u16(pos + 32);
         if (next > end)
-            return {};
-        if (u32(pos + 24) != RomSize) {
-            pos = next;
-            continue;
-        }
-        const qsizetype header = u32(pos + 42);
-        if ((u16(pos + 8) & 1) || header + 30 > pos || u32(header) != 0x04034b50)
-            return {};
-        const auto start = header + 30 + u16(header + 26) + u16(header + 28);
-        const qsizetype size = u32(pos + 20);
-        if (start + size > pos)
-            return {};
-        if (u16(pos + 10) == 0 && size == RomSize)
-            return zip.mid(start, size);
-        if (u16(pos + 10) != 8)
-            return {};
-        auto options = lodepng_default_decompress_settings;
-        options.max_output_size = RomSize;
-        unsigned char* raw = nullptr;
-        size_t length = 0;
-        const auto error = lodepng_inflate(&raw, &length,
-            reinterpret_cast<const unsigned char*>(zip.constData() + start), size, &options);
-        std::unique_ptr<unsigned char, decltype(&std::free)> buffer(raw, std::free);
-        if (error || length != RomSize)
-            return {};
-        return QByteArray(reinterpret_cast<const char*>(raw), RomSize);
+            return false;
+        const auto name = zip.sliced(pos + 46, u16(pos + 28));
+        const qsizetype length = u32(pos + 24);
+        const auto read = [&]() -> QByteArray {
+            const qsizetype header = u32(pos + 42);
+            if ((u16(pos + 8) & 1) || header + 30 > pos || u32(header) != 0x04034b50)
+                return {};
+            const auto start = header + 30 + u16(header + 26) + u16(header + 28);
+            const qsizetype size = u32(pos + 20);
+            if (start + size > pos)
+                return {};
+            auto* data = reinterpret_cast<const unsigned char*>(zip.data() + start);
+            std::unique_ptr<unsigned char, decltype(&std::free)> buffer(nullptr, std::free);
+            if (u16(pos + 10) == 8) {
+                auto options = lodepng_default_decompress_settings;
+                options.max_output_size = length;
+                unsigned char* raw = nullptr;
+                size_t written = 0;
+                const auto error = lodepng_inflate(&raw, &written, data, size, &options);
+                buffer.reset(raw);
+                if (error || written != size_t(length))
+                    return {};
+                data = raw;
+            } else if (u16(pos + 10) != 0 || size != length) {
+                return {};
+            }
+            if (lodepng_crc32(data, length) != u32(pos + 16))
+                return {};
+            return QByteArray(reinterpret_cast<const char*>(data), length);
+        };
+        if (!visit(name, length, read))
+            break;
+        pos = next;
     }
-    return {};
+    return true;
 }
 
 // The HUD bank is Yaz0-compressed. Copy overlapping runs one byte at a time.
@@ -158,8 +171,16 @@ QString Import(const QString& path, const QString& directory) {
     if (file.size() > 2 * RomSize)
         return "Select a US Majora's Mask N64 ROM or a ZIP containing just that ROM.";
     auto rom = file.read(2 * RomSize);
-    if (rom.startsWith("PK\x03\x04"))
-        rom = ReadZip(rom);
+    if (rom.startsWith("PK\x03\x04")) {
+        QByteArray zip;
+        zip.swap(rom);
+        VisitZip(zip, [&](QByteArrayView, qsizetype length, auto read) {
+            if (length != RomSize)
+                return true;
+            rom = read();
+            return false;
+        });
+    }
     if (rom.size() != RomSize)
         return "Select a 32 MiB US Majora's Mask N64 ROM. For unsupported ZIPs, unzip it first.";
     // Normalize byte-swapped .v64 and little-endian .n64 copies in memory.
@@ -205,6 +226,119 @@ QString Import(const QString& path, const QString& directory) {
             return "Could not install the clock textures.";
         }
         installed.append(name);
+    }
+    return {};
+}
+
+QString ImportHd(const QString& path, const QString& texture_directory) {
+    constexpr int MaxPng = 2 * 1024 * 1024;
+    QHash<QString, int> names;
+    for (int i = 0; i < Sprites::Count; ++i) {
+        names.insert(Sprites::Describe(i).name + ".png", i);
+        names.insert(Sprites::RiceFile(i).toLower(), i);
+    }
+
+    std::array<QByteArray, Sprites::Count> images;
+    QString error;
+    const auto collect = [&](const QString& name, qint64 size, auto read) {
+        const int id = names.value(name.toLower(), -1);
+        if (id < 0)
+            return true;
+        QByteArray data;
+        if (size > 0 && size <= MaxPng)
+            data = read();
+        QBuffer buffer(&data);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer, "png");
+        reader.setAutoDetectImageFormat(false);
+        if (data.isEmpty() || Sprites::ReadPng(id, reader).isNull()) {
+            error = "Invalid or unsupported HD clock texture: " + name;
+            return false;
+        }
+        if (!images[id].isEmpty() && images[id] != data) {
+            error = "Multiple versions of " + Sprites::Describe(id).name +
+                    ".png found. Select a folder with just one clock set.";
+            return false;
+        }
+        images[id] = std::move(data);
+        return true;
+    };
+
+    if (QFileInfo(path).isDir()) {
+        QDirIterator files(path, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const auto info = files.nextFileInfo();
+            if (!collect(info.fileName(), info.size(), [&] {
+                    QFile file(info.filePath());
+                    return file.open(QIODevice::ReadOnly) ? file.read(MaxPng) : QByteArray{};
+                }))
+                break;
+        }
+    } else {
+        // Packs can be gigabytes. Map the archive read-only so only the directory
+        // and the selected PNGs need to be paged in.
+        QFile zip(path);
+        if (!zip.open(QIODevice::ReadOnly))
+            return "Could not open the HD texture pack.";
+        const auto size = zip.size();
+        const auto* data = size >= 22 ? zip.map(0, size) : nullptr;
+        if (!data || !VisitZip(QByteArrayView(reinterpret_cast<const char*>(data), size),
+                               [&](QByteArrayView entry, qsizetype length, auto read) {
+            const auto name = QString::fromUtf8(entry).replace('\\', '/').section('/', -1);
+            return collect(name, length, read);
+        }))
+            return "Could not read the ZIP. Extract it and select the texture pack folder.";
+    }
+    if (!error.isEmpty())
+        return error;
+    QStringList missing;
+    for (int i = 0; i < Sprites::Count; ++i)
+        if (images[i].isEmpty())
+            missing.append(Sprites::Describe(i).name + ".png");
+    if (missing.size() == Sprites::Count)
+        return "No HD clock PNGs found. Select the full texture pack ZIP or folder.";
+    if (!missing.isEmpty())
+        return QString("Missing %1 of %2 HD clock textures: %3. Select the full texture pack.")
+            .arg(missing.size()).arg(Sprites::Count).arg(missing.join(", "));
+
+    // Use only known basenames. Stage the complete set before touching existing
+    // files, and keep rollback copies until every rename succeeds.
+    QDir target(QDir(texture_directory).filePath(TextureFolder));
+    if (QFileInfo(target.absolutePath()).isSymLink())
+        return "The HD clock folder is a symbolic link. Install the textures manually.";
+    if (!QDir().mkpath(target.absolutePath()))
+        return "Could not create the HD clock folder.";
+    QTemporaryDir stage(target.filePath(".import-XXXXXX"));
+    if (!stage.isValid())
+        return "Could not write to the HD clock folder.";
+    QStringList files;
+    for (int i = 0; i < Sprites::Count; ++i) {
+        const QString name = Sprites::Describe(i).name + ".png";
+        const QFileInfo existing(target.filePath(name));
+        if (existing.isSymLink() || (existing.exists() && !existing.isFile()))
+            return "Cannot replace " + name + " in the HD clock folder.";
+        QFile file(stage.filePath(name));
+        if (!file.open(QIODevice::WriteOnly) || file.write(images[i]) != images[i].size() || !file.flush())
+            return "Could not save the HD clock textures.";
+        files.append(name);
+    }
+    QStringList installed, previous;
+    for (const auto& name : files) {
+        const auto dest = target.filePath(name);
+        if (target.exists(name) && QFile::rename(dest, stage.filePath(name + ".bak")))
+            previous.append(name);
+        if (QFile::rename(stage.filePath(name), dest)) {
+            installed.append(name);
+            continue;
+        }
+        for (const auto& created : installed)
+            QFile::remove(target.filePath(created));
+        for (const auto& old : previous)
+            if (!QFile::rename(stage.filePath(old + ".bak"), target.filePath(old)))
+                stage.setAutoRemove(false);
+        if (!stage.autoRemove())
+            return "Could not restore all HD clock textures. Backups are in " + stage.path();
+        return "Could not install the HD clock textures.";
     }
     return {};
 }

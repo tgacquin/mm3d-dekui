@@ -62,14 +62,34 @@ void TestSoaringDestinations() {
         Tick(m, true);
         assert(m.words[0x775324] == 0);
     }
+    // Preserve every other save field, including the song and upper flag bits.
+    for (U32 mask = 0; mask <= AllOwlStatues; ++mask) {
+        auto m = initial;
+        m.words[0x775324] = 0xabcdfc00u | mask;
+        Set(m, 0x775322, mask ? 4 : 0xff, 1);
+        auto expected = m.words;
+        expected[0x775324] = 0xabcdfc00u;
+        expected[0x775320] = 0xa5ffa5a5u;
+        Queue(ResetOwlStatues);
+        Tick(m, true);
+        assert(result == 1 && m.words == expected);
+        // A new strike must stay recorded on later ticks.
+        m.words[0x775324] |= 1u << 7;
+        Set(m, 0x775322, 7, 1);
+        const auto after_strike = m.words;
+        Tick(m, true);
+        assert(m.words == after_strike);
+    }
     for (auto [address, word] : SoaringGuards) {
         auto m = initial;
         m.words[address] = word ^ 1;
         const auto before = m.words;
-        Queue(SoaringDestinations);
-        Queue(Heal);
-        Tick(m, true);
-        assert(result == -1 && m.words == before);
+        for (auto action : {SoaringDestinations, ResetOwlStatues}) {
+            Queue(action);
+            Queue(Heal);
+            Tick(m, true);
+            assert(result == -1 && m.words == before);
+        }
     }
 }
 void TestRewardShortcuts() {

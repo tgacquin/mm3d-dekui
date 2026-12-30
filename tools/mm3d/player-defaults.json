@@ -5,6 +5,7 @@
     "presentation": {
         "bloom": true,
         "bloom_sky_only": true,
+        "controller_deadzones_only": true,
         "fxaa": true,
         "game_camera_fov": 62,
         "l_targeting": 1,

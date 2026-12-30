@@ -19,6 +19,9 @@ constexpr U32 FirstSVC = 0xfffe21, Idle = 0x58d8d4, Activate = 0x30e86c, Opening
 constexpr U32 TriggerPC = 0x7d3c4c, TriggerWord = 0xe2803fa3, TriggerReturn = 0x7d3cbc;
 constexpr U32 TriggerSVC = 0xfffe27; // 0xfffe23..26 belong to BomberApproach/OwlIntro.
 constexpr U32 StatueId = 0x1b2, FeatherFlag = 0x200;
+constexpr U32 AcceptedPC = 0x4bfc5c, AcceptedWord = 0xe1d401fc, AcceptedSVC = 0xfffe29;
+constexpr U32 InscriptionId = 0x0c00, TextWord = 0x118;
+constexpr U32 FinishOffer = 0x4bfcb8, ShowInscription = 0x4bfb94;
 constexpr U32 SpawnPC = 0x1f4c04, SpawnWord = 0xe0805282, SpawnSVC = 0xfffe28, SpawnNull = 0x1f4e94;
 
 inline U32 Instruction(U32 pc, U32 word) {
@@ -28,15 +31,43 @@ inline U32 Instruction(U32 pc, U32 word) {
         return 0xef000000 | FirstSVC;
     if (pc == OfferPC && word == OfferWord)
         return 0xef000000 | (FirstSVC + 1);
+    if (pc == AcceptedPC && word == AcceptedWord)
+        return 0xef000000 | AcceptedSVC;
     if (pc == TriggerPC && word == TriggerWord)
         return 0xef000000 | TriggerSVC;
     return word;
 }
 
-inline constexpr std::array<std::pair<U32, U32>, 27> Guards{
+inline constexpr std::array<std::pair<U32, U32>, 50> Guards{
     {{0x4bfab4, 0xe92d4ff0},
      {UpdatePC, UpdateWord},
      {OfferPC, OfferWord},
+     // Idle clears the closed owl's text. Native Talk copies the offered
+     // text to the player and opens it with the statue as the focus actor.
+     {0x58d904, 0x03a02000},
+     {0x58d908, 0x01c121ba},
+     {0x220ad8, 0xe1d101ba},
+     {0x220adc, 0xe18200b4},
+     {0x220d24, 0x11a},
+     {0x220d14, 0x224f14},
+     {0x224f5c, 0xe19010b4},
+     {0x224f68, 0xe5952dd0},
+     {0x224f70, 0xebffdae1},
+     {0x224f84, 0x11a},
+     {FinishOffer, 0xea00002d},
+     // Accepted Talk and the native fallback for a pending textless offer.
+     {0x4bfc4c, 0xebfa2198},
+     {0x4bfc58, 0x0a00000b},
+     {AcceptedPC, AcceptedWord},
+     {0x4bfc7c, 0x05840268},
+     {ShowInscription, 0xe3a02007},
+     {0x4bfba0, 0xebf5121d},
+     {0x4bfba8, 0xe3a01b03},
+     {0x4bfbb0, 0xebf56fd1},
+     {0x4bfbb4, 0xe5c46264},
+     {0x4bfbbc, 0xea00005e},
+     {0x4bfd3c, 0xe5c49267},
+     {0x4bfd70, 0xe5c46267},
      {0x30e9d0, Opening},
      {0x489574, Idle},
      {0x4bfdd0, Activate},
@@ -165,6 +196,41 @@ bool CanStrike(Memory& memory, U32 actor) {
            (*action == Idle || OwlIntro::AllowsSword(*action));
 }
 
+// Only offer A while the closed owl is idle. During a hit countdown the
+// restoration code owns the next Talk and marks it with a signed -1.
+template <class Memory>
+bool PrepareOffer(Memory& memory, U32 actor, bool classic_saving) {
+    if (!Locked(memory, actor))
+        return !FeatherBlocked(memory, actor, classic_saving);
+    const auto timer = memory.Read(actor + 0x28c);
+    if (!timer || (*timer & 0xff00) || !CanStrike(memory, actor))
+        return false;
+
+    // Supply the inscription before the player starts Talk. The normal
+    // dialogue handler then owns the camera, textbox and return to gameplay.
+    const auto text = memory.Read(actor + TextWord);
+    if (!text)
+        return false;
+    if (*text >> 16)
+        return (*text >> 16) == InscriptionId;
+    memory.Write(actor + TextWord, *text | (InscriptionId << 16));
+    return true;
+}
+
+template <class Memory>
+U32 AcceptedDestination(Memory& memory, U32 actor) {
+    if (!OwlSlot(memory, actor))
+        return 0;
+    const auto timer = memory.Read(actor + 0x28c);
+    if (!timer || (*timer & 0xff00) == 0xff00)
+        return 0; // A strike owns this Talk.
+    // Skip activation even if the option changed after the player pressed A.
+    if ((memory.Read(actor + TextWord).value_or(0) >> 16) == InscriptionId)
+        return FinishOffer;
+    // A textless offer may already be pending when sword activation is enabled.
+    return Locked(memory, actor) ? ShowInscription : 0;
+}
+
 // Update validates the hit and starts the timer. Let Restoration handle only
 // its countdown and pending-cutscene cleanup, then call native Talk once.
 // Never let its unfiltered collision test start a second conversation.
@@ -187,7 +253,10 @@ void StrikeTrigger(Memory& memory, Registers& regs, bool classic_saving) {
         return;
     }
     const auto action = ticks == 255 ? memory.Read(actor + 0x268).value_or(0) : 0;
-    if (ticks && action != Activate && action != Opening)
+    // If the countdown started Talk before this update, keep its marker
+    // through the native acceptance check, even on a setting change.
+    const bool pending_strike = ticks == 255 && (memory.Read(actor + 4).value_or(0) & 0x100);
+    if (ticks && !pending_strike && action != Activate && action != Opening)
         memory.Write(actor + 0x28c, *timer & ~0xff00u);
     if ((*element & 0x20000u) || FeatherBlocked(memory, actor, classic_saving))
         memory.Write(actor + 0x238, *element & ~0x20000u);
@@ -205,6 +274,10 @@ void Update(Memory& memory, U32 actor) {
         return;
     const auto attack = memory.Read(*hit);
     if (attack && (*attack & 0x01000202)) {
+        // A hit replaces the previously offered A interaction with a textless Talk.
+        const auto text = memory.Read(actor + TextWord);
+        if (text && (*text >> 16) == InscriptionId)
+            memory.Write(actor + TextWord, *text & 0xffff);
         memory.Write(actor + 0x21c, *collision & ~0x200u);
         memory.Write(actor + 0x28c, *timer | 0x500u);
     }

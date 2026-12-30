@@ -5,7 +5,7 @@
 
 namespace MM3D::RestorationPresets {
 
-enum class Style { MM3D, Project, Classic, Custom };
+enum class Style { MM3D, Project, Plus, Classic, Custom };
 
 struct Availability {
     bool compatible_dialogue = true;
@@ -18,33 +18,35 @@ struct Availability {
 // existing profiles and manual changes show the matching preset immediately.
 struct Option {
     bool Settings::* setting;
+    bool in_plus;
     bool Availability::* available = nullptr;
 };
 
 inline constexpr Option ClassicOptions[] = {
-    {&Settings::classic_saving},
-    {&Settings::classic_double_time},
-    {&Settings::classic_koume_rewards},
-    {&Settings::classic_fairy_rewards, &Availability::fairies},
-    {&Settings::classic_bombers, &Availability::bombers},
-    {&Settings::classic_bomber_locations},
-    {&Settings::classic_stray_fairies},
-    {&Settings::classic_anju_kafei},
-    {&Settings::classic_boss_warps},
-    {&Settings::classic_soaring},
-    {&Settings::classic_stone_mask, &Availability::compatible_dialogue},
-    {&Settings::classic_tatl, &Availability::compatible_dialogue},
-    {&Settings::classic_deku_palace},
-    {&Settings::classic_goron_elder},
-    {&Settings::classic_well},
-    {&Settings::classic_spider_house},
-    {&Settings::classic_octoroks},
-    {&Settings::classic_notebook_popups, &Availability::notebook_popups},
-    {&Settings::disable_bomber_approach},
+    {&Settings::classic_bombers, true, &Availability::bombers},
+    {&Settings::classic_bomber_locations, false},
+    {&Settings::disable_bomber_approach, true},
+    {&Settings::classic_notebook_popups, true, &Availability::notebook_popups},
+    {&Settings::classic_saving, false},
+    {&Settings::classic_soaring, true},
+    {&Settings::classic_double_time, false},
+    {&Settings::classic_tatl, true, &Availability::compatible_dialogue},
+    {&Settings::classic_boss_warps, false},
+    {&Settings::classic_stray_fairies, true},
+    {&Settings::classic_deku_palace, false},
+    {&Settings::classic_well, false},
+    {&Settings::classic_octoroks, true},
+    {&Settings::classic_goron_elder, true},
+    {&Settings::classic_anju_kafei, false},
+    {&Settings::classic_spider_house, false},
+    {&Settings::classic_stone_mask, true, &Availability::compatible_dialogue},
+    {&Settings::classic_koume_rewards, false},
+    {&Settings::classic_fairy_rewards, false, &Availability::fairies},
 };
 
-inline bool Enabled(Option option, Availability support) {
-    return !option.available || support.*option.available;
+inline bool Enabled(Option option, Style style, Availability support) {
+    const bool selected = style == Style::Classic || (style == Style::Plus && option.in_plus);
+    return selected && (!option.available || support.*option.available);
 }
 
 inline void Apply(Settings& settings, Style style, Availability support) {
@@ -54,7 +56,7 @@ inline void Apply(Settings& settings, Style style, Availability support) {
     settings.restoration_save_prompt = style != Style::MM3D;
     settings.project_restoration.fill(style != Style::MM3D);
     for (const auto& option : ClassicOptions)
-        settings.*option.setting = style == Style::Classic && Enabled(option, support);
+        settings.*option.setting = Enabled(option, style, support);
 }
 
 // Only four Project Restoration settings belong to the QOL tab. Applying
@@ -72,16 +74,19 @@ inline void ResetQol(Settings& settings) {
 }
 
 inline Style Current(const Settings& settings, Availability support) {
-    bool none = true, all = true;
+    bool none = true, plus = true, all = true;
     for (const auto& option : ClassicOptions) {
         const bool value = settings.*option.setting;
         none &= !value;
-        all &= value == Enabled(option, support);
+        plus &= value == Enabled(option, Style::Plus, support);
+        all &= value == Enabled(option, Style::Classic, support);
     }
     if (settings.sword_activate_owls && settings.restoration_save_prompt &&
         settings.project_restoration == ProjectRestoration::Defaults) {
         if (none)
             return Style::Project;
+        if (plus)
+            return Style::Plus;
         if (all)
             return Style::Classic;
     }

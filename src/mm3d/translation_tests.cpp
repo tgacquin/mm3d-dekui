@@ -50,7 +50,7 @@ U32 Word(const QByteArray& bytes, U32 offset) { return qFromLittleEndian<U32>(by
 void Put(QByteArray& bytes, U32 offset, U32 value) { qToLittleEndian(value, bytes.data() + offset); }
 QByteArray Synthetic(const QByteArray& sample = "translated-", bool bombers = false, bool notebook = false) {
     std::map<U32, std::pair<U32,U32>> ids{{0x0008,{0x3fffffff,0}}, {0xc01,{0x3fffffff,0xff0001}},
-                                       {0x1b8a,{0x3fffffff,0}}};
+                                       {0x1b8a,{0x3fffffff,0}}, {MM3D::OwlSword::WaterfallId,{0x3fffffff,0xff0300}}};
     for (const auto& r : MM3D::SingleScreenText::Replacements) ids.emplace(r.id, std::pair{0x3fffffffu,0u});
     for (const auto& r : MM3D::Prices::Messages) ids.emplace(r.id, std::pair{r.metadata,0u});
     if (notebook) {
@@ -129,6 +129,11 @@ void Dispatch(Memory& m,U32 id,T::Kind kind,unsigned variant) {
         MM3D::StickControls::enabled.store(variant==2);
         Check(MM3D::SingleScreenText::Apply(m,Memory::Self,id),"control dispatch"); break;
     case T::Kind::Owl:
+        if (id == MM3D::OwlSword::WaterfallId) {
+            MM3D::OwlSword::enabled = variant != 0;
+            Check(MM3D::SingleScreenText::Apply(m,Memory::Self,id),"waterfall owl dispatch");
+            break;
+        }
         MM3D::ClassicSaving::enabled.store(variant==1);
         MM3D::ClassicSaving::resume_text_active.store(variant==2);
         Check(MM3D::SingleScreenText::Apply(m,Memory::Self,id),"owl dispatch"); break;
@@ -804,6 +809,9 @@ int main(int argc,char** argv) {
               MM3D::PromptText::Translate(4,"Items")=="Inventaire","prompt slot isolation");
         const auto localized=T::active.load();
         const auto& edits=localized->archives.at(2).entries;
+        if (language == Fan::Chinese)
+            Check(edits.at(MM3D::OwlSword::WaterfallId).variants[1].text.find("敲击") != std::string::npos,
+                  "Chinese owl explains striking the statue");
         Check(edits.contains(0x09e3) && edits.at(0xc01).variants[1].text !=
               pack->archives.at(2).entries.at(0xc01).variants[1].text,"localized boat and owl");
     }

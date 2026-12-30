@@ -34,6 +34,7 @@ enum Action : unsigned {
     ForgetSoaring,
     ForgetLullaby,
     SoaringDestinations,
+    ResetOwlStatues,
     Bags,
     SmallestQuiver,
     DungeonKeys,
@@ -60,6 +61,7 @@ inline constexpr std::array<const char*, Count> Labels{"500 rupees",
                                                        "Forget Song of Soaring",
                                                        "Forget Goron Lullaby",
                                                        "Unlock all Song of Soaring destinations",
+                                                       "Reset all owl statues",
                                                        "Largest quiver and bomb bag",
                                                        "Smallest quiver",
                                                        "All dungeon small keys + boss keys",
@@ -87,6 +89,8 @@ inline constexpr std::array<const char*, Count> Help{
     "Use outside their rooms in winter, then speak to the crying baby as Goron Link. "
     "Saving keeps the change.",
     "Activates all ten owl statues. You still need the Song of Soaring to warp. Save to keep the change.",
+    "Closes all ten owls and clears their warp destinations. Keeps the Song of Soaring. "
+    "Re-enter the area to refresh visible statues. Saving keeps the reset.",
     "Upgrades quiver and bomb bag capacity; preserves wallet, stick and nut upgrades.",
     "Sets quiver capacity to 30 and trims excess arrows. Keeps your bomb bag and Shooting Gallery progress.",
     "Gives 99 small keys and the boss key for each of the four temples. Preserves maps, compasses and stray fairies.",
@@ -543,6 +547,13 @@ void Apply(Memory& memory, Action action) {
                 memory.Write(word, *flags & ~(mask << (8 * (address & 3))));
         }
         break;
+    case ResetOwlStatues:
+        if (const auto flags = Get(memory, GuestAddress::OwlStatueFlags, 2)) {
+            Set(memory, GuestAddress::OwlStatueFlags, *flags & ~AllOwlStatues, 2);
+            // Native activation records the next owl as the first only if this is unset.
+            Set(memory, GuestAddress::SoaringDestination, 0xff, 1);
+        }
+        break;
     case SoaringDestinations:
         if (const auto flags = Get(memory, GuestAddress::OwlStatueFlags, 2)) {
             Set(memory, GuestAddress::OwlStatueFlags, *flags | AllOwlStatues, 2);
@@ -624,7 +635,7 @@ void Tick(Memory& memory, bool supported_title) {
             if (!memory.Read(address & ~3u))
                 supported = false;
     }
-    if (supported && (requests & (1u << SoaringDestinations))) {
+    if (supported && (requests & ((1u << SoaringDestinations) | (1u << ResetOwlStatues)))) {
         for (auto [address, word] : SoaringGuards)
             if (memory.Read(address) != word)
                 supported = false;

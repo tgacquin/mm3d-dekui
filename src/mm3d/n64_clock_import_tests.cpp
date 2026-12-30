@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "n64_clock_draw.h"
 #include "n64_clock_import.h"
+#include <QDataStream>
 #include <QDir>
+#include <lodepng.h>
 #include <QTemporaryDir>
 #include <iostream>
 #include <cstdlib>
@@ -14,6 +16,89 @@ static void Require(bool ok, const QString& reason) {
     }
 }
 
+// Build a pack with nested paths and both stored and deflated members.
+static void WritePack(const QString& path, const QString& source) {
+    QByteArray zip, index;
+    QDataStream body(&zip, QIODevice::WriteOnly), central(&index, QIODevice::WriteOnly);
+    body.setByteOrder(QDataStream::LittleEndian);
+    central.setByteOrder(QDataStream::LittleEndian);
+    for (int i = 0; i < Art::Count; ++i) {
+        const auto name = ("pack/UI/" + Art::Describe(i).name + ".png").toUtf8();
+        QFile file(source + Art::RiceFile(i));
+        Require(file.open(QIODevice::ReadOnly), "open fixture PNG");
+        const auto png = file.readAll();
+        const auto* data = reinterpret_cast<const unsigned char*>(png.constData());
+        const auto crc = quint32(lodepng_crc32(data, png.size()));
+        const quint16 method = i % 2 ? 8 : 0;
+        QByteArray payload = png;
+        if (method == 8) {
+            unsigned char* compressed = nullptr;
+            size_t size = 0;
+            Require(!lodepng_deflate(&compressed, &size, data, png.size(),
+                                     &lodepng_default_compress_settings), "deflate fixture");
+            payload = QByteArray(reinterpret_cast<const char*>(compressed), size);
+            std::free(compressed);
+        }
+        const auto offset = quint32(zip.size());
+        body << quint32(0x04034b50);
+        central << quint32(0x02014b50) << quint16(20);
+        for (auto* stream : {&body, &central})
+            *stream << quint16(20) << quint16(0) << method << quint32(0) << crc
+                    << quint32(payload.size()) << quint32(png.size()) << quint16(name.size()) << quint16(0);
+        central << quint16(0) << quint16(0) << quint16(0) << quint32(0) << offset;
+        central.writeRawData(name.data(), name.size());
+        body.writeRawData(name.data(), name.size());
+        body.writeRawData(payload.data(), payload.size());
+    }
+    const auto offset = quint32(zip.size());
+    body.writeRawData(index.data(), index.size());
+    body << quint32(0x06054b50) << quint32(0) << quint16(Art::Count) << quint16(Art::Count)
+         << quint32(index.size()) << offset << quint16(0);
+    QFile file(path);
+    Require(file.open(QIODevice::WriteOnly) && file.write(zip) == zip.size(), "write ZIP fixture");
+}
+
+static void TestHdImport(const QString& source, const QString& originals, const QString& external) {
+    QTemporaryDir destination;
+    Require(destination.isValid(), "HD test directory");
+    const auto root = destination.path() + "/";
+    const auto folder = root + TextureFolder + "/";
+    const auto zip = root + "clock.zip";
+    WritePack(zip, source);
+    const auto install = [&](const QString& path) {
+        const auto error = ImportHd(path, root);
+        Require(error.isEmpty(), error);
+        Require(QDir(folder).entryList(QDir::Files).size() == Art::Count, "only clock sprites installed");
+        ImFontAtlas atlas;
+        atlas.AddFontDefault();
+        Art art;
+        art.Load(atlas, originals, root);
+        Require(art.Select(true) == &art.replacements && art.Select(false) == &art.originals,
+                "imported clock switches with custom textures");
+        for (int i = 0; i < Art::Count; ++i)
+            Require(art.replacements[i].id != art.originals[i].id, "all HD sprites loaded");
+    };
+    install(zip);
+    const auto diamond = folder + "diamond.png";
+    const QImage before(diamond);
+    const auto installed_moon = folder + "moon_hour.png";
+    const QImage before_moon(installed_moon);
+    const auto moon = source + Art::RiceFile(Art::Moon);
+    Require(QFile::rename(moon, moon + ".bak"), "remove one source sprite");
+    const auto missing = ImportHd(source, root);
+    Require(missing.contains("moon_hour.png") && QImage(installed_moon) == before_moon,
+            "missing sprite reported without replacing installed clock");
+    QImage wrong_size(13, 13, QImage::Format_RGB32);
+    wrong_size.fill(Qt::red);
+    Require(wrong_size.save(moon) && !ImportHd(source, root).isEmpty() && QImage(diamond) == before, "reject wrong dimensions");
+    Require(QFile::remove(moon) && QFile::rename(moon + ".bak", moon), "restore source");
+    Require(QFile::remove(diamond), "simulate incomplete install");
+    install(source);
+    Require(QImage(diamond) == before, "folder import repairs the HD clock");
+    if (!external.isEmpty())
+        install(external);
+}
+
 int main(int argc, char** argv) {
     QTemporaryDir temp;
     Require(temp.isValid(), "temp");
@@ -24,6 +109,7 @@ int main(int argc, char** argv) {
     bad.write("PK\x03\x04truncated");
     bad.close();
     Require(!Import(bad.fileName(), dir).isEmpty() && !QDir(dir).exists(), "reject truncated ZIP");
+    Require(!ImportHd(bad.fileName(), root).isEmpty(), "reject truncated HD ZIP");
     Require(bad.resize(32 * 1024 * 1024) && !Import(bad.fileName(), dir).isEmpty() &&
             !QDir(dir).exists(), "reject unrelated ROMs before writing files");
 
@@ -116,6 +202,7 @@ int main(int argc, char** argv) {
                                  image.constScanLine(row), image.width() * 4), "loaded pixels for " + part.name);
     }
     if (argc < 4) {
+        TestHdImport(folder, dir, argc == 2 ? QString::fromUtf8(argv[1]) : QString{});
         // Only remove fixtures generated in the temporary test directory.
         Require(QFile::remove(folder + Art::RiceFile(Art::Moon)), "simulate missing HD moon");
         loaded.Load(hd, dir, pack);

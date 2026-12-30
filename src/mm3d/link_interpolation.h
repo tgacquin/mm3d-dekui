@@ -19,23 +19,30 @@ using Overrides = std::array<std::optional<Matrix>, 10>;
 inline constexpr std::array<unsigned, 5> PipeBones{2, 3, 5, 6, 4};
 
 // Local actor/archive correlation identifies the five-bone `chat` fairy model.
-// Its two glow quads share the root position, but use a scaled view-facing basis.
+// The white center and halo share the wing root and face the camera.
 inline bool FairyGlow(const Matrix& matrix, const LinkPoseCapture::LivePose& pose,
                       unsigned vertices) {
-    if (vertices != 4 || pose.signature != 0x09e2df0cf6765f8eull || pose.pose.bones.size() != 5 ||
-        !Near(matrix, matrix, 0))
-        return false;
-    const double scale = matrix[0][0];
-    if (scale <= 0)
+    if (vertices != 4 || pose.signature != 0x09e2df0cf6765f8eull || pose.pose.bones.size() != 5)
         return false;
     for (unsigned row = 0; row < 3; ++row) {
-        if (std::abs(matrix[row][3] - pose.pose.bones[0][row * 4 + 3]) > .03)
+        const double root = pose.pose.bones[0][row * 4 + 3];
+        if (!std::isfinite(root) || std::abs(matrix[row][3] - root) > .03)
             return false;
-        for (unsigned col = 0; col < 3; ++col)
-            if (std::abs(matrix[row][col] - (row == col ? scale : 0)) > scale * .0002)
-                return false;
     }
-    return true;
+
+    // While aiming the billboards can lag the view by several degrees.
+    // Remove one common scale so Rigid still rejects shear and uneven axes.
+    const double scale = std::hypot(matrix[0][0], matrix[1][0], matrix[2][0]);
+    if (!std::isfinite(scale) || scale <= 0)
+        return false;
+    auto rotation = matrix;
+    for (unsigned row = 0; row < 3; ++row) {
+        for (unsigned col = 0; col < 3; ++col)
+            rotation[row][col] /= scale;
+        if (rotation[row][row] < .98)
+            return false;
+    }
+    return Rigid(rotation);
 }
 
 // Human Link's bowstring collapses its Y scale at rest, stretches when drawn,

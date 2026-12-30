@@ -5386,6 +5386,26 @@ int main() {
                   "fairy glow preserves native orientation and size");
         }
         for(unsigned i=1;i<10;++i)Check(!result[i],"glow never modifies unused bones");
+        // Frame 1372 of song-effect-1798602574098. The white center is tilted
+        // 5.65 degrees from the view and the halo uses twice the same basis.
+        const auto center = Expand({7.766009f, .1073354f, -.7194166f, 22.319214f,
+                                    -.1302369f, 7.795129f, -.2428742f, 7.146957f,
+                                    .715625f, .2538283f, 7.762952f, -35.278442f});
+        for (double size : {1., 2.}) {
+            auto tilted = palette;
+            for (unsigned row = 0; row < 3; ++row)
+                for (unsigned col = 0; col < 3; ++col)
+                    tilted[0][row][col] = center[row][col] * size;
+            const auto layer = history.Apply(2, 33, camera, tilted, {fairy}, true, 4);
+            Check(layer[0].has_value(), "tilted fairy center and halo both interpolate");
+            for (unsigned row = 0; row < 3; ++row) {
+                Check(std::abs((*layer[0])[row][3] - expected[row][3]) < .0001,
+                      "tilted fairy layer stays at the wing midpoint");
+                for (unsigned col = 0; col < 3; ++col)
+                    Check((*layer[0])[row][col] == tilted[0][row][col],
+                          "preserve each fairy layer's tilt and pulse");
+            }
+        }
         Check(!history.Apply(2,33,camera,palette,{fairy},false,4)[0],"comparison keeps native glow");
         auto frog=fairy;frog.signature=0xc0835328e6782411ull;
         Check(!MM3D::LinkInterpolation::FairyGlow(palette[0],frog,4),"frog cannot match fairy glow");
@@ -5396,6 +5416,10 @@ int main() {
         Check(!MM3D::LinkInterpolation::FairyGlow(bad,fairy,4),"nearby unrelated particle excluded");
         bad=palette[0];bad[0][1]=1;
         Check(!MM3D::LinkInterpolation::FairyGlow(bad,fairy,4),"nonbillboard geometry excluded");
+        bad=palette[0];bad[1][1]*=1.05;
+        Check(!MM3D::LinkInterpolation::FairyGlow(bad,fairy,4),"stretched quads excluded");
+        bad=palette[0];bad[0][0]=bad[1][1]=0;bad[0][1]=-14;bad[1][0]=14;
+        Check(!MM3D::LinkInterpolation::FairyGlow(bad,fairy,4),"quarter-turn quad excluded");
         Check(!history.Apply(4,99,camera,palette,{fairy},true,4)[0],"glow frame gap resets history");
         fairy.generation++;
         Check(!history.Apply(5,132,camera,palette,{fairy},true,4)[0],"glow generation change resets history");

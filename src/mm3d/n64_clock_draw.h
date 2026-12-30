@@ -46,15 +46,7 @@ struct Art : Sprites {
             const auto [name, w, h] = Describe(i);
             const auto read = [&](const QString& file) -> QImage {
                 QImageReader reader(file, "png");
-                const auto size = reader.size();
-                // MM Reloaded adds 16 pixels of bottom padding at 8x.
-                // Sample the native 64x48 area without changing the PNG.
-                if (i == Border && size == QSize(512, 400))
-                    reader.setClipRect(QRect(0, 0, 512, 384));
-                else if (size.width() < w || size.width() > w * 8 || size.width() % w ||
-                         size.height() != h * (size.width() / w))
-                    return {};
-                return reader.read().convertToFormat(QImage::Format_RGBA8888);
+                return ReadPng(i, reader);
             };
             const QString file = name + ".png";
             images[i] = read(directory + file);

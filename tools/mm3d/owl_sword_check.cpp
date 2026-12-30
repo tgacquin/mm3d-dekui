@@ -19,6 +19,8 @@ int main(int argc,char** argv) {
     for(auto [a,w]:SpawnGuards)m.words[a]=w;
     assert(CodeMatches(m,SpawnPC));
     for(auto [a,w]:SpawnGuards){m.words[a]^=1;assert(!CodeMatches(m,SpawnPC));m.words[a]=w;}
+    assert(Instruction(AcceptedPC, AcceptedWord) == (0xef000000 | AcceptedSVC));
+    assert(Instruction(AcceptedPC, AcceptedWord ^ 1) == (AcceptedWord ^ 1));
     assert(Instruction(SpawnPC,SpawnWord)==(0xef000000|SpawnSVC));
     assert(Instruction(SpawnPC,SpawnWord^1)==(SpawnWord^1));
     // Swamp owls and feathers before/after purification, plus other checkpoints.
@@ -45,6 +47,7 @@ int main(int argc,char** argv) {
     m.words[owl+0x264]=0;m.words[owl+0x21c]=0x20d;m.words[owl+0x248]=hit;
     m.words[owl+0x28c]=0xabcd0001;m.words[owl+0x238]=0xa5021234;
     m.words[player+0xe14]=0x1fcb34;
+    m.words[owl + TextWord] = 0xabcd;
     const auto initial=m.words;
     for(U32 weapon:{2u,8u,32u,128u,256u,512u,0x1000000u}) {
         m.words=initial;m.words[hit]=weapon;enabled=false;
@@ -67,12 +70,52 @@ int main(int argc,char** argv) {
                 enabled=on;
                 assert(Locked(m,owl)==(on&&!feather&&!active));
                 assert(CanStrike(m,owl)==(on&&!feather&&!active));
-                for(bool classic:{false,true})
-                    assert((Locked(m,owl)||FeatherBlocked(m,owl,classic))==(feather?classic:(on&&!active)));
+                for (bool classic : {false, true}) {
+                    auto offer = m;
+                    const bool inscription = on && !feather && !active;
+                    assert(PrepareOffer(offer, owl, classic) == !(feather && classic));
+                    assert(offer.words[owl + TextWord] == (inscription ? 0x0c00abcdu : 0xabcdu));
+                    assert(AcceptedDestination(offer, owl) == (inscription ? FinishOffer : 0));
+                }
                 assert(m.words==before);
             }
         }
     }
+    // A closed owl can be examined, but a pending hit owns the next Talk.
+    m.words = initial;
+    enabled = true;
+    for (auto action : {Idle, MM3D::OwlIntro::Intro}) {
+        MM3D::OwlIntro::disabled = true;
+        m.words[owl + 0x268] = action;
+        for (U32 ticks : {0u, 2u, 5u, 255u}) {
+            m.words[owl + 0x28c] = ticks << 8;
+            m.words[owl + TextWord] = 0xabcd;
+            assert(PrepareOffer(m, owl, false) == (ticks == 0));
+            assert(AcceptedDestination(m, owl) ==
+                   (ticks == 0 ? FinishOffer : ticks == 255 ? 0 : ShowInscription));
+        }
+        m.words[owl + 4] |= 0x100;
+        std::array<U32,16> r{};
+        r[0] = owl;
+        StrikeTrigger(m, r, false);
+        assert(!AcceptedDestination(m, owl) && (m.words[owl + 0x28c] & 0xff00) == 0xff00);
+        m.words[owl + 4] &= ~0x100;
+    }
+    MM3D::OwlIntro::disabled = false;
+    m.words = initial;
+    assert(AcceptedDestination(m, owl) == ShowInscription);
+    assert(PrepareOffer(m, owl, false) && PrepareOffer(m, owl, false));
+    enabled = false;
+    assert(AcceptedDestination(m, owl) == FinishOffer);
+    enabled = true;
+    m.words[hit] = 2;
+    Update(m, owl);
+    assert(m.words[owl + TextWord] == 0xabcd && !PrepareOffer(m, owl, false));
+    m.words = initial;
+    m.words[owl + TextWord] = 0x0c01abcd;
+    assert(!PrepareOffer(m, owl, false) && m.words[owl + TextWord] == 0x0c01abcd);
+    m.words.erase(owl + TextWord);
+    assert(!PrepareOffer(m, owl, false));
     // Both supported weapons preserve accepted conversations for native Update.
     for(U32 weapon:{2u,512u,0x1000000u}) {
         m.words=initial;m.words[hit]=weapon;m.words[owl+4]|=0x100;

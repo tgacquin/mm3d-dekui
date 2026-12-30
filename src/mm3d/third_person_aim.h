@@ -89,7 +89,7 @@ enum class AimState {
 // Values in the high byte of the player's form word.
 constexpr U32 ZoraForm = 2, DekuForm = 3, HumanForm = 4;
 constexpr U32 Riding = 0x800000;
-enum class AimUse { Controls, Reticle };
+enum class AimUse { Controls, Reticle, Target };
 constexpr U32 HeldActor = 0x8e4;
 constexpr U32 RaiseFins = 0x23dcfc, HoldFins = 0x240c24, ThrowFins = 0x241020;
 constexpr U32 FinsInFlight = 0x231410, CatchFins = 0x23dc24;
@@ -108,7 +108,7 @@ AimState EligibleAction(Memory& memory, U32 game, U32 player, AimUse use = AimUs
     const U32 item_slot = (item_word >> 16) & 255, item_action = item_word >> 24;
     const bool mounted = (player_flags & Riding) != 0;
     if ((memory.Read(player).value_or(0) & 0xffffff) != 0x020000 ||
-        (mounted && use != AimUse::Reticle))
+        (mounted && use == AimUse::Controls))
         return AimState::None;
     const U32 form = memory.Read(player + 0x1fc).value_or(0) >> 24;
     const auto scene = memory.Read(game + 0x148);
@@ -288,6 +288,14 @@ struct Motion {
     }
 };
 
+// On horseback the rider turns relative to Epona. Wrap before clamping so
+// a target across the signed-angle boundary stays on the correct side.
+constexpr U32 MountedRotation(U32 heading, int yaw_offset, int pitch, int yaw_limit,
+                              int pitch_up, int pitch_down) {
+    const auto yaw = heading + std::clamp(yaw_offset, -yaw_limit, yaw_limit);
+    return (yaw << 16) | std::uint16_t(std::clamp(pitch, -pitch_up, pitch_down));
+}
+
 template <class Memory, class Registers>
 void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t now_us) {
     regs[15] = LockedBranch; // displaced B
@@ -306,7 +314,11 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
         !(memory.Read(player + 0x11e2c).value_or(0) & 0xffff) ||
         memory.Read(player + 0x11dbc) != 0u)
         return;
-    const auto aim = EligibleAction(memory, game, player);
+    const bool mounted = (flags & Riding) != 0;
+    // The mounted bow handler at 0x226130 requires the bow stance (0x2366a8).
+    if (mounted && !(flags & 8))
+        return;
+    const auto aim = EligibleAction(memory, game, player, AimUse::Target);
     if (aim == AimState::None || aim == AimState::ReturningFins || aim == AimState::ThrowingFins)
         return;
 
@@ -322,8 +334,8 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
     };
     const float x = delta(0x3c), y = delta(0x40), z = delta(0x44);
     const float distance = std::hypot(x, z);
-    const auto body = memory.Read(player + 0xc0), travel = memory.Read(player + 0x11e34);
-    if (!body || !travel || !std::isfinite(distance) || !std::isfinite(y) ||
+    const auto body = memory.Read(player + 0xc0);
+    if (!body || !std::isfinite(distance) || !std::isfinite(y) ||
         (distance < .001f && std::abs(y) < .001f))
         return;
 
@@ -332,12 +344,25 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
                                     : std::uint16_t(std::lround(std::atan2(x, z) * units));
     const int pitch = std::clamp(int(std::lround(-std::atan2(y, distance) * units)),
                                  -PitchLimit, PitchLimit);
-    const U32 rotation = (yaw << 16) | std::uint16_t(pitch);
-    motion = {};
-    motion.initial = {game, player, rotation, aim, now_us};
-    memory.Write(player + 0xc0, (*body & 0xffff) | (yaw << 16));
-    memory.Write(player + 0x48, rotation);
-    memory.Write(player + 0x11e34, (*travel & 0xffff) | (yaw << 16));
+    if (mounted) {
+        // Native limits from 0x21c5e4..0x21c63c. Only move the sight. The
+        // horse owns body and travel yaw, and never runs the strafe helper.
+        const U32 heading = *body >> 16;
+        const auto rotation = MountedRotation(heading, std::int16_t(yaw - heading), pitch,
+                                              0x5550, 6500, 3500);
+        motion = {};
+        memory.Write(player + 0x48, rotation);
+    } else {
+        const auto travel = memory.Read(player + 0x11e34);
+        if (!travel)
+            return;
+        const U32 rotation = (yaw << 16) | std::uint16_t(pitch);
+        motion = {};
+        motion.initial = {game, player, rotation, aim, now_us};
+        memory.Write(player + 0xc0, (*body & 0xffff) | (yaw << 16));
+        memory.Write(player + 0x48, rotation);
+        memory.Write(player + 0x11e34, (*travel & 0xffff) | (yaw << 16));
+    }
     memory.Write(player + 0xdfc, 0);
     memory.Write(player + 0x11db0, (flags & ~friendly) | parallel);
     regs[15] = ParallelBranch; // Native no-target path clears the switch-target latch.
@@ -365,11 +390,10 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
         const auto delta = GyroDelta(memory, previous, motion.gyro);
         if (delta.pitch || delta.yaw) {
             // r8/r9 are the asymmetric pitch limits. r5 limits yaw relative to Epona.
-            const int pitch = std::clamp(std::int16_t(*focus) + delta.pitch, -int(regs[9]), int(regs[8]));
             const U32 heading = *body >> 16;
-            const int yaw = std::clamp(std::int16_t((*focus >> 16) - heading) + delta.yaw,
-                                       -int(regs[5]), int(regs[5]));
-            memory.Write(player + 0x48, ((heading + yaw) << 16) | std::uint16_t(pitch));
+            const int yaw = std::int16_t((*focus >> 16) - heading) + delta.yaw;
+            const int pitch = std::int16_t(*focus) + delta.pitch;
+            memory.Write(player + 0x48, MountedRotation(heading, yaw, pitch, regs[5], regs[9], regs[8]));
         }
         regs[15] = FinishAim;
         return;

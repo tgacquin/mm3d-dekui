@@ -1476,6 +1476,13 @@ void GMainWindow::ConnectWidgetEvents() {
                 dialog->path = QFileDialog::getOpenFileName(this, tr("Import N64 clock"), {},
                     tr("Majora's Mask (USA) - N64 ROM or ZIP (*.z64 *.v64 *.n64 *.zip *.Z64 *.V64 *.N64 *.ZIP)"));
                 break;
+            case Action::ImportClockZip:
+                dialog->path = QFileDialog::getOpenFileName(this, tr("Import HD clock"), {},
+                                                           tr("Texture pack (*.zip *.ZIP)"));
+                break;
+            case Action::ImportClockFolder:
+                dialog->path = QFileDialog::getExistingDirectory(this, tr("Select HD texture pack folder"));
+                break;
             case Action::ImportHud:
                 dialog->path = QFileDialog::getOpenFileName(this, tr("Import HUD settings"), {}, filter);
                 break;

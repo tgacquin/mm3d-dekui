@@ -402,8 +402,8 @@ int main(int argc, char** argv) {
                 for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
                     Require(settings.project_restoration[option] == (style != Style::MM3D),
                             "starred QOL options follow the Restoration preset");
-                Require(settings.disable_bomber_approach == (style == Style::Classic),
-                        "only Classic stops automatic Bomber approaches");
+                Require(settings.disable_bomber_approach == (style == Style::Plus || style == Style::Classic),
+                        "Restoration+ and Classic stop automatic Bomber approaches");
             };
             check_preset_options(choices, Style::Project);
             {
@@ -442,21 +442,34 @@ int main(int argc, char** argv) {
                 Require(legacy.Load(previous) && !legacy.sword_activate_owls, "keep legacy owl choice until preset selection");
                 P::Apply(legacy, Style::Project, support);
                 Require(legacy.Values() == expected.Values(), "Project clears old Classic preferences and preserves unrelated settings");
-                for (auto style : {Style::Classic, Style::Project, Style::MM3D, Style::Project}) {
+                for (auto style : {Style::Classic, Style::Plus, Style::Project, Style::MM3D,
+                                   Style::Plus, Style::Classic, Style::Project}) {
                     P::Apply(choices, style, support);
                     const bool classic = style == Style::Classic;
                     Require(P::Current(choices,support) == style, "preset selection");
                     check_preset_options(choices, style);
-                    Require(choices.classic_boss_warps == classic, "only Classic enables boss warps restoration");
-                    Require(choices.classic_goron_elder == classic, "only Classic enables the Goron Elder restoration");
-                    Require(choices.classic_anju_kafei == classic, "only Classic enables Anju and Kafei");
+                    const bool plus_or_classic = style == Style::Plus || classic;
+                    Require(choices.classic_soaring == plus_or_classic &&
+                            choices.classic_stray_fairies == plus_or_classic &&
+                            choices.classic_octoroks == plus_or_classic &&
+                            choices.classic_goron_elder == plus_or_classic,
+                            "Restoration+ and Classic share selected N64 restorations");
+                    Require(choices.classic_boss_warps == classic, "only Classic enables Classic Boss Warps");
+                    Require(choices.classic_bomber_locations == classic &&
+                            choices.classic_double_time == classic &&
+                            choices.classic_deku_palace == classic &&
+                            choices.classic_well == classic &&
+                            choices.classic_anju_kafei == classic &&
+                            choices.classic_spider_house == classic &&
+                            choices.classic_koume_rewards == classic,
+                            "only Classic changes hiding places, time selection, trades and quest requirements");
                     Require(choices.classic_saving == classic &&
                             choices.sword_activate_owls == (style != Style::MM3D) &&
                             choices.restoration_save_prompt == (style != Style::MM3D), "saving modes");
-                    Require(choices.classic_stone_mask == (classic && support.compatible_dialogue) &&
-                            choices.classic_notebook_popups == (classic && support.notebook_popups) &&
-                            choices.classic_tatl == (classic && support.compatible_dialogue) &&
-                            choices.classic_bombers == (classic && support.bombers) &&
+                    Require(choices.classic_stone_mask == (plus_or_classic && support.compatible_dialogue) &&
+                            choices.classic_notebook_popups == (plus_or_classic && support.notebook_popups) &&
+                            choices.classic_tatl == (plus_or_classic && support.compatible_dialogue) &&
+                            choices.classic_bombers == (plus_or_classic && support.bombers) &&
                             choices.classic_fairy_rewards == (classic && support.fairies), "preset respects availability");
                     Require(choices.game_camera_fov == 72.f && choices.stick_click_controls == stick, "camera and controls preserved");
                     MM3D::Settings loaded;
@@ -478,6 +491,17 @@ int main(int argc, char** argv) {
                         flag = !flag;
                         Require(P::Current(loaded,support) == Style::Custom, "manual override stays custom");
                         flag = !flag;
+                    }
+                    if (style == Style::Plus) {
+                        for (const auto& option : P::ClassicOptions) {
+                            auto& flag = loaded.*option.setting;
+                            flag = !flag;
+                            Require(P::Current(loaded, support) == Style::Custom,
+                                    "editing a Restoration+ checkbox shows Custom");
+                            flag = !flag;
+                        }
+                        Require(P::Current(loaded, support) == Style::Plus,
+                                "restoring the same checkboxes shows Restoration+");
                     }
                     loaded.sword_activate_owls = !loaded.sword_activate_owls;
                     Require(P::Current(loaded,support) == Style::Custom, "one owl override");
@@ -1569,7 +1593,7 @@ int main(int argc, char** argv) {
         Require(!settings.classic_spider_house,"classic Oceanside Spider House defaults off");
         Require(settings.project_restoration == MM3D::ProjectRestoration::Defaults,
                 "Project Restoration is fully enabled by default");
-        Require(!settings.classic_well,"classic Bottom of the Well defaults off");
+        Require(!settings.classic_well,"classic Beneath the Well defaults off");
         Require(!settings.classic_notebook_popups,"classic Notebook pop-ups defaults off");
         settings.classic_double_time=true;
         settings.classic_fairy_rewards=true;
@@ -1775,7 +1799,7 @@ int main(int argc, char** argv) {
         Require(loaded.classic_spider_house,"classic Oceanside Spider House persists");
         Require(loaded.project_restoration == settings.project_restoration,
                 "individual Project Restoration switches persist");
-        Require(loaded.classic_well,"classic Bottom of the Well persists");
+        Require(loaded.classic_well,"classic Beneath the Well persists");
         Require(loaded.classic_notebook_popups,"classic Notebook pop-ups persists");
         Require(loaded.song_list.without_scarecrow.songs.y==57.5f && loaded.song_list.songs.y!=57.5f,"independent song layouts persist");
         Require(loaded.song_list.panel_color==settings.song_list.panel_color&&loaded.song_list.panel_color_opacity==.75f,"song panel color persists");
@@ -1869,7 +1893,7 @@ int main(int argc, char** argv) {
         Require(!loaded.classic_spider_house,"legacy Oceanside Spider House defaults off");
         Require(loaded.project_restoration == MM3D::ProjectRestoration::Defaults,
                 "legacy profiles keep all Project Restoration features");
-        Require(!loaded.classic_well,"legacy Bottom of the Well defaults off");
+        Require(!loaded.classic_well,"legacy Beneath the Well defaults off");
         Require(!loaded.classic_notebook_popups,"legacy Notebook pop-ups defaults off");
         Require(loaded.player_hud.player.banner_y==0,"legacy banner offset defaults unchanged");
         Require(loaded.player_hud.player.magic_width==1.f,"legacy profile starts at the new width reference");

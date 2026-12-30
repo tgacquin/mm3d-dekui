@@ -19,10 +19,11 @@ A custom fork of Azahar is used as the backing engine.
 - Song menu, song of double time, and give item menus accessible on one screen
 - File select and options on one screen
 - Start opens the item menu. Click the left stick to show or hide the minimap with the default controls.
-- **F1 → Restoration → Preset** sets individual checkboxes. **MM3D style** turns optional restorations off. **[Project Restoration](https://restoration.zora.re/)** is the default for new profiles. **Classic** adds the available Classic options, including Notebook pop-ups where supported. Manual changes can show **Custom**. The single-screen HUD, controls and camera remain available in every preset. Restart the game for starred changes.
+- **F1 → Restoration → Preset** sets individual checkboxes. **MM3D style** turns optional restorations off. **[Project Restoration](https://restoration.zora.re/)** is the default for new profiles. **Restoration+** adds selected N64 restorations. **Classic** enables all available Classic options. Manual changes can show **Custom**. The single-screen HUD, controls and camera remain available in every preset. Restart the game for starred changes.
+  - **Restoration+** starts with Project Restoration and adds Classic Bombers, Classic Notebook pop-ups, Song of Soaring, Tatl, Stray Fairies, Octoroks, Goron Elder and Stone Mask where supported. Bombers wait for you to approach them and keep their MM3D hiding spots.
   - All presets keep the D-pad mask shortcuts and ZL/ZR ocarina controls. **Use stick-click controls** assigns Items I and II directly to ZL and ZR. Turn it off to use ZR + X and ZR + Y instead. These mappings assume the default shoulder layout.
-  - **Save prompt after the rewind** adds a save question after Link falls and before dawn. Turn it off to continue without saving. **Classic saving** saves automatically at that point. All three presets keep the original question asking whether to return to the First Day.
-  - **Activate owl statues with a sword or stick** requires one strike per owl to open its wings. Use Talk to save on the first visit and every visit after that. Turn this off to use Talk for both activation and saving. Quill statues ignore strikes.
+  - **Save prompt after the rewind** adds a save question after Link falls and before dawn. Turn it off to continue without saving. **Classic saving** saves automatically at that point. All presets keep the original question asking whether to return to the First Day.
+  - **Activate owl statues with a sword or stick** lets you check a closed statue for its inscription. Strike it once to open its wings. Use Talk to save on the first visit and every visit after that. Turn this off to use Talk for both activation and saving. Quill statues ignore strikes.
 - Optional **Restoration** settings
   - **Classic Song of Soaring** restores where and how you learn the song. Restart after changing this setting.
   - **Classic Anju and Kafei** lets human Link claim the room key before the Goron guest arrives. On the Final Day, meet the Curiosity Shop owner in the back room from 1 PM and deliver the letter to Madame Aroma or the Postman from 6 PM. The Notebook reflects all three times. Restart after changing this setting.
@@ -31,7 +32,7 @@ A custom fork of Azahar is used as the backing engine.
   - **Classic Tatl** removes Tatl's extra hints and tutorials from the 3DS remake. Requires the original regional dialogue. Restart after changing this setting.
   - **Classic Octoroks** removes the blue coloring and sparkles that reveal which Octoroks to freeze with Ice Arrows. Reload the room to apply.
   - **Classic Deku Palace** restores the original route through Deku Palace. Restart after changing this setting.
-  - **Classic Bottom of the Well** restores the original trade requirements. Restart after changing this setting.
+  - **Classic Beneath the Well** restores the original trade requirements. Restart after changing this setting.
   - **Classic Oceanside Spider House** restores the original reward conditions. Restart after changing this setting.
   - **Classic Stone Mask** restores Shiro's original location. Unavailable with imported translations. Restart after changing this setting.
   - **Classic Bomber locations** restores the Bombers' original hiding places. Restart after changing this setting.
@@ -48,7 +49,8 @@ A custom fork of Azahar is used as the backing engine.
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
 - HD text for dialogue, menus, counters, the clock, day titles, and boss introductions. Choose a resolution from 1× to 4× and whether custom textures take priority.
 - **F1 → HUD → Elements → Clock** on desktop offers an optional N64 clock preview. Choose **Import N64 clock** once with your unmodified US Majora’s Mask N64 ROM (Z64, V64, N64 or ZIP). DekUI saves only the original clock PNGs in `user/config/mm3d-local/n64-clock/`.
-  - **Open clock texture folder** opens the separate `n64-clock-hd` folder. For MM Reloaded, copy the PNGs from `Nerrel/UI/HUD/Clock`, `Nerrel/UI/Numerals/Clock` and `Nerrel/UI/Numerals/Final Hours` directly into it and restart the game. Enable **Graphics → Use custom textures** to see the HD clock. Missing pieces use the original PNGs. A complete HD set works on its own.
+  - Choose **Import HD clock…** and select a texture pack ZIP or its top-level folder (for example, MM Reloaded). DekUI finds all 33 clock PNGs in subfolders and installs them in `n64-clock-hd`. If a texture is missing or invalid, the existing clock stays intact.
+  - Restart the game, enable **Graphics → Use custom textures**, then enable **HUD → Elements → Clock → N64 clock**. Turn off **Use custom textures** to use the imported originals, or the MM3D clock if you only installed HD textures. **Open clock texture folder** is still available for manual replacements.
   - **HUD → Elements → Epona carrots → N64 clock Y offset** adjusts the carrot row when the N64 clock is active. At zero, the row sits 32 HUD pixels higher than usual. Negative values move it higher still.
 - **HUD → Padding → All padding** adds the same amount to each edge. Set it to zero to return to your individual edge adjustments.
 - With **Better 3rd person aiming** enabled, use the right stick, gyro or mouse to aim on foot and on horseback. Turn on **Enable mouse aiming** for relative mouse input, including Steam Input’s **Gyro to Mouse**. The left stick moves Link on foot and is inactive while aiming the bow on horseback without a target lock. First-person controls stay the same.

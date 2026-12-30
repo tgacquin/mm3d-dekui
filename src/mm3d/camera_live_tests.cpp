@@ -134,6 +134,48 @@ static void ThirdPersonAimChecks() {
             test.words[address] = value;
             Check(target(test) == Aim::LockedBranch && !test.writes, "leave non-aim locks alone");
         }
+        {
+            auto riding = locked;
+            riding.words[item] = 0x09000000; // B bow
+            riding.words[flags] |= Aim::Riding;
+            riding.words[sp + 36] = game;
+            riding.words[sp + 84] = Aim::MountedAimReturn;
+            Aim::disable_lock_on = false;
+            Check(target(riding) == Aim::LockedBranch && !riding.writes, "mounted lock is opt-in");
+            Aim::disable_lock_on = true;
+            for (auto [address, value] : std::initializer_list<std::pair<U32, U32>>{
+                     {timer, 0}, {flags, Aim::Riding | 0x8000}, {flags, Aim::Riding | 8},
+                     {flags, Aim::Riding | 0x1008000}, {item, 0x0d010000}, {game+0x148, 0x11},
+                     {player+0x11dbc, enemy}, {game+0xa78, 0x10000}}) {
+                auto other = riding;
+                other.words[address] = value;
+                Check(target(other) == Aim::LockedBranch && !other.writes,
+                      "leave riding, scripted targets and non-bow actions alone");
+            }
+            for (U32 action : {9, 10, 11, 12}) {
+                auto bow = riding;
+                bow.words[item] = action << 24;
+                bow.words[timer] = 0;
+                Check(target(bow) == Aim::LockedBranch && !bow.writes, "keep lock until bow draw");
+                bow.words[timer] = 15;
+                Check(target(bow) == Aim::ParallelBranch && !bow.words[lock] &&
+                      bow.words[flags] == 0x828008 && bow.words[focus] == 0x4000e69c &&
+                      bow.words[shape] == 0x1234 && bow.words[travel] == 0x4000 &&
+                      !input.initial.player, "mounted handoff aims once without steering");
+                bow.words[mode] = 4;
+                bow.Float(enemy + 0x3c, -100);
+                Check(Aim::MountedAimInput(bow, regs) && !Aim::Active(bow, game, player) &&
+                      bow.words[focus] == 0x4000e69c, "mounted manual aim ignores target movement");
+            }
+            riding.words[mode] = 12;
+            riding.Float(enemy + 0x3c, 1);
+            riding.Float(enemy + 0x40, -1000);
+            riding.Float(enemy + 0x44, -100);
+            Check(target(riding) == Aim::ParallelBranch && riding.words[focus] == 0x55500dac,
+                  "new mounted target respects horizontal and downward stops");
+            Check(Aim::MountedRotation(0x7fff, 2, 0, 0x5550, 6500, 3500) == 0x80010000,
+                  "mounted aim wraps across the signed heading boundary");
+        }
         for (U32 action : {9, 10, 11, 12, 13, 0x12, 8}) {
             auto test = locked;
             test.words[item] = 0x03000000;
