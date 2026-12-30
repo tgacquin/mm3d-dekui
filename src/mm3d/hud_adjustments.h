@@ -42,11 +42,12 @@ struct Pose {
 struct Layout {
     std::array<Pose, Count> parts{};
     std::array<float, 6> button_x{}, button_y{};
-    float overall = 1, top = 0, bottom = 0, left = 0, right = 0, banner_y = 0;
+    float overall = 1, padding_all = 0, top = 0, bottom = 0, left = 0, right = 0, banner_y = 0;
     float heart_spacing = 1, rupee_key_spacing = 0, magic_width = 1, magic_height = 1;
     float magic_one_row_y = 0, magic_two_row_y = 0;
     float textbox_y = 0, textbox_scale = 1;
     Pose n64_clock;
+    float n64_carrots_y = 0;
     Pose counter, ammo;
     float digit_spacing = 0, ammo_spacing = 0;
     bool operator==(const Layout&) const = default;
@@ -56,6 +57,7 @@ struct Layout {
 // multipliers. Both editors start at identity relative to their own reference.
 inline constexpr Layout Baseline() {
     Layout l;
+    l.n64_carrots_y = -32.f; // Clear the taller dial and moving hour marker.
     l.overall = 1.05f * .9f;
     l.parts[Dpad] = {-2, -6, .80f};
     l.parts[Magic] = {0, 8, 1.05f};
@@ -92,6 +94,8 @@ inline Layout Compose(Layout base, const Layout& offset) {
     }
     base.overall *= offset.overall;
     base.n64_clock = Compose(base.n64_clock, offset.n64_clock);
+    base.n64_carrots_y += offset.n64_carrots_y;
+    base.padding_all += offset.padding_all;
     base.top += offset.top;
     base.bottom += offset.bottom;
     base.left += offset.left;
@@ -197,6 +201,7 @@ inline void ToggleMinimap() {
 inline std::array<std::atomic<float>, 6> button_x{}, button_y{};
 inline std::atomic<float> overall{1}, top{0}, bottom{0}, left{0}, right{0}, heart_spacing{1};
 inline std::atomic<float> reference_overall{1};
+inline std::atomic<float> n64_carrots_y{Baseline().n64_carrots_y};
 inline std::atomic<float> n64_clock_x{0}, n64_clock_y{0}, n64_clock_scale{1};
 inline std::atomic<float> magic_height_factor{1}, magic_width{1}, rupee_key_spacing{0};
 inline std::atomic<float> magic_border_scale{1};
@@ -280,11 +285,12 @@ inline void ApplyResolved(const Options& o, const Layout& l, float reference_sca
     n64_clock_x = l.n64_clock.x;
     n64_clock_y = l.n64_clock.y;
     n64_clock_scale = l.n64_clock.scale;
+    n64_carrots_y = l.n64_carrots_y;
     overall = l.overall;
-    top = l.top;
-    bottom = l.bottom;
-    left = l.left;
-    right = l.right;
+    top = l.top + l.padding_all;
+    bottom = l.bottom + l.padding_all;
+    left = l.left + l.padding_all;
+    right = l.right + l.padding_all;
     magic_one_row_y = l.magic_one_row_y;
     magic_two_row_y = l.magic_two_row_y;
     magic_height_factor = l.magic_height;

@@ -15,6 +15,30 @@ void Check(bool ok, const char* why) {
         throw std::runtime_error(why);
 }
 
+void CheckBeanSeller() {
+    using MM3D::ClassicDekuPalace::RemoveShortcutHint;
+    constexpr U32 row = 16, start = row + 20;
+    Bytes data(start);
+    Put(data, 0, 0x47534d47);
+    Put(data, 8, 1);
+    Put(data, 12, 2);
+    Put(data, row, 0x936, 2);
+    Put(data, row + 12, start);
+    data.insert(data.end(), {'p', 'a', 'd', 0x7f, 0x31, 0, 1, 0, 0x7f, 0, 2, 0});
+    const Bytes advice{0x7f, 0, 0x3a, 0, 11, 0, 'w', 'a', 't', 'e', 'r', 0x7f,
+                       0x31, 0, 0, 0, 0x7f, 0, 0, 0};
+    data.insert(data.end(), advice.begin(), advice.end());
+    Put(data, row + 16, data.size() - start);
+    data.push_back(0xab);
+    auto expected = data;
+    Check(!RemoveShortcutHint(data, 4) && data == expected, "wrong language changed");
+    std::copy(advice.begin(), advice.end(), expected.begin() + start);
+    std::fill(expected.begin() + start + advice.size(), expected.end() - 1, 0);
+    Put(expected, row + 16, advice.size());
+    Check(RemoveShortcutHint(data, 2) && data == expected, "keep only the watering advice");
+    Check(!RemoveShortcutHint(data, 2) && data == expected, "single page changed");
+}
+
 void CheckGrass(const Bytes& cave, Bytes& expected) {
     // Derive the floor streams from shape 3, independently of the patch offsets.
     const auto shape = 0x343c + 3 * 348;
@@ -145,6 +169,7 @@ void CheckScenes(const std::filesystem::path& root) {
 } // namespace
 
 int main(int argc, char** argv) {
+    CheckBeanSeller();
     Bytes a, b, c;
     Check(!Prepare(a, b, c), "empty rooms accepted");
     for (int i = 1; i < argc; ++i)

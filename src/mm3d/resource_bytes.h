@@ -14,6 +14,13 @@ inline U32 Read(const Bytes& data, size_t off, unsigned width = 4) {
         value |= U32(data[off + i]) << (8 * i);
     return value;
 }
+// Some imported GMSG rows count zero-filled alignment after the end command.
+// Callers validate the row bounds before looking for the last halfword pair.
+inline U32 MessageSize(const Bytes& data, U32 offset, U32 size) {
+    while (size >= 4 && Read(data, offset + size - 4) == 0)
+        size -= 2;
+    return size;
+}
 inline void Put(Bytes& data, size_t off, U32 value, unsigned width = 4) {
     for (unsigned i = 0; i < width; ++i)
         data[off + i] = value >> (8 * i);

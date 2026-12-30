@@ -10,6 +10,45 @@ namespace MM3D::ClassicDekuPalace {
 
 inline std::atomic_bool requested{false}, enabled{false};
 
+// The Bean Seller's post-purchase message leads to the removed fountain exit.
+// Keep the localized watering advice on page two, including its closing command.
+inline bool RemoveShortcutHint(ResourceBytes::Bytes& data, ResourceBytes::U32 language) {
+    using namespace ResourceBytes;
+    constexpr U32 header = 16, stride = 20, bean_seller = 0x936;
+    if (data.size() < header || Read(data, 0) != 0x47534d47 || Read(data, 12) != language)
+        return false;
+    const auto count = Read(data, 8);
+    if (count > (data.size() - header) / stride)
+        return false;
+    const auto table_end = header + count * stride;
+    for (U32 row = header; row < table_end; row += stride) {
+        if (Read(data, row, 2) != bean_seller)
+            continue;
+        const auto offset = Read(data, row + 12), size = Read(data, row + 16);
+        if (offset < table_end || offset > data.size() || size > data.size() - offset ||
+            size < 24 || size > 2048 || (offset | size) % 2)
+            return false;
+
+        const auto length = MessageSize(data, offset, size);
+        const auto first = data.begin() + offset, last = first + length;
+        constexpr std::uint8_t page[]{0x31, 0, 1, 0, 0x7f, 0, 2, 0};
+        const auto split = std::search(first, last, std::begin(page), std::end(page));
+        if (split == last || split - first < 2 || (split - first) % 2 ||
+            (split[-1] != 0x7f && !(split[-2] == 0x7f && split[-1] == 0)))
+            return false;
+        const auto advice = split + sizeof(page);
+        if (last - advice < 18 || Read(data, advice - data.begin()) != 0x003a007f ||
+            Read(data, offset + length - 8) != 0x31 || Read(data, offset + length - 4) != 0x7f ||
+            std::search(advice, last, std::begin(page), std::end(page)) != last)
+            return false;
+        const auto end = std::copy(advice, last, first);
+        std::fill(end, last, 0);
+        Put(data, row + 16, end - first);
+        return true;
+    }
+    return false;
+}
+
 // Only modify the matched set. The grotto scene also contains every other
 // generic grotto, and both routes to the Bean Seller share room 12.
 inline bool Prepare(ResourceBytes::Bytes& scene, ResourceBytes::Bytes& cave,

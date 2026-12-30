@@ -45,15 +45,14 @@ inline bool MoveFairies(Bytes& bridge, Bytes& key, Bytes& dragonflies, Bytes& ra
         Put(room, at + 4, y, 2);
         Put(room, at + 6, z, 2);
     };
-    // Woodfall. The bridge room already has the overhead hive. Put the
-    // bubble under the bridge just north of the block for a clear shot from
-    // the torch. It rises up to 41 units above spawn (floor -1605, water -1515).
+    // Center the bubble beneath the push block's starting position at the
+    // Woodfall bridge crossing. It rises up to 41 units (floor -1605, water -1515).
     const auto to = bridge.size();
     bridge.insert(bridge.end(), dragonflies.begin() + bubble, dragonflies.end());
     dragonflies.resize(bubble);
     ++bridge[count];
     --dragonflies[count];
-    place(bridge, to, -1110, -1598, -120);
+    place(bridge, to, -1110, -1598, 0);
     // Center the hive in the north carving's mouth (930, -1352, -686).
     // Its horizontal pose pivots 11.8 units above spawn. The stem reaches
     // 7 units back into the carving. Clear only yaw, preserving time flags.

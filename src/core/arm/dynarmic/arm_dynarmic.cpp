@@ -163,7 +163,7 @@ public:
 #ifdef ENABLE_MM3D_PRESENTATION
     MM3D::FirstPersonAim::State first_person_aim;
     MM3D::CameraDistance::FormOffset form_offset;
-    MM3D::CameraDistance::DekuShoulder deku_shoulder;
+    MM3D::CameraDistance::AimView aim_view;
     MM3D::CameraDistance::GameplayViewHandoff view_handoff;
     MM3D::CameraLive::ProjectionHandoff projection_handoff;
     MM3D::CameraDistance::WallRecovery orbit_wall, scaled_wall;
@@ -359,6 +359,7 @@ public:
     MM3D::ItemPreview::Hook item_preview_hook;
     MM3D::StickControls::Hook stick_controls_hook;
     MM3D::Difficulty::ScriptedHit scripted_hit;
+    MM3D::MagicConsumption::Drain magic_drain;
     MM3D::TownShootingGallery::Hook town_gallery_hook;
     MM3D::ClassicSaving::Hook classic_save_hook;
     MM3D::DeathPenalties::RespawnSound death_respawn_sound;
@@ -782,6 +783,7 @@ public:
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
             if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&
                (vaddr==MM3D::MenuSound::ReturnPanelOpen ? MM3D::MenuSound::ReturnPanelCodeMatches(code) :
+                vaddr==MM3D::MenuSound::SequenceReady ? MM3D::MenuSound::SequenceCodeMatches(code) :
                 vaddr==MM3D::MenuSound::ActiveCloseVoice ? MM3D::MenuSound::CloseVoiceCodeMatches(code) :
                 vaddr==MM3D::MenuSound::PC ? MM3D::MenuSound::CodeMatches(code) : MM3D::MenuSound::CloseCodeMatches(code)))
                 return MM3D::MenuSound::Instruction(vaddr,*instruction);
@@ -978,8 +980,12 @@ public:
         }
         if (const auto svc = MM3D::ThirdPersonAim::ServiceFor(vaddr); instruction && svc) {
             const auto process = parent.system.Kernel().GetCurrentProcess();
+            const auto read = [&](u32 at) { return memory.Read32OrNullopt(at); };
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
-                MM3D::ThirdPersonAim::Matches([&](u32 at) { return memory.Read32OrNullopt(at); }))
+                MM3D::ThirdPersonAim::Matches(read) &&
+                (svc != MM3D::ThirdPersonAim::MountedGyroSVC ||
+                 MM3D::ThirdPersonAim::MountedGyroMatches(read)) &&
+                (svc != MM3D::ThirdPersonAim::TargetSVC || MM3D::ThirdPersonAim::TargetMatches(read)))
                 return 0xef000000u | svc;
         }
         if (instruction) {
@@ -1145,6 +1151,13 @@ public:
         }
         static_assert(MM3D::NativeMenuRate::FirstSVC + MM3D::NativeMenuRate::Sites.size() <=
                       MM3D::ShopCursor::FirstSVC);
+        // ScreenShrink's guard redirects the guest PC. It must never handle knockback.
+        static_assert(MM3D::Difficulty::QuickSpinSVC < MM3D::Difficulty::KnockbackSVC &&
+                      MM3D::Difficulty::KnockbackSVC < MM3D::ScreenShrink::SVC &&
+                      MM3D::ScreenShrink::GuardSVC < MM3D::Difficulty::DefenseSVC);
+        static_assert(MM3D::ThirdPersonAim::MoveSVC < MM3D::ThirdPersonAim::TargetSVC &&
+                      MM3D::ThirdPersonAim::TargetSVC < MM3D::ThirdPersonAim::RecenterSVC &&
+                      MM3D::ThirdPersonAim::RecenterSVC < MM3D::AimReticle::ReleaseSVC);
         static_assert(MM3D::BottleHealing::FirstSVC + MM3D::BottleHealing::PCs.size() <=
                       MM3D::StickControls::PadSVC && MM3D::StickControls::PadSVC < MM3D::StickControls::MapSVC);
         if (swi >= MM3D::NativeMenuRate::FirstSVC &&
@@ -1271,13 +1284,14 @@ public:
             if (swi == MM3D::ClassicSaving::FirstSVC + 2) {
                 MM3D::ClassicFairies::PrepareSave(guest, parent.jit->Regs()[0]);
             }
-            classic_save_hook.Handle(guest,parent.jit->Regs(),swi-MM3D::ClassicSaving::FirstSVC,service);
+            classic_save_hook.Handle(guest,parent.jit->Regs(),swi-MM3D::ClassicSaving::FirstSVC,
+                                     service, &parent.jit->ExtRegs()[0]);
             if(trace_return&&!MM3D::ClassicSaving::ResumeNoticeArmed())
                 LOG_INFO(Core_ARM11,"Classic owl return: {}",classic_save_hook.returning.player?"native conversation started before idle input":"unsupported message resource; notice skipped");
             if(trace_return_finish)LOG_INFO(Core_ARM11,"Classic owl return: native conversation finished; movement released");
             if(MM3D::ClassicSaving::enabled && swi<=MM3D::ClassicSaving::FirstSVC+1) {
                 const auto& regs=parent.jit->Regs();
-                const u32 ctx=regs[swi==MM3D::ClassicSaving::FirstSVC?0:4];
+                const u32 ctx=regs[4];
                 const u32 status=guest.Read(ctx+0x180).value_or(~0u);
                 static u32 last_ctx=0,last_status=~0u;
                 if(ctx!=last_ctx||status!=last_status) {
@@ -1317,7 +1331,8 @@ public:
         }
         if(swi==MM3D::StickControls::PadSVC || swi==MM3D::StickControls::MapSVC ||
            swi==MM3D::StickControls::FireSVC || swi==MM3D::StickControls::DeadzoneSVC ||
-           swi==MM3D::StickControls::FinTargetSVC || swi==MM3D::StickControls::FinCatchSVC) {
+           swi==MM3D::StickControls::FinTargetSVC || swi==MM3D::StickControls::FinCatchSVC ||
+           swi==MM3D::StickControls::FinHoldSVC) {
             struct GuestMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
                 void Write(u32 at,u32 value){memory.Write32(at,value);}} guest{memory};
@@ -1327,6 +1342,7 @@ public:
                 MM3D::SimpleCheats::MoonJump(guest);
             }
             else if(swi==MM3D::StickControls::FinTargetSVC) stick_controls_hook.fins.TargetInput(guest,r);
+            else if(swi==MM3D::StickControls::FinHoldSVC) stick_controls_hook.fins.HoldInput(r);
             else if(swi==MM3D::StickControls::FinCatchSVC) stick_controls_hook.fins.CatchInput(guest,r);
             else if(swi==MM3D::StickControls::FireSVC) stick_controls_hook.Fire(guest,r);
             else if(swi==MM3D::StickControls::DeadzoneSVC) MM3D::StickControls::ApplyDeadzones(guest,r);
@@ -1473,6 +1489,19 @@ public:
                                               MM3D::PropDrawDistance::multiplier.load());
             return;
         }
+        if (swi >= MM3D::MagicConsumption::FirstSVC && swi < MM3D::MagicConsumption::EndSVC) {
+            const auto& site = MM3D::MagicConsumption::Sites[swi - MM3D::MagicConsumption::FirstSVC];
+            const bool infinite = MM3D::SimpleCheats::continuous.load() & MM3D::SimpleCheats::InfiniteMagicMask;
+            magic_drain.Apply(site.op, memory, parent.jit->Regs(),
+                              MM3D::MagicConsumption::multiplier.load(), infinite);
+            return;
+        }
+        if (swi == MM3D::Difficulty::QuickSpinSVC) {
+            auto& regs = parent.jit->Regs();
+            regs[0] = MM3D::Difficulty::SpinParameters(
+                regs[0], regs[7], regs[6] != 0, MM3D::Difficulty::quick_spin_uses_magic.load());
+            return;
+        }
         if(swi==MM3D::Difficulty::DefenseSVC) {
             auto& regs=parent.jit->Regs();
             regs[4]=MM3D::Difficulty::DefenseDelta(regs[4],regs[1],parent.jit->Cpsr(),
@@ -1570,6 +1599,21 @@ public:
                 MM3D::NativeNotebook::enabled && MM3D::NotebookRows::enabled);
             return;
         }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (swi == MM3D::NotebookRows::IdleSVC || swi == MM3D::NotebookRows::AcknowledgeSVC) {
+            struct RowMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } guest{memory};
+            auto& regs = parent.jit->Regs();
+            auto& rows = notebook_hook.row_window;
+            if (swi == MM3D::NotebookRows::IdleSVC)
+                rows.ReplayIdle(guest, regs, MM3D::NativeNotebook::enabled, MM3D::NotebookRows::Now());
+            else
+                rows.Acknowledge(guest, regs);
+            return;
+        }
+#endif
         if(swi==MM3D::NotebookRows::SyncSVC) {
             struct RowMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
@@ -1593,7 +1637,7 @@ public:
             else if(swi==MM3D::NotebookRows::BindEndSVC)rows.FinishBind(guest,regs,parent.jit->ExtRegs()[0]);
             else if(swi==MM3D::NotebookRows::MarkSVC) {
                 // Inspecting the extra row must not acknowledge a quest.
-                if(rows.phase!=MM3D::NotebookRows::Hook::BindPhase::Binding || regs[13]!=rows.bind_sp) {
+                if (rows.CanMark(guest, regs[13])) {
                     regs[14]=MM3D::NotebookRows::MarkPC+4;regs[15]=0x5b4f9c;
                 }
             }
@@ -1722,6 +1766,7 @@ public:
             MM3D::Music::Store(guest,regs[4],regs[5],parent.jit->ExtRegs()[16]);return;
         }
         if(swi==MM3D::MenuSound::SVC || swi==MM3D::MenuSound::UpdateSVC || swi==MM3D::MenuSound::InventorySVC ||
+           swi==MM3D::MenuSound::SequenceSVC ||
            swi==MM3D::MenuSound::StartSVC || swi==MM3D::MenuSound::TextSVC || swi==MM3D::MenuSound::CloseVoiceSVC) {
             struct SoundMemory {Memory::MemorySystem& memory;
                 std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}
@@ -1732,8 +1777,17 @@ public:
                     menu_close_cue.AfterUpdate(guest,r);
             }
             else if(swi==MM3D::MenuSound::CloseVoiceSVC)MM3D::MenuSound::ResolveCloseVoice(guest,r);
-            else if(swi==MM3D::MenuSound::TextSVC)pause_popup.TextArgument(guest,r);
+            else if(swi==MM3D::MenuSound::TextSVC) {
+                auto& rewind = classic_save_hook.popup;
+                if (rewind.step == MM3D::ClassicSaving::RewindPopup::Step::Bound &&
+                    rewind.page != MM3D::ClassicSaving::RewindPopup::Page::Saving)
+                    rewind.message.TextArgument(guest, r);
+                else
+                    pause_popup.TextArgument(guest,r);
+            }
             else if(swi==MM3D::MenuSound::InventorySVC)menu_close_cue.InventoryCall(guest,r);
+            else if (swi == MM3D::MenuSound::SequenceSVC)
+                MM3D::MenuSound::FilterSaveChime(guest, r);
             else if (swi == MM3D::MenuSound::StartSVC) {
                 if (MM3D::NotebookPopups::enabled)
                     MM3D::NotebookPopups::Sound(r[6], r[1],
@@ -1806,7 +1860,12 @@ public:
             }
 #endif
             classic_fairy_hook.Message(guest, r[0]);
-            classic_koume_text.Message(guest, r[0], r[1], classic_save_hook.rewards);
+            const bool reward_note = r[1] == MM3D::ClassicKoume::CruiseText ||
+                                     r[1] == MM3D::ClassicKoume::GraveText;
+            const auto reward_language = reward_note && MM3D::Translation::Owns(guest, r[0])
+                                             ? MM3D::FanText::mounted.load()
+                                             : MM3D::FanText::Off;
+            classic_koume_text.Message(guest, r[0], r[1], classic_save_hook.rewards, reward_language);
             if (r[1] == MM3D::DefenseText::Reward || r[1] == MM3D::DefenseText::Note) {
                 const bool chinese = MM3D::FanText::mounted == MM3D::FanText::Chinese &&
                                      MM3D::Translation::Owns(guest, r[0]);
@@ -2046,6 +2105,8 @@ public:
                 }
                 parchment_hook.Pass(guest,inventory_hook,regs[0],regs[1],minimap_hook.placement);
                 pause_popup.Queue(guest,regs[0],regs[1]);
+                if (classic_save_hook.popup.visible)
+                    MM3D::PopupWindow::Queue(guest,regs[0],regs[1],classic_save_hook.popup.layout);
                 banner_hook.Pass(guest,regs[0],regs[1]);
                 if(regs[1]==0) MM3D::BannerInterpolation::Publish(MM3D::guest_frames.load(),
                     MM3D::LinkPoseCapture::interpolation_generation.load(),banner_hook.owner);
@@ -2084,7 +2145,10 @@ public:
                 header_clock.Draw(guest,inventory_hook,regs[4],layout_time);
                 pause_open_trace.Draw(guest,inventory_hook,player_hud_hook,regs[4]);
                 pause_icon_focus.Draw(guest,inventory_hook,regs[4],layout_time);
-                notebook_hook.Begin(guest,regs[4],MM3D::Widescreen::Active()); file_select_hook.Begin(guest,regs[4],MM3D::Widescreen::Active(),pause_popup.visible ? pause_popup.layout : 0);
+                notebook_hook.Begin(guest,regs[4],MM3D::Widescreen::Active()); file_select_hook.Begin(
+                    guest,regs[4],MM3D::Widescreen::Active(),
+                    classic_save_hook.popup.visible ? classic_save_hook.popup.layout :
+                    pause_popup.visible ? pause_popup.layout : 0);
                 if(MM3D::ClassicSaving::enabled && classic_save_hook.cycle) {
                     static std::vector<u32> traced_layouts;
                     static u32 traced_cycle=0;
@@ -2474,7 +2538,9 @@ public:
             return;
         }
         if (swi == MM3D::AimReticle::ReleaseSVC || swi == MM3D::ThirdPersonAim::MoveSVC ||
-            swi == MM3D::ThirdPersonAim::RecenterSVC) {
+            swi == MM3D::ThirdPersonAim::TargetSVC ||
+            swi == MM3D::ThirdPersonAim::RecenterSVC ||
+            swi == MM3D::ThirdPersonAim::MountedGyroSVC) {
             struct AimMemory {
                 Memory::MemorySystem& memory;
                 auto Read(u32 at) { return memory.Read32OrNullopt(at); }
@@ -2490,29 +2556,44 @@ public:
                 }
                 aim_motion = {};
             } else {
+                const bool mouse = MM3D::FirstPersonAim::mouse_enabled.load() &&
+                                   !MM3D::overlay_visible.load();
                 MM3D::ThirdPersonAim::Handle(guest, regs, swi, aim_motion,
-                    parent.system.CoreTiming().GetGlobalTimeUs().count());
+                    parent.system.CoreTiming().GetGlobalTimeUs().count(),
+                    mouse ? &first_person_aim.mouse_turn : nullptr);
             }
             return;
         }
         if (swi >= MM3D::FirstPersonAim::FirstSVC &&
             swi < MM3D::FirstPersonAim::FirstSVC + MM3D::FirstPersonAim::Sites.size()) {
             const auto step = swi - MM3D::FirstPersonAim::FirstSVC;
+            const auto mounted_input = [&] {
+                struct Guest {
+                    Memory::MemorySystem& memory;
+                    auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+                } guest{memory};
+                return MM3D::ThirdPersonAim::MountedAimInput(guest, parent.jit->Regs());
+            };
             if (step == MM3D::FirstPersonAim::LookStickIdle || step == MM3D::FirstPersonAim::ZoomStickIdle) {
-                // Emulate the leaf call with both sticks' direction bits in the aiming view.
+                // Left stick input must not reset the mounted gyro reference.
                 auto& regs = parent.jit->Regs();
                 regs[14] = regs[15];
-                regs[0] = (memory.Read32(regs[0] + 8) & 0xff000000u) == 0;
+                const bool mounted = step == MM3D::FirstPersonAim::LookStickIdle && mounted_input();
+                const u32 mask = mounted ? 0x0f000000u : 0xff000000u;
+                regs[0] = (memory.Read32(regs[0] + 8) & mask) == 0;
                 return;
             }
             if (step >= MM3D::FirstPersonAim::LookInputY) {
+                const bool mounted = (step == MM3D::FirstPersonAim::LookInputY ||
+                                      step == MM3D::FirstPersonAim::LookInputX) && mounted_input();
                 parent.jit->ExtRegs()[0] = MM3D::FirstPersonAim::ReadAimAxis(step, parent.jit->Regs(),
-                    [&](u32 addr) { return memory.Read32(addr); });
+                    [&](u32 addr) { return memory.Read32(addr); }, mounted);
                 return;
             }
             first_person_aim.Apply(step, parent.jit->Regs(),
                                    parent.jit->ExtRegs(), parent.system.CoreTiming().GetGlobalTimeUs().count(),
-                                   MM3D::FirstPersonAim::mouse_enabled.load() && !MM3D::overlay_visible.load());
+                                   MM3D::FirstPersonAim::mouse_enabled.load() && !MM3D::overlay_visible.load(),
+                                   step == MM3D::FirstPersonAim::IdleBranch && mounted_input());
             return;
         }
         if (swi == MM3D::CameraResponse::SVC) {
@@ -2554,7 +2635,7 @@ public:
             const auto& site=swi==FirstSVC?Retail:Restoration;
             auto& regs=parent.jit->Regs();
             Publish(guest,regs,parent.jit->ExtRegs(),site,form_offset,view_handoff,smooth?&scaled_wall:nullptr,tick,
-                    &deku_shoulder,MM3D::guest_frame_time_us.load());
+                    &aim_view,MM3D::guest_frame_time_us.load());
             // Publish may first call a second wall test for a scaled view.
             // Sample the final eye only when it is ready for View_LookAt.
             if(capture && gameplay_orbit_return.free_view && (*gameplay_orbit_return.owner)[0]==regs[4] && regs[15]==site.look_at) {

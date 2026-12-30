@@ -1329,6 +1329,126 @@ public:
     }
 };
 
+// While aiming close to the camera, Zora's head can stay fixed in the
+// view even as the player and camera turn together. Blending their world
+// paths separately makes the head fin step sideways on intermediate frames.
+// Anchor the head joint in the midpoint camera and let its children animate
+// normally. Walking and other genuine head movement keep the usual hierarchy.
+inline std::optional<Matrix> ZoraAimHead(const LinkPoseCapture::LivePose& pose,
+                                         const Matrix& previous_head, const Matrix& previous_camera,
+                                         const Matrix& camera) {
+    if (pose.signature != 0x42c4c515d83599dbull || pose.pose.bones.size() != 28 ||
+        pose.words[11] != 0xa100b || pose.words[12] != 0xb100c || pose.words[13] != 0xc100d)
+        return {};
+    const auto head = Expand(pose.pose.bones[11]);
+    if (head[2][3] >= 0 || head[2][3] < -75)
+        return {};
+    const auto before = Multiply(InverseRigid(previous_camera), previous_head);
+    if (std::hypot(head[0][3] - before[0][3], head[1][3] - before[1][3],
+                   head[2][3] - before[2][3]) > .1)
+        return {};
+    if (const auto local = Half(before, head))
+        return Multiply(Midpoint(previous_camera, camera), *local);
+    return {};
+}
+
+// link_zora's 1800-index draw contains an isolated head (triangles 52..345).
+// Its last skin slot controls the tip. Check the final CPU replay against the
+// actual native endpoints, including camera projection, before uploading it.
+class ZoraHeadHistory {
+    static constexpr unsigned Begin = 156, End = 1038, Tip = 796;
+    using Point = std::array<float, 4>;
+    std::array<Point, End - Begin> previous{};
+    std::uint64_t frame{};
+    std::uint32_t instance{}, model{};
+    unsigned generation{};
+    bool seen{};
+
+public:
+    void Reset() { seen = false; }
+
+    static const LinkPoseCapture::LivePose* Owner(const Palette& palette,
+                                                  std::span<const LinkPoseCapture::LivePose> poses) {
+        constexpr unsigned bones[]{9, 10, 18, 19, 11, 14, 15, 2, 12, 13};
+        const LinkPoseCapture::LivePose* found = nullptr;
+        for (const auto& p : poses) {
+            if (p.signature != 0x42c4c515d83599dbull || p.pose.bones.size() != 28 ||
+                p.bind.size() != 28 || p.pose.bones[11][11] >= 0 || p.pose.bones[11][11] < -75)
+                continue;
+            unsigned slot = 0;
+            for (const auto bone : bones) {
+                const auto skin = Multiply(Expand(p.pose.bones[bone]), Expand(p.bind[bone]));
+                if (!PaletteNear(palette[slot], skin))
+                    break;
+                ++slot;
+            }
+            if (slot == palette.size()) {
+                if (found)
+                    return nullptr;
+                found = &p;
+            }
+        }
+        return found;
+    }
+
+    template <class Vertices>
+    void Apply(std::uint64_t next, const LinkPoseCapture::LivePose& pose, const Vertices& native,
+               Vertices& replay, LinkPoseCapture::Replay* trace) {
+        if (native.size() != 1800 || replay.size() != native.size())
+            return;
+        // All six triangle corners refer to the same tip. Reject reordered meshes.
+        for (unsigned i : {799u, 803u, 809u, 810u, 813u})
+            for (unsigned c = 0; c < 4; ++c)
+                if (native[i].position[c] != native[Tip].position[c])
+                    return;
+        bool continuous = seen && next == frame + 1 && instance == pose.pose.instance &&
+                          model == pose.model && generation == pose.generation;
+        bool escaped = false;
+        for (unsigned i = Begin; i < End; ++i) {
+            const auto& a = previous[i - Begin];
+            const auto& b = native[i].position;
+            const auto& mid = replay[i].position;
+            if (!(b[3] > 0) || !(mid[3] > 0))
+                return;
+            for (unsigned c = 0; c < 4; ++c)
+                if (!std::isfinite(b[c]) || !std::isfinite(mid[c]))
+                    return;
+            if (!continuous)
+                continue;
+            for (unsigned c = 0; c < 2; ++c) {
+                const auto x = a[c] / a[3], y = b[c] / b[3], z = mid[c] / mid[3];
+                // Keep genuine turns and camera changes. Only recover a replay
+                // that leaves both endpoints while the native head stays still.
+                continuous &= std::abs(x - y) < .04f;
+                escaped |= z < std::min(x, y) - .002f || z > std::max(x, y) + .002f;
+            }
+        }
+        const bool recover = continuous && escaped;
+        if (trace) {
+            trace->head_tip.emplace();
+            for (unsigned c = 0; c < 2; ++c) {
+                (*trace->head_tip)[c] = native[Tip].position[c] / native[Tip].position[3];
+                (*trace->head_tip)[c + 2] = replay[Tip].position[c] / replay[Tip].position[3];
+            }
+            trace->head_recovered = recover;
+        }
+        // Update all connected triangles together. Only native samples enter history.
+        for (unsigned i = Begin; i < End; ++i)
+            for (unsigned c = 0; c < 4; ++c) {
+                auto& a = previous[i - Begin][c];
+                const float b = native[i].position[c];
+                if (recover)
+                    replay[i].position[c] = (a + b) * .5f;
+                a = b;
+            }
+        frame = next;
+        instance = pose.pose.instance;
+        model = pose.model;
+        generation = pose.generation;
+        seen = true;
+    }
+};
+
 // Extended fins are attached to the forearms after skeleton evaluation. Their
 // stored parent remains bone 23, so interpolating that hierarchy disagrees with
 // the arm's hierarchy even when both current matrices are identical.
@@ -1497,6 +1617,12 @@ public:
                         continue;
                     }
 
+                    if (i == 11) {
+                        if (const auto head = ZoraAimHead(*pose, old[i], view_camera, camera)) {
+                            half[i] = *head;
+                            continue;
+                        }
+                    }
                     // Wrath's moving wrist can leave the distant whip tip pinned in place.
                     // Composing 43 interpolated local rotations can swing that tip far
                     // beyond both native poses. Sample the solved joints in world space.
@@ -1546,6 +1672,11 @@ public:
                     // Its local squash introduces shear. Pose history is shared by all his draws.
                     if (!local && i == 4 && pose->signature == 0x2215c979d3103929ull &&
                         current.size() == 22 && pose->words[4] == 0x31004)
+                        local = AffineDeformationHalf(a, b);
+                    // Big Octo's death compresses its tilted root along one world axis.
+                    // Blend the resulting shear once so all child meshes shrink together.
+                    if (!local && i == 0 && pose->signature == 0x0b26f727a9cd7ca6ull &&
+                        current.size() == 19 && pose->words[0] == 0xffff0000)
                         local = AffineDeformationHalf(a, b);
                     // Larval flight and the adult wobble shear these three joints.
                     if (!local && (i == 0 || i == 1 || i == 9) && PeahatSkeleton(*pose))
@@ -1799,7 +1930,10 @@ class History {
     }
 
 public:
+    ZoraHeadHistory zora_head;
+
     void Reset() {
+        zora_head.Reset();
         wart_bubbles.Reset();
         gekko_jellies.Reset();
         actors.clear();

@@ -2,7 +2,7 @@
 #pragma once
 
 #include <array>
-#include "mm3d/classic_bomber_dialogue.h"
+#include "mm3d/classic_fan_dialogue.h"
 
 namespace MM3D::ClassicWell {
 using ClassicBombers::Dialogue::Line;
@@ -66,7 +66,8 @@ inline Bytes LocalizedClue(Bytes text, U32 id, U32 language, bool imported) {
     return text;
 }
 
-inline bool PrepareClues(Bytes& data, U32 language, bool verified, bool imported) {
+inline bool PrepareClues(Bytes& data, U32 language, bool verified, bool imported,
+                         FanText::Language fan = FanText::Off) {
     using namespace ClassicBombers;
     const auto* archive = FindArchive(language);
     if (!archive || data.size() < Header || Read(data, 0) != 0x47534d47 ||
@@ -86,7 +87,7 @@ inline bool PrepareClues(Bytes& data, U32 language, bool verified, bool imported
     const bool english = !imported && Region::TextLanguage(language) == 2;
     Bytes additions;
     std::array<U32, std::size(Clues)> rows{}, offsets{}, sizes{};
-    const auto needed = std::size(Clues) - !english; // localized cow clue already specifies milk
+    const auto needed = std::size(Clues) - !(english || fan); // localized cow clue already specifies milk
     size_t i = 0;
     for (U32 row = Header; row < Header + count * Stride && i < needed; row += Stride) {
         const auto& clue = Clues[i];
@@ -97,7 +98,8 @@ inline bool PrepareClues(Bytes& data, U32 language, bool verified, bool imported
             size < 12 || size > 1024 || size % 2)
             return false;
         const auto first = data.begin() + offset;
-        const auto text = english ? Dialogue::Encode(clue) :
+        const auto text = fan ? Dialogue::Encode({clue.id, ClassicFan::Text(clue.id, fan)}) :
+            english ? Dialogue::Encode(clue) :
             LocalizedClue(Bytes(first, first + size), clue.id, language, imported);
         if (text.empty())
             return false;

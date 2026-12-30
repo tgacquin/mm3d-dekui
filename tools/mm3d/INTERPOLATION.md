@@ -1570,3 +1570,35 @@ The masks are palette slots, not global skeleton bone indices. Collection is
 bounded and active only during an explicitly requested capture; it makes no
 animation or guest-memory changes. This evidence is needed to distinguish an
 animation calculation problem from discarded intermediate rendering.
+
+### Big Octo death
+
+In `link-pose-1798592615697.json`, the 19-joint skeleton `0b26f727a9cd7ca6`
+compresses along one axis during death. Only the root fails rigid decomposition.
+Even with midpoint draws submitted, the children inherited the current frame's
+root scale. The bounded affine fallback on that root keeps the ordinary local
+joint interpolation and continuity checks.
+
+For a replay check, pair each actor sample with draws one frame later. The five
+body draws have 318, 540, 348, 318 and 420 vertices. Across the ten consecutive
+pairs sampled during compression, all 350 active palette transforms now have
+intermediate volume scale (absolute determinant of the 3×3 basis). Checking
+the override mask alone missed this regression.
+
+### Zora head during close aiming
+
+The player model's 1,800-index draw uses joints 12 and 13 for the head fin.
+The 642-index draw retains the last palette slot but gives it no vertex weight.
+In the first draw, triangles 52 through 345 form a separate head section.
+The CPU renderer checks the projected positions in that section against the
+two native frames. If the native head is nearly stationary and an intermediate
+position jumps outside both endpoints, it averages the native clip positions
+for the section. Camera cuts and changes of instance break continuity.
+
+During skeleton capture, verified close-up CPU draws record
+`head_tip_native_ndc`, `head_tip_replay_ndc` (before correction) and
+`head_recovered` on every eligible frame, subject to the replay count limit.
+The original capture `link-pose-1798592932170.json` had 60 consecutive pairs.
+Their skeletal replay showed no large tip excursion. A synthetic sideways
+displacement at the tip triggered recovery on all 60 pairs. A live reproduction
+is still needed to identify the cause of the reported flick.

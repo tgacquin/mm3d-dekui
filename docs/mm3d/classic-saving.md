@@ -13,6 +13,16 @@ Classic saving is an optional **F1 > Restoration** setting, disabled by default.
 Existing or replaced saves must pass identity validation before using stored
 checkpoints or suspend receipts.
 
+## Rewind popup
+
+The optional prompt opens with No selected. Yes plays the usual confirmation
+sound. No and B play the back sound. Classic saving skips the question.
+Both paths show the file-select saving spinner silently while the game writes.
+Only a confirmed save plays the chime. The rewind caller seeks past the stamp
+and selects the chime tracks for this playback only. Notebook sounds stay
+unchanged. Press A or B to dismiss the result. After the popup closes, the
+screen stays black for 30 game updates (one second), including after No or B.
+
 ## Implementation map
 
 Paths below are relative to the repository root.
@@ -22,6 +32,7 @@ Paths below are relative to the repository root.
 | Atomic, versioned, checksummed three-slot storage | `src/mm3d/classic_save_store.h` |
 | Native validation, coordination and resume | `src/mm3d/classic_saving.cpp` |
 | Guarded game hooks | `src/mm3d/classic_save_hooks.h` |
+| Rewind popup, text and sound | `src/mm3d/rewind_save_popup.h`, `src/mm3d/native_popup.h`, `src/mm3d/menu_sound.h` |
 | Shared presentation coordination | `src/mm3d/classic_saving.h` |
 | Controls and defaults | `src/mm3d/overlay.cpp`, `src/mm3d/settings.cpp`, `src/mm3d/settings.h` |
 

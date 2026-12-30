@@ -215,11 +215,118 @@ std::optional<float> PlateBottom(Memory& memory, NativeInventory::U32 layout) {
     return std::isfinite(bottom) ? std::optional<float>(bottom) : std::nullopt;
 }
 
+struct BarShadow {
+    NativeInventory::PanelRect box;
+    float u, span, alpha;
+};
+
+// Clip both the rectangle and the native 12-texel fade to the moving bar.
+// Gear slides sideways with its panel. Items and Masks slide vertically.
+template <class Memory>
+std::optional<BarShadow> ReadBarShadow(Memory& memory, const NativeInventory::Hook& hook,
+                                      NativeInventory::PanelFace face) {
+    using namespace NativeInventory;
+    if (!bar_header_shadow || !face.box.Visible() ||
+        !LayoutNamed(memory, hook.transition_header, "SubMenuTitle"))
+        return {};
+    const auto bottom = PlateBottom(memory, hook.transition_header);
+    const float depth = bar_shadow_depth.load(), opacity = bar_shadow_opacity.load();
+    if (!bottom || !(depth > 0 && depth <= 24 && opacity > 0 && opacity <= 1))
+        return {};
+    const float edge = *bottom + (hook.slide_active ? hook.bar_slide_y - hook.header_native_y : 0);
+    auto box = face.box;
+    box.top = std::max(box.top, edge);
+    box.bottom = std::min(box.bottom, edge + depth);
+    if (!box.Visible())
+        return {};
+    const float rate = 12.f / (256.f * depth);
+    return BarShadow{box, 2.5f / 256.f + (box.top - edge) * rate,
+                     (box.bottom - box.top) * rate, opacity * face.opacity};
+}
+
+// The equipped bar normally hides its side shadow when rotated horizontally.
+// Reuse that pane between the two green backplates and the button artwork.
+template <class Memory>
+void DrawBarShadow(Memory& memory, NativeInventory::Hook& hook) {
+    using namespace NativeInventory;
+    if (!bar_header_shadow || !hook.frame_bar || hook.gear || hook.pass != 3 ||
+        hook.frames.empty() || hook.frames.back().empty() || !hook.CurrentPanel(memory))
+        return;
+    const U32 attach = VisiblePath(memory, hook.panel + 8, {"all", "right_item_set_l"});
+    const U32 strip = attach ? memory.Read(attach + 0x20).value_or(0) : 0;
+    if (!LayoutNamed(memory, strip, "ItemIconSet2"))
+        return;
+    const U32 group = VisiblePath(memory, strip + 8, {"all"});
+    if (!group)
+        return;
+    const U32 left = VisiblePath(memory, group, {"panel_base_r0"});
+    const U32 right = VisiblePath(memory, group, {"panel_base_r1"});
+    const auto a = ReadPanelFace(memory, left), b = ReadPanelFace(memory, right);
+    if (!a.box.Visible() || !b.box.Visible())
+        return;
+    const PanelRect bar{std::min(a.box.left, b.box.left), std::max(a.box.top, b.box.top),
+                        std::max(a.box.right, b.box.right), std::min(a.box.bottom, b.box.bottom)};
+    const auto shadow = ReadBarShadow(memory, hook, {bar, a.scale, std::min(a.opacity, b.opacity)});
+    if (!shadow)
+        return;
+    const auto& rect = shadow->box;
+
+    // Native traversal draws the last child first. Preserve the relative order
+    // of every button, icon and label, even if the strip has extra children.
+    const U32 list = memory.Read(group + 0x14).value_or(0);
+    const U32 count = memory.Read(group + 0x18).value_or(0);
+    if (count < 3 || count > 64 || !Pointer(list, count * 4))
+        return;
+    U32 pane = 0;
+    std::vector<U32> order;
+    for (U32 i = 0; i < count; ++i) {
+        const U32 child = memory.Read(list + 4 * i).value_or(0);
+        if (!Pointer(child, 0x140))
+            return;
+        if (Named(memory, child, "shadow_pane01"))
+            pane = child;
+        else if (child != left && child != right)
+            order.push_back(child);
+    }
+    if (!pane || order.size() + 3 != count)
+        return;
+    order.insert(order.end(), {pane, left, right});
+    const U32 geo = memory.Read(pane + 0x28).value_or(0);
+    if (!Pointer(geo, 0x7c) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 6)
+        return;
+
+    std::vector<Hook::Write> writes;
+    for (U32 i = 0; i < count; ++i)
+        if (!hook.Stage(memory, writes, list + i * 4, order[i]))
+            return;
+    if (!hook.Stage(memory, writes, pane + 0xd4, memory.Read(pane + 0xd4).value_or(0) | 1))
+        return;
+    const auto set = [&](U32 at, float v) {
+        return hook.Stage(memory, writes, at, std::bit_cast<U32>(v));
+    };
+    // Rotate the native horizontal alpha ramp down the strip.
+    const float height = rect.bottom - rect.top;
+    if (!set(geo + 0x14, 0) || !set(geo + 0x18, 0) ||
+        !set(geo + 0x20, 1) || !set(geo + 0x24, 1) ||
+        !set(geo + 0x28, shadow->u) || !set(geo + 0x30, shadow->span) ||
+        !set(pane + 0xe0, 0) || !set(pane + 0xe4, rect.left - rect.right) ||
+        !set(pane + 0xec, rect.right) || !set(pane + 0xf0, height) ||
+        !set(pane + 0xf4, 0) || !set(pane + 0xfc, rect.top) ||
+        !set(pane + 0x134, shadow->alpha))
+        return;
+    for (const auto& w : writes)
+        memory.Write(w.address, w.after);
+    auto& frame = hook.frames.back();
+    frame.insert(frame.end(), writes.begin(), writes.end());
+}
+
 // Compose with the parent's current world pose, including its native entrance,
 // exit and the Items/Masks strip slide. The inventory draw restores every write.
 template <class Memory>
 void Draw(Memory& memory, NativeInventory::Hook& hook, NativeInventory::U32 layout) {
     using namespace NativeInventory;
+    if (layout == hook.panel)
+        DrawBarShadow(memory, hook);
     if (!active.load() || !LayoutNamed(memory, layout, "SubMenuTitle") || hook.frames.empty())
         return;
     const U32 all = VisiblePath(memory, layout + 8, {"all"});

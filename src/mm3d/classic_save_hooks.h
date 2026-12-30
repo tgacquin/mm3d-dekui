@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/classic_saving.h"
+#include "mm3d/rewind_save_popup.h"
 #include "mm3d/guest_addresses.h"
 #include "mm3d/mask_inventory.h"
 #include "mm3d/repeat_chests.h"
@@ -17,7 +18,7 @@ namespace MM3D::ClassicSaving {
 using U32 = std::uint32_t;
 constexpr U32 FirstSVC = 0xfffa60;
 constexpr std::array<std::array<U32, 2>, 20> Sites{{
-    {0x7d1b14, 0xe5903180}, {0x7d1b2c, 0xe5943180}, {0x18da54, 0xe1a04000},
+    {RewindPopup::UpdateSite, 0xe5903180}, {0x7d1b2c, 0xe5943180}, {0x18da54, 0xe1a04000},
     {0x18ad74, 0xe5900008}, {0x18adc0, 0xe1d401b0}, {0x3a8ef0, 0xe3a0100a},
     {0x48e9f4, 0xe59f1014}, {0x346b48, 0xe59f41bc}, {0x346b28, 0xe1a00005},
     {0x4bfd74, 0xe2841f83}, {0x1d85bc, 0xe1a04000}, {0x607504, 0xe5c02058},
@@ -94,6 +95,7 @@ bool CodeMatches(Memory& memory) {
 }
 
 struct Hook {
+    RewindPopup popup;
     OwlPresentation presentation;
     RewardHistory rewards;
     U32 cycle = 0, writer = 0, quit = 0, pending_quit = 0;
@@ -114,7 +116,7 @@ struct Hook {
     template <class Memory>
     void BeginCycleDraw(Memory& memory, U32 layout) {
         cycle_draws.emplace_back();
-        if (!enabled || !cycle)
+        if (!cycle || (!enabled && popup.owner != cycle))
             return;
         // The verified SotSave callback captures this instance. Live traces show
         // its native lifecycle remains Initialising (0x0a01) during the write.
@@ -166,35 +168,70 @@ struct Hook {
         quit = 0;
     }
 
-    template <class Memory, class Registers, class Service>
-    void Handle(Memory& memory, Registers& regs, unsigned site, Service& service) {
-        switch (site) {
-        case 0: {
-            auto state = memory.Read(regs[0] + 0x180);
-            regs[3] = state.value_or(0);
-            // This site is only used by Restoration's Song-of-Time save
-            // prompt.  Do not require the state object's packed type/status
-            // word here: JIT execution can observe the transition between
-            // those fields being initialized while this instruction runs.
-            // The world has reset even if the player declines the save prompt.
-            if (regs[3] == 4)
-                rewards.NextCycle();
-            if (enabled && regs[3] == 4) {
-                cycle = regs[0];
-                cycle_committed = false;
-                // MessageWindow and ending layouts were initialized by Restoration.
-                // Enter native snapshot/write status, bypassing the choice only.
-                memory.Write(cycle + 0x180, 7);
-                memory.Write(cycle + 0x188, 0);
-                regs[3] = 7;
+    template <class Memory, class Registers>
+    void CycleUpdate(Memory& memory, Registers& regs, U32* delta) {
+        // Guest popup calls clobber r0, but Calc keeps this in r4 throughout.
+        const U32 ctx = popup.owner ? regs[4] : regs[0];
+        const U32 status = memory.Read(ctx + 0x180).value_or(0);
+        regs[3] = status;
+        if (popup.owner && popup.owner != ctx)
+            popup = {};
+        if (status == 4 && !popup.owner) {
+            // The cycle advances once, even when the player chooses No.
+            rewards.NextCycle();
+            cycle_committed = false;
+            if (delta && ctx == regs[4] && RewindPopup::Supported(memory)) {
+                popup.owner = ctx;
+                popup.classic = enabled;
             }
-            break;
         }
+        if (popup.owner && delta) {
+            using Action = RewindPopup::Action;
+            switch (popup.Update(memory, regs, *delta, status, cycle_committed)) {
+            case Action::GuestCall:
+                return;
+            case Action::Wait:
+                regs[15] = 0x7d1a9c; // Calc epilogue, leave the writer alone.
+                return;
+            case Action::Write:
+                if (status != 4)
+                    return; // Continue polling the existing native save.
+                break;
+            case Action::Fallback:
+                // No custom layout available. Restore the original arguments
+                // and let Restoration handle the question or the verified result.
+                regs[0] = ctx;
+                popup = {};
+                if (status != 9 || cycle_committed)
+                    break;
+                [[fallthrough]];
+            case Action::Dawn:
+                popup = {};
+                cycle = 0;
+                cycle_committed = false;
+                regs[15] = 0x7d1b40; // Restoration's ChangeState(DayTelop) tail.
+                return;
+            }
+        }
+        if (status == 4 && (popup.owner || enabled)) {
+            cycle = ctx;
+            memory.Write(ctx + 0x180, 7); // StateEnding snapshot, then writer
+            memory.Write(ctx + 0x188, 0);
+            regs[3] = 7;
+        }
+    }
+
+    template <class Memory, class Registers, class Service>
+    void Handle(Memory& memory, Registers& regs, unsigned site, Service& service,
+                U32* delta = nullptr) {
+        switch (site) {
+        case 0:
+            CycleUpdate(memory, regs, delta);
+            break;
         case 1: {
             auto state = memory.Read(regs[4] + 0x180);
             regs[3] = state.value_or(0);
-            // Let Restoration show its normal success message after the write.
-            // Only the earlier question is bypassed in classic mode.
+            // Original MessageWindow fallback when popup setup failed.
             if (cycle == regs[4] && regs[3] >= 10) {
                 cycle = 0;
                 cycle_committed = false;
@@ -209,7 +246,8 @@ struct Hook {
             kind = Kind::None;
             quit = 0;
             slot = Slot(memory);
-            if (enabled && slot < 3) {
+            if ((popup.owner && writer == popup.owner + 0x148 ? popup.classic : enabled.load()) &&
+                slot < 3) {
                 // The link register is not stable across JIT block exits (and
                 // differs between ARM/Thumb callers), so classify by the
                 // native save-buffer identity and owning game state instead.
@@ -252,12 +290,15 @@ struct Hook {
                 // must never cancel a native save or change classic behavior.
                 if (native_success && slot < 3 && slot == rewards.slot)
                     service.SaveRewards(rewards);
+                if (popup.owner && writer == popup.owner + 0x148 && !popup.classic)
+                    cycle_committed = native_success;
                 if (kind == Kind::None) {
                     writer = 0;
                     native_success = false;
                     break;
                 }
-                if (enabled && native_success && service.Finish(slot, kind)) {
+                if ((enabled || (kind == Kind::Cycle && popup.classic)) && native_success &&
+                    service.Finish(slot, kind)) {
                     if (kind == Kind::Cycle)
                         cycle_committed = true;
                     else {

@@ -139,7 +139,7 @@ inline float AimSample(float sample, float previous, float acceleration_setting,
 }
 
 template <class Registers, class Read>
-U32 ReadAimAxis(unsigned step, const Registers& regs, Read read) {
+U32 ReadAimAxis(unsigned step, const Registers& regs, Read read, bool right_only = false) {
     const U32 pad = regs[step == ZoomInputX || step == ZoomInputY ? 1 : 0];
     const U32 axis = pad + (step == LookInputX || step == ZoomInputX ? 0x38 : 0x3c);
     const float rise = acceleration.load(), fall = deceleration.load();
@@ -152,16 +152,59 @@ U32 ReadAimAxis(unsigned step, const Registers& regs, Read read) {
 
     // Each analog record has the same raw and filtered coordinates, 0x18 bytes apart.
     // Taking the stronger input per axis keeps the native maximum turning speed.
-    const float left = sample(axis), right = sample(axis + 0x18);
+    const float right = sample(axis + 0x18);
+    if (right_only)
+        return std::bit_cast<U32>(right);
+    const float left = sample(axis);
     return std::bit_cast<U32>(std::abs(right) > std::abs(left) ? right : left);
 }
+
+// Shared by the native aim routines and third-person movement. Keep one
+// fractional remainder per axis even when the camera changes during a shot.
+struct MouseTurn {
+    std::array<double, 2> fraction{};
+    U32 player{};
+    std::int64_t last_us{-1};
+    float gain{};
+
+    std::array<int, 2> Sample(U32 actor, std::int64_t now, bool allow_mouse, float zoom_gain = 1.f) {
+        const bool same_session = actor == player && last_us >= 0 && now >= last_us &&
+                                  now - last_us <= SessionGapUs;
+        if (!same_session || !allow_mouse || gain != zoom_gain)
+            fraction = {};
+        player = actor;
+        gain = zoom_gain;
+        last_us = now;
+        last_aim_us.store(now);
+        if (!allow_mouse)
+            return {};
+        const auto counts = mouse.Take();
+        // The game can switch aim routines when the stick is released. Counts
+        // collected during that handoff still belong to this aim session.
+        if (!same_session)
+            return {};
+        std::array<int, 2> step{};
+        constexpr double units_per_count = 65536.0 / 360.0 * .075; // 0.075 degrees at 1x
+        for (unsigned i = 0; i < 2; ++i) {
+            if (counts[i] == 0)
+                continue;
+            const double turn = counts[i] * units_per_count * mouse_sensitivity.load() * zoom_gain +
+                                fraction[i];
+            const double whole = std::round(turn);
+            fraction[i] = turn - whole;
+            // Keep extreme single-tick motion from wrapping the game's signed angle before clipping.
+            step[i] = static_cast<int>(std::clamp(whole, -16383., 16383.));
+        }
+        return step;
+    }
+};
 
 struct State {
     std::int64_t last_us{-1};
     U32 player{};
     bool zoomed{};
     std::array<float, 2> velocity{};
-    std::array<double, 2> mouse_fraction{};
+    MouseTurn mouse_turn;
     std::array<int, 2> mouse_step{};
     bool adjusted_turn{};
 
@@ -175,28 +218,7 @@ struct State {
         if (!continuous)
             velocity = {};
         adjusted_turn = false;
-        last_aim_us.store(now);
-        mouse_step = {};
-        if (!allow_mouse || !continuous)
-            mouse_fraction = {};
-        if (!allow_mouse)
-            return;
-        const auto counts = mouse.Take();
-        // The game can switch aim routines when the stick is released. Counts
-        // collected during that handoff still belong to this first-person view.
-        if (!same_session)
-            return;
-        constexpr double units_per_count = 65536.0 / 360.0 * .075; // 0.075 degrees at 1x
-        for (unsigned i = 0; i < 2; ++i) {
-            if (counts[i] == 0)
-                continue;
-            const double turn = counts[i] * units_per_count * mouse_sensitivity.load() * zoom_gain +
-                                mouse_fraction[i];
-            const double whole = std::round(turn);
-            mouse_fraction[i] = turn - whole;
-            // Keep extreme single-tick motion from wrapping the game's signed angle before clipping.
-            mouse_step[i] = static_cast<int>(std::clamp(whole, -16383., 16383.));
-        }
+        mouse_step = mouse_turn.Sample(actor, now, allow_mouse, zoom_gain);
     }
 
     float Stick(unsigned axis, float target) {
@@ -216,13 +238,15 @@ struct State {
 
     template <class Registers, class FloatRegisters>
     void Apply(unsigned step, Registers& regs, FloatRegisters& fp, std::int64_t now,
-               bool allow_mouse) {
+               bool allow_mouse, bool right_only = false) {
         if (step == IdleBranch) {
             // r0 holds the native stick-idle result. A manual turn must update the gyro reference
             // before the motion-control path reconstructs the visible angles.
             const bool manual =
                 adjusted_turn && player == regs[4] && now >= last_us && now - last_us < 2000;
-            if (regs[0] && !manual)
+            // The magnitude check at 0x21c830 only measures the left stick.
+            // In right-stick-only mode, ignore that check and use the actual aim turn.
+            if ((right_only || regs[0]) && !manual)
                 regs[15] += 16; // branch target = next PC + 16
             adjusted_turn = false;
             return;

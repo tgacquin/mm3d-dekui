@@ -73,10 +73,11 @@ static void FreeCameraChecks() {
         assert(lens(m)==45.f);
     }
     // Scene 27: pushing a block reached 70 degrees, then the stick took over
-    // for 114 frames. Also cover one native follow tick before stick input.
-    for(bool direct:{true,false}) {
+    // for 114 frames. All forms share the same push/pull camera mode.
+    for (U32 form = 0; form <= 4; ++form) for (bool direct : {true, false}) {
         Memory m=base;
         F::ArrivalLens arrival;
+        m.words[actor+0x1fc]=form<<24;
         m.words[game+0x148]=27;
         m.words[actor+0x94]=0x281;m.words[actor+0x11db8]=0;
         m.words[cam+0x154]=50u<<16;m.words[cam+0x158]=24;
@@ -104,6 +105,60 @@ static void FreeCameraChecks() {
         }
         assert(lens(m)==45.f);
         assert(std::abs(std::bit_cast<float>(C::ProjectionValue(m.words[cam+0x110],62.f))-62.f)<.001f);
+    }
+    // Scene 34. Charge released into parallel mode. The game deferred four
+    // stick requests before handing the camera over at 63.26005 degrees.
+    for (U32 form : {4u, 0u}) {
+        Memory m = base;
+        const auto bits = [](float value) { return std::bit_cast<U32>(value); };
+        m.words[actor+0x1fc] = form << 24;
+        m.words[actor+0x11db8] = 0;
+        m.words[actor+0x94] = 0x81;
+        m.words[game+0x148] = 34;
+        m.words[cam+0x154] = 1u << 16;
+        m.words[cam+0x158] = 17;
+        m.words[cam+0x110] = bits(67.96398f);
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            m.words[cam+0x74+axis*4] = bits(axis == 0 ? 168.72f : 0.f);
+            m.words[cam+0x50+axis*4] = 0;
+        }
+        F::ArrivalLens arrival;
+        m.words[actor+0x11db0] = 0x29000;
+        arrival.Observe(m, cam, 31);
+        assert(!arrival.wide_return); // Still charging.
+        m.words[actor+0x11db0] = 0x28000;
+        arrival.Observe(m, cam, 10);
+        m.words[cam+0x158] = 10;
+        m.words[actor+0x11db0] = 0;
+        m.words[cam+0x110] = bits(66.936905f);
+        for (int guard = 0; guard < 5; ++guard) {
+            auto rejected = arrival;
+            auto other = m;
+            if (guard == 0) rejected = {}; // Ordinary parallel view.
+            if (guard == 1) other.words[actor+0xdfc] = actor;
+            if (guard == 2) other.words[game+0x148]++;
+            if (guard == 3) other.words[cam+0x110] = bits(70.f);
+            if (guard == 4) other.words[actor+0x1fc] = 2u << 24;
+            rejected.Observe(other, cam, 31);
+            assert(!rejected.wide_return);
+        }
+        for (float native : {66.936905f, 65.95501f, 65.01625f, 64.11834f, 63.26005f}) {
+            m.words[cam+0x110] = bits(native);
+            arrival.Observe(m, cam, 31);
+            assert(lens(m) == native);
+        }
+        m.words[cam+0x158] = 31;
+        for (unsigned frame = 0; frame < 110; ++frame) {
+            m.words[cam+0x170] = frame ? 1u << 16 : 0;
+            if (frame) arrival.Observe(m, cam, 31);
+            auto expected = m.words;
+            const float fov = lens(m);
+            expected[cam+0x110] = bits(fov - 45.f < .1f ? 45.f : fov + (45.f - fov) * .05f);
+            arrival.Step(m, cam);
+            assert(m.words == expected);
+        }
+        assert(lens(m) == 45.f);
+        assert(std::abs(std::bit_cast<float>(C::ProjectionValue(m.words[cam+0x110],65.f))-65.f)<.001f);
     }
     // Palace uses one follow setting. The grotto accepts the stick in setting
     // 17 and switches to 67 before the first orbit update. Offsets are synthetic.

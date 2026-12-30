@@ -26,6 +26,8 @@ inline std::atomic<bool> enabled{true};
 inline std::atomic<float> x{0.f}, y{32.f}, scale{.8f};
 inline std::atomic<float> masks_x{0.f}, masks_y{0.f}, masks_scale{1.f};
 inline std::atomic<bool> bar_enabled{true};
+inline std::atomic<bool> bar_header_shadow{true};
+inline std::atomic<float> bar_shadow_depth{4.f}, bar_shadow_opacity{.5f};
 inline std::atomic<bool> shared_slide{true};
 inline std::atomic<float> bar_x{0.f}, bar_y{20.f}, bar_scale{.65f}, bar_spacing{64.f};
 
@@ -767,7 +769,10 @@ struct Hook {
     void ReadHeaderTransition(Memory& memory, U32 manager) {
         transition_header = 0;
         header_native_y = 0;
-        if (!slide_active || !Pointer(manager, 0x24))
+        const bool track_shadow = bar_header_shadow &&
+                                  (gear ? GearMenu::enabled && GearMenu::horizontal
+                                        : inventory_page && bar_ready && bar_enabled);
+        if ((!slide_active && !track_shadow) || !Pointer(manager, 0x24))
             return;
         for (unsigned screen = 0; screen < 4; ++screen) {
             auto queue = memory.Read(manager + 8 + screen * 4);
@@ -793,6 +798,8 @@ struct Hook {
                         if (!std::isfinite(dy) || dy > 0.01f || dy < -40.01f)
                             continue;
                         transition_header = layout;
+                        if (!slide_active)
+                            return;
                         header_native_y = dy;
                         const float remaining = std::clamp(-dy / 40.f, 0.f, 1.f);
                         bar_slide_y = -BarSlideDistance() * remaining;

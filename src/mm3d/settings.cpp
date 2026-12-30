@@ -15,6 +15,7 @@
 #include "mm3d/counter_font.h"
 #include "mm3d/actor_draw_distance.h"
 #include "mm3d/camera_distance.h"
+#include "mm3d/magic_consumption.h"
 
 namespace MM3D {
 
@@ -39,6 +40,8 @@ void HudLayoutFields(Layout& layout, Field field, bool player_preset = false) {
     }
     field("overall_scale", layout.overall, true);
     pose("n64_clock", layout.n64_clock);
+    field("n64_carrots_y", layout.n64_carrots_y, false);
+    field("padding_all", layout.padding_all, false);
     field("padding_top", layout.top, false);
     field("padding_bottom", layout.bottom, false);
     field("padding_left", layout.left, false);
@@ -176,6 +179,10 @@ QString Import(Settings& settings, const QString& path, const QString& profile_p
         values.insert("n64_clock_x", 0);
     if (!values.contains("n64_clock_y"))
         values.insert("n64_clock_y", 0);
+    if (!values.contains("padding_all"))
+        values.insert("padding_all", 0);
+    if (!values.contains("n64_carrots_y"))
+        values.insert("n64_carrots_y", 0);
     Settings candidate = settings;
     QString invalid;
     Fields(candidate, [&](const QString& key, auto& target, double low = 0, double high = 1) {
@@ -769,6 +776,9 @@ void Settings::ReadValues(const QJsonObject& object) {
         read_number("pause_selection_grow_seconds", PauseIconFocus::DefaultSeconds, 0.f, 1.f);
     inventory_menu.shared_slide = object.value("inventory_shared_slide").toBool(true);
     inventory_menu.bar_enabled = object.value("inventory_bar_enabled").toBool(true);
+    inventory_menu.bar_header_shadow = object.value("inventory_bar_header_shadow").toBool(true);
+    inventory_menu.bar_shadow_depth = read_number("inventory_bar_shadow_depth", 4.f, .5f, 24.f);
+    inventory_menu.bar_shadow_opacity = read_number("inventory_bar_shadow_opacity", .5f, 0.f, 1.f);
     inventory_menu.bar_scale = read_number("inventory_bar_scale", .65f, .35f, 1.5f);
     inventory_menu.bar_spacing = read_number("inventory_bar_spacing", 64.f, 40.f, 120.f);
     inventory_menu.bar_x = read_number("inventory_bar_x", inventory_menu.x, -320.f, 320.f);
@@ -924,6 +934,9 @@ void Settings::ReadValues(const QJsonObject& object) {
 
     // Combat, minigames and rewards
     weaker_enhanced_defense = object.value("weaker_enhanced_defense").toBool(false);
+    magic_consumption_multiplier = MagicConsumption::Quarters(
+        read_number("magic_consumption_multiplier", 1.f, 1.f, 2.f)) / 4.f;
+    quick_spin_uses_magic = object.value("quick_spin_uses_magic").toBool(false);
     damage_multiplier = int(read_number("damage_multiplier", 1.f, 1.f, 16.f));
     boss_damage_multiplier = std::clamp(object.value("boss_damage_multiplier").toInt(), 0, 16);
     harder_deku_playground = object.value("harder_deku_playground").toBool();
@@ -974,6 +987,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     controller_deadzones_only = object.value("controller_deadzones_only").toBool(false);
     // Keep the original bow-only keys for existing profiles.
     free_aim = object.value("free_bow_aim").toBool(false);
+    disable_aim_lock_on = object.value("disable_aim_lock_on").toBool(false);
     right_stick_tabs = object.value("right_stick_tabs").toBool(false);
     stick_click_controls = object.value("stick_click_controls").toBool(false);
     single_screen_text = object.value("single_screen_text").toBool(true);
@@ -1284,6 +1298,7 @@ QJsonObject Settings::Values() const {
         {"shoulder_fire", shoulder_fire},
         {"controller_deadzones_only", controller_deadzones_only},
         {"free_bow_aim", free_aim},
+        {"disable_aim_lock_on", disable_aim_lock_on},
         {"right_stick_tabs", right_stick_tabs},
         {"single_screen_text", single_screen_text},
         {"stick_click_controls", stick_click_controls},
@@ -1389,6 +1404,8 @@ QJsonObject Settings::Values() const {
     object.insert("prop_draw_distance", ActorDrawDistance::Clamp(prop_draw_distance));
     object.insert("actor_draw_distance", ActorDrawDistance::Clamp(actor_draw_distance));
     object.insert("weaker_enhanced_defense", weaker_enhanced_defense);
+    object.insert("magic_consumption_multiplier", magic_consumption_multiplier);
+    object.insert("quick_spin_uses_magic", quick_spin_uses_magic);
     object.insert("player_hud_layout_version", HudAdjustments::LayoutVersion);
     object.insert("player_hud_mirror_item_buttons", player_hud.mirror_item_buttons);
     for (unsigned i = 0; i < hearts.layers.size(); ++i) {
@@ -1821,6 +1838,9 @@ QJsonObject Settings::Values() const {
     object.insert("pause_selection_grow_seconds", inventory_menu.selection_grow_seconds);
     object.insert("inventory_shared_slide", inventory_menu.shared_slide);
     object.insert("inventory_bar_enabled", inventory_menu.bar_enabled);
+    object.insert("inventory_bar_header_shadow", inventory_menu.bar_header_shadow);
+    object.insert("inventory_bar_shadow_depth", inventory_menu.bar_shadow_depth);
+    object.insert("inventory_bar_shadow_opacity", inventory_menu.bar_shadow_opacity);
     object.insert("inventory_bar_x", inventory_menu.bar_x);
     object.insert("inventory_bar_y", inventory_menu.bar_y);
     object.insert("inventory_bar_scale", inventory_menu.bar_scale);

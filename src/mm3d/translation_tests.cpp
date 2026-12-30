@@ -4,6 +4,13 @@
 #include "mm3d/boss_titles.h"
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_well.h"
+#include "mm3d/classic_anju_dialogue.h"
+#include "mm3d/classic_deku_palace.h"
+#include "mm3d/classic_koume_text.h"
+#include "mm3d/classic_stone_mask_resources.h"
+#include "mm3d/classic_spider_house_dialogue.h"
+#include "mm3d/classic_tatl_dialogue.h"
+#include "mm3d/classic_well_dialogue.h"
 #include "mm3d/classic_bomber_fan.h"
 #include "common/hash.h"
 #include "mm3d/hud_sampling.h"
@@ -97,6 +104,7 @@ struct Memory {
     explicit Memory(QByteArray data):bytes(std::move(data)) {}
     std::optional<U32> Read(U32 at) const {
         if (at==denied) return {};
+        if (at==MM3D::ClassicKoume::Slot) return 0;
         if (at==Self+4) return Base;
         if (at==Self+8) return Base+16;
         if (at==Self+12) return U32(bytes.size());
@@ -202,11 +210,43 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
         };
         const auto rules = payload(original, Bombers::NotebookRules);
         if (MM3D::ClassicWell::requested) {
-            Check(payload(current, 0x138c).startsWith(QByteArray("\x7f\0:\0\3\0", 6)) &&
-                  payload(current, 0x138d).contains(" (5)") &&
-                  payload(current, 0x1391).contains(" (10)") &&
-                  payload(current, 0x1392).contains(" (10)"), "translated Well clues");
-            Check(payload(current, 0x1395) == payload(original, 0x1395), "keep translated cow clue");
+            namespace Fan = MM3D::ClassicFan;
+            for (const auto& clue : MM3D::ClassicWell::Clues) {
+                const auto expected = Bombers::Dialogue::Encode({clue.id, Fan::Text(clue.id, language)});
+                Check(payload(current, clue.id) ==
+                          QByteArray(reinterpret_cast<const char*>(expected.data()), expected.size()),
+                      "localized Well clue with native item selection");
+            }
+            Bombers::Bytes data(current.bytes.begin(), current.bytes.end());
+            Check(MM3D::ClassicStoneMask::PrepareLocalized(data, slot, true, language), "Shiro");
+            Check(MM3D::ClassicTatl::PrepareLocalized(data, slot, true, language), "Tatl");
+            Check(MM3D::ClassicSpiderHouse::PrepareLocalized(data, slot, true, language), "Spider House");
+            Check(Fan::OwlQuestion(data, slot, language), "owl question");
+            Check(MM3D::ClassicDekuPalace::RemoveShortcutHint(data, slot), "bean seller");
+            Check(MM3D::ClassicAnjuKafei::PrepareDialogue(data, slot, true, language), "inn");
+            Check(data.size() == archive.archive_size, "preserve mounted archive size");
+            Memory patched(QByteArray(reinterpret_cast<const char*>(data.data()), data.size()));
+            Check(T::Owns(patched, Memory::Self), "localized archive still belongs to pack");
+            for (const U32 id : {0x28a3, 0x28a4, 0x936, 0x1091})
+                Check(payload(patched, id).count(QByteArray("\x7f\0\x02\0", 4)) + 1 ==
+                          payload(current, id).count(QByteArray("\x7f\0\x02\0", 4)),
+                      "only the obsolete hint page is removed");
+            const auto before_rewards = patched.bytes;
+            namespace K = MM3D::ClassicKoume;
+            K::Text rewards;
+            MM3D::RewardHistory history;
+            history.SelectSlot(0);
+            history.koume_swapped = true;
+            rewards.Message(patched, Memory::Self, K::GraveText, history, language);
+            for (const auto id : {K::CruiseText, K::GraveText}) {
+                const auto note = Fan::Note(id, language);
+                Check(payload(patched, id) ==
+                          QByteArray(reinterpret_cast<const char*>(note.data()), note.size()),
+                      "both translated notes follow the swapped reward");
+            }
+            history.SelectSlot(1);
+            rewards.Message(patched, Memory::Self, K::CruiseText, history, language);
+            Check(patched.bytes == before_rewards, "another slot restores the exact imported notes");
         }
         Check(rules.count(QByteArray("\x7f\0\x02\0", 4)) == 2, "original three-page explanation");
         Check(payload(current, Bombers::NotebookRules) == rules, "localized Notebook reminder");
@@ -712,6 +752,10 @@ void GameLanguageSlots(const QString& base) {
 
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
+    for (const auto& line : MM3D::ClassicFan::Lines)
+        for (const auto text : line.translations)
+            Check(!text.empty() && !Bombers::Dialogue::Encode({line.id, text}).empty(),
+                  "each Classic line encodes for every fan profile");
     if (argc==4 && std::string_view(argv[1])=="--japan") {
         Japanese(argv[2],argv[3]);
         std::cout << "Japanese cartridge, dialogue and HD artwork passed.\n";

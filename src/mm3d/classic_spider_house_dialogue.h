@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "mm3d/classic_bomber_dialogue.h"
+#include "mm3d/classic_fan_dialogue.h"
 #include "mm3d/classic_spider_house.h"
 
 namespace MM3D::ClassicSpiderHouse {
@@ -14,7 +14,8 @@ inline constexpr std::string_view LastDay =
 inline constexpr std::string_view LastDayRepeat =
     "Well, that's all I have on me.\nI hope it's enough...";
 
-inline bool PrepareDialogue(ResourceBytes::Bytes& data, U32 language, bool verified) {
+using ResourceBytes::Bytes;
+inline bool PrepareLocalized(Bytes& data, U32 language, bool verified, FanText::Language fan) {
     using namespace ClassicBombers;
     const auto* archive = FindArchive(language);
     if (!archive || data.size() < Header || Read(data, 12) != language ||
@@ -31,13 +32,18 @@ inline bool PrepareDialogue(ResourceBytes::Bytes& data, U32 language, bool verif
             continue;
         const auto offset = Read(data, row + 12), size = Read(data, row + 16);
         if (offset < Header + count * Stride || offset > data.size() ||
-            size > data.size() - offset || size < 18 || Read(data, offset + size - 8) != 0x2b ||
-            Read(data, offset + size - 4) != 0x7f)
+            size > data.size() - offset || size < 18)
+            return false;
+        const auto length = ResourceBytes::MessageSize(data, offset, size);
+        if (length < 18 || Read(data, offset + length - 8) != 0x2b ||
+            Read(data, offset + length - 4) != 0x7f)
             return false;
 
         const auto first = data.begin() + offset, last = first + size;
         Bytes text;
-        if (Region::TextLanguage(language) == 2) {
+        if (fan) {
+            text = Dialogue::Encode({id, ClassicFan::Text(id == 0x113d ? 0x113c : id, fan), true});
+        } else if (Region::TextLanguage(language) == 2) {
             const auto line = id == RepeatRed ? LastDayRepeat : id == 0x1141 ? LastDay : Savings;
             text = Dialogue::Encode({id, line, true});
         } else {
@@ -58,5 +64,8 @@ inline bool PrepareDialogue(ResourceBytes::Bytes& data, U32 language, bool verif
         ++changed;
     }
     return changed == 4;
+}
+inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
+    return PrepareLocalized(data, language, verified, FanText::Off);
 }
 } // namespace MM3D::ClassicSpiderHouse

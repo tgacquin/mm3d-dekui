@@ -96,6 +96,94 @@ static void ThirdPersonAimChecks() {
     Check(recenter(base, 0x23a910) == 0x23671c, "stock bow keeps pitch recentering");
     vanilla(base);
     Aim::enabled = true;
+    {
+        constexpr U32 enemy = 0x8700000, lock = player + 0xdfc, timer = player + 0x11e2c;
+        auto locked = base;
+        locked.words[lock] = enemy;
+        locked.words[flags] = 0x8008;
+        locked.words[mode] = 14;
+        locked.words[timer] = 15;
+        locked.words[player + 0x11dbc] = 0;
+        locked.Float(game + 0x80, 0);
+        locked.Float(game + 0x84, 0);
+        for (U32 actor : {player, enemy}) {
+            locked.Float(actor + 0x3c, actor == player ? 0.f : 100.f);
+            locked.Float(actor + 0x40, actor == player ? 40.f : 140.f);
+            locked.Float(actor + 0x44, 0.f);
+        }
+        Aim::Motion input;
+        auto target = [&](Memory& test) {
+            std::array<U32, 16> r{};
+            r[4] = player;
+            r[5] = player + 0x11000;
+            r[6] = game;
+            Aim::Handle(test, r, Aim::ServiceFor(Aim::TargetPC), input, 1000);
+            return r[15];
+        };
+        Check(!Aim::disable_lock_on && target(locked) == Aim::LockedBranch && !locked.writes,
+              "better aim preserves native lock-on by default");
+        Aim::disable_lock_on = true;
+        Aim::enabled = false;
+        Check(target(locked) == Aim::LockedBranch && !locked.writes, "hidden option stays inactive");
+        Aim::enabled = true;
+        for (auto [address, value] : std::initializer_list<std::pair<U32, U32>>{
+                 {timer,0}, {flags,0x8000}, {flags,0x2008008}, {player+0x11dbc,enemy},
+                 {game+0x148,0x20}, {game+0xa78,0x10000}, {enemy+0x40,0x7fc00000},
+                 {item,0x03000000}, {lock,0}, {lock,player}}) {
+            auto test = locked;
+            test.words[address] = value;
+            Check(target(test) == Aim::LockedBranch && !test.writes, "leave non-aim locks alone");
+        }
+        for (U32 action : {9, 10, 11, 12, 13, 0x12, 8}) {
+            auto test = locked;
+            test.words[item] = 0x03000000;
+            Check(target(test) == Aim::LockedBranch, "keep the initial sword lock");
+            const bool human = action >= 9 && action <= 13;
+            test.words[item] = (action << 24) | (human ? 0x10000 : 0);
+            test.words[player + 0x1fc] = (human ? 4u : action == 8 ? 2u : 3u) << 24;
+            if (!human)
+                test.words[flags] = 0x1008000;
+            if (action == 8)
+                test.words[player + 0x11e20] = Aim::RaiseFins;
+            Check(target(test) == Aim::ParallelBranch && test.words[lock] == 0 &&
+                  test.words[focus] == 0x4000e000 && test.words[shape] == 0x40001234 &&
+                  test.words[travel] == 0x40004000, "existing lock sets initial pitch and yaw");
+            test.words[mode] = 4;
+            Check(Aim::Active(test, game, player), "handed off to manual aiming");
+        }
+        auto test = locked;
+        test.words[mode] = 12;
+        Check(target(test) == Aim::ParallelBranch, "new target while drawing");
+        auto move = regs;
+        test.words[focus] = 0; // First-person exit clears pitch.
+        test.Float(enemy + 0x3c, -100);
+        Aim::Handle(test, move, Aim::MoveSVC, input, 2000);
+        test.words[MM3D::GuestAddress::MotionAndMapMode] = 0;
+        test.words[Aim::GyroManager] = player;
+        test.Float(Aim::GyroManager + 0x1c, 0);
+        test.Float(Aim::GyroManager + 0x20, 0);
+        test.Float(Aim::GyroManager + 0x40, 1);
+        test.Float(Aim::GyroManager + 0x44, 1);
+        test.words[mode] = 4;
+        Aim::Handle(test, move, Aim::MoveSVC, input, 35000);
+        Check(test.words[focus] == 0x4000e000 && !input.initial.player,
+              "use the original point once, ignoring enemy movement during camera change");
+        test.Float(game + 0x80, 60);
+        test.Float(Aim::GyroManager + 0x1c, 1);
+        Aim::Handle(test, move, Aim::MoveSVC, input, 68000);
+        Check(test.words[focus] >> 16 < 0x4000 && (test.words[focus] & 0xffff) == 0xe000 + 182 &&
+              test.words[lock] == 0, "stick and gyro control aim immediately after the handoff");
+        for (U32 action : {Aim::ThrowFins, Aim::FinsInFlight, Aim::CatchFins}) {
+            auto zora = locked;
+            zora.words[item] = 0x08000401;
+            zora.words[player + 0x1fc] = 0x0208044d;
+            zora.words[flags] = 0x1008000;
+            zora.words[player + 0x11e20] = action;
+            Check(target(zora) == Aim::LockedBranch && !zora.writes,
+                  "do not redirect a committed fin throw or its return");
+        }
+        Aim::disable_lock_on = false;
+    }
     Check(recenter(base, 0x23a910) == 0x23a910, "forward walking holds free bow pitch");
     Check(recenter(base, 0x232134) == 0x23671c, "other movement keeps recentering");
     for (auto [address,value] : std::initializer_list<std::pair<U32,U32>>{
@@ -161,6 +249,45 @@ static void ThirdPersonAimChecks() {
         test.words[player+0xdfc] = player+100;
         test.writes = 0;
         vanilla(test);
+    }
+    {
+        namespace Input = MM3D::FirstPersonAim;
+        Input::mouse.Capture(true);
+        for (const auto [action, form] : std::array<std::pair<U32,U32>, 4>{
+                 {{0x09010101, 4}, {0x0d010101, 4}, {0x12000000, 3}, {0x08000401, 2}}}) {
+            auto test = base;
+            test.words[item] = action;
+            test.words[player + 0x1fc] = form << 24;
+            test.words[player + 0x11e20] = Aim::HoldFins;
+            test.Float(game + 0x80, 0.f);
+            test.Float(game + 0x84, 0.f);
+            Aim::Motion movement;
+            Input::MouseTurn mouse;
+            auto tick = [&](int now) {
+                auto r = regs;
+                Aim::Handle(test, r, Aim::MoveSVC, movement, now, &mouse);
+            };
+            Input::mouse.Move(100, 100);
+            tick(1000);
+            Check(Input::last_aim_us == 1000 && test.words[focus] == 0,
+                  "entering third-person aim starts capture without a jump");
+            Input::mouse.Move(2, -3);
+            tick(34000);
+            const auto aim = test.words[focus];
+            Check(std::int16_t(aim) == -41 && std::int16_t(aim >> 16) == -27,
+                  "mouse aims the bow, hookshot, bubbles and fins");
+            tick(67000);
+            Check(test.words[focus] == aim, "mouse movements apply only once");
+            test.words[player + 0xdfc] = player + 0x800;
+            Input::mouse.Move(1, 1);
+            tick(100000);
+            Check(Input::last_aim_us == 67000 && test.words[focus] == aim,
+                  "target lock leaves free aim");
+            test.words[player + 0xdfc] = 0;
+            tick(200000);
+            Check(test.words[focus] == aim, "discard mouse motion during a break in aiming");
+        }
+        Input::mouse.Capture(false);
     }
     for (U32 action = 9; action <= 13; ++action) {
         for (U32 angle = 0; angle < 65536; angle += 256) {
@@ -280,6 +407,173 @@ static void ThirdPersonAimChecks() {
     Check(Sight::visible_frame.load() == Sight::Hidden, "lock-on hides relaxed free aim");
     m.words[player+0xdfc] = 0;
     m.words[player+0x8e4] = m.words[player+0x12c] = arrow;
+    for (bool deku : {false, true}) {
+        constexpr U32 day = MM3D::GuestAddress::ActiveSave + 0x14;
+        constexpr U32 round_flags = MM3D::GuestAddress::WeekEventFlags + 8;
+        auto shop = m;
+        shop.words[game+0x148] = 0x11;
+        shop.words[item] = deku ? 0x12000301 : 0x09000101; // B
+        shop.words[player+0x1fc] = deku ? 0x03120309 : 0x04090101;
+        shop.words[flags] = deku ? 0x1028000 : 0x28008;
+        shop.words[arrow+28] = deku ? 7 : 2;
+        shop.words[player+0x11e2c] = 15;
+        shop.Float(arrow+0x2ec,14.f);
+        shop.words[day] = 3;
+        shop.words[round_flags] = 0x81;
+        Sight::Sight shooting;
+        for (auto [address,value] : std::initializer_list<std::pair<U32,U32>>{
+                 {day,1}, {day,2}, {round_flags,0x80}, {mode,12}, {player+0xdfc,col-0x200},
+                 {game+0xa78,0x10000}, {game+0x148,0x20}, {game+0x148,0x24}, {item,0x0d010000}}) {
+            auto other = shop;
+            other.words[address] = value;
+            vanilla(other);
+            shooting.Observe(other,game,34);
+            Check(Sight::visible_frame.load() == Sight::Hidden,
+                  "Honey & Darling sight is limited to active third-day shooting");
+        }
+        Aim::enabled = false;
+        vanilla(shop);
+        shooting.Observe(shop,game,34);
+        Check(Sight::visible_frame.load() == Sight::Hidden, "shop aiming stays opt-in");
+        Aim::enabled = true;
+        auto moving = shop;
+        auto input = regs;
+        Aim::Motion turn;
+        Aim::Handle(moving,input,Aim::MoveSVC,turn);
+        Check(input[15] == 0x23c57c && moving.words[focus] != 0,
+              "third-day bow and bubbles accept independent stick movement");
+        shooting.Observe(shop,game,34);
+        Check(Sight::visible_frame.load() == 34 && shooting.projectile == arrow,
+              "third-day aiming shows the projectile sight");
+        auto ended = shop;
+        ended.words[round_flags] &= ~1u;
+        auto pending = shooting;
+        pending.Release(ended,game,player,arrow,35);
+        Check(!ended.writes && Sight::visible_frame.load() == Sight::Hidden,
+              "round end cancels a pending shot correction");
+        shooting.Release(shop,game,player,arrow,35);
+        Check(shop.writes == 1 && shop.words[arrow+0x30] != 0,
+              "third-day bow and bubbles use the sight on release");
+    }
+    {
+        // HORSE0 uses the same third-person bow camera, with B as slot zero
+        // and the mounted arrow variant (En_Arrow parameter 1).
+        auto riding = m;
+        riding.words[game+0x55c] = 4u << 16;
+        riding.words[flags] = 0x828008;
+        riding.words[item] = 0x09000000;
+        riding.words[arrow+28] = 1;
+        riding.words[player+0x11e2c] = 15;
+        Sight::Sight mounted;
+        Check(!Aim::Active(riding,game,player), "mounted aiming never uses the on-foot strafe helper");
+        static_assert(Aim::ServiceFor(0x3ced14) == 0, "keep native mounted bow steering restriction");
+        riding.words[sp+36] = game;
+        riding.words[sp+84] = Aim::MountedAimReturn;
+        Check(Aim::MountedAimInput(riding, regs), "mounted bow uses the right stick");
+        auto first_person = riding;
+        first_person.words[flags] |= 0x100000;
+        Check(!Aim::MountedAimInput(first_person, regs), "first person retains normal aim controls");
+        first_person = riding;
+        first_person.words[sp+84] = 0x225d68;
+        Check(!Aim::MountedAimInput(first_person, regs), "exclude first-person mounted aim caller");
+        namespace Input = MM3D::FirstPersonAim;
+        for (const auto axis : {Input::LookInputX, Input::LookInputY}) {
+            auto pad = regs;
+            pad[0] = game + 0x28;
+            const U32 left = game + (axis == Input::LookInputX ? 0x68 : 0x6c);
+            riding.Float(left, 60.f);
+            const auto read = [&](U32 address) { return riding.words.at(address); };
+            for (float right : {0.f, -15.f, 12.f}) {
+                riding.Float(left + 0x18, right);
+                const auto sample = Input::ReadAimAxis(axis, pad, read, Aim::MountedAimInput(riding, pad));
+                Check(std::bit_cast<float>(sample) == right && riding.Float(left) == 60.f,
+                      "mounted bow ignores the left stick without modifying the pad");
+            }
+        }
+        {
+            auto scene = riding;
+            Aim::Motion sensor;
+            scene.words[MM3D::GuestAddress::MotionAndMapMode] = 0;
+            scene.words[Aim::GyroManager] = 1;
+            scene.Float(Aim::GyroManager + 0x40, 1.f);
+            scene.Float(Aim::GyroManager + 0x44, 1.f);
+            scene.words[player + 0x129bc] = 0;
+            scene.words[shape] = 0;
+            scene.words[focus] = 0;
+            const auto tick = [&](int now, float degrees) {
+                scene.Float(Aim::GyroManager + 0x1c, degrees);
+                scene.Float(Aim::GyroManager + 0x20, -degrees);
+                auto call = regs;
+                call[5] = 0x5550;
+                call[6] = player + 0x12000;
+                call[8] = 3500;
+                call[9] = 6500;
+                call[15] = Aim::MountedGyroPC + 4;
+                Aim::Handle(scene, call, Aim::ServiceFor(Aim::MountedGyroPC), sensor, now);
+                return call;
+            };
+            Check(tick(1000, 5)[15] == Aim::FinishAim && !scene.words[focus],
+                  "mounted motion starts at current orientation");
+            tick(34000, 6);
+            Check(std::int16_t(scene.words[focus]) == 182 && std::int16_t(scene.words[focus] >> 16) == -182,
+                  "mounted gyro works without first-person initialization");
+            scene.words[player + 0x129bc] = 1;
+            scene.words[focus] = (std::uint16_t(-21700) * 65536u) | 3450;
+            tick(67000, 7);
+            const auto clipped = scene.words[focus];
+            Check((clipped & 0xffff) == 3500 && std::int16_t(clipped >> 16) == -0x5550,
+                  "mounted gyro respects the native pitch and yaw stops");
+            tick(200000, -30);
+            Check(scene.words[focus] == clipped, "mounted gyro never catches up after a pause");
+            scene.words[sp + 84] = 0x225d68;
+            const auto call = tick(233000, -40);
+            Check(call[0] == 1 && call[15] == Aim::MountedGyroPC + 4 && scene.words[focus] == clipped,
+                  "first person replays the original gyro state load");
+        }
+        Input::State mounted_aim;
+        auto idle = regs;
+        std::array<U32, 64> fp{};
+        idle[0] = 0; // Left stick held, right stick centered.
+        idle[15] = Input::Sites[Input::IdleBranch].restoration + 4;
+        mounted_aim.Apply(Input::IdleBranch, idle, fp, 1, false, true);
+        Check(idle[15] == Input::Sites[Input::IdleBranch].restoration + 20,
+              "left stick alone preserves the gyro reference");
+        for (auto [address,value] : std::initializer_list<std::pair<U32,U32>>{
+                 {mode,0}, {mode,10}, {mode,12}, {mode,13}, {player+0xdfc,col-0x200},
+                 {game+0xa78,0x10000}, {game+0x148,0x20}, {flags,0x28008}, {item,0x0d000000}}) {
+            auto other = riding;
+            other.words[address] = value;
+            Check(!Aim::MountedAimInput(other, regs), "non-bow actions keep normal stick handling");
+            mounted.Observe(other,game,34);
+            Check(Sight::visible_frame.load() == Sight::Hidden && !mounted.projectile,
+                  "mounted sight requires an unlocked third-person bow view");
+        }
+        Aim::enabled = false;
+        Check(!Aim::MountedAimInput(riding, regs), "right-stick-only mounted aim is opt-in");
+        mounted.Observe(riding,game,34);
+        Check(Sight::visible_frame.load() == Sight::Hidden, "mounted sight is opt-in");
+        Aim::enabled = true;
+        mounted.Observe(riding,game,34);
+        Check(Sight::visible_frame.load() == 34 && mounted.projectile == arrow &&
+              mounted.ray.end == 175 && Sight::brackets.load().offset == 0,
+              "mounted B bow uses the centered sight and normal draw animation");
+        auto cancelled = mounted;
+        auto dismounted = riding;
+        dismounted.words[flags] = 0x28008;
+        cancelled.Release(dismounted,game,player,arrow,35);
+        Check(!dismounted.writes, "dismount discards the mounted shot");
+        mounted.Release(riding,game,player,arrow,35);
+        Check(riding.writes == 1 && riding.words[arrow+0x30] != 0,
+              "mounted release uses the displayed sight");
+        riding.words[player+0x8e4] = riding.words[player+0x12c] = 0;
+        mounted.Observe(riding,game,35);
+        Check(Sight::visible_frame.load() == 35 && !mounted.projectile &&
+              Sight::brackets.load().offset == Sight::RelaxedOffset,
+              "mounted sight stays visible between shots");
+        riding.words[mode] = 0;
+        mounted.Observe(riding,game,36);
+        Check(Sight::visible_frame.load() == Sight::Hidden, "ordinary riding hides the sight");
+    }
     float previous = 1.f;
     for (U32 timer = 21; timer >= 15; --timer) {
         m.words[player+0x11e2c] = 0x14000000 | timer;
@@ -382,7 +676,8 @@ static void ThirdPersonAimChecks() {
         auto world = m;
         D::FormOffset offset;
         D::GameplayViewHandoff handoff;
-        D::DekuShoulder shoulder;
+        D::AimView aim_view;
+        D::Vec obstruction{};
         auto entry = regs;
         entry[0] = view;
         entry[1] = sp + 0x34;
@@ -401,10 +696,10 @@ static void ThirdPersonAimChecks() {
             D::WriteVec(world, args[1], eye);
             D::WriteVec(world, args[2], {0,45,0});
             const auto step = [&] {
-                D::Publish(world,args,fp,D::Restoration,offset,handoff,nullptr,us/33333,&shoulder,us);
+                D::Publish(world,args,fp,D::Restoration,offset,handoff,nullptr,us/33333,&aim_view,us);
             };
             step();
-            if (args[15] == D::Restoration.collision) {
+            if (args[15] == D::Restoration.collision && args[1] == entry[1]) {
                 Check(args[1] == entry[1] && args[2] == sp - D::ViewScratch,
                       "test sideways from the final camera eye");
                 args[0] = hit != D::Vec{};
@@ -420,12 +715,20 @@ static void ThirdPersonAimChecks() {
                 }
                 step();
             }
+            if (args[15] == D::Restoration.collision) {
+                Check(args[1] == player + 0x3c && args[2] == sp - D::ViewScratch,
+                      "sweep from player focus to displayed eye");
+                args[0] = obstruction != D::Vec{};
+                if (args[0])
+                    D::WriteVec(world,args[2],obstruction);
+                step();
+            }
             Check(args[13] == sp && args[15] == D::Restoration.look_at &&
                   std::equal(args.begin(), args.begin()+4, entry.begin()), "restore view call after shoulder test");
             D::Vec output{}, target{};
             D::ReadVec(world,args[1],output);
             D::ReadVec(world,args[2],target);
-            Check(std::abs(output[0]-target[0]-eye[0]) < .001f && output[1]==eye[1] && target[1]==45 &&
+            Check(std::abs(output[0]-target[0]-eye[0]) < .001f && std::abs(output[1]-target[1]-eye[1]+45)<.001f &&
                   std::abs(output[2]-target[2]-eye[2]) < .001f, "shoulder keeps viewing direction");
             D::WriteVec(world,view+0x28,output);
             D::WriteVec(world,view+0x34,target);
@@ -459,7 +762,34 @@ static void ThirdPersonAimChecks() {
         Check(publish(475000)[0]==0, "lock-on drops shoulder immediately");
         world.words[player+0xdfc] = 0;
         world.words[mode] = 12;
-        Check(publish(500000)[0]==0, "first person keeps native camera");
+        obstruction = {0,45,-20};
+        Check(publish(500000) == D::Vec{0,45,0}, "first person keeps native camera");
+        world.words[mode] = 4;
+        world.words[player+0x1fc] = 4u << 24;
+        world.words[player+0x1f8] = (9u << 24) | (1u << 16);
+        Check(publish(533328)[2] == 55, "bow view stops at wall without shoulder shift");
+        obstruction = {};
+        for (int i=17; i<=19; ++i)
+            publish(i*33333);
+        const auto easing = publish(20*33333);
+        Check(easing[2] > 0 && easing[2] < 55, "aim camera eases back after wall");
+        obstruction = {0,12,-30};
+        Check(publish(21*33333,{}, {0,-10,-50})[1] == 67, "floor contact raises aiming view");
+        world.words[player+0xdfc] = col;
+        Check(publish(22*33333) == D::Vec{0,45,0}, "lock-on leaves native eye alone");
+        world.words[player+0xdfc] = 0;
+        obstruction = {0,45,-20};
+        world.words[player+0x11db0] = Aim::Riding;
+        Check(publish(23*33333)[2] == 55, "mounted bow uses the same sweep");
+        world.words[player+0x11db0] = 0x20000;
+        world.words[player+0x1f8] = (13u << 24) | (1u << 16);
+        Check(publish(24*33333)[2] == 55, "hookshot uses the same sweep");
+        world.words[player+0x1fc] = 2u << 24;
+        world.words[player+0x1f8] = 8u << 24;
+        world.words[player+0x11e20] = Aim::HoldFins;
+        Check(publish(25*33333)[2] == 55, "Zora fins use the same sweep");
+        world.words[player+0x11e20] = Aim::FinsInFlight;
+        Check(publish(26*33333)[2] == 0, "returning fins release the camera");
     }
     m.Float(arrow+0x2ec,0.f);
     sight.Observe(m,game,62,100000);

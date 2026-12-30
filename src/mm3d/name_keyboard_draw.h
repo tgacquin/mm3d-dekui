@@ -4,6 +4,7 @@
 #include <imgui.h>
 #include "common/math_util.h"
 #include "mm3d/hd_font.h"
+#include "mm3d/keyboard_texture.h"
 #include "mm3d/name_keyboard.h"
 #include "mm3d/prompt_text.h"
 
@@ -42,6 +43,60 @@ inline void FillNativeFont(ImFont& font, ImFontAtlas& atlas, const ImFontAtlasCu
                       Face::CellHeight, (u + first) * atlas.TexUvScale.x, v * atlas.TexUvScale.y,
                       (u + end) * atlas.TexUvScale.x, (v + Face::CellHeight) * atlas.TexUvScale.y,
                       g.advance);
+    }
+    font.BuildLookupTable();
+}
+
+// Only copy printable Latin keyboard cells, so a partial pack does not
+// reserve three full high-resolution font pages in the overlay atlas.
+constexpr unsigned PackCellWidth = HDFont::NativeFont::CellWidth * FontSheets::Scale;
+constexpr unsigned PackCellHeight = HDFont::NativeFont::CellHeight * FontSheets::Scale;
+constexpr unsigned PackColumns = 15, PackRows = 14;
+
+inline void FillPackFont(ImFont& font, ImFontAtlas& atlas, const ImFontAtlasCustomRect& rect,
+                         unsigned char* pixels, const HDFont::NativeFont& source,
+                         const FontSheets& pack, const ImFont& fallback) {
+    font.ClearOutputData();
+    font.ContainerAtlas = &atlas;
+    font.Sources = atlas.Sources.Data;
+    font.SourcesCount = 1;
+    font.FontSize = fallback.FontSize;
+    // ImGui resolves duplicate codes to their last entry. Missing sheets and
+    // blank cells therefore keep the selected HD or native glyph and its UVs.
+    font.Glyphs = fallback.Glyphs;
+    constexpr unsigned scale = FontSheets::Scale;
+    const float unit = font.FontSize / HDFont::NativeFont::CellHeight;
+    unsigned slot = 0;
+    for (const auto& g : source.glyphs) {
+        if (!((g.code >= 0x21 && g.code <= 0x7e) || (g.code >= 0xa1 && g.code <= 0xff) ||
+              g.code == 0x152 || g.code == 0x153 || g.code == 0x20ac))
+            continue;
+        const auto& sheet = pack.alpha[g.y / 256];
+        if (sheet.empty() || slot >= PackColumns * PackRows)
+            continue;
+        const unsigned u = rect.X + slot % PackColumns * PackCellWidth;
+        const unsigned v = rect.Y + slot / PackColumns * PackCellHeight;
+        unsigned first = PackCellWidth, end = 0;
+        for (unsigned y = 0; y < PackCellHeight; ++y) {
+            const auto* src = sheet.data() + ((g.y % 256) * scale + y) * FontSheets::Stride + g.x * scale;
+            auto* dst = pixels + 4 * ((v + y) * atlas.TexWidth + u);
+            for (unsigned x = 0; x < PackCellWidth; ++x, dst += 4) {
+                dst[0] = dst[1] = dst[2] = 255;
+                dst[3] = src[x];
+                if (src[x]) {
+                    first = std::min(first, x);
+                    end = std::max(end, x + 1);
+                }
+            }
+        }
+        if (!end)
+            continue;
+        ++slot;
+        font.AddGlyph(nullptr, ImWchar(g.code), (float(first) / scale - g.left) * unit, 0,
+                      (float(end) / scale - g.left) * unit, font.FontSize,
+                      (u + first) * atlas.TexUvScale.x, v * atlas.TexUvScale.y,
+                      (u + end) * atlas.TexUvScale.x, (v + PackCellHeight) * atlas.TexUvScale.y,
+                      g.advance * unit);
     }
     font.BuildLookupTable();
 }

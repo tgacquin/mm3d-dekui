@@ -23,6 +23,11 @@ constexpr U32 BindEndPC = ExitPC - 4, MarkPC = 0x5ab5ac;
 constexpr U32 BindEndSVC = 0xffed01, MarkSVC = 0xffed02;
 constexpr U32 RefreshPagePC = 0x5ad020, RefreshPageSVC = 0xffed03;
 constexpr U32 CloseStartPC = 0x5aae20, CloseStartWord = 0xeeb00a48, CloseStartSVC = 0xffed04;
+// The editor can replay a row bind in place of the idle input branch.
+// Both the binder and its selection tail can acknowledge a quest.
+constexpr U32 IdlePC = 0x5ab1c0, IdleResume = 0x5ab28c, IdleSVC = 0xffed05;
+constexpr U32 AcknowledgePC = 0x5b2238, AcknowledgeSVC = 0xffed06;
+
 template <class Memory>
 U32 CloseStartFrame(Memory& memory, U32 clip, U32 original) {
     if (immediate_event_exit && original == 0 && Pointer(clip, 0x18) &&
@@ -32,6 +37,12 @@ U32 CloseStartFrame(Memory& memory, U32 clip, U32 original) {
 }
 
 inline U32 Instruction(U32 pc, U32 word) {
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    if (pc == IdlePC && word == 0xea000031)
+        return 0xef000000 | IdleSVC;
+    if (pc == AcknowledgePC && word == 0xeb000b47)
+        return 0xef000000 | AcknowledgeSVC;
+#endif
     if (pc == CloseStartPC && word == CloseStartWord)
         return 0xef000000 | CloseStartSVC;
     if (pc == RefreshPagePC && word == 0xe3a000ff)
@@ -51,6 +62,12 @@ inline U32 Instruction(U32 pc, U32 word) {
 
 template <class Memory>
 bool CodeMatches(Memory& memory, U32 pc = 0) {
+    if (pc == IdlePC || pc == AcknowledgePC)
+        return CodeMatches(memory) && memory.Read(IdlePC - 4) == 0x1afffff9 &&
+               memory.Read(IdlePC) == 0xea000031 && memory.Read(IdleResume) == 0xe5d4025b &&
+               memory.Read(0x5ab494) == 0xe59d003c && memory.Read(0x5ab538) == 0xe59d0040 &&
+               memory.Read(ExitPC + 8) == 0xea001a58 && memory.Read(0x5b21c0) == 0xe92d4070 &&
+               memory.Read(AcknowledgePC) == 0xeb000b47;
     if (pc == CloseStartPC)
         return memory.Read(pc - 8) == 0xebeefc0cu && memory.Read(pc - 4) == 0xe5943074u &&
                memory.Read(pc) == CloseStartWord && memory.Read(pc + 4) == 0xe1a01000u &&
@@ -85,10 +102,14 @@ inline long long Now() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
-inline void StartCapture() {
+inline std::atomic<long long> replay_until{0};
+inline std::atomic<unsigned> replay_count{0};
+inline void StartCapture(bool replay = false) {
     std::scoped_lock lock(capture_mutex);
     capture_lines.clear();
+    replay_count = 0;
     capture_until = Now() + 15000;
+    replay_until = replay ? capture_until.load() : 0;
 }
 
 // The game recycles nine slots as the list scrolls. Bind and FinishBind
@@ -130,6 +151,62 @@ struct Hook {
 
     U32 refresh_owner = 0, refresh_stack = 0;
     unsigned refresh_index = 0;
+
+    // Only replay on a settled, scrolled list with an event under the banner.
+    // Alternate the game's full refresh and its normal cached bind.
+    template <class Memory, class Registers>
+    void ReplayIdle(Memory& memory, Registers& regs, bool active, long long now) {
+        regs[15] = IdleResume; // displaced B
+        const auto end = replay_until.load();
+        const U32 owner = regs[4];
+        if (!active || !enabled || now >= end || owner != observed_owner || !layout ||
+            phase != BindPhase::Idle || !restore.empty() || !Pointer(owner, 0x25c))
+            return;
+        const auto count = replay_count.load();
+        if (count && now < next_replay)
+            return;
+        const int total = int(memory.Read(owner + 0x70).value_or(0) >> 24);
+        const auto state = memory.Read(owner + 0x254);
+        if (total <= 9 || total > 67 || !state || (*state >> 24) ||
+            (memory.Read(owner + 0x258).value_or(255) & 255) ||
+            memory.Read(owner + 0x34) != layout || !LayoutNamed(memory, layout, "UpQuestlist"))
+            return;
+        const int start = static_cast<std::int8_t>(*state & 255);
+        const int selected = (*state >> 8) & 255;
+        const int first = std::min(start, total - (show_tenth_row ? 10 : 9));
+        if (first <= 0 || start >= total || selected < first || selected >= total)
+            return;
+        next_replay = now + 350;
+        regs[0] = owner;
+        regs[1] = (count % 2 == 0);
+        regs[2] = 255; // no newly awarded quest
+        regs[14] = IdleResume;
+        regs[15] = EnterPC - 8; // run the complete native binder, including its prologue
+        ++replay_count;
+        Record(memory, regs[1] ? "test-refresh" : "test-reuse");
+    }
+    long long next_replay = 0;
+
+    // The saved LR identifies the synthetic call even if the timer expires
+    // mid-bind. Normal input still acknowledges entries in the usual way.
+    template <class Memory>
+    bool CanMark(Memory& memory, U32 sp) const {
+        if (phase == BindPhase::Binding && sp == bind_sp)
+            return false;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        return memory.Read(sp + 100) != IdleResume; // binder frame is 104 bytes
+#else
+        return true;
+#endif
+    }
+
+    template <class Memory, class Registers>
+    static void Acknowledge(Memory& memory, Registers& regs) {
+        if (memory.Read(regs[13] + 12) == IdleResume) // selection frame is 16 bytes
+            return;
+        regs[14] = AcknowledgePC + 4;
+        regs[15] = 0x5b4f5c;
+    }
 
     template <class Memory, class Registers>
     void RefreshPage(Memory& memory, Registers& regs, U32& s0, bool active) {

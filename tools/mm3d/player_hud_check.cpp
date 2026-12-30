@@ -855,6 +855,15 @@ void TimerAnchorChecks() {
     assert(m.words.at(timer+0xd4)&1);
     hook.End(m);assert(m.words==initial);
     MM3D::OnGuestFrame();MM3D::OnGuestFrame();assert(!N::Snapshot().opacity);
+    for (auto [day,time] : {std::pair{3,0x3fff}, {3,0x4000}, {0,0x4000}, {4,0x400a}, {1,0x4000}}) {
+        MM3D::OnGuestFrame();
+        m.words[MM3D::DeathPenalties::Day]=day;
+        m.words[MM3D::DeathPenalties::Time]=time;
+        hook.Begin(m,hud);
+        assert(N::Snapshot().FinalHours() && N::Snapshot().ticks <= 0x4000);
+        for(auto pane:{clock,countdown})assert(!(m.words.at(pane+0xd4)&1));
+        hook.End(m);
+    }
     // Moon crash writes day 4 and 06:00 + 10 ticks before the screen fades.
     // Neither native clock should peek through, even if the counter fades first.
     namespace Fade=MM3D::NativeStartup;
@@ -1640,6 +1649,12 @@ void CarrotChecks() {
         for(auto pane:{digit,regular})assert(std::abs(f(pane+0x134)-.4f*opacity)<.0001f);
         hook.End(m);assert(m.words==saved);
     };
+    MM3D::N64Clock::enabled=true;
+    H::n64_carrots_y=-32.25f;
+    m.words[last+0xd4]=0;check(990000,127.75f);
+    m.words[last+0xd4]=1;check(995000,127.75f);
+    H::n64_carrots_y=0;check(996000,160);
+    MM3D::N64Clock::enabled=false;
     m.words[last+0xd4]=0;check(1000000,160);
     m.words[last+0xd4]=1;check(1010000,154);
     // Hud can read the current mount fade before Hud2 draws. The row stays

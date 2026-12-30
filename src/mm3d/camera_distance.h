@@ -697,7 +697,24 @@ struct DekuShoulder {
     }
 };
 
+struct AimView {
+    DekuShoulder shoulder;
+    WallRecovery wall;
+};
+
+constexpr U32 AimCookie = 0x41494d56;
 constexpr U32 ViewScratch = 0x38, DistanceCookie = 0x44495354, ShoulderCookie = 0x44454b55;
+
+template <class Memory>
+std::optional<U32> WallScratch(Memory& memory, U32 sp) {
+    if (sp < ViewScratch || (sp & 3))
+        return {};
+    const U32 base = sp - ViewScratch;
+    for (unsigned i = 0; i < ViewScratch; i += 4)
+        if (!memory.Read(base + i))
+            return {};
+    return base;
+}
 
 template <class Memory, class Registers, class FloatRegisters>
 void QueryWall(Memory& memory, Registers& regs, FloatRegisters& fp, const Site& site, U32 base,
@@ -820,12 +837,9 @@ void PublishDistance(Memory& memory, Registers& regs, FloatRegisters& fp, const 
     // The same 0x28-byte wall query used by MM3D's orbit camera can shorten
     // the requested ray. The view gets the result; simulation keeps its own
     // unscaled eye, so the multiplier cannot compound on later updates.
-    if (sp < scratch || (sp & 3))
+    const auto base = WallScratch(memory, sp);
+    if (!base)
         return;
-    const U32 base = sp - scratch;
-    for (unsigned i = 0; i < scratch; i += 4)
-        if (!memory.Read(base + i))
-            return;
     if (scaled_recovery) {
         if (auto id = OrbitOwner(memory, cam))
             scaled_recovery->Begin(*id, tick, at, eye);
@@ -840,56 +854,96 @@ void PublishDistance(Memory& memory, Registers& regs, FloatRegisters& fp, const 
         view.gameplay_mode = mode;
         view.gameplay_setting = setting;
     }
-    QueryWall(memory, regs, fp, site, base, cookie, regs[2], eye);
+    QueryWall(memory, regs, fp, site, *base, cookie, regs[2], eye);
 }
 
 template <class Memory, class Registers, class FloatRegisters>
 void Publish(Memory& memory, Registers& regs, FloatRegisters& fp, const Site& site,
              FormOffset& form_offset, GameplayViewHandoff& view,
              WallRecovery* scaled_recovery = nullptr, std::uint64_t tick = 0,
-             DekuShoulder* shoulder = nullptr, std::int64_t now_us = 0) {
+             AimView* aim = nullptr, std::int64_t now_us = 0) {
     const U32 sp = regs[13];
-    if (shoulder && memory.Read(sp + 0x28) == (sp ^ ShoulderCookie) &&
-        memory.Read(sp + 0x2c) == regs[4]) {
+    const auto returning = [&](U32 cookie) {
+        return aim && memory.Read(sp + 0x28) == (sp ^ cookie) && memory.Read(sp + 0x2c) == regs[4];
+    };
+    // Translate both points equally so the displayed view keeps the aim direction.
+    const auto move_eye = [&](const Vec& tested) {
+        Vec eye, at;
+        if (!ReadVec(memory, regs[1], eye) || !ReadVec(memory, regs[2], at))
+            return;
+        for (unsigned i = 0; i < 3; ++i)
+            at[i] += tested[i] - eye[i];
+        WriteVec(memory, regs[1], tested);
+        WriteVec(memory, regs[2], at);
+    };
+    if (returning(AimCookie)) {
+        const bool hit = regs[0] != 0;
+        RestoreView(memory, regs, site, sp);
+        Vec tested;
+        if (ThirdPersonAim::enabled.load() && ReadVec(memory, sp, tested)) {
+            aim->wall.Finish(hit, tested);
+            if (hit || aim->wall.requested < aim->wall.intended)
+                move_eye(tested);
+        } else {
+            aim->wall = {};
+        }
+        return;
+    }
+    if (returning(ShoulderCookie)) {
         const bool blocked = regs[0] != 0;
         RestoreView(memory, regs, site, sp);
-        // Keep native camera height on floor contact. A real obstruction
-        // still cancels the lateral shift and restarts the blend when clear.
-        Vec eye, at;
-        if (!ThirdPersonAim::enabled.load() || (blocked && !shoulder->FloorProbe(memory, sp)) ||
-            !ReadVec(memory, regs[1], eye) || !ReadVec(memory, regs[2], at)) {
-            shoulder->elapsed_us = 0;
-            return;
-        }
         const float blend = std::bit_cast<float>(memory.Read(sp + 0x34).value_or(0));
-        if (!(blend > 0.f && blend <= 1.f))
+        Vec eye;
+        if (!ThirdPersonAim::enabled.load())
             return;
-        for (unsigned i = 0; i < 3; ++i) {
-            const float delta = (shoulder->requested[i] - eye[i]) * blend;
-            eye[i] += delta;
-            at[i] += delta;
+        if (blocked && !aim->shoulder.FloorProbe(memory, sp)) {
+            aim->shoulder.elapsed_us = 0;
+        } else if (blend > 0.f && blend <= 1.f && ReadVec(memory, regs[1], eye)) {
+            for (unsigned i = 0; i < 3; ++i)
+                eye[i] += (aim->shoulder.requested[i] - eye[i]) * blend;
+            move_eye(eye);
         }
-        WriteVec(memory, regs[1], eye);
-        WriteVec(memory, regs[2], at);
-        return;
-    }
-    PublishDistance(memory, regs, fp, site, form_offset, view, scaled_recovery, tick);
-    if (!shoulder || regs[15] != site.look_at)
-        return;
-    if (!ThirdPersonAim::enabled.load()) {
-        *shoulder = {};
-        return;
-    }
-    const float blend = shoulder->Blend(memory, regs[4], regs[0], now_us);
-    if (blend <= 0.f || regs[13] < ViewScratch || (regs[13] & 3))
-        return;
-    if (!shoulder->Request(memory, regs[0], regs[1], regs[2], regs[3]))
-        return;
-    const U32 base = regs[13] - ViewScratch;
-    for (unsigned i = 0; i < ViewScratch; i += 4)
-        if (!memory.Read(base + i))
+    } else {
+        PublishDistance(memory, regs, fp, site, form_offset, view, scaled_recovery, tick);
+        if (!aim || regs[15] != site.look_at)
             return;
-    memory.Write(base + 0x34, std::bit_cast<U32>(blend));
-    QueryWall(memory, regs, fp, site, base, ShoulderCookie, regs[1], shoulder->requested);
+        if (!ThirdPersonAim::enabled.load()) {
+            *aim = {};
+            return;
+        }
+        const float blend = aim->shoulder.Blend(memory, regs[4], regs[0], now_us);
+        if (blend > 0.f && aim->shoulder.Request(memory, regs[0], regs[1], regs[2], regs[3])) {
+            const auto base = WallScratch(memory, sp);
+            if (!base)
+                return;
+            memory.Write(*base + 0x34, std::bit_cast<U32>(blend));
+            QueryWall(memory, regs, fp, site, *base, ShoulderCookie, regs[1], aim->shoulder.requested);
+            return;
+        }
+    }
+
+    // Weapon mode skips the distance multiplier. Sweep from the player's focus
+    // to the final eye, including any lateral shift, even at the default zoom.
+    const U32 cam = regs[4];
+    if ((memory.Read(cam + 0x158).value_or(~0u) & 0xffff) != 4)
+        return;
+    const U32 game = memory.Read(cam + 0xa0).value_or(0);
+    const U32 player = memory.Read(cam + 0xa4).value_or(0);
+    if (!game || cam != game + 0x408 || regs[0] != game + 0x1f8 ||
+        ThirdPersonAim::Current(memory, game, player, ThirdPersonAim::AimUse::Reticle) ==
+            ThirdPersonAim::AimState::None)
+        return;
+    Vec head, eye;
+    if (!ReadVec(memory, player + 0x3c, head) || !ReadVec(memory, regs[1], eye) ||
+        Distance(head, eye) > 2000.f)
+        return;
+    const auto base = WallScratch(memory, regs[13]);
+    if (!base)
+        return;
+    const U32 form = memory.Read(player + 0x1fc).value_or(0) >> 24;
+    const U32 scene = memory.Read(game + 0x148).value_or(0) & 0xffff;
+    aim->wall.Begin({cam, player, form, scene}, tick, head, eye);
+    if (aim->wall.pending)
+        QueryWall(memory, regs, fp, site, *base, AimCookie, player + 0x3c, eye);
 }
 } // namespace MM3D::CameraDistance

@@ -2,9 +2,11 @@
 
 The strongest candidates for restoring puzzle discovery are the **Snowhead pillar** (`0253`), the **Great Bay waterwheel** (`0251`), and **Shiro** (`027C`). The first two already had shorter N64 clues. Shiro's proximity prompt is new, and Classic Stone Mask skips it. The **Octorok stepping-stone clue** (`0264`) was already in the original.
 
-**Classic Tatl** filters 18 message IDs when Tatl selects an automatic message or a prompt. It also shortens the waterwheel, pillar and horse clues in the original regional dialogue. It defaults off and takes effect on restart. Imported translations keep their own dialogue.
+**Classic Tatl** filters 18 message IDs when Tatl selects an automatic message or a prompt. It also shortens the waterwheel, pillar and horse clues in the original regional dialogue. It defaults off and takes effect on restart. Compatible imported packs use the selected fan language for the shortened clues.
 
 The Moon's Tear pickup starts a separate tutorial cutscene that bypasses normal hint selection. The US scene files contain two copies in `z2_00keikoku_info.zsi` and one in `z2_01keikoku_info.zsi`. Classic Tatl uses the game's repeat pickup path to skip the fade and the entire sequence (`0270`, `0271`, `0272`, `026A`). The normal pickup message and quest progress remain intact. Skipping the tutorial does not mark it as seen in the save.
+
+Classic Tatl also skips the first-visit camera tour at the entrance to the poisoned Southern Swamp. The location banner, owl lesson, pond tutorial and clear swamp keep their usual behavior. The skip leaves the save's first-visit flag untouched.
 
 **Disable Tatl reminders** hides regular D-pad prompts independently. It leaves forced conversations and notebook alarms alone. Classic Stone Mask controls Shiro's prompt, and either Classic Tatl or sword activation skips the owl statue hint.
 

@@ -1180,10 +1180,10 @@ struct Hook {
     }
 
     template <class Memory>
-    void Begin(Memory& memory, U32 layout, bool widescreen = false, U32 pause_popup = 0) {
+    void Begin(Memory& memory, U32 layout, bool widescreen = false, U32 standalone_popup = 0) {
         wide = widescreen;
         frames.emplace_back();
-        if (pause_popup && layout == pause_popup && pass == 3) {
+        if (standalone_popup && layout == standalone_popup && pass == 3) {
             auto all = VisiblePath(memory, layout + 8, {"all"});
             if (!all)
                 return;
@@ -1201,8 +1201,13 @@ struct Hook {
                 const auto flags = memory.Read(root + 0xd4);
                 if (!flags || !helper.Stage(memory, writes, root + 0xd4, *flags & ~1u))
                     return;
-            } else if (!PlacePopup(memory, all, bounds->Center(pose), false, 1, writes, seen, true))
-                return;
+            } else {
+                const bool saving = (memory.Read(layout + 0x174).value_or(0) & 255) == 11;
+                // Saving uses the same animated lower-right spinner inset as file creation.
+                if (!PlacePopup(memory, all, saving ? pose : bounds->Center(pose), saving, 1,
+                                writes, seen, true))
+                    return;
+            }
             for (const auto& w : writes)
                 memory.Write(w.address, w.after);
             frames.back() = std::move(writes);

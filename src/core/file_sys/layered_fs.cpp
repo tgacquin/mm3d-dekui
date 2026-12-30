@@ -27,6 +27,7 @@
 #include "mm3d/classic_stone_mask_resources.h"
 #include "mm3d/classic_tatl.h"
 #include "mm3d/classic_tatl_dialogue.h"
+#include "mm3d/classic_tatl_scene.h"
 #include "mm3d/classic_bomber_locations.h"
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/translation.h"
@@ -332,11 +333,68 @@ void LayeredFS::Load() {
                     commit();
             }
         }
-        if (MM3D::ClassicAnjuKafei::compatible) {
-            // Use the outermost layer so the translated text and any earlier
-            // edits to Shiro's event are already present.
-            const auto pack = MM3D::Translation::active.load();
-            if (pack ? patch_path == pack->romfs : (usa || europe || japan)) {
+        // Apply dialogue edits on the outermost layer, after translations and
+        // earlier edits to the same archives. Stage each feature independently.
+        const auto pack = MM3D::Translation::active.load();
+        if (pack ? patch_path == pack->romfs : (usa || europe || japan)) {
+            const auto title = pack || usa ? MM3D::Region::USA
+                                           : europe ? MM3D::Region::Europe : MM3D::Region::Japan;
+            const auto patch_dialogue = [&](auto prepare) {
+                pending.clear();
+                for (const auto& entry : MM3D::NotebookPopups::DialogueFiles(title, false)) {
+                    if (pack && !pack->archives.contains(entry.language))
+                        continue;
+                    auto archive = load(entry.path, true);
+                    if (!prepare(archive.bytes, entry.language))
+                        return false;
+                    pending.push_back(std::move(archive));
+                }
+                if (pending.empty())
+                    return false;
+                commit();
+                return true;
+            };
+            const auto fan = pack ? MM3D::FanText::mounted.load() : MM3D::FanText::Off;
+            if (fan) {
+                const auto localized = [&](auto prepare) {
+                    return patch_dialogue([&](auto& bytes, u32 slot) {
+                        return prepare(bytes, slot, true, fan);
+                    });
+                };
+                if (MM3D::ClassicStoneMask::requested) {
+                    namespace Stone = MM3D::ClassicStoneMask;
+                    auto room = load("/scenes/z2_ikanamae_0_info.zsi", true);
+                    auto schedule = load("/layout/schedule/schedule.scd", true);
+                    if (Stone::PrepareSchedule(schedule.bytes) &&
+                        Stone::PrepareRoad(load("/scenes/z2_ikanamae_info.zsi", true).bytes, room.bytes) &&
+                        localized(Stone::PrepareLocalized)) {
+                        pending.push_back(std::move(room));
+                        pending.push_back(std::move(schedule));
+                        commit();
+                        Stone::enabled = true;
+                    }
+                }
+                if (MM3D::ClassicTatl::requested && localized(MM3D::ClassicTatl::PrepareLocalized))
+                    MM3D::ClassicTatl::enabled = true;
+                if (MM3D::ClassicSpiderHouse::enabled &&
+                    localized(MM3D::ClassicSpiderHouse::PrepareLocalized))
+                    MM3D::ClassicSpiderHouse::dialogue_ready = true;
+                if (MM3D::ClassicSoaring::enabled)
+                    patch_dialogue([&](auto& bytes, u32 slot) {
+                        return MM3D::ClassicFan::OwlQuestion(bytes, slot, fan);
+                    });
+            }
+            if (MM3D::ClassicTatl::enabled) {
+                auto swamp = load("/scenes/z2_20sichitai_info.zsi", true);
+                if (MM3D::ClassicTatl::SkipSwampTour(swamp.bytes)) {
+                    pending.clear();
+                    pending.push_back(std::move(swamp));
+                    commit();
+                }
+            }
+            if (MM3D::ClassicDekuPalace::enabled)
+                patch_dialogue(MM3D::ClassicDekuPalace::RemoveShortcutHint);
+            if (MM3D::ClassicAnjuKafei::compatible) {
                 namespace AK = MM3D::ClassicAnjuKafei;
                 pending.clear();
                 // Both base and update archives can mount in a single boot.
@@ -351,23 +409,10 @@ void LayeredFS::Load() {
                     commit();
                     AK::handoff = true;
                 }
-                const auto title = pack || usa ? MM3D::Region::USA
-                                               : europe ? MM3D::Region::Europe : MM3D::Region::Japan;
-                bool ready = true;
-                for (const auto& entry : MM3D::NotebookPopups::DialogueFiles(title, false)) {
-                    if (pack && !pack->archives.contains(entry.language))
-                        continue;
-                    auto archive = load(entry.path, true);
-                    if (!AK::PrepareDialogue(archive.bytes, entry.language, pack != nullptr)) {
-                        ready = false;
-                        break;
-                    }
-                    pending.push_back(std::move(archive));
-                }
-                if (ready && !pending.empty()) {
-                    commit();
+                if (patch_dialogue([&](auto& bytes, u32 language) {
+                        return AK::PrepareDialogue(bytes, language, pack != nullptr, fan);
+                    }))
                     AK::room_key = true;
-                }
             }
         }
 #endif

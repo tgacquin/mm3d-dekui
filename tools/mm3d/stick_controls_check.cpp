@@ -103,6 +103,8 @@ static void CheckFinAim() {
     namespace Aim = MM3D::ThirdPersonAim;
     constexpr U32 game=0x10000000, ui=game+0x20000, main=game+0x30000, player=game+0x40000;
     constexpr U32 B=2, L=0x200, R=0x100, action=player+0x11e20;
+    assert(Instruction(FinHoldPC,FinHoldWord)==(0xef000000|FinHoldSVC));
+    assert(Instruction(FinHoldPC,0)==0);
     assert(Instruction(FinCatchPC,FinCatchWord)==(0xef000000|FinCatchSVC));
     assert(Instruction(FinCatchPC,0)==0);
     assert(Instruction(FinTargetPC,FinTargetWord)==(0xef000000|FinTargetSVC));
@@ -209,6 +211,42 @@ static void CheckFinAim() {
             f.Pad(L,0,button);
             assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
         }
+        // A physical release after a catch cancels instead of throwing.
+        const auto lowerFins = [&] {
+            assert(!w[State+8] && w[State+16]==L);
+            regs[15]=FinTargetPC+4;
+            f.hook.fins.TargetInput(f.m,regs);
+            assert(regs[15]==FinTargetPC+4);
+            regs[0]=42;
+            regs[15]=FinHoldPC+4;
+            f.hook.fins.HoldInput(regs);
+            assert(!regs[0] && regs[15]==CancelFins && !f.hook.fins.player);
+            regs[15]=FinHoldPC+4;
+            f.hook.fins.HoldInput(regs);
+            assert(regs[15]==FinHoldPC+4);
+        };
+        f.Pad(0,0,L);
+        lowerFins();
+        for (bool swapped : {false,true}) {
+            MM3D::ControlSwap::Reader reader;
+            reader.Map(0,false,swapped);
+            const U32 physical=swapped ? ZL : L;
+            const U32 target=reader.Map(physical,false,swapped);
+            assert(target==L);
+            w[action]=Aim::RaiseFins;
+            f.Pad(B|target,B|target);
+            f.Pad(target,0,B);
+            f.Pad(0,0,reader.Map(physical,false,swapped));
+            w[action]=Aim::HoldFins;
+            lowerFins();
+            // Starting with B alone remains supported. A later target hold
+            // takes control and can be released even with no new fire input.
+            f.Pad(0,0,B);
+            f.Pad(target,target);
+            f.Pad(0,0,target);
+            lowerFins();
+        }
+        f.Pad(L,0,B);
         throwFins();
         f.Pad(0,0,L|button);
         assert(!f.hook.fins.player && w[State+16]==L);
@@ -229,6 +267,9 @@ static void CheckFinAim() {
         w[player+0xdfc]=player+0x20000;
         f.Pad(L,L);
         assert(w[State+8]==(B|L) && w[State+12]==L && !w[State+16]);
+        // The native lock pointer can persist until after this input sample.
+        f.Pad(0,0,L);
+        lowerFins();
         w[player+0xdfc]=0;
         w[action]=Aim::HoldFins;
         f.Pad(0,0,B);
@@ -481,7 +522,7 @@ int main(int argc,char** argv) {
         std::ifstream file(argv[1],std::ios::binary);assert(file);Memory code;
         U32 word=0,at=0x100000;
         while(file.read(reinterpret_cast<char*>(&word),4)){code.words[at]=word;at+=4;}
-        assert(CodeMatches(code,FinTargetPC) && CodeMatches(code,FinCatchPC));
+        assert(CodeMatches(code,FinTargetPC) && CodeMatches(code,FinCatchPC) && CodeMatches(code,FinHoldPC));
         for (auto [pc,word] : FinCode) {
             code.words[pc]^=1;
             assert(!CodeMatches(code,FinCatchPC) && !CodeMatches(code,FinTargetPC));

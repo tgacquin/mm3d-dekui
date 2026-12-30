@@ -3422,6 +3422,42 @@ int main() {
         };
         {
             namespace L=MM3D::LinkInterpolation;
+            auto octo=pose(19,452,0x0b26f727a9cd7ca6ull);
+            const auto compressed=[](double height) {
+                auto scale=Identity();
+                scale[0][0]=scale[1][1]=.033;
+                scale[2][2]=height;
+                return Multiply(scale,Camera(1));
+            };
+            const auto child=Camera(0,200);
+            const auto draw=[&](double height) {
+                auto root=compressed(height);
+                octo.pose.bones[0]=Flatten(root);
+                octo.pose.bones[1]=Flatten(Multiply(root,child));
+                L::Palette palette{};
+                palette[0]=root;
+                palette[1]=Expand(octo.pose.bones[1]);
+                return palette;
+            };
+            const auto shrink=[&](double height) {
+                L::History history;
+                const auto a=draw(.018);
+                Check(!history.Apply(1,0,Identity(),a,{octo},true,348)[0],"Big Octo acquisition stays native");
+                const auto b=draw(height);
+                return history.Apply(2,33,Identity(),b,{octo},true,348);
+            };
+            const auto out=shrink(.017);
+            const auto mid=compressed(.0175);
+            Check(out[0] && Near(*out[0],mid,1e-6),"Big Octo death interpolates root compression");
+            Check(out[1] && Near(*out[1],Multiply(mid,child),1e-5),"Big Octo child follows shrinking root");
+            const auto abrupt=shrink(.003);
+            Check(abrupt[0] && Near(*abrupt[0],compressed(.003),1e-6),"abrupt Big Octo collapse stays native");
+            octo.signature++;
+            const auto other=shrink(.017);
+            Check(other[0] && Near(*other[0],compressed(.017),1e-6),"unrelated roots keep shear guard");
+        }
+        {
+            namespace L=MM3D::LinkInterpolation;
             auto peahat=pose(10,451,0x2f444a72f59aa03cull);
             peahat.words={0xffff0000,0x1001,0x11002,0x21003,0x21004,0x21005,0x21006,0x21007,0x21008,0x1009};
             peahat.bind[1]=Flatten(Camera(0,-10));
@@ -4702,6 +4738,79 @@ int main() {
             Check(!WartBubbleHalf(a,b,bubble,216),"other actors retain rigid guard");
         }
         {
+            namespace L = MM3D::LinkInterpolation;
+            auto zora = pose(28, 875, 0x42c4c515d83599dbull);
+            zora.words[11] = 0xa100b;
+            zora.words[12] = 0xb100c;
+            zora.words[13] = 0xc100d;
+            const auto before = Camera(0), after = Camera(12, 4);
+            auto head = Camera(0, 12);
+            head[2][3] = -57;
+            auto tip = head;
+            tip[2][3] = -49;
+            zora.pose.bones[11] = Flatten(head);
+            zora.pose.bones[12] = Flatten(tip);
+            L::Palette palette{};
+            palette[0] = tip;
+            L::ActorHistory history;
+            history.Apply(1, 0, before, palette, zora, true);
+            const auto result = history.Apply(2, 33, after, palette, zora, true);
+            const auto projection = Multiply(InverseRigid(Midpoint(before, after)), after);
+            Check(result[0] && Near(Multiply(projection, *result[0]), tip, 1e-6),
+                  "Zora head fin stays still in view during a close camera turn");
+            auto moving = head;
+            moving[0][3] += 1;
+            Check(!L::ZoraAimHead(zora, moving, before, after), "moving head follows body");
+            zora.signature++;
+            Check(!L::ZoraAimHead(zora, head, before, after), "other models keep their hierarchy");
+        }
+        {
+            namespace L = MM3D::LinkInterpolation;
+            using MM3D::LinkPoseCapture::Replay;
+            auto zora = pose(28, 877, 0x42c4c515d83599dbull);
+            zora.pose.bones[11][11] = -57;
+            L::Palette palette;
+            unsigned slot = 0;
+            for (unsigned bone : {9, 10, 18, 19, 11, 14, 15, 2, 12, 13}) {
+                zora.pose.bones[bone][3] = float(bone);
+                palette[slot++] = Expand(zora.pose.bones[bone]);
+            }
+            using Head = L::ZoraHeadHistory;
+            const std::array poses{zora};
+            Check(Head::Owner(palette, poses) == &poses[0], "identified Zora head draw");
+            Check(!Head::Owner(palette, std::array{zora, zora}), "ambiguous Zora head excluded");
+            palette[9] = palette[8];
+            Check(!Head::Owner(palette, poses), "wrong fin binding excluded");
+            struct Vertex {
+                std::array<float, 4> position{0, 0, 0, 1};
+            };
+            std::vector<Vertex> native(1800);
+            Head history;
+            const auto sample = [&](unsigned frame, float x, float replay_x) {
+                for (auto& v : native)
+                    v.position[0] = x;
+                auto replay = native;
+                for (auto& v : replay)
+                    v.position[0] = replay_x;
+                Replay trace{};
+                history.Apply(frame, zora, native, replay, &trace);
+                Check(trace.head_tip && (*trace.head_tip)[0] == x && (*trace.head_tip)[2] == replay_x,
+                      "trace records both projected tip positions before recovery");
+                Check(replay[155].position[0] == replay_x && replay[1038].position[0] == replay_x &&
+                          native[796].position[0] == x, "body and native frame stay intact");
+                return replay[796].position[0];
+            };
+            Check(sample(1, 0, .2f) == .2f, "first sample unchanged");
+            Check(sample(2, .01f, .2f) == .005f, "isolated sideways jump uses native endpoints");
+            Check(sample(3, .02f, .014f) == .014f, "valid animation remains unchanged");
+            Check(sample(4, .3f, .6f) == .6f, "real turn is not clamped");
+            Check(sample(6, .3f, .6f) == .6f, "missing frame breaks recovery");
+            ++zora.generation;
+            Check(sample(7, .3f, .6f) == .6f, "interpolation toggle clears continuity");
+            history.Reset();
+            Check(sample(8, .3f, .6f) == .6f, "reset clears projected head history");
+        }
+        {
             auto small=Identity(),large=Identity();
             small[0][0]=small[1][1]=small[2][2]=.4;
             Check(!Half(small,large),"default scale guard rejects fin-sized jump");
@@ -5406,6 +5515,49 @@ int main() {
         Check(!h.Apply(7,456,1,b),"changed glare geometry rejected");
         b[0][0]=500;
         Check(!h.Apply(8,456,1,b),"large glare jump rejected");
+    }
+    {
+        // song-effect-1798579418061, frames 17760–61. The outer circle
+        // moved 330 pixels offscreen while the seventh moved four.
+        using G = MM3D::GlareInterpolation;
+        G::ScreenHistory cpu;
+        G::ScreenSample strip;
+        strip.vertices.resize(210);
+        for (auto& v : strip.vertices)
+            v.position[3] = 1;
+        const auto setCircle = [&](unsigned circle, float x) {
+            for (unsigned i = 0; i < 6; ++i)
+                strip.vertices[circle * 18 + i].position[1] = 1.f - x / 200.f;
+        };
+        setCircle(0, 1122);
+        setCircle(6, 174);
+        Check(!cpu.Apply(17760, {1,2,3}, strip), "circle strip starts native");
+        setCircle(0, 1452);
+        setCircle(6, 170);
+        strip.vertices.back().uv[0] = 1;
+        const auto half = cpu.Apply(17761, {1,2,3}, strip);
+        Check(half && half->vertices[0] == strip.vertices[0] &&
+              half->vertices.back() == strip.vertices.back(), "reject fast circle and keep strip tail native");
+        for (unsigned i = 108; i < 114; ++i)
+            Check(half && std::abs(half->vertices[i].position[1] - .14f) < 1e-6,
+                  "both triangles of visible circle interpolate");
+        setCircle(6, 168);
+        strip.vertices[109].uv[0] = 1;
+        const auto changed = cpu.Apply(17762, {1,2,3}, strip);
+        Check(changed && changed->vertices[108] == strip.vertices[108],
+              "one changed UV rejects the entire circle");
+
+        G gpu;
+        G::Points points{};
+        points[0][0] = 1122;
+        points[24][0] = 174;
+        Check(!gpu.Apply(17760, 1, 0, points), "indexed circles start native");
+        points[0][0] = 1452;
+        points[1][0] = 10;
+        points[24][0] = 170;
+        const auto indexed = gpu.Apply(17761, 1, 0, points);
+        Check(indexed && (*indexed)[0][0] == 1452 && (*indexed)[1][0] == 10 &&
+              (*indexed)[24][0] == 172, "indexed circles use separate motion checks");
     }
 
     {

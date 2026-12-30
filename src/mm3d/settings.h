@@ -91,6 +91,8 @@ struct Settings {
     bool harder_swamp_shooting_gallery = false;
     bool harder_swordsman_school = false;
     bool weaker_enhanced_defense = false;
+    float magic_consumption_multiplier = 1.f;
+    bool quick_spin_uses_magic = false;
     int red_potion_hearts = 20, blue_potion_hearts = 20, bottled_fairy_hearts = 10;
     int heart_drop_rate = 10, rupee_drop_rate = 10, magic_drop_rate = 10, ammo_drop_rate = 10;
     bool disable_fairy_drops = false;
@@ -115,6 +117,7 @@ struct Settings {
     bool shoulder_fire = false;
     bool controller_deadzones_only = false;
     bool free_aim = false;
+    bool disable_aim_lock_on = false;
     bool right_stick_tabs = false;
     bool stick_click_controls = true; // First launch only; legacy settings retain their controls.
     bool fxaa = false;

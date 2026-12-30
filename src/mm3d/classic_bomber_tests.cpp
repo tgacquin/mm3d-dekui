@@ -1025,7 +1025,9 @@ void CheckAnjuKafei() {
     AK::room_key = false;
     AK::handoff = true;
     AK::Apply(write);
-    Check(writes.size() == 9 && writes.at(0x68091e) == 6 && writes.at(0x674850) == 13 && writes.at(0x66ea99) == 18 &&
+    Check(writes.at(0x680908) == 17 && !writes.contains(0x680936),
+          "extend only the Final Day letter route to 5 PM");
+    Check(writes.size() == 10 && writes.at(0x68091e) == 6 && writes.at(0x674850) == 13 && writes.at(0x66ea99) == 18 &&
           writes.at(0x66eaa0) == 18 && writes.at(0x674810) == 18 && writes.at(0x68090d) == 18 &&
           writes.at(0x68093b) == 18 && writes.at(0x680924) == 21 && writes.at(0x68094f) == 20,
           "restore back room, Milk Bar and both Post Office schedules together");

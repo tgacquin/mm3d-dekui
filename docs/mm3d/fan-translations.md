@@ -43,6 +43,12 @@ The selected language supplies prompts and replacement text for these features.
 - Single-screen instructions, including the selected stick-click controls.
 - Classic Saving and its return notice.
 - Classic Double Time questions.
+- Classic Stone Mask, Tatl, Song of Soaring and Oceanside Spider House dialogue.
+- All five changed Bottom of the Well clues, Anju's check-in conversation and
+  the related Notebook rumors. Classic Deku Palace keeps the pack's planting
+  advice and removes the obsolete shortcut hint.
+- Classic Koume and graveyard reward notes follow the active save's rewards.
+  Switching to a save with the usual rewards restores the imported notes.
 - Classic Bombers. Compatible packs keep their own
   choices, farewell and Notebook notifications. The new lines follow the
   selected language regardless of which USA slot the pack uses. They require

@@ -21,6 +21,7 @@ constexpr U32 MadameAromaReportedStart = 0x66eaa0;
 constexpr U32 PostOfficeReopeningHour = 0x674810;
 
 // The Postman has two paths through the letter handoff schedule.
+constexpr U32 PostmanLateRouteEndHour = 0x680908;
 constexpr U32 PostmanFirstHandoffHour = 0x68090d;
 constexpr U32 PostmanLunchSkip = 0x68091e;
 constexpr U32 PostmanFirstLunchState = 0x680924;
@@ -63,6 +64,8 @@ void Apply(Write write) {
     write(PostmanSecondLunchState, 20);
     write(PostmanLunchSkip, 6);
     write(PostmanFirstLunchState, 21);
+    // Only a Letter to Kafei scheduled for Day 3 uses the longer afternoon walk.
+    write(PostmanLateRouteEndHour, 17);
     write(PostmanFirstHandoffHour, delivery_hour);
     write(PostmanSecondHandoffHour, delivery_hour);
 }

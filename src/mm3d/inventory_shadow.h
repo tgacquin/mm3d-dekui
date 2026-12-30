@@ -3,6 +3,7 @@
 
 #include "mm3d/notebook_prompt.h"
 #include "mm3d/native_item_present.h"
+#include "mm3d/submenu_header.h"
 
 namespace MM3D::InventoryShadow {
 
@@ -46,9 +47,12 @@ struct Hook {
                    std::max(box.right, face.box.right), std::max(box.bottom, face.box.bottom)};
             panel.opacity = std::min(panel.opacity, face.opacity);
         };
+        U32 gear_strip = 0, gear_plate = 0;
         if (gear) {
+            gear_strip = VisiblePath(memory, all, {"right_base_g"});
+            gear_plate = VisiblePath(memory, gear_strip, {"right_base_pane"});
             add(0, VisiblePath(memory, all, {"left_base_g", "left_base_pane"}));
-            add(1, VisiblePath(memory, all, {"right_base_g", "right_base_pane"}));
+            add(1, gear_plate);
         } else {
             const bool masks = LayoutNamed(memory, layout, "MenuMask");
             const U32 grid = VisiblePath(memory, all, {masks ? "mask_panel_g" : "item_panel_g"});
@@ -134,13 +138,27 @@ struct Hook {
                     }
                 }
         }
+        // Gear has no spare shadow pane. Put its fade in the strip's own
+        // child list, between the backing and the four icons (drawn in reverse).
+        const U32 outer_count = static_cast<U32>(pieces.size());
+        U32 strip_list = 0;
+        if (gear && inv.gear_horizontal && gear_plate && memory.Read(gear_strip + 0x18) == 5) {
+            const U32 children = memory.Read(gear_strip + 0x14).value_or(0);
+            const auto fade = SubmenuHeader::ReadBarShadow(memory, inv, panels[1]);
+            if (fade && Pointer(children, 20) && memory.Read(children + 16) == gear_plate) {
+                strip_list = children;
+                pieces.push_back({fade->box, fade->u, 0, fade->span, fade->alpha});
+            }
+        }
         if (pieces.empty() || pieces.size() > 254)
             return content;
         // All pieces share a unit textured rectangle. Each widget carries only
         // its own position and UV transform, including the clipped ramp origin.
         const U32 count = static_cast<U32>(pieces.size());
         constexpr U32 geometry = 0x140, list = 0x1c0;
-        const U32 first = (list + 4 * (count + 1) + 15) & ~15u, size = first + count * 0x140;
+        const U32 strip = list + 4 * (outer_count + 1);
+        const U32 first = (strip + (strip_list ? 6 * 4 : 0) + 15) & ~15u;
+        const U32 size = first + count * 0x140;
         if (sp < 0x100000 + size || (sp & 7))
             return content;
         const U32 base = sp - size;
@@ -161,7 +179,7 @@ struct Hook {
             !copy(first, source, 0x140))
             return content;
         put(0x14, base + list);
-        put(0x18, count + 1);
+        put(0x18, outer_count + 1);
         put(0x20, 0);
         put(0x24, 0xffff);
         put(0x28, 0);
@@ -193,7 +211,8 @@ struct Hook {
             const U32 node = first + i * 0x140;
             if (i)
                 std::copy_n(words.begin() + first / 4, 0x140 / 4, words.begin() + node / 4);
-            put(list + 4 * (i + 1), base + node);
+            if (i < outer_count)
+                put(list + 4 * (i + 1), base + node);
             number(node + 0xe0, r.right - r.left);
             number(node + 0xec, r.left);
             number(node + 0xf4, r.bottom - r.top);
@@ -202,6 +221,12 @@ struct Hook {
             number(node + 0x114, piece.dv);
             number(node + 0x118, piece.u);
             number(node + 0x134, piece.alpha);
+        }
+        if (strip_list) {
+            if (!copy(strip, strip_list, 4 * 4))
+                return content;
+            put(strip + 16, base + first + outer_count * 0x140);
+            put(strip + 20, gear_plate);
         }
         auto& frame = pause_scratch.frames.back();
         for (U32 j = 0; j < size; j += 4) {
@@ -212,6 +237,10 @@ struct Hook {
             }
             if (*before != words[j / 4])
                 frame.writes.push_back({base + j, *before, words[j / 4]});
+        }
+        if (strip_list) {
+            frame.writes.push_back({gear_strip + 0x14, strip_list, base + strip});
+            frame.writes.push_back({gear_strip + 0x18, 5, 6});
         }
         for (auto w : frame.writes)
             memory.Write(w.address, w.after);

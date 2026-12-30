@@ -19,6 +19,7 @@ PRESERVE = frozenset("""
     harder_deku_playground harder_honey_darling harder_town_shooting_gallery harder_swamp_shooting_gallery
     harder_swordsman_school
     red_potion_hearts blue_potion_hearts bottled_fairy_hearts weaker_enhanced_defense
+    magic_consumption_multiplier quick_spin_uses_magic
     heart_drop_rate rupee_drop_rate magic_drop_rate ammo_drop_rate
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
     lose_rupees_on_death advance_six_hours_on_death world_ends_on_death fast_time

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/classic_fairy_text.h"
+#include "mm3d/classic_fan_dialogue.h"
 #include "mm3d/classic_koume.h"
 
 namespace MM3D::ClassicKoume {
@@ -71,7 +72,8 @@ struct Text {
     Archive archive, notices;
 
     template <class Memory>
-    void Message(Memory& memory, U32 owner, U32 id, const RewardHistory& history) {
+    void Message(Memory& memory, U32 owner, U32 id, const RewardHistory& history,
+                 FanText::Language fan = FanText::Off) {
         const bool notice = id == CruiseNotice || id == GraveNotice;
         if ((!notice && id != CruiseText && id != GraveText) || !ClassicFairies::Pointer(owner, 20))
             return;
@@ -109,6 +111,18 @@ struct Text {
                 heart != (0x700000 | (bottle & 0xffff)))
                 return;
             next.edits = {{cruise->entry + 8, bottle, heart}, {grave->entry + 8, heart, bottle}};
+        } else if (fan) {
+            // Imports can leave gaps between notes. Stage each separately and
+            // apply both together, retaining the originals for other save slots.
+            for (const auto key : {CruiseText, GraveText}) {
+                auto row = Archive::ReadRow(memory, start, size, count, key);
+                const auto note = ClassicFan::Note(key, fan);
+                if (!row || note.empty())
+                    return;
+                row->bytes.assign(note.begin(), note.end());
+                if (!Archive::StageRows(memory, start, {*row}, next.edits))
+                    return;
+            }
         } else {
             // Pool alignment padding between these rows. StageRows rejects gaps
             // and keeps all intervening notes byte-for-byte intact.

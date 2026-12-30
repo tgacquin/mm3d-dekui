@@ -33,6 +33,7 @@ A custom fork of Azahar is used as the backing engine.
   - **Classic Stone Mask** restores Shiro's original location. Unavailable with imported translations. Restart after changing this setting.
   - **Classic Bomber locations** restores the Bombers' original hiding places. Restart after changing this setting.
   - **Classic Bombers** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
+  - **Bombers don't approach automatically** is off by default. The Classic preset turns it on. You can still hear rumors by talking to the Bombers yourself.
   - **Classic Bomber's Notebook pop-ups** show textboxes for rumors, events, and people you meet. This separate option defaults to off and requires a restart. It works with the original dialogue in all three regions and with compatible imported translations. If any language slot in the pack has incompatible Notebook messages, the game keeps the usual Notebook updates.
   - **Classic Koume and graveyard rewards** restores the original rewards. Each save keeps its reward order after the first prize. Keep DekUI's reward history with your save when transferring it.
   - **Classic Great Fairy rewards** restores the original reward order. Changes apply outside the fountain. An upgraded meter may be partially filled after reloading.
@@ -40,15 +41,19 @@ A custom fork of Azahar is used as the backing engine.
   - **Classic Song of Double Time** advances to the next dawn or nightfall.
 - **F1 → QOL** groups controls, time savers, and reminders. The Project Restoration preset enables Faster Elegy of Emptiness, Faster Song of Soaring, Faster Notebook transitions, and Fewer distractions. Restart the game after changing these starred options.
   - Classic Notebook pop-ups skip the Notebook animation, so Faster Notebook transitions is unavailable while those pop-ups are active.
-  - **Bombers don't approach automatically** is off by default. The Classic preset turns it on. You can still hear rumors by talking to the Bombers yourself.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering
 - HD text for dialogue, menus, counters, the clock, day titles, and boss introductions. Choose a resolution from 1× to 4× and whether custom textures take priority.
-- **F1 → HUD → Elements → Clock** on desktop offers an optional N64 clock preview. Choose **Import N64 clock** once with your unmodified US Majora’s Mask N64 ROM (Z64, V64, N64 or ZIP). DekUI saves only the clock PNGs. Enable the preview each session.
-  - **Open clock texture folder** opens the separate `dekui-clock` folder. For MM Reloaded, copy the PNGs from `Nerrel/UI/HUD/Clock`, `Nerrel/UI/Numerals/Clock` and `Nerrel/UI/Numerals/Final Hours` directly into it and restart the game. DekUI uses replacements automatically and falls back to the original PNGs for missing pieces. A complete set works on its own.
-- **Difficulty → Economy → Special rupee drop %** sets a separate chance for each rupee dropped by the Takkuri and Dodongos in Termina Field and ReDeads in Ikana Castle. It defaults to 100% and leaves stolen items alone.
+- **F1 → HUD → Elements → Clock** on desktop offers an optional N64 clock preview. Choose **Import N64 clock** once with your unmodified US Majora’s Mask N64 ROM (Z64, V64, N64 or ZIP). DekUI saves only the original clock PNGs in `user/config/mm3d-local/n64-clock/`.
+  - **Open clock texture folder** opens the separate `n64-clock-hd` folder. For MM Reloaded, copy the PNGs from `Nerrel/UI/HUD/Clock`, `Nerrel/UI/Numerals/Clock` and `Nerrel/UI/Numerals/Final Hours` directly into it and restart the game. Enable **Graphics → Use custom textures** to see the HD clock. Missing pieces use the original PNGs. A complete HD set works on its own.
+  - **HUD → Elements → Epona carrots → N64 clock Y offset** adjusts the carrot row when the N64 clock is active. At zero, the row sits 32 HUD pixels higher than usual. Negative values move it higher still.
+- **HUD → Padding → All padding** adds the same amount to each edge. Set it to zero to return to your individual edge adjustments.
+- With **Better 3rd person aiming** enabled, use the right stick, gyro or mouse to aim on foot and on horseback. Turn on **Enable mouse aiming** for relative mouse input, including Steam Input’s **Gyro to Mouse**. The left stick moves Link on foot and is inactive while aiming the bow on horseback without a target lock. First-person controls stay the same.
+- **Difficulty → Magic → Magic consumption multiplier** scales spell costs and continuous drain from 1.00× (default) to 2.00× in 0.25× steps. Fractional costs carry over between uses. Free actions, refills and unlimited magic are unaffected.
+- **Difficulty → Magic → Quick spin attacks use magic** makes a stick spin cost the same as a charged sword spin (two units at 1×). With too little magic, the sword still spins without the magic effect. This option defaults to off.
+- **Difficulty → Economy → Special rupee drop %** applies to Light Arrow bonuses and rupees from Like Likes, Wallmasters, Floormasters, the Takkuri and Dodongos in Termina Field, and ReDeads in Ikana Castle. Each rupee gets one roll. It defaults to 100% and leaves stolen items alone.
 - **Reduce Curiosity Shop payouts** sets offers for water, bugs and fish to 5 rupees, potions, milk and fairies to 10, and Poes to 25. Other offers stay the same.
-- **Difficulty → Economy → Reduce Light Arrow rewards** changes the 50-rupee bonus drop to a 5-rupee blue rupee. The rupee drop rate still applies. This option defaults to off and takes effect immediately.
+- **Difficulty → Economy → Reduce Light Arrow rewards** changes the 50-rupee bonus drop to a 5-rupee blue rupee. Both amounts use only the special rupee drop rate. This option defaults to off and takes effect immediately.
 - Optional harder Deku Playground with a 45-second target on all three days and 25% faster platforms.
 - Optional shorter time limits at Honey & Darling's Shop. You get 30 seconds for Bombchu Gallery (Day 1), 25 for Basket Bomb (Day 2), and 17 for Target Shooting (Day 3).
 - Optional harder Town Shooting Gallery. Each game shuffles the 15 waves and keeps their original Octorok positions. Octoroks dive one second sooner, with the usual one-second gap between waves. You get 60 seconds before penalties.

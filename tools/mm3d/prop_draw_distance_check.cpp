@@ -27,6 +27,8 @@ int main(int argc,char** argv) {
         assert(Eligible(*m.Read(0x68d160)));
         assert(m.Read(0x6784fc)==0x600a1u && m.Read(0x678504)==0x143u); // zelda2_gs
         assert(m.Read(0x68a0b4)==0x60067u && m.Read(0x68a0bc)==0x12au); // zelda2_bombiwa
+        assert(m.Read(0x68a258)==0x6009au && m.Read(0x68a260)==0x1b9u); // zelda2_comb
+        assert(Eligible(*m.Read(0x68a258)));
         assert(m.Read(0x65e000)==0x1014du && m.Read(0x65e008)==0x1a5u); // lotus
         assert(m.Read(0x68ceb4)==0x701b2u && m.Read(0x68cebc)==0x170u); // owl statue
         assert(m.Read(0x671ce8)==0xb0006u && m.Read(0x671cf0)==0xcu);   // chest
@@ -59,7 +61,7 @@ int main(int argc,char** argv) {
     const U32 original=std::bit_cast<U32>(1200.f);
     for(unsigned category=0;category<12;++category)for(unsigned id=0;id<0x300;++id) {
         const U32 header=id|(category<<16)|0xff000000;
-        const bool expected=(category==6&&(id==0x65||id==0x67||id==0xa1||id==0x10a||id==0x78||id==0x7c||id==0x1cb))||
+        const bool expected=(category==6&&(id==0x65||id==0x67||id==0x78||id==0x7c||id==0x9a||id==0xa1||id==0x10a||id==0x1cb))||
                             (category==1&&id==0x11b)||(header&0xffffff)==0x1014d||
                             (header&0xffffff)==0x70145||(header&0xffffff)==0x80146||
                             (header&0xffffff)==0x701b2||(header&0xffffff)==0xb0006;

@@ -3,19 +3,9 @@
 
 #include "mm3d/classic_saving.h"
 #include "mm3d/guest_addresses.h"
-#include "mm3d/menu_sound.h"
-#include "mm3d/prompt_text.h"
-#include "mm3d/native_menu_rate.h"
+#include "mm3d/native_popup.h"
 
 namespace MM3D::PauseQuit {
-
-// File select resolves Joker.Main.PopupWindow in the common layout archive and
-// creates a fresh instance. Its mode 10 is the native red No / blue Yes layout.
-constexpr std::uint32_t LayoutManager = 0x7cdc9c, ResourceName = 0x5b6594;
-constexpr std::uint32_t Find = 0x16a014, Create = 0x16962c, Release = 0x169634;
-constexpr std::uint32_t SetMessage = 0x5ffd3c, SetMode = 0x5ffd4c;
-constexpr std::uint32_t Open = 0x5ff6d4, SetCursor = 0x5ff488, Tick = 0x161ae8;
-constexpr unsigned EraseQuestion = 0x5724;
 
 inline std::string Warning(unsigned language) {
     constexpr PromptText::Entry warnings{
@@ -29,24 +19,7 @@ inline std::string Warning(unsigned language) {
          "Выйти из игры?\nНесохранённый прогресс\nбудет потерян.",
          "Wyjść z gry?\nUtracisz niezapisane postępy.",
          "؟ﺝﻭﺮﺨﻟﺍ ﺪﻳﺮﺗ ﻞﻫ\n.ﻅﻮﻔﺤﻤﻟﺍ ﺮﻴﻏ ﻡﺪﻘﺘﻟﺍ ﺪﻘﻔﺘﺳ", "退出游戏？\n未保存的进度将会丢失。"}};
-    auto lines = PromptText::Translate(language, warnings);
-    std::string message;
-    for (;;) {
-        const auto end = lines.find('\n');
-        const auto line = lines.substr(0, end);
-        if (language == 1)
-            message.append(PromptText::JapaneseSpan(line));
-        else
-            message.append(line);
-        message.push_back(0x7f);
-        if (message.size() % 2)
-            message.push_back(0); // align the GMSG command
-        message.push_back(end == lines.npos ? 0 : 1);
-        message.push_back(0);
-        if (end == lines.npos)
-            return message;
-        lines.remove_prefix(end + 1);
-    }
+    return PopupWindow::Encode(language, warnings);
 }
 
 // Restoration keeps these widgets alive across title returns. Reapply its
@@ -76,31 +49,6 @@ void ResetGameplayHud(Memory& memory) {
     }
 }
 
-template <class Memory>
-bool NativeCodeMatches(Memory& memory) {
-    for (auto [address, word] : std::array<std::pair<std::uint32_t, std::uint32_t>, 17>{
-             {{ResourceName, 0x656b6f4a},
-              {ResourceName + 12, 0x7075706f},
-              {0x5b64c0, 0xebeeced3},
-              {0x5ba518, 0xebeebc43},
-              {0x5ba2c0, 0xebeebcdb},
-              {MenuSound::TextArgument, 0xe1a01005},
-              {SetMessage, 0xe5900178},
-              {0x1b87b0, LayoutManager},
-              {0x5ffde8, 0x61eec8},
-              {0x61eec8 + 10 * 4, 2},
-              {0x61ee60 + 10 * 8, 1},
-              {0x61ee64 + 10 * 8, 2},
-              {Open, 0xe92d4070},
-              {SetCursor, 0xe92d4070},
-              {Tick, 0xe92d4030},
-              {0x5ffb30, 0xe92d4fff},
-              {0x5ffd10, 0xeeb00a69}}})
-        if (memory.Read(address) != word)
-            return false;
-    return true;
-}
-
 struct NativePopup {
     using U32 = std::uint32_t;
     enum class Step {
@@ -116,28 +64,17 @@ struct NativePopup {
         ResumePlay
     };
     Step step{};
-    U32 layout{}, page{}, stack{}, text_span{}, text_size{}, returning_play{};
+    U32 layout{}, page{}, returning_play{};
+    PopupWindow::Message message;
     std::uint64_t generation{};
-    bool visible{}, supplied{};
+    bool visible{};
 
-    // Override only the local message span on this popup's SetMessage call.
-    // File select and the global message archive retain their own question.
     template <class Memory, class Registers>
     void TextArgument(Memory& memory, Registers& regs) {
-        regs[1] = regs[5]; // displaced MOV
-        if (step != Step::Bound || regs[9] != EraseQuestion ||
-            regs[4] != memory.Read(LayoutManager + 0xc4) || regs[13] >= text_span ||
-            stack - regs[13] > 4096)
-            return;
-        const U32 span = text_span;
-        const auto decoder = memory.Read(regs[5]);
-        if (!decoder || !*decoder)
-            return;
-        memory.Write(span, *decoder);
-        memory.Write(span + 4, span + 12);
-        memory.Write(span + 8, text_size);
-        regs[1] = span;
-        supplied = true;
+        if (step == Step::Bound)
+            message.TextArgument(memory, regs);
+        else
+            regs[1] = regs[5]; // displaced MOV
     }
 
     template <class Registers>
@@ -154,6 +91,7 @@ struct NativePopup {
     // as file select. Each returns here before the menu loop can advance.
     template <class Memory, class Registers, class FloatRegisters>
     bool Update(Memory& memory, Registers& regs, FloatRegisters& fp) {
+        using namespace PopupWindow;
         if (regs[4] != GuestAddress::ScreenContext)
             return false;
         const auto view = prompt.Snapshot();
@@ -186,7 +124,7 @@ struct NativePopup {
                 Call(regs, Step::Found, Find, LayoutManager + 4, ResourceName);
                 return true;
             }
-            if (((memory.Read(layout + 0x174).value_or(0) >> 8) & 255) == 4) {
+            if (PopupWindow::Phase(memory, layout) == 4) {
                 prompt.EnableChoices();
                 if (memory.Read(layout + 0x208) != U32(view.yes)) {
                     memory.Write(layout + 0x208, U32(view.yes));
@@ -212,36 +150,21 @@ struct NativePopup {
             }
             // The game parses the warning and builds glyphs in its own text pane.
             const auto warning = Warning(PromptText::Language(memory));
-            text_size = static_cast<U32>(warning.size());
-            stack = regs[13];
-            text_span = stack - ((12 + text_size + 7) & ~7u);
-            if (!NativeInventory::LayoutNamed(memory, layout, "PopupWindow") ||
-                memory.Read(layout) != NativeMenuRate::PopupVtable ||
-                !memory.Read(layout + 0x178).value_or(0) || !memory.Read(text_span) ||
-                !memory.Read(stack - 4)) {
+            if (!message.Prepare(memory, regs, layout, warning)) {
                 prompt.Cancel();
                 step = Step::Idle;
                 return false;
             }
-            regs[13] = text_span;
-            for (unsigned i = 0; i < text_size; i += 4) {
-                U32 word = 0;
-                for (unsigned j = 0; j < 4 && i + j < text_size; ++j)
-                    word |= U32(static_cast<unsigned char>(warning[i + j])) << (8 * j);
-                memory.Write(regs[13] + 12 + i, word);
-            }
-            supplied = false;
             Call(regs, Step::Bound, SetMessage, layout, EraseQuestion);
             return true;
         }
         case Step::Bound:
-            regs[13] = stack;
-            if (!regs[0] || !supplied) {
+            if (!message.Finish(regs)) {
                 prompt.Cancel();
                 step = Step::Idle;
                 return false;
             }
-            Call(regs, Step::Configured, SetMode, layout, 10);
+            Call(regs, Step::Configured, SetMode, layout, YesNo);
             return true;
         case Step::Configured:
             Call(regs, Step::Opened, Open, layout);
@@ -297,7 +220,7 @@ struct NativePopup {
             return true;
         }
         }
-        const U32 phase = (memory.Read(layout + 0x174).value_or(0) >> 8) & 255;
+        const U32 phase = PopupWindow::Phase(memory, layout);
         // Match file select's faster entrance while the cursor keeps its native rhythm.
         const float speed = phase >= 1 && phase <= 3 ? 2.f : 1.f;
         fp[0] = std::bit_cast<U32>(speed / NativeMenuRate::TargetHz());
@@ -307,25 +230,8 @@ struct NativePopup {
 
     template <class Memory>
     void Queue(Memory& memory, U32 manager, U32 screen) const {
-        if (screen != 3 || !visible || !layout ||
-            memory.Read(GuestAddress::CurrentPagePointer) != page ||
-            memory.Read(layout) != NativeMenuRate::PopupVtable)
-            return;
-        // Last priority on the top screen, after all the pause-page layouts.
-        const U32 queue = memory.Read(manager + 20).value_or(0);
-        if (!NativeInventory::Pointer(queue, 0x848))
-            return;
-        const U32 count = memory.Read(queue + 0x840).value_or(32);
-        const U32 total = memory.Read(queue + 0x844).value_or(512);
-        if (count >= 32 || total >= 512)
-            return;
-        const U32 bucket = queue + 4 + 15 * 0x80;
-        for (U32 i = 0; i < count; ++i)
-            if (memory.Read(bucket + 4 * i) == layout)
-                return;
-        memory.Write(bucket + 4 * count, layout);
-        memory.Write(queue + 0x840, count + 1);
-        memory.Write(queue + 0x844, total + 1);
+        if (visible && memory.Read(GuestAddress::CurrentPagePointer) == page)
+            PopupWindow::Queue(memory, manager, screen, layout);
     }
 };
 } // namespace MM3D::PauseQuit

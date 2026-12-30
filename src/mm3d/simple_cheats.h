@@ -172,6 +172,7 @@ inline constexpr std::array<Ammo, 7> Ammunition{
      {"Infinite Powder Kegs", 0x77539c, 0x775360, 12, 99}}};
 
 inline std::atomic<U32> pending{0}, continuous{0};
+constexpr U32 InfiniteMagicMask = 1u << 8;
 inline std::atomic<bool> ready{false};
 inline std::atomic<bool> dungeon_ready{false};
 inline std::atomic<bool> moon_jump{false};
@@ -672,7 +673,7 @@ void Tick(Memory& memory, bool supported_title) {
         }
     if (held & (1u << 7))
         Apply(memory, Heal);
-    if (held & (1u << 8))
+    if (held & InfiniteMagicMask)
         FillMagic(memory);
     if (requests)
         result = 1;

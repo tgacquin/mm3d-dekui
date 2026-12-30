@@ -19,6 +19,9 @@ constexpr std::array<U32, 24> Code{
 constexpr U32 AfterPageUpdate = 0x104e54, InventoryCloseCall = 0x5c2864;
 constexpr U32 UpdateSVC = 0xfffe84, InventorySVC = 0xfffe85, CloseEffect = 0x0100076d,
               PlayEffect = 0x2006e4;
+constexpr U32 RewindSaveCaller = 0x7d1b14, QuestClear = 0x010007dd;
+constexpr U32 SequenceReady = 0x5d2a08, SequenceSVC = 0xffdf81;
+constexpr U32 SaveChimeTick = 47;
 constexpr U32 StartOptions = 0x19825c, HoldOptions = 0x198080, StartSVC = 0xfffe86;
 constexpr U32 TextArgument = 0x1b8cdc, TextSVC = 0xfffe87;
 constexpr U32 ActiveCloseVoice = 0x198044, CloseVoiceSVC = 0xffdf80;
@@ -34,6 +37,8 @@ bool ReturnPanelCodeMatches(Memory& memory) {
 }
 
 inline U32 Instruction(U32 pc, U32 word) {
+    if (pc == SequenceReady && word == 0xe320f000)
+        return 0xef000000 | SequenceSVC;
     if (pc == ActiveCloseVoice && word == 0xe59000ac)
         return 0xef000000 | CloseVoiceSVC;
     if (pc == ReturnPanelOpen && word == 0xebf1041b)
@@ -142,29 +147,71 @@ void ResolveCloseVoice(Memory& memory, Registers& regs) {
     }
 }
 
+// Check the StartSound frame, ReadSeqSoundInfo and the downstream track
+// allocation before replacing the NOP between the result check and its branch.
+template <class Memory>
+bool SequenceCodeMatches(Memory& memory) {
+    constexpr std::pair<U32, U32> signature[] = {
+        {0x5d1f70, 0xe59d70e0}, {0x5d21a4, 0xe5d71004}, {0x5d21a8, 0xe58d1084},
+        {0x5d21ac, 0xe5971008}, {0x5d21b0, 0xe58d1080}, {0x5d29f4, 0xe5940004},
+        {0x5d29f8, 0xe59d10ac}, {0x5d29fc, 0xe28d2018}, {0x5d2a00, 0xebeeb694},
+        {0x5d2a04, 0xe3500000}, {SequenceReady, 0xe320f000}, {0x5d2a0c, 0x0a00002e},
+        {0x1995e0, 0xe5840000}, {0x1995e4, 0xe5950008}, {0x1995e8, 0xe5840014},
+        {0x5d357c, 0xe59a0014}, {0x5d3580, 0xe58d0084}, {0x5d391c, 0xe59d2084},
+    };
+    for (auto [pc, word] : signature)
+        if (memory.Read(pc) != word)
+            return false;
+    return true;
+}
+
+template <class Memory, class Registers>
+void FilterSaveChime(Memory& memory, const Registers& regs) {
+    const U32 sp = regs[13];
+    if (!regs[0] || !Pointer(sp, 0xe4) || memory.Read(sp + 0xac) != QuestClear ||
+        memory.Read(sp + 0x80) != SaveChimeTick || memory.Read(sp + 0x84) != 1)
+        return;
+    const U32 options = memory.Read(sp + 0xe0).value_or(0);
+    if (!Pointer(options, 0x40) || memory.Read(options + 0x3c) != RewindSaveCaller)
+        return;
+
+    // Seeking past the stamp leaves a second hit two ticks into the chime.
+    // Keep setup (0) and voices (2–4) in this launch's local sequence info.
+    constexpr U32 QuestClearLabel = 0x1519, AllTracks = 0x3f, ChimeTracks = 0x1d;
+    const U32 info = sp + 0x18;
+    if (memory.Read(info) == QuestClearLabel && memory.Read(info + 0x14) == AllTracks)
+        memory.Write(info + 0x14, ChimeTracks);
+}
+
 // Both PlayEffect paths have already loaded the handle and finished using their
 // three local stack words. StartSound consumes the flagged options synchronously.
 template <class Memory, class Registers>
 void StartOptionsForCue(Memory& memory, Registers& regs) {
     regs[3] = 0; // displaced MOV r3,#0 (default start options)
-    if (regs[6] != CloseEffect)
+    if (regs[6] != CloseEffect && regs[6] != QuestClear)
         return;
     const U32 sp = regs[13];
     if (!Pointer(sp, 0x40))
         return;
     const auto caller = memory.Read(sp + 0x3c);
-    if (caller != AfterPageUpdate + 4 && caller != 0x5a5824) {
-        // Event Notes and Schedule request gameplay and play this effect in the
-        // same input handler. Some paths tail-call PlayEffect with the caller's LR.
-        if (!NotebookExit(memory))
+    U32 tick;
+    if (regs[6] == QuestClear) {
+        if (caller != RewindSaveCaller)
             return;
+        // Skip the notebook stamp and all lead-in. The first chime voice
+        // starts after rests of 40, 5 and 2 ticks in JokerSound.
+        tick = SaveChimeTick;
+    } else {
+        // Some menu paths tail-call PlayEffect with their caller's LR.
+        if (caller != AfterPageUpdate + 4 && caller != 0x5a5824 && !NotebookExit(memory))
+            return;
+        tick = 12; // both menu-close tracks rest for twelve ticks
     }
 
-    // The original close sequence rests for twelve ticks on both tracks.
-    // The native seek executes their setup before the first audible tick.
+    // Native seek executes the sequence setup before the first audible tick.
     memory.Write(sp, 1);     // enable start offset only
     memory.Write(sp + 4, 1); // StartOffsetType::Tick
-    memory.Write(sp + 8, 12);
+    memory.Write(sp + 8, tick);
     regs[3] = sp;
 }
 

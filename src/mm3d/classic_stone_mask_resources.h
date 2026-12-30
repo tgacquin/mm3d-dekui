@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <string_view>
-#include "mm3d/classic_bomber_dialogue.h"
+#include "mm3d/classic_fan_dialogue.h"
 #include "mm3d/classic_stone_mask.h"
 #include "mm3d/region.h"
 #include "mm3d/scene_resources.h"
@@ -126,7 +126,7 @@ inline Text Localize(U32 language) {
 
 // Keep each message in its original allocation. PAL variant tables, other
 // quests and the Classic Bombers expansion all retain their existing offsets.
-inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
+inline bool PrepareLocalized(Bytes& data, U32 language, bool verified, FanText::Language fan) {
     using namespace ClassicBombers;
     const auto* archive = FindArchive(language);
     if (!archive || data.size() < Header || Read(data, 12) != language ||
@@ -136,7 +136,10 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
     if ((count != OriginalCount && count != Count) || data.size() < Header + count * Stride)
         return false;
 
-    const Text text = Localize(language);
+    const auto local = [fan](U32 id) { return ClassicFan::Text(id, fan); };
+    const Text text = fan ? Text{local(0x1474), local(0x147a), local(0x1480), local(0x20b5),
+                                 local(0x521c), local(0x50f0), local(0x51bd)}
+                          : Localize(language);
     Bytes road;
     unsigned changed = 0;
     for (U32 row = Header; row < Header + count * Stride; row += Stride) {
@@ -175,7 +178,11 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
         if (start < Header + count * Stride || start > data.size() || size > data.size() - start ||
             size < 10)
             return false;
-        const auto first = data.begin() + start, last = first + size;
+        const auto length = ResourceBytes::MessageSize(data, start, size);
+        if (length < 10 || (Read(data, start + length - 4, 2) != 0x7f &&
+                            data[start + length - 3] != 0x7f))
+            return false;
+        const auto first = data.begin() + start, last = first + length;
         Bytes replacement;
         if (id == 0x014e) {
             road.assign(first, last);
@@ -186,7 +193,7 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
             // page sends the player there to look for a Clock Town soldier.
             constexpr std::uint8_t next[]{0x7f, 0, 2, 0};
             const auto page = std::search(first, last, std::begin(next), std::end(next));
-            if (page == last || page - first < 4 || Read(data, start + size - 8, 2) != 0x2b)
+            if (page == last || page - first < 4 || Read(data, start + length - 8, 2) != 0x2b)
                 return false;
             replacement.assign(first, page - 4);
             replacement.insert(replacement.end(), last - 8, last);
@@ -244,5 +251,8 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
         ++changed;
     }
     return changed == 9;
+}
+inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
+    return PrepareLocalized(data, language, verified, FanText::Off);
 }
 } // namespace MM3D::ClassicStoneMask

@@ -623,6 +623,7 @@ struct Hook {
     Bounds resting_heart, rupee_icon;
     RupeeBounce rupee_bounce;
     Bounds clock_bounds; // Hud2 draws the carrots separately from Hud's clock.
+    std::optional<std::uint64_t> last_final_minute;
     Bounds countdown_bounds;
     U32 countdown_carrot_row = 0;
 
@@ -1137,11 +1138,18 @@ struct Hook {
     N64Clock::View ReadN64Clock(Memory& memory, const Find& find) {
         const auto day = memory.Read(DeathPenalties::Day),
                    time_word = memory.Read(DeathPenalties::Time);
-        if (!day || *day < 1 || *day > 4 || !time_word)
+        if (!day || !time_word)
             return {};
-        // NativeMoonCrash sets day 4 and time 0x400a before the HUD fades.
-        // Hold the dial at zero without treating ordinary day 3 dawn as expiry.
-        const bool cycle_expired = *day == 4;
+        // The day, time and HUD can change on separate frames at moon crash.
+        // Bridge only the rollover from the last minute, never a fresh day 3 dawn.
+        const auto frame = guest_frames.load();
+        const auto ticks = *time_word & 0xffffu;
+        const bool rolling = last_final_minute && frame - *last_final_minute <= 2;
+        const bool cycle_expired = *day == 4 ||
+            (rolling && (*day == 0 || *day == 1 ||
+                         (*day == 3 && ticks >= 0x4000 && ticks < 0x4100)));
+        if (!cycle_expired && (*day < 1 || *day > 3))
+            return {};
         const auto regular_timer = find("game_timer_g"), final_hours_timer = find("last_timer_g");
         const auto visible = [&](U32 node) {
             return node && (memory.Read(node + 0xd4).value_or(0) & 1);
@@ -1165,6 +1173,13 @@ struct Hook {
         const float opacity = std::max(alpha(regular_timer, find("timer_decoration_g")),
                                        alpha(final_hours_timer, find("last_counter_g")));
         const bool drawable = opacity > 0 && clock_bounds.Valid();
+        const float visibility =
+            NativeStartup::TopVisibility(memory, NativeStartup::CoverColors::BlackOrWhite);
+        constexpr auto final_minute = 0x4000u - 46u; // 65536 ticks per day
+        if (*day == 4 || (*day == 3 && ticks >= final_minute && ticks < 0x4000))
+            last_final_minute = frame;
+        else if (!cycle_expired)
+            last_final_minute.reset();
         if (drawable || cycle_expired) {
             HideClockPane(memory, regular_timer);
             HideClockPane(memory, final_hours_timer);
@@ -1180,9 +1195,8 @@ struct Hook {
                 center + X(Clock) + n64_clock_x.load(),
                 clock_bounds.bottom - Bottom() + Y(Clock) + n64_clock_y.load(),
                 N64ClockScale(),
-                opacity *
-                    NativeStartup::TopVisibility(memory, NativeStartup::CoverColors::BlackOrWhite),
-                guest_frames.load(),
+                opacity * visibility,
+                frame,
                 cycle_expired};
     }
 
@@ -1227,6 +1241,8 @@ struct Hook {
             aim_sight.Observe(memory, CurrentGameplay(memory), guest_frames.load(),
                               guest_frame_time_us.load());
         const bool use_n64_clock = hud && N64Clock::enabled.load();
+        if (hud && !use_n64_clock)
+            last_final_minute.reset();
         std::vector<Write> unused;
         std::vector<U32> nodes;
         if (!helper.Transform(memory, layout + 8, unused, nodes, {1, 0, 0, 1, 0, 0}))
@@ -1532,6 +1548,10 @@ struct Hook {
             // Convert the native anchor to its positioned, reference-size location.
             pivot_x = mapping.xx * pivot_x + mapping.tx;
             pivot_y = mapping.yy * pivot_y + mapping.ty;
+            // Carrots are drawn by Hud2, so use the active display directly.
+            const bool n64_carrots = g.part == Carrots && N64Clock::enabled.load();
+            if (n64_carrots)
+                mapping.ty += n64_carrots_y.load();
             if (g.part == Carrots && clock_bounds.Valid()) {
                 // Zoom the gap along with the artwork. Use the clock's current
                 // settings even when Hud2 draws first after a slider change.
@@ -1541,7 +1561,7 @@ struct Hook {
                 clock.ty += Y(Clock);
                 pivot_x = clock.xx * (clock_bounds.left + clock_bounds.right) * .5f + clock.tx;
                 pivot_y = clock.yy * clock_bounds.bottom + clock.ty;
-                if (OverlapsCountdown(b, mapping, clock)) {
+                if (!n64_carrots && OverlapsCountdown(b, mapping, clock)) {
                     countdown_carrot_row = g.roots.front();
                     mapping.ty += carrots_final_hours_y.load();
                 }

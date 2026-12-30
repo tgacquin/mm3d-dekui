@@ -23,7 +23,7 @@ struct Sprites {
     };
 
     // N64 Rice texture IDs, in Sprite order. The clock uses 12 in place of 0.
-    // Scope these aliases to the game's dedicated dekui-clock folder.
+    // Scope these aliases to the game's dedicated n64-clock-hd folder.
     static QString RiceFile(int i) {
         static constexpr const char* ids[] = {
             "9B964006", "C453BD2B", "462949A7", "A3C9D775", "87315E8F", "F1B3E7A5", "2D63FD92",

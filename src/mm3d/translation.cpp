@@ -574,7 +574,7 @@ static void Localize(Pack& pack, const QString& root, FanText::Language language
             archive = Prepare(bytes, slot, dialogue, language, popups);
             if (ClassicWell::requested) {
                 ResourceBytes::Bytes copy(bytes.begin(), bytes.end());
-                if (ClassicWell::PrepareClues(copy, slot, true, true) && copy.size() <= MaxFile) {
+                if (ClassicWell::PrepareClues(copy, slot, true, true, language) && copy.size() <= MaxFile) {
                     bytes = QByteArray(reinterpret_cast<const char*>(copy.data()), copy.size());
                     archive.archive_size = U32(bytes.size());
                 }

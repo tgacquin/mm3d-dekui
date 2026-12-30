@@ -49,6 +49,8 @@ struct Replay {
         poses{};
     float uniform_delta{};
     Matrix camera{};
+    std::optional<std::array<float, 4>> head_tip; // Native and replay NDC, before recovery
+    bool head_recovered{};
 };
 
 inline std::mutex mutex;
@@ -280,8 +282,13 @@ inline void Observe(Draw draw) {
 
 bool Export(const std::string& path);
 
+// Keep the close Zora head draw at full rate to catch single-frame jumps.
+inline bool SampleReplay(std::uint64_t frame, unsigned vertices) {
+    return frame % 10 < 3 || vertices == 1800;
+}
+
 inline void ObserveReplay(const Replay& replay) {
-    if (!Recording() || replay.frame % 10 >= 3)
+    if (!Recording() || (replay.frame % 10 >= 3 && !replay.head_tip))
         return;
     const std::scoped_lock lock{mutex};
     if (!active)

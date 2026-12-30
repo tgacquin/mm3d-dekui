@@ -7,6 +7,7 @@
 namespace MM3D::AimReticle {
 
 using ThirdPersonAim::AimState;
+using ThirdPersonAim::AimUse;
 using ThirdPersonAim::U32;
 using Frame = std::uint64_t;
 constexpr U32 ReleasePC = 0x1ef118, ReleaseSVC = 0xfffb7b;
@@ -323,7 +324,7 @@ struct Sight {
         if (!ready.load() &&
             (memory.Read(player + 0x1fc).value_or(0) >> 24) == ThirdPersonAim::HumanForm)
             LoadArt(memory, game);
-        const auto current = ThirdPersonAim::Current(memory, game, player);
+        const auto current = ThirdPersonAim::Current(memory, game, player, AimUse::Reticle);
         if (aim != current)
             drawn_since_us = -1;
         aim = current;
@@ -421,7 +422,7 @@ struct Sight {
         projectile = 0;
         drawn_since_us = -1;
         if (!ThirdPersonAim::enabled.load() || now - frame > 2 || !Pointer(game) ||
-            !Pointer(player) || ThirdPersonAim::Current(memory, game, player) != aim ||
+            !Pointer(player) || ThirdPersonAim::Current(memory, game, player, AimUse::Reticle) != aim ||
             !MatchesProjectile(memory, player, held)) {
             visible_frame.store(Hidden);
             return;

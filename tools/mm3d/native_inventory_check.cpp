@@ -5410,6 +5410,88 @@ void DungeonMapChecks() {
     for(unsigned i=0;i<D::PCs.size();++i){auto inst=D::Instruction(D::PCs[i],D::Words[i]);assert((inst>>28)==(D::Words[i]>>28));assert((inst&0xffffff)==D::FirstSVC+i);}
     D::Apply(D::Options{});
 }
+void HeaderShadowChecks() {
+    namespace Header = MM3D::SubmenuHeader;
+    const bool previous = bar_header_shadow.exchange(true);
+    const float depth = bar_shadow_depth.exchange(6), opacity = bar_shadow_opacity.exchange(.5f);
+    for (const char* name : {"MenuItem", "MenuMask"}) {
+        Memory m;
+        Hook inv;
+        const auto set = [&](U32 at, float v) { m.words[at] = std::bit_cast<U32>(v); };
+        const auto get = [&](U32 at) { return std::bit_cast<float>(m.words.at(at)); };
+        const auto plate = [&](const char* label, float x, float y, float w, float h) {
+            const auto node = m.Widget(label, x, y), geo = m.Alloc(0x7c);
+            m.words[node + 0x28] = geo;
+            m.words[geo + 4] = 6;
+            set(geo + 0x20, w);
+            set(geo + 0x24, h);
+            set(node + 0x134, .8f);
+            return node;
+        };
+        inv.inventory_page = inv.frame_bar = inv.bar_ready = true;
+        inv.panel = m.Layout(name);
+        inv.routed = {inv.panel};
+        inv.pass = 3;
+        inv.row_x = 10;
+        inv.row_y = 26;
+        inv.row_scale = .5f;
+        const auto all = m.Widget("all"), attach = m.Widget("right_item_set_l");
+        m.Children(inv.panel + 8, {all});
+        std::vector<U32> branches{attach};
+        while (branches.size() < 9)
+            branches.push_back(m.Widget("unused"));
+        m.Children(all, branches);
+        const auto strip = m.Layout("ItemIconSet2"), group = m.Widget("all");
+        m.words[attach + 0x20] = strip;
+        m.Children(strip + 8, {group});
+        const auto left = plate("panel_base_r0", 256, 0, 64, 120);
+        const auto right = plate("panel_base_r1", 256, 120, 64, 120);
+        const auto shadow = plate("shadow_pane01", 240, 0, 16, 240);
+        const auto stone = m.Widget("btn_corner01_g"), icon = m.Widget("disp_1_pane");
+        m.Children(group, {icon, stone, left, right, shadow});
+        const auto list = m.words[group + 0x14];
+        const auto header = m.Layout("SubMenuTitle"), title = m.Widget("all");
+        const auto base = plate("menu_title_base", 0, 0, 400, 26);
+        m.Children(header + 8, {title});
+        m.Children(title, {base});
+        const auto manager = m.Alloc(0x24), queue = m.Alloc(0x848);
+        m.words[manager + 8] = queue;
+        m.Queue(queue, {header});
+        m.words[header + 0x154] = m.words[title + 0x14];
+        m.words[header + 0x158] = 1;
+        inv.ReadHeaderTransition(m, manager);
+        assert(inv.transition_header == header);
+        for (bool on : {true, false}) {
+            bar_header_shadow = on;
+            for (float slide : {0.f, -10.f}) {
+                inv.slide_active = slide != 0;
+                inv.bar_slide_y = slide;
+                const auto original = m.words;
+                inv.Begin(m, inv.panel);
+                assert(!(m.words.at(shadow + 0xd4) & 1));
+                const auto before = m.words;
+                Header::Draw(m, inv, inv.panel);
+                if (on) {
+                    assert(m.words.at(shadow + 0xd4) & 1);
+                    assert(m.words.at(list) == icon && m.words.at(list + 4) == stone);
+                    assert(m.words.at(list + 8) == shadow && m.words.at(list + 12) == left &&
+                           m.words.at(list + 16) == right);
+                    assert(get(shadow + 0xfc) == 26 + slide && get(shadow + 0xf0) == 6);
+                    assert(get(shadow + 0x134) == .4f);
+                } else {
+                    assert(m.words == before);
+                }
+                inv.End(m);
+                assert(m.words == original);
+            }
+        }
+        bar_header_shadow = true;
+    }
+    bar_header_shadow = previous;
+    bar_shadow_depth = depth;
+    bar_shadow_opacity = opacity;
+}
+
 void InventoryShadowChecks() {
     namespace Tabs=MM3D::MenuTabs;
     for(const std::string_view name:{"MenuItem","MenuMask","MenuCollect"}) {
@@ -5528,6 +5610,60 @@ void InventoryShadowChecks() {
         inv.drawn_brown_tiles={};
         assert(shadow.PauseRoot(m,inv,inv.panel,sp,inv.panel+8,{})==inv.panel+8);
         shadow.pause_scratch.End(m);assert(m.words==original);
+
+        if (!gear)
+            continue;
+        const auto plate = VisiblePath(m, slots, {"right_base_pane"});
+        const auto icons = std::array{m.Widget("icon_event00_l"), m.Widget("icon_event01_l"),
+                                      m.Widget("icon_event02_l"), m.Widget("icon_event03_l")};
+        m.Children(slots, {icons[0], icons[1], icons[2], icons[3], plate});
+        const auto header = m.Layout("SubMenuTitle"), title = m.Widget("all");
+        const auto base = m.Widget("menu_title_base");
+        geometry(base, 400, 28);
+        m.Children(header + 8, {title});
+        m.Children(title, {base});
+        const auto manager = m.Alloc(0x24), queue = m.Alloc(0x848);
+        m.words[manager + 8] = queue;
+        m.Queue(queue, {header});
+        m.words[header + 0x154] = m.words[title + 0x14];
+        m.words[header + 0x158] = 1;
+        const bool old_horizontal = MM3D::GearMenu::horizontal.exchange(true);
+        const bool old_shadow = bar_header_shadow.exchange(true);
+        const float old_depth = bar_shadow_depth.exchange(6);
+        const float old_opacity = bar_shadow_opacity.exchange(.5f);
+        inv.frame_bar = false;
+        inv.ReadHeaderTransition(m, manager);
+        assert(inv.transition_header == header);
+        const auto before = m.words;
+        // The panel starts two pixels below the header. Keep the remaining
+        // four pixels of the fade, without restarting it or shading the icons.
+        assert(shadow.PauseRoot(m, inv, inv.panel, sp, inv.panel + 8, {}) != inv.panel + 8);
+        const auto children = m.words.at(slots + 0x14);
+        assert(m.words.at(slots + 0x18) == 6 && m.words.at(children + 20) == plate);
+        for (unsigned i = 0; i < icons.size(); ++i)
+            assert(m.words.at(children + i * 4) == icons[i]);
+        const auto fade = m.words.at(children + 16);
+        assert(get(fade + 0xec) == 20 && get(fade + 0xe0) == 40);
+        assert(get(fade + 0xfc) == 30 && get(fade + 0xf4) == 4);
+        assert(get(fade + 0x118) * 256 == 6.5f && get(fade + 0x114) * 256 == 8);
+        assert(get(fade + 0x134) == .4f);
+        assert(shadow.pause_scratch.End(m) == sp && m.words == before);
+        const auto no_fade = [&] {
+            assert(shadow.PauseRoot(m, inv, inv.panel, sp, inv.panel + 8, {}) == inv.panel + 8);
+            assert(!shadow.pause_scratch.End(m) && m.words == before);
+        };
+        bar_header_shadow = false;
+        no_fade();
+        bar_header_shadow = true;
+        inv.gear_horizontal = false;
+        no_fade();
+        inv.gear_horizontal = true;
+        bar_shadow_depth = 2;
+        no_fade();
+        bar_header_shadow = old_shadow;
+        bar_shadow_depth = old_depth;
+        bar_shadow_opacity = old_opacity;
+        MM3D::GearMenu::horizontal = old_horizontal;
     }
 }
 void ExpandedPanelShadowChecks() {
@@ -5996,6 +6132,63 @@ void NotebookLastColorChecks() {
     }
     Rows::fade_last_event_color=false;
 }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+void NotebookReplayChecks() {
+    namespace Rows = MM3D::NotebookRows;
+    Memory m;
+    Rows::Hook rows;
+    const U32 owner = m.Alloc(0x800), sp = m.Alloc(128);
+    rows.observed_owner = owner;
+    rows.layout = m.Layout("UpQuestlist");
+    m.Write(owner + 0x34, rows.layout);
+    m.Write(owner + 0x70, 14u << 24);
+    m.Write(owner + 0x254, 0x703); // row seven selected, window starts at three
+    const auto idle = [&](long long now, bool active = true) {
+        std::array<U32, 16> r{};
+        r[4] = owner;
+        r[13] = sp;
+        const auto before = m.words;
+        rows.ReplayIdle(m, r, active, now);
+        assert(m.words == before && r[4] == owner && r[13] == sp);
+        if (r[15] == Rows::IdleResume) {
+            assert(r[14] == 0 && r[0] == 0);
+            return -1;
+        }
+        assert(r[15] == Rows::EnterPC - 8 && r[14] == Rows::IdleResume);
+        assert(r[0] == owner && r[2] == 255);
+        return int(r[1]);
+    };
+    assert(idle(1000) == -1);
+    Rows::replay_until = 16000;
+    assert(idle(1000, false) == -1);
+    m.Write(owner + 0x254, 0x700);
+    assert(idle(1000) == -1); // no row behind the banner
+    m.Write(owner + 0x254, 0x703);
+    m.Write(owner + 0x258, 1);
+    assert(idle(1000) == -1); // still scrolling
+    m.Write(owner + 0x258, 0);
+    assert(idle(1000) == 1 && idle(1349) == -1 && idle(1350) == 0);
+    assert(idle(1700) == 1 && idle(16000) == -1 && Rows::replay_count == 3);
+    Rows::replay_until = 0;
+    Rows::replay_count = 0;
+    // Neither acknowledgement may run on a replay, even after the timeout.
+    for (const bool replay : {true, false}) {
+        const U32 caller = replay ? Rows::IdleResume : 0x5b3790;
+        m.Write(sp + 100, caller);
+        assert(rows.CanMark(m, sp) == !replay);
+        std::array<U32, 16> r{};
+        r[13] = sp + 104 - 16; // tail call after popping the binder frame
+        r[15] = Rows::AcknowledgePC + 4;
+        rows.Acknowledge(m, r);
+        assert(r[15] == (replay ? Rows::AcknowledgePC + 4 : 0x5b4f5c));
+        assert(r[14] == (replay ? 0 : Rows::AcknowledgePC + 4));
+    }
+    rows.phase = Rows::Hook::BindPhase::Binding;
+    rows.bind_sp = sp;
+    assert(!rows.CanMark(m, sp));
+}
+#endif
+
 void NotebookVerticalSelectionChecks() {
     using Rows=MM3D::NotebookRows::Hook;
     Memory m;
@@ -6950,9 +7143,13 @@ int main(int argc,char** argv) {
     NotebookExtendedRowsChecks();
     MM3D::NotebookRows::show_tenth_row=false;
     NotebookLastColorChecks();
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    NotebookReplayChecks();
+#endif
     NotebookVerticalSelectionChecks();
     NotebookCategoryArrowChecks();
     NotebookScrollbarChecks();
+    HeaderShadowChecks();
     InventoryShadowChecks();
     ExpandedPanelShadowChecks();
     DungeonMapShadowChecks();
@@ -7095,6 +7292,19 @@ int main(int argc,char** argv) {
                     Rows::EnterPC-8,Rows::EnterPC-4,Rows::EnterPC,Rows::EnterPC+4,
                     Rows::ExitPC-4,Rows::ExitPC,Rows::ExitPC+4})read(at);
         assert(Rows::CodeMatches(code));
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        for (U32 at : {Rows::IdlePC-4, Rows::IdlePC, Rows::IdleResume, 0x5ab494u,
+                       0x5ab538u, Rows::ExitPC+8, 0x5b21c0u, Rows::AcknowledgePC})
+            read(at);
+        assert(Rows::CodeMatches(code, Rows::IdlePC));
+        assert(Rows::Instruction(Rows::IdlePC, code.words[Rows::IdlePC]) == (0xef000000 | Rows::IdleSVC));
+        assert(Rows::Instruction(Rows::AcknowledgePC, code.words[Rows::AcknowledgePC]) ==
+               (0xef000000 | Rows::AcknowledgeSVC));
+        code.words[Rows::AcknowledgePC] ^= 1;
+        assert(!Rows::CodeMatches(code, Rows::IdlePC));
+        assert(Rows::CodeMatches(code));
+        code.words[Rows::AcknowledgePC] ^= 1;
+#endif
         for(U32 at=Rows::CloseStartPC-8;at<=Rows::CloseStartPC+16;at+=4)read(at);
         assert(Rows::CodeMatches(code,Rows::CloseStartPC));
         code.words[Rows::CloseStartPC+16]^=1;assert(!Rows::CodeMatches(code,Rows::CloseStartPC));

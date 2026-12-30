@@ -16,6 +16,7 @@
 #include "core/hle/kernel/process.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/keyboard_texture.h"
 #include "mm3d/n64_clock.h"
 #include "mm3d/notebook_popup_paper.h"
 #include "mm3d/notebook_popups.h"
@@ -66,6 +67,7 @@ CustomTexManager::CustomTexManager(Core::System& system_)
 
 CustomTexManager::~CustomTexManager() {
 #ifdef ENABLE_MM3D_PRESENTATION
+    std::atomic_store(&MM3D::NameKeyboard::indexed_font, MM3D::NameKeyboard::FontSheetsPtr{});
     MM3D::NotebookPopups::SetPaper({});
 #endif
 }
@@ -144,6 +146,24 @@ void CustomTexManager::FindCustomTextures() {
         }
     }
 #ifdef ENABLE_MM3D_PRESENTATION
+    if (MM3D::Region::Supported(title_id)) {
+        // File-select keys are drawn by the overlay, outside the surface cache.
+        // Resolve the same pack aliases and orientation as in-game text.
+        namespace Keys = MM3D::NameKeyboard;
+        const auto hashes = Keys::FontHashes(use_new_hash);
+        auto sheets = std::make_shared<Keys::FontSheets>();
+        bool loaded = false;
+        for (unsigned page = 0; page < hashes.size(); ++page) {
+            const auto it = material_map.find(hashes[page]);
+            if (it == material_map.end())
+                continue;
+            auto* color = it->second->Map(MapType::Color);
+            if (color && color->LoadFromDisk(flip_png_files) &&
+                color->format == CustomPixelFormat::RGBA8)
+                loaded |= sheets->Load(page, color->width, color->height, color->data);
+        }
+        std::atomic_store(&Keys::indexed_font, Keys::FontSheetsPtr{loaded ? sheets : nullptr});
+    }
     if (MM3D::NotebookPopups::requested) {
         // Resolve once while indexing, even if no notebook screen has opened yet.
         // Use the pack's own aliases and flip setting. The render thread never

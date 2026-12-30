@@ -105,6 +105,11 @@ inline constexpr Edit Edits[] = {
     // The ZR branch in HandleFastTransform is solely for Fierce Deity.
     // Return with the same register set as the routine's other early exits.
     {FixedControls, 0x7d4b5c, 0xe1a03323, 0xe8bd8070},
+    // ShouldUseZoraFastSwim reads held buttons into r3. Return the A bit
+    // directly, before the speed toggle and shoulder overrides. With Zora
+    // disabled the native swim checks replace all calls to this helper.
+    {FixedControls, 0x7d4cb4, 0xe3130001, 0xe2030001}, // and r0, r3, #1
+    {FixedControls, 0x7d4cb8, 0x0a00000f, 0xe8bd8010}, // pop {r4, pc}
     {FixedControls, 0x7d5104, 0xebffff01, Nop},     // Leave the following ocarina call in place.
     {Elegy, 0x7d30d4, 0x0affffd3, 0xeaffffd3}, // Take the normal song path at 0x7d3028.
     {Odolwa, 0x7d2f74, 0xebfffec9, Nop},
@@ -149,6 +154,11 @@ public:
             ResourceBytes::Read(code, 0x7d4b1c - Base) != 0xe92d4070 ||
             ResourceBytes::Read(code, 0x7d4b4c - Base) != 0xe3100902 ||
             ResourceBytes::Read(code, 0x7d4b58 - Base) != 0x0a000021)
+            return false;
+        // The swim return must match the saved registers and held-button load.
+        if (code.size() < 0x7d4cb4 - Base ||
+            ResourceBytes::Read(code, 0x7d4ca4 - Base) != 0xe92d4010 ||
+            ResourceBytes::Read(code, 0x7d4cb0 - Base) != 0xe5943030)
             return false;
         for (const auto& edit : Edits) {
             const auto offset = edit.address - Base;

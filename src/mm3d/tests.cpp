@@ -1,5 +1,6 @@
 // Copyright 2026 MM3D presentation contributors
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -9,6 +10,7 @@
 #include <QTemporaryDir>
 #include "mm3d/atlas_render.h"
 #include "mm3d/diagnostics.h"
+#include "mm3d/keyboard_texture.h"
 #include "mm3d/camera_live.h"
 #include "mm3d/pause_control.h"
 #include "mm3d/pause_quit.h"
@@ -247,7 +249,9 @@ static void HudPresetChecks() {
     MM3D::Settings source;
     source.player_hud.player.parts[H::Clock] = {5.25f,-3.f,1.125f};
     source.player_hud.use_n64_clock = true;
+    source.player_hud.player.n64_carrots_y = -3.25f;
     source.player_hud.player.n64_clock = {3.5f,-7.25f,.75f};
+    source.player_hud.player.padding_all = 2.25f;
     source.player_hud.player.left = -6;
     source.player_hud.player.textbox_scale = .875f;
     source.player_hud.player.button_y[2] = 9;
@@ -292,6 +296,8 @@ static void HudPresetChecks() {
     legacy_values.remove("n64_clock_scale");
     legacy_values.remove("n64_clock_x");
     legacy_values.remove("n64_clock_y");
+    legacy_values.remove("padding_all");
+    legacy_values.remove("n64_carrots_y");
     legacy_values.remove("use_n64_clock");
     legacy["settings"] = legacy_values;
     QFile legacy_file(temp.filePath("legacy.json"));
@@ -300,6 +306,8 @@ static void HudPresetChecks() {
             "write preset from before independent clock scales");
     legacy_file.close();
     Require(P::Import(target, legacy_file.fileName(), profile).isEmpty() &&
+            target.player_hud.player.padding_all == 0 &&
+            target.player_hud.player.n64_carrots_y == 0 &&
             target.player_hud.use_n64_clock && target.player_hud.player.n64_clock == H::Pose{0,0,1.125f},
             "older HUD presets keep the previous clock size for both displays");
     target.player_hud.player.top = 22;
@@ -339,6 +347,24 @@ int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
         {
+            namespace Keys = MM3D::NameKeyboard;
+            auto sheets = std::make_shared<Keys::FontSheets>();
+            std::vector<std::uint8_t> pixels(256 * 256 * 4);
+            pixels[3] = 41;
+            pixels[4 * 255 * 256 + 3] = 173;
+            Require(!sheets->Load(3, 256, 256, pixels) && !sheets->Load(2, 256, 256, pixels) &&
+                    !sheets->Load(0, 512, 512, pixels), "reject invalid keyboard pages");
+            Require(sheets->Load(0, 256, 256, pixels) && sheets->alpha[0].front() == 173 &&
+                    sheets->alpha[0][1023 * 1024] == 41 && sheets->alpha[1].empty(),
+                    "texture sheets use bottom-up alpha and allow missing pages");
+            std::atomic_store(&Keys::indexed_font, Keys::FontSheetsPtr{sheets});
+            Require(Keys::KeyboardTextures(true, false, false) == sheets &&
+                    Keys::KeyboardTextures(true, true, true) == sheets &&
+                    !Keys::KeyboardTextures(true, true, false) &&
+                    !Keys::KeyboardTextures(false, false, true), "keyboard respects HD and pack priority");
+            std::atomic_store(&Keys::indexed_font, Keys::FontSheetsPtr{});
+        }
+        {
             namespace Warps = MM3D::ClassicBossWarps;
             struct Guest {
                 unsigned remains, encounters;
@@ -372,14 +398,28 @@ int main(int argc, char** argv) {
             MM3D::Settings choices;
             Require(P::Current(choices,{}) == Style::Project, "default preset matches defaults");
             namespace PR = MM3D::ProjectRestoration;
-            const auto check_qol = [](const MM3D::Settings& settings, Style style) {
+            const auto check_preset_options = [](const MM3D::Settings& settings, Style style) {
                 for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
                     Require(settings.project_restoration[option] == (style != Style::MM3D),
                             "starred QOL options follow the Restoration preset");
                 Require(settings.disable_bomber_approach == (style == Style::Classic),
                         "only Classic stops automatic Bomber approaches");
             };
-            check_qol(choices, Style::Project);
+            check_preset_options(choices, Style::Project);
+            {
+                MM3D::Settings custom;
+                custom.classic_deku_palace = true;
+                custom.disable_bomber_approach = true;
+                custom.project_restoration[PR::Deku] = false;
+                const auto expected = custom.Values();
+                custom.free_aim = custom.fast_target_recenter = true;
+                custom.disable_aim_lock_on = true;
+                custom.disable_low_health_beep = custom.disable_tatl_reminders = true;
+                for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
+                    custom.project_restoration[option] = false;
+                P::ResetQol(custom);
+                Require(custom.Values() == expected, "QOL reset preserves Restoration options including Bomber approaches");
+            }
             choices.game_camera_fov = 72.f;
             QTemporaryDir folder;
             const auto path = folder.filePath("presentation.json");
@@ -406,16 +446,16 @@ int main(int argc, char** argv) {
                     P::Apply(choices, style, support);
                     const bool classic = style == Style::Classic;
                     Require(P::Current(choices,support) == style, "preset selection");
-                    check_qol(choices, style);
+                    check_preset_options(choices, style);
                     Require(choices.classic_boss_warps == classic, "only Classic enables boss warps restoration");
                     Require(choices.classic_goron_elder == classic, "only Classic enables the Goron Elder restoration");
                     Require(choices.classic_anju_kafei == classic, "only Classic enables Anju and Kafei");
                     Require(choices.classic_saving == classic &&
                             choices.sword_activate_owls == (style != Style::MM3D) &&
                             choices.restoration_save_prompt == (style != Style::MM3D), "saving modes");
-                    Require(choices.classic_stone_mask == (classic && support.original_dialogue) &&
+                    Require(choices.classic_stone_mask == (classic && support.compatible_dialogue) &&
                             choices.classic_notebook_popups == (classic && support.notebook_popups) &&
-                            choices.classic_tatl == (classic && support.original_dialogue) &&
+                            choices.classic_tatl == (classic && support.compatible_dialogue) &&
                             choices.classic_bombers == (classic && support.bombers) &&
                             choices.classic_fairy_rewards == (classic && support.fairies), "preset respects availability");
                     Require(choices.game_camera_fov == 72.f && choices.stick_click_controls == stick, "camera and controls preserved");
@@ -637,6 +677,8 @@ int main(int argc, char** argv) {
             fresh.player_hud.player.overall=1.12f;
             Require(!fresh.player_hud.use_n64_clock,"N64 clock defaults off");
             fresh.player_hud.use_n64_clock=true;
+            fresh.player_hud.authored.n64_carrots_y=-1.25f;
+            fresh.player_hud.player.n64_carrots_y=2.5f;
             fresh.player_hud.authored.n64_clock={-2,1,1.25f};
             fresh.player_hud.player.n64_clock={3.25f,-6,.75f};
             fresh.player_hud.player.parts[H::Clock].scale=1.5f;
@@ -662,6 +704,7 @@ int main(int argc, char** argv) {
             Require(restored.player_hud.use_n64_clock && H::n64_clock_x.load()==1.25f &&
                     H::n64_clock_y.load()==-5 && H::X(H::Clock)==0 && H::Y(H::Clock)==0,
                     "N64 choice and combined offsets survive restart independently of the native clock");
+            Require(H::n64_carrots_y.load()==H::Baseline().n64_carrots_y+1.25f, "N64 carrot offsets compose independently");
             Require(H::N64ClockScale()==combined.overall*(1.25f*.75f) &&
                     H::Scale(H::Clock)==combined.overall*1.5f,
                     "each clock has its own scale and follows overall HUD size once");
@@ -741,14 +784,26 @@ int main(int argc, char** argv) {
                 Require(loaded.player_hud.sun_pivot.x==-.45f && loaded.player_hud.sun_pivot.y==.25f,"HUD sun pivot survives restart");
                 Require(loaded.player_hud.animate_clock==enabled,"clock animation preference survives restart");
             }
+            namespace H = MM3D::HudAdjustments;
             for(int padding:{-100,-13,0,27,100}) {
+                settings.player_hud.player.padding_all = padding * .25f;
                 settings.player_hud.player.left=padding;settings.player_hud.player.right=-padding;
                 settings.player_hud.player.top=padding/3;settings.player_hud.player.bottom=-padding/3;
                 Require(settings.Save(path),"signed HUD padding saves");
                 MM3D::Settings loaded;Require(loaded.Load(path)&&loaded.player_hud.player.left==padding&&
-                    loaded.player_hud.player.right==-padding&&loaded.player_hud.player.top==padding/3&&loaded.player_hud.player.bottom==-padding/3,
+                    loaded.player_hud.player.right==-padding&&loaded.player_hud.player.top==padding/3&&loaded.player_hud.player.bottom==-padding/3 &&
+                    loaded.player_hud.player.padding_all == padding * .25f,
                     "all signed HUD padding survives restart");
+                auto hud = loaded.player_hud;
+                hud.authored.padding_all = .5f;
+                const auto resolved = hud.Resolved();
+                const float extra = padding * .25f + .5f;
+                H::ApplyResolved(hud, resolved);
+                Require(H::Top() == resolved.top + extra && H::Bottom() == resolved.bottom + extra &&
+                        H::left.load() == resolved.left + extra && H::right.load() == resolved.right + extra,
+                        "combined padding adds to each edge independently");
             }
+            H::Apply({});
             settings.player_hud.mirror_item_buttons=false;
             settings.player_hud.bounce_rupees=true;
             settings.player_hud.animate_clock=true;
@@ -759,7 +814,7 @@ int main(int argc, char** argv) {
                     "player reset preserves editor bounce motion");
             Require(!settings.player_hud.animate_clock,"HUD reset disables clock animation");
             Require(settings.player_hud.mirror_item_buttons&&settings.player_hud.player.left==0&&settings.player_hud.player.right==0&&
-                    settings.player_hud.player.top==0&&settings.player_hud.player.bottom==0,
+                    settings.player_hud.player.padding_all==0&&settings.player_hud.player.top==0&&settings.player_hud.player.bottom==0,
                     "explicit HUD reset adopts current background default and clears padding");
         }
         {
@@ -1015,6 +1070,7 @@ int main(int argc, char** argv) {
                 settings.stick_click_controls=enabled; settings.shoulder_fire=enabled;
                 settings.controller_deadzones_only=enabled;
                 settings.free_aim=enabled;
+                settings.disable_aim_lock_on=!enabled;
                 settings.right_stick_tabs=enabled;
                 settings.game_controls=enabled?MM3D::GameControls::Values{1,3,2,1,0}:MM3D::GameControls::Defaults;
                 settings.controller_rumble = enabled;
@@ -1042,6 +1098,7 @@ int main(int argc, char** argv) {
                 Require(restored.shoulder_fire==enabled,"shoulder fire preference survives restart");
                 Require(restored.controller_deadzones_only==enabled,"controller deadzone choice survives restart");
                 Require(restored.free_aim==enabled,"free third-person aiming survives restart");
+                Require(restored.disable_aim_lock_on==!enabled,"aim lock preference survives hiding its checkbox");
                 Require(restored.right_stick_tabs==enabled,"right-stick pause tabs preference survives restart");
                 Require(restored.stick_click_controls==enabled,"either stick control preference survives restart");
             }
@@ -1404,6 +1461,7 @@ int main(int argc, char** argv) {
         {
             MM3D::Settings difficulty;
             Require(difficulty.Load(QJsonObject{{"version", 1}, {"damage_multiplier", 4}}) &&
+                    difficulty.magic_consumption_multiplier == 1 &&
                     difficulty.boss_damage_multiplier == 0 && !difficulty.limit_repeat_chest_rupees &&
                     !difficulty.reduce_light_arrow_rewards,
                     "existing difficulty profiles inherit damage and leave chests alone");
@@ -1416,6 +1474,7 @@ int main(int argc, char** argv) {
             difficulty.harder_town_shooting_gallery = true;
             difficulty.harder_swamp_shooting_gallery = true;
             difficulty.harder_swordsman_school = true;
+            difficulty.magic_consumption_multiplier = 1.75f;
             difficulty.boss_damage_multiplier = 3;
             MM3D::Settings restored;
             Require(restored.Load(difficulty.Values()) && restored.harder_deku_playground &&
@@ -1423,10 +1482,17 @@ int main(int argc, char** argv) {
                     restored.harder_town_shooting_gallery &&
                     restored.harder_swamp_shooting_gallery &&
                     restored.harder_swordsman_school &&
+                    restored.magic_consumption_multiplier == 1.75f &&
                     restored.boss_damage_multiplier == 3 &&
                     restored.damage_multiplier == 4 && restored.limit_repeat_chest_rupees &&
                     restored.special_rupee_drop_rate == 3 && restored.reduce_curiosity_payouts && restored.reduce_light_arrow_rewards,
                     "difficulty settings round trip");
+            for (double value : {-1., 1., 1.25, 1.49, 1.50, 1.75, 2., 3., 5.}) {
+                const double expected = value == 1.49 ? 1.5 : std::clamp(value, 1., 2.);
+                Require(restored.Load(QJsonObject{{"version", 1}, {"magic_consumption_multiplier", value}}) &&
+                        restored.magic_consumption_multiplier == expected,
+                        "magic consumption snaps to quarter steps and clamps old profiles");
+            }
         }
         Require(!settings.stop_time_in_dungeons,"dungeon clock pause defaults off");
         Require(!settings.fast_time,"fast time defaults off");
@@ -1477,6 +1543,8 @@ int main(int argc, char** argv) {
         settings.fast_target_recenter=true;
         Require(!settings.weaker_enhanced_defense,"enhanced defense defaults native");
         settings.weaker_enhanced_defense=true;
+        Require(!settings.quick_spin_uses_magic, "quick spins default to free");
+        settings.quick_spin_uses_magic = true;
         Require(settings.actor_draw_distance==1.f,"actor draw distance defaults native");
         settings.actor_draw_distance=3.f;
         Require(settings.prop_draw_distance==1.f,"bush distance defaults native");
@@ -1549,6 +1617,9 @@ int main(int argc, char** argv) {
         settings.game_camera_fov = 55.f;
         settings.live_submenu_header=true;settings.submenu_header.height=24;
         settings.inventory_menu.background_darkness=.6f;
+        settings.inventory_menu.bar_header_shadow=false;
+        settings.inventory_menu.bar_shadow_depth=6.5f;
+        settings.inventory_menu.bar_shadow_opacity=.375f;
         settings.inventory_menu.bar_letters={3.5f,-2,1.5f};
         settings.inventory_menu.bar_items={-7,4,.75f};
         settings.camera_distance = 1.75f;
@@ -1711,6 +1782,7 @@ int main(int argc, char** argv) {
         Require(loaded.prop_draw_distance==3.f,"bush distance persists");
         Require(loaded.actor_draw_distance==3.f,"actor draw distance persists");
         Require(loaded.weaker_enhanced_defense,"weaker enhanced defense persists");
+        Require(loaded.quick_spin_uses_magic, "quick spin magic cost persists");
         Require(loaded.player_hud.player.banner_y==24,"location banner offset persists");
         Require(loaded.player_hud.player.magic_width==1.75f,"magic width persists");
         Require(loaded.player_hud.authored.magic_one_row_y==-3.5f &&
@@ -1738,6 +1810,8 @@ int main(int argc, char** argv) {
                 loaded.camera_response.deceleration == .75f, "free-camera response persists independently");
         Require(loaded.live_submenu_header && loaded.submenu_header.height==24 &&
                 loaded.inventory_menu.background_darkness==.6f &&
+                !loaded.inventory_menu.bar_header_shadow && loaded.inventory_menu.bar_shadow_depth==6.5f &&
+                loaded.inventory_menu.bar_shadow_opacity==.375f &&
                 loaded.inventory_menu.bar_letters.x==3.5f && loaded.inventory_menu.bar_letters.y==-2 &&
                 loaded.inventory_menu.bar_letters.scale==1.5f && loaded.inventory_menu.bar_items.x==-7 &&
                 loaded.inventory_menu.bar_items.y==4 && loaded.inventory_menu.bar_items.scale==.75f,
@@ -1776,6 +1850,7 @@ int main(int argc, char** argv) {
         Require(loaded.prop_draw_distance==1.f,"legacy bush distance defaults native");
         Require(loaded.actor_draw_distance==1.f,"legacy actor draw distance defaults native");
         Require(!loaded.weaker_enhanced_defense,"legacy enhanced defense defaults native");
+        Require(!loaded.quick_spin_uses_magic, "legacy settings keep quick spins free");
         Require(!loaded.double_prices&&loaded.price_multiplier==2,"legacy price defaults");
         Require(!loaded.classic_double_time,"legacy restoration defaults off");
         Require(!loaded.classic_fairy_rewards,"legacy fairy rewards defaults off");
@@ -1817,6 +1892,7 @@ int main(int argc, char** argv) {
                 loaded.camera_response.deceleration == MM3D::CameraResponse::NativeTime, "older settings retain native free-camera response");
         Require(!loaded.controller_deadzones_only,"legacy profiles keep game deadzones");
         Require(!loaded.free_aim,"legacy settings keep native aiming controls");
+        Require(!loaded.disable_aim_lock_on,"legacy settings keep projectile lock-on");
         Require(!loaded.fast_target_recenter,"legacy settings keep native Z-target timing");
         Require(!loaded.use_c_stick_distance, "older settings keep existing follow framing");
         Require(loaded.smooth_camera_pullback && loaded.camera_distance == 1.f, "older settings retain the native camera distance");

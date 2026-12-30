@@ -29,6 +29,8 @@ struct Options {
     bool high_res_pause = true;
     bool bar_enabled = true;
     float bar_x = 0.f, bar_y = -13.6f, bar_scale = .65f, bar_spacing = 64.f;
+    bool bar_header_shadow = true;
+    float bar_shadow_depth = 4.f, bar_shadow_opacity = .5f;
     NativeInventory::ButtonPose bar_letters{}, bar_items{};
     float description_x = 0.f, description_y = 0.f, description_scale = 1.f;
     float model_x = 0.f, model_y = 0.f, model_scale = 1.f;
@@ -69,6 +71,9 @@ inline void Apply(const Options& o) {
     NativeInventory::shared_slide.store(o.shared_slide);
     PauseCapture::enabled.store(o.high_res_pause);
     NativeInventory::bar_enabled.store(o.bar_enabled);
+    NativeInventory::bar_header_shadow.store(o.bar_header_shadow);
+    NativeInventory::bar_shadow_depth.store(o.bar_shadow_depth);
+    NativeInventory::bar_shadow_opacity.store(o.bar_shadow_opacity);
     NativeInventory::bar_x.store(o.bar_x);
     NativeInventory::bar_y.store(o.bar_y);
     NativeInventory::bar_scale.store(o.bar_scale);

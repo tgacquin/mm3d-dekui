@@ -10,7 +10,8 @@ inline std::atomic<bool> diagnostics{false};
 inline std::atomic<bool> use_c_stick_distance{false};
 using CameraLive::U32;
 // These are guest camera modes, separate from the player form and camera setting.
-constexpr U32 KeepOnMode = 9, ParallelMode = 10, BattleMode = 14, FreeCameraMode = 31;
+constexpr U32 KeepOnMode = 9, ParallelMode = 10, BattleMode = 14, SpinChargeMode = 17,
+              PushPullMode = 24, FreeCameraMode = 31;
 
 inline bool SupportedForm(U32 form) {
     return form == 1 || form == 2 || form == 4;
@@ -406,6 +407,7 @@ struct ArrivalLens {
     struct ActionExit {
         U32 camera, player, form, scene;
         float lens;
+        bool spin;
     };
 
     std::optional<ActionExit> action_exit;
@@ -420,16 +422,27 @@ struct ArrivalLens {
             return mode == 0 || mode == 1 || mode == 16 || mode == 21;
         };
         const U32 previous = memory.Read(cam + 0x158).value_or(~0u) & 65535;
+        // Spin release can pass through parallel mode for several updates
+        // before the game accepts the stick. Other parallel views own their FOV.
+        const bool following = landing_mode(previous) ||
+                               (action_exit && action_exit->spin && previous == ParallelMode);
+        const bool spin = previous == SpinChargeMode || (following && action_exit && action_exit->spin);
+        const bool follow_request = landing_mode(requested) || (spin && requested == ParallelMode);
         // Only track flower flight once the game starts its follow transition.
         // Direct flight -> free camera still belongs to DekuFreeCamera.
         const bool leaving_flight = previous == 5 && landing_mode(requested);
+        const bool returning = follow_request || requested == FreeCameraMode;
+        const bool leaving_block = previous == PushPullMode && returning;
+        const bool leaving_spin = previous == SpinChargeMode && returning;
+        const bool leaving_roll_or_swim = (previous == 2 || previous == 26) && returning;
         const bool leaving_action =
-            leaving_flight || ((previous == 2 || previous == 24 || previous == 26) &&
-                               (landing_mode(requested) || requested == FreeCameraMode));
+            leaving_block || leaving_spin || leaving_flight || leaving_roll_or_swim;
         if (requested != FreeCameraMode && !leaving_action && !action_exit)
             return;
         Hook validator;
-        const auto identity = validator.Target(memory, cam, true);
+        const bool include_deity = leaving_block || leaving_spin ||
+                                   (action_exit && action_exit->form == 0 && following);
+        const auto identity = validator.Target(memory, cam, true, include_deity);
         const auto game = memory.Read(cam + 0xa0), state = memory.Read(cam + 0x154),
                    bits = memory.Read(cam + 0x110);
         if (!identity || !game || cam != *game + 0x408 || !state || !bits) {
@@ -449,18 +462,21 @@ struct ArrivalLens {
         if (leaving_action || action_exit) {
             const auto scene = memory.Read(*game + 0x148);
             const U32 player_form = (*identity)[1];
-            const bool start =
-                leaving_action && ((player_form == 1 && (previous == 2 || previous == 26)) ||
-                                   (player_form == 2 && previous == 2) ||
-                                   (player_form == 3 && (previous == 24 || leaving_flight)));
+            // FREECAMERA can be requested while the sword is still charging.
+            const bool released = leaving_spin && (player_form == 4 || player_form == 0) &&
+                                  !(memory.Read((*identity)[0] + 0x11db0).value_or(~0u) & 0x1000);
+            const bool start = leaving_block || released || (player_form == 3 && leaving_flight) ||
+                               (leaving_roll_or_swim &&
+                                (player_form == 1 || (player_form == 2 && previous == 2)));
             const bool continuing = action_exit && scene && action_exit->camera == cam &&
                                     action_exit->player == (*identity)[0] &&
                                     action_exit->form == player_form &&
                                     action_exit->scene == (*scene & 65535) &&
-                                    landing_mode(previous) && current <= action_exit->lens;
+                                    following && current <= action_exit->lens;
             landing = scene && current > *normal + .1f && current < 90.f && (start || continuing);
-            if (landing && landing_mode(requested))
-                action_exit = ActionExit{cam, (*identity)[0], player_form, *scene & 65535, current};
+            if (landing && follow_request)
+                action_exit = ActionExit{cam, (*identity)[0], player_form, *scene & 65535,
+                                         current, spin};
             else
                 action_exit.reset();
         }
@@ -488,7 +504,7 @@ struct ArrivalLens {
     template <class Memory>
     void Step(Memory& memory, U32 cam) {
         Hook validator;
-        const auto identity = validator.Target(memory, cam, true);
+        const auto identity = validator.Target(memory, cam, true, wide_return && form == 0);
         const auto mode = memory.Read(cam + 0x158), state = memory.Read(cam + 0x154),
                    bits = memory.Read(cam + 0x110), phase = memory.Read(cam + 0x170);
         if (!identity || !mode || (*mode & 65535) != FreeCameraMode || !state || !bits || !phase) {

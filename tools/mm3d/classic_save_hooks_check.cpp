@@ -24,9 +24,139 @@ struct Service {
     void PrefetchPictograph(U32 save){Check(save==0x7751d8,"preload active save only");++prefetches;}
     void Load(unsigned,std::span<const std::uint8_t>){++load;}
 };
+// Simulate the PopupWindow calls made from StateSotSave::Calc, including the
+// return through the same hook with a clobbered r0 on every guest call.
+void RewindChecks(const std::vector<unsigned char>& binary) {
+    namespace P = MM3D::PopupWindow;
+    using Page = RewindPopup::Page;
+    constexpr U32 ctx = 0x20000000, layout = 0x21000000, resource = 0x22000000,
+                  stack = 0x23000000, job = 0x24000000, formatter = 0x25000000;
+    for (bool classic : {false, true}) for (int scenario = 0; scenario < 5; ++scenario) {
+        // Success, write failure, checkpoint failure, No, and B from Yes.
+        if ((classic && scenario >= 3) || (!classic && scenario == 2))
+            continue;
+        enabled = classic;
+        Hook hook;
+        Memory m;
+        Service service;
+        service.commit = scenario != 2;
+        m.words = {{ctx+0x180,4},{ctx+0x188,0},{ctx+0x158,0},{ctx+0x13c,0xa01},
+                   {layout,MM3D::NativeMenuRate::PopupVtable},{layout+4,resource},
+                   {resource+0x18,resource+0x20},{layout+0x178,layout+0x300},
+                   {layout+0x208,0},{P::LayoutManager+0xc4,formatter},{formatter,123},
+                   {0x7887f0,0},{job+8,scenario==1?0x80000000u:0u}};
+        for (unsigned i=0;i<12;++i)
+            m.words[resource+0x20+(i&~3u)] |= U32("PopupWindow"[i]) << ((i%4)*8);
+        for (unsigned i=4;i<=256;i+=4) m.words[stack-i]=0;
+        struct Code {
+            const std::vector<unsigned char>& bytes;
+            Memory& mem;
+            std::optional<U32> Read(U32 at) {
+                if (auto value=mem.Read(at)) return value;
+                const U32 i=at-0x100000;
+                if (size_t(i)+4>bytes.size()) return {};
+                return bytes[i]|U32(bytes[i+1])<<8|U32(bytes[i+2])<<16|U32(bytes[i+3])<<24;
+            }
+            void Write(U32 at,U32 word){mem.Write(at,word);}
+        } guest{binary,m};
+        Check(RewindPopup::Supported(guest),"popup code and mode signatures");
+        hook.rewards.current[3]=2;
+        unsigned chimes=0, ticks=0, releases=0, decisions=0, backs=0;
+        std::vector<U32> modes;
+        const auto frame = [&](U32 pressed) {
+            std::array<U32,16> r{};
+            r[0]=r[4]=ctx;
+            r[13]=stack;
+            m.words[ctx+0x34]=pressed;
+            U32 delta=0;
+            for (unsigned i=0;i<16;++i) {
+                r[15]=Sites[0][0]+4;
+                hook.Handle(guest,r,0,service,&delta);
+                switch(r[15]) {
+                case P::Find: r[0]=21; break;
+                case P::Create: r[0]=layout; break;
+                case P::SetMessage:
+                    if (r[1]==P::EraseQuestion) {
+                        auto local=r;
+                        local[4]=local[5]=formatter;
+                        local[9]=r[1];
+                        local[13]-=80;
+                        hook.popup.message.TextArgument(m,local);
+                        Check(local[1]==r[13],"only the local formatter uses custom text");
+                    } else Check(r[1]==0x5728,"file-select saving text");
+                    r[0]=1;
+                    break;
+                case P::SetMode: modes.push_back(r[1]); break;
+                case P::Open:
+                    Check(r[2]==unsigned(modes.back()==10),"only the question plays the open cue");
+                    [[fallthrough]];
+                case P::ShowMode: m.words[layout+0x174]=0x400|modes.back(); break;
+                case P::SetCursor: break;
+                case P::Close: m.words[layout+0x174]=0; break;
+                case P::Release: ++releases; break;
+                case P::Tick: ++ticks; r[0]=0; break;
+                case MM3D::MenuSound::PlayEffect:
+                    Check(modes.back()!=11,"saving is silent");
+                    chimes+=r[0]==0x010007dd;
+                    decisions+=r[0]==U32(MM3D::PauseQuit::Cue::Decide);
+                    backs+=r[0]==U32(MM3D::PauseQuit::Cue::Back);
+                    break;
+                default:
+                    Check(r[13]==stack,"popup restores stack");
+                    return r[15];
+                }
+                Check(r[14]==Sites[0][0],"popup guest call returns to cycle hook");
+            }
+            Check(false,"popup callback loop");
+            return 0u;
+        };
+        constexpr U32 wait=0x7d1a9c, dawn=0x7d1b40, writer=RewindPopup::UpdateSite+4;
+        const auto checkDawn = [&] {
+            const auto before=ticks;
+            for (unsigned i=0;i<30;++i) {
+                Check(frame(3)==wait && !hook.popup.layout && !hook.popup.visible &&
+                      releases==1 && ticks==before,"one second of black without popup or writer");
+            }
+            Check(frame(0)==dawn && !hook.popup.owner && releases==1,"advance to dawn once");
+        };
+        const auto first=frame(1);
+        if (!classic) {
+            Check(first==wait && !hook.popup.yes && modes==std::vector<U32>{10},"default No");
+            if (scenario!=3)
+                Check(frame(16)==wait && m.words[layout+0x208]==1,"select Yes");
+            if (scenario>=3) {
+                Check(frame(scenario==3?1:2)==wait && backs==1 && !decisions &&
+                      !chimes && m.words[ctx+0x180]==4,"cancel without writing or chiming");
+                checkDawn();
+                continue;
+            }
+            Check(frame(1)==writer,"Yes starts saving");
+        } else Check(first==writer && modes==std::vector<U32>{11},"classic skips question");
+        Check(decisions==unsigned(!classic) && !backs,"only Yes plays Decide");
+        Check(modes.back()==11 && m.words[ctx+0x180]==7 && !chimes,"spinner before snapshot");
+        std::array<U32,16> r{};
+        r[0]=ctx+0x148;
+        hook.Handle(m,r,2,service);
+        m.words[ctx+0x180]=8;
+        Check(frame(2)==writer && !chimes && modes.back()==11,"cannot dismiss during write");
+        r[0]=job;
+        hook.Handle(m,r,3,service);
+        hook.Handle(m,r,4,service);
+        m.words[ctx+0x180]=9;
+        for (unsigned i=0;i<15;++i) Check(frame(0)==wait,"wait for acknowledgment");
+        Check(hook.popup.page==(scenario==0?Page::Saved:Page::Error) &&
+              modes.back()==12 && chimes==unsigned(scenario==0),"only verified saves chime once");
+        Check(hook.rewards.previous[3]==2 && ticks>=15,"one rewind despite callback re-entry");
+        Check(frame(1)==wait,"dismiss result");
+        checkDawn();
+    }
+    enabled=false;
+}
+
 int main(int argc,char** argv) {
     Check(argc==2,"supply supported Restoration binary");
     std::ifstream f(argv[1],std::ios::binary);std::vector<unsigned char> b((std::istreambuf_iterator<char>(f)),{});
+    RewindChecks(b);
     Memory code;
     for(auto s:Signatures)for(U32 n=0;n<s[1];n+=4){const U32 off=s[0]+n-0x100000;Check(off+4<=b.size(),"binary size");code.words[s[0]+n]=U32(b[off])|U32(b[off+1])<<8|U32(b[off+2])<<16|U32(b[off+3])<<24;}
     Check(CodeMatches(code),"supported binary guard");

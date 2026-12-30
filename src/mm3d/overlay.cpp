@@ -220,6 +220,8 @@ static void ApplyDifficultyModifiers(const Settings& settings) {
     Difficulty::damage_multiplier.store(settings.damage_multiplier);
     Difficulty::boss_damage_multiplier.store(settings.boss_damage_multiplier);
     Difficulty::weaker_enhanced_defense.store(settings.weaker_enhanced_defense);
+    MagicConsumption::multiplier.store(settings.magic_consumption_multiplier);
+    Difficulty::quick_spin_uses_magic.store(settings.quick_spin_uses_magic);
     RepeatChests::enabled.store(settings.limit_repeat_chest_rupees);
     Difficulty::special_rupee_drop_rate.store(settings.special_rupee_drop_rate);
     CuriosityShop::reduced.store(settings.reduce_curiosity_payouts);
@@ -275,6 +277,7 @@ void ApplyPresentationSettings(const Settings& settings) {
     StickControls::shoulder_fire = settings.shoulder_fire;
     StickControls::controller_deadzones_only = settings.controller_deadzones_only;
     ThirdPersonAim::enabled = settings.free_aim;
+    ThirdPersonAim::disable_lock_on = settings.disable_aim_lock_on;
     MenuPageSwitch::right_stick_tabs = settings.right_stick_tabs;
     StickControls::Configure(settings.stick_click_controls);
     Fxaa::enabled = settings.fxaa;
@@ -635,12 +638,16 @@ static bool PickSunPivot(ImTextureID texture, HudAdjustments::SunPivot& pivot, f
 }
 #endif
 struct Overlay::Impl {
+    bool row_capture_pending = false;
     const Vulkan::Instance& instance;
     vk::RenderPass renderpass;
     ImGuiContext* context{};
     std::array<ImFont*, HDFont::TextScales.size()> keyboard_fonts{};
     N64Clock::Art clock_art;
-    ImFont native_keyboard;
+    ImFont native_keyboard, pack_keyboard;
+    int pack_keyboard_rect = -1;
+    NameKeyboard::FontSheetsPtr uploaded_pack;
+    ImFont* pack_fallback = nullptr;
     int native_keyboard_rect = -1;
     std::shared_ptr<const HDFont::NativeFont> uploaded_keyboard;
     ImFont* measured_keyboard_font=nullptr;
@@ -829,6 +836,9 @@ Overlay::Overlay(const Vulkan::Instance& instance, vk::Format format, unsigned i
     static constexpr ImWchar jp_ranges[]{0x3000,0x9fff,0};
     state.native_keyboard_rect = ImGui::GetIO().Fonts->AddCustomRectRegular(
         HDFont::NativeFont::Width, HDFont::NativeFont::Height);
+    state.pack_keyboard_rect = ImGui::GetIO().Fonts->AddCustomRectRegular(
+        NameKeyboard::PackColumns * NameKeyboard::PackCellWidth,
+        NameKeyboard::PackRows * NameKeyboard::PackCellHeight);
     for (unsigned i = 0; i < state.keyboard_fonts.size(); ++i) {
         font_config.RasterizerDensity = HDFont::TextScales[i] / HDFont::Scale;
         state.keyboard_fonts[i] = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
@@ -1044,8 +1054,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
     const auto quit_prompt=PauseQuit::prompt.Snapshot();
     const bool add_cursor=keyboard.fade>0 && !state.cursor_uploaded && ItemCursorArt::available.load();
     const bool hd_keyboard = state.settings.hd_font && (state.settings.hd_text_types & HDFont::Keyboard);
-    const auto native = !hd_keyboard ? std::atomic_load(&HDFont::keyboard_source) : nullptr;
+    const auto pack = NameKeyboard::KeyboardTextures(::Settings::values.custom_textures.GetValue(),
+                                                     hd_keyboard, state.settings.hd_custom_overrides);
+    const auto native = (!hd_keyboard || pack) ? std::atomic_load(&HDFont::keyboard_source) : nullptr;
     const bool add_native = native && native != state.uploaded_keyboard;
+    auto* fallback = hd_keyboard ? state.keyboard_fonts[HDFont::ScaleIndex(state.settings.hd_text_scale)]
+                     : !FanText::Japanese() && native ? &state.native_keyboard
+                                                     : state.keyboard_fonts.front();
+    const bool add_pack = pack && native && fallback &&
+                          (add_native || pack != state.uploaded_pack || fallback != state.pack_fallback);
     bool add_clock = false;
 #ifndef __ANDROID__
     if (state.clock_import.valid() &&
@@ -1059,13 +1076,18 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         }
     }
 #endif
-    if (add_reticle || add_cursor || add_native || add_clock) {
+    if (add_reticle || add_cursor || add_native || add_pack || add_clock) {
         unsigned char* atlas;
         int atlas_width,atlas_height;
         io.Fonts->GetTexDataAsRGBA32(&atlas,&atlas_width,&atlas_height);
         if (add_native) {
             NameKeyboard::FillNativeFont(state.native_keyboard, *io.Fonts, *io.Fonts->GetCustomRectByIndex(state.native_keyboard_rect),
                                atlas, *native);
+            state.measured_keyboard_font = nullptr;
+        }
+        if (add_pack) {
+            NameKeyboard::FillPackFont(state.pack_keyboard, *io.Fonts,
+                *io.Fonts->GetCustomRectByIndex(state.pack_keyboard_rect), atlas, *native, *pack, *fallback);
             state.measured_keyboard_font = nullptr;
         }
         if (add_reticle) {
@@ -1083,7 +1105,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         std::unique_lock<std::mutex> queue_lock;
         if(state.submit_mutex) queue_lock=std::unique_lock(*state.submit_mutex);
         if(state.UploadFonts()) {
-            if (add_native) state.uploaded_keyboard = native;
+            if (add_native) {
+                state.uploaded_keyboard = native;
+                state.uploaded_pack.reset();
+            }
+            if (add_pack) {
+                state.uploaded_pack = pack;
+                state.pack_fallback = fallback;
+            }
             state.cursor_uploaded|=add_cursor;
             state.reticle_uploaded|=add_reticle;
             if (add_clock) {
@@ -1102,9 +1131,12 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
     bool editing_sun = false;
 #endif
-    auto* keyboard_font = hd_keyboard ? state.keyboard_fonts[HDFont::ScaleIndex(state.settings.hd_text_scale)]
-                                      : !FanText::Japanese() && native && native == state.uploaded_keyboard
-                                          ? &state.native_keyboard : state.keyboard_fonts.front();
+    auto* keyboard_font = fallback;
+    if (native != state.uploaded_keyboard && fallback == &state.native_keyboard)
+        keyboard_font = state.keyboard_fonts.front();
+    if (pack && native && native == state.uploaded_keyboard &&
+        pack == state.uploaded_pack && fallback == state.pack_fallback)
+        keyboard_font = &state.pack_keyboard;
     const auto keyboard_language=PlayerSettings::boot_text_language.load();
     if(keyboard_font && (keyboard_font!=state.measured_keyboard_font || keyboard_language!=state.measured_keyboard_language)) {
         NameKeyboard::SetModifierLayout(NameKeyboard::MeasureModifiers(*keyboard_font,keyboard_language));
@@ -1532,7 +1564,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     changed |= ImGui::SliderInt("Bloom intensity", &settings.bloom_intensity, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp);
                 }
             }
-            if (ImGui::CollapsingHeader("Color grading")) {
+            if ((!player_menu || authoring) && ImGui::CollapsingHeader("Color grading")) {
                 ImGui::TextWrapped("Applies to the 3D world throughout the game. Requires Vulkan.");
                 auto& grade = settings.color_grading;
                 const auto slider = [&](const char* label, std::int8_t& value, const char* hint,
@@ -1658,7 +1690,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             hover_help("50% is stock. Lower values respond sooner as you release either stick. Higher values ease to a stop.");
 #ifndef __ANDROID__
             aim_changed |= ImGui::Checkbox("Enable mouse aiming", &menu.first_person_mouse);
-            hover_help("Adds relative mouse motion to stick aiming. On Steam Deck, set Gyro Behavior to Gyro to Mouse in Steam Input.");
+            hover_help("Enables relative mouse input in first person and Better 3rd person aiming. On Steam Deck, set Gyro Behavior to Gyro to Mouse in Steam Input.");
             if (menu.first_person_mouse)
                 aim_changed |= ImGui::SliderFloat("Mouse sensitivity", &menu.first_person_mouse_sensitivity,
                     .05f, 4.f, "%.2fx", ImGuiSliderFlags_AlwaysClamp);
@@ -1972,14 +2004,27 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             }
                             changed|=RelativeValue("X position",pose.x,initial_pose.x);
                             changed|=RelativeValue("Y position",pose.y,initial_pose.y);
-                            if(i==HudAdjustments::Carrots && !player_menu)
-                                changed|=final_hours_carrots(menu.carrots_final_hours_y);
-                            if(ImGui::Button("Reset position")){pose.x=initial_pose.x;pose.y=initial_pose.y;changed=true;}
+                            if (i == HudAdjustments::Carrots) {
+                                changed |= RelativeValue("N64 clock Y offset", layout.n64_carrots_y,
+                                                         initial.n64_carrots_y);
+                                if (!player_menu)
+                                    changed |= final_hours_carrots(menu.carrots_final_hours_y);
+                            }
+                            if (ImGui::Button("Reset position")) {
+                                pose.x = initial_pose.x;
+                                pose.y = initial_pose.y;
+                                if (i == HudAdjustments::Carrots)
+                                    layout.n64_carrots_y = initial.n64_carrots_y;
+                                changed = true;
+                            }
                             ImGui::SameLine();
                             if(ImGui::Button("Reset element")){
                                 pose=initial_pose;
-                                if(i==HudAdjustments::Carrots && !player_menu)
-                                    menu.carrots_final_hours_y=origin.carrots_final_hours_y;
+                                if (i == HudAdjustments::Carrots) {
+                                    layout.n64_carrots_y = initial.n64_carrots_y;
+                                    if (!player_menu)
+                                        menu.carrots_final_hours_y = origin.carrots_final_hours_y;
+                                }
                                 if(i==HudAdjustments::Clock) {
                                     layout.n64_clock=initial.n64_clock;
                                     hud.use_n64_clock=origin.player_hud.use_n64_clock;
@@ -2070,6 +2115,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     ImGui::EndTabItem();
                 }
                 if(ImGui::BeginTabItem("Padding")) {
+                    changed |= RelativeValue("All padding", layout.padding_all, initial.padding_all);
+                    help_text("Moves all four edges inward with positive values and outward with negative values. Keeps the individual adjustments below.");
                     changed|=RelativeValue("Top padding",layout.top,initial.top);
                     help_text("Moves the upper HUD down with positive values or up with negative values. 0 keeps the default placement.");
                     changed|=RelativeValue("Bottom padding",layout.bottom,initial.bottom);
@@ -2078,7 +2125,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     help_text("Moves the hearts, magic meter, D-pad and rupee/key counter. Positive moves right (inward); negative moves left (outward). 0 keeps the default placement.");
                     changed|=RelativeValue("Right padding",layout.right,initial.right);
                     help_text("Moves the buttons, minigame counter and minimap. Positive moves left (inward); negative moves right (outward). 0 keeps the default placement.");
-                    if(ImGui::Button("Reset padding")){layout.top=initial.top;layout.bottom=initial.bottom;layout.left=initial.left;layout.right=initial.right;changed=true;}
+                    if (ImGui::Button("Reset padding")) {
+                        layout.padding_all = initial.padding_all;
+                        layout.top = initial.top;
+                        layout.bottom = initial.bottom;
+                        layout.left = initial.left;
+                        layout.right = initial.right;
+                        changed = true;
+                    }
                     ImGui::EndTabItem();
                 }
                 ImGui::EndTabBar();
@@ -2194,7 +2248,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (!authoring) StickControls::shoulder_fire = menu.shoulder_fire;
                 menu_status = save_settings() ? "Controls saved" : "Controls save FAILED";
             }
-            hover_help("Hold the firing shoulder to draw the equipped bow or Hookshot and release to fire. Press it to take a pictograph or throw readied Zora fins with Better 3rd person. The other right shoulder keeps its item shortcuts while aiming.");
+            hover_help("Hold the firing shoulder to draw the equipped bow or Hookshot and release to fire. Press it to take a pictograph or throw readied Zora fins with Better 3rd person aiming. The other right shoulder keeps its item shortcuts while aiming.");
             if(ImGui::Checkbox("Switch pause tabs with right stick",&menu.right_stick_tabs)) {
                 if (!authoring) MenuPageSwitch::right_stick_tabs = menu.right_stick_tabs;
                 menu_status=save_settings()?"Controls saved":"Controls save FAILED";
@@ -2363,7 +2417,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         namespace PR = ProjectRestoration;
         const auto pack = Translation::active.load();
         const bool supported_title = authoring || Region::Supported(Region::active_title);
-        const bool original_dialogue = supported_title && !pack;
+        const bool compatible_dialogue = supported_title && (!pack || FanText::mounted != FanText::Off);
         const bool popup_support = supported_title && (!pack || pack->SupportsNotebook());
         const auto project_toggle = [&](PR::Feature feature, const char* label, const char* help) {
             if (ImGui::Checkbox(label, &menu.project_restoration[feature]))
@@ -2372,18 +2426,24 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         };
         const auto qol_controls=[&]() {
             ImGui::SeparatorText("Controls");
-            if (ImGui::Checkbox("Better 3rd person", &menu.free_aim)) {
-                if (!authoring) ThirdPersonAim::enabled = menu.free_aim;
-                menu_status = save_settings() ? "QOL setting saved" : "QOL save FAILED";
+            bool changed = ImGui::Checkbox("Better 3rd person aiming", &menu.free_aim);
+            hover_help("Hold target without locking on to aim the bow, Hookshot or Deku bubbles. Aim with the right stick, gyro or mouse. Move with the left stick on foot. On horseback the left stick is inactive while aiming the bow. Third-person camera settings apply. As Zora Link, hold B to raise the fins, then release to stay in third person. Press B again or use the firing shoulder if enabled to throw. Keep holding target through the catch to ready the fins again. Release target to lower them without throwing.");
+            if (menu.free_aim) {
+                ImGui::Indent();
+                changed |= ImGui::Checkbox("Disable Z-targeting while aiming", &menu.disable_aim_lock_on);
+                hover_help("Aim at the target once, then track it yourself with the right stick or gyro. "
+                           "This also applies when you start aiming while already locked on.");
+                ImGui::Unindent();
             }
-            hover_help("Hold target without locking on to aim the bow, Hookshot or Deku bubbles. Move with the left stick and aim with the right stick or gyro. Third-person camera settings apply. As Zora Link, hold B to raise the fins, then release to stay in third person. Press B again or use the firing shoulder if enabled to throw. Keep holding target through the catch to ready the fins again.");
-            if(ImGui::Checkbox("Faster Z-target recenter",&menu.fast_target_recenter)) {
-                if (!authoring) TargetRecenter::enabled.store(menu.fast_target_recenter);
-                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
-            }
+            changed |= ImGui::Checkbox("Faster Z-target recenter", &menu.fast_target_recenter);
             hover_help("Press Z-target with no target to swing the camera behind Link at OoT3D speed.");
 
-            ImGui::SeparatorText("Time savers");
+            ImGui::SeparatorText("Reminders and interruptions");
+            changed |= ImGui::Checkbox("Disable low-heart beeping", &menu.disable_low_health_beep);
+            changed |= ImGui::Checkbox("Disable Tatl reminders", &menu.disable_tatl_reminders);
+            hover_help("Hide regular D-pad reminders. Forced dialogue and notebook alarms still appear. See Classic Tatl for extra 3DS hints.");
+
+            ImGui::SeparatorText("Project Restoration");
             project_toggle(PR::Elegy, "Faster Elegy of Emptiness *",
                            "After the first performance each session, the game skips the song replay. "
                            "Statues appear faster, and Stone Tower blocks start moving sooner and travel faster.");
@@ -2397,29 +2457,27 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::EndDisabled();
             if (classic_popups)
                 ImGui::TextDisabled("Classic pop-ups skip the Notebook animation.");
-
-            ImGui::SeparatorText("Reminders and interruptions");
-            if(ImGui::Checkbox("Disable low-heart beeping",&menu.disable_low_health_beep)) {
-                if (!authoring) Music::disable_low_health_beep.store(menu.disable_low_health_beep);
-                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
-            }
-            if(ImGui::Checkbox("Disable Tatl reminders",&menu.disable_tatl_reminders)) {
-                if (!authoring) TatlReminders::disabled.store(menu.disable_tatl_reminders);
-                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
-            }
-            hover_help("Hide regular D-pad reminders. Forced dialogue and notebook alarms still appear. See Classic Tatl for extra 3DS hints.");
-            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
-                if (!authoring) BomberApproach::disabled.store(menu.disable_bomber_approach);
-                menu_status=save_settings()?"QOL setting saved":"QOL save FAILED";
-            }
-            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
             project_toggle(PR::Hints, "Fewer distractions *",
                            "Pauses Bomber hints while you're near the Rosa Sisters and keeps the Hint Stone "
                            "from glowing early in the Clock Tower. Bombers can still approach you elsewhere.");
 
             ImGui::Separator();
-            ImGui::TextWrapped("* Project Restoration by leoetlino. Restart the game to apply starred changes.");
-            ImGui::TextWrapped("Restoration presets also set the starred options and whether Bombers approach you.");
+            if (ImGui::Button("Reset to defaults")) {
+                RestorationPresets::ResetQol(menu);
+                changed = true;
+            }
+            hover_help("Restores only the options on this tab.");
+            ImGui::TextUnformatted("* = Restart required");
+            if (changed) {
+                if (!authoring) {
+                    ThirdPersonAim::enabled = menu.free_aim;
+                    ThirdPersonAim::disable_lock_on = menu.disable_aim_lock_on;
+                    TargetRecenter::enabled = menu.fast_target_recenter;
+                    Music::disable_low_health_beep = menu.disable_low_health_beep;
+                    TatlReminders::disabled = menu.disable_tatl_reminders;
+                }
+                menu_status = save_settings() ? "QOL settings saved" : "QOL save FAILED";
+            }
         };
         const auto difficulty_controls=[&]() {
             ImGui::SeparatorText("Damage");
@@ -2434,6 +2492,20 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                       "Move fully left to use the general multiplier.");
             changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
             hover_help("Once earned, enhanced defense reduces incoming damage by 25% instead of 50%. Damage rounds to the nearest health unit before the general or boss multiplier applies.");
+
+            ImGui::SeparatorText("Magic");
+            constexpr const char* magic_labels[] = {"1.00x", "1.25x", "1.50x", "1.75x", "2.00x"};
+            int quarters = MagicConsumption::Quarters(menu.magic_consumption_multiplier);
+            if (ImGui::SliderInt("Magic consumption multiplier", &quarters, 4, 8,
+                                 magic_labels[quarters - 4], ImGuiSliderFlags_NoInput)) {
+                menu.magic_consumption_multiplier = quarters / 4.f;
+                changed = true;
+            }
+            hover_help("Increases magic costs and continuous drain. Fractional costs carry over "
+                       "between uses. Free actions, refills and unlimited magic are unaffected.");
+            changed |= ImGui::Checkbox("Quick spin attacks use magic", &menu.quick_spin_uses_magic);
+            hover_help("Spin the stick and swing your sword to use the same amount of magic as a charged spin. "
+                       "Without enough magic, you still perform a regular spin.");
 
             ImGui::SeparatorText("Healing");
             changed|=ImGui::SliderInt("Red potion healing",&menu.red_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
@@ -2471,8 +2543,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::SeparatorText("Economy");
             drop_slider("Rupee drop %", menu.rupee_drop_rate);
             drop_slider("Special rupee drop %", menu.special_rupee_drop_rate,
-                        "Independent chance for each rupee dropped by the Takkuri and Dodongos in Termina Field "
-                        "and ReDeads in Ikana Castle. Stolen pickups are always returned.");
+                        "Applies to Light Arrow bonuses, Like Likes, Wallmasters, Floormasters, "
+                        "the Takkuri and Dodongos in Termina Field, and ReDeads in Ikana Castle. "
+                        "Each rupee gets one roll. Stolen pickups are always returned.");
             changed |= ImGui::Checkbox("Cap repeat chest rewards at 5 rupees", &menu.limit_repeat_chest_rupees);
             help_text("Collect the full amount the first time. After a time reset, the same chest gives at most "
                       "5 rupees. Only chests opened with this option on are recorded.");
@@ -2481,7 +2554,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                       "Other offers stay the same.");
             changed |= ImGui::Checkbox("Reduce Light Arrow rewards", &menu.reduce_light_arrow_rewards);
             help_text("When a Light Arrow kill would turn an enemy's drop into a purple rupee (50), "
-                      "it drops a blue rupee (5) instead. The rupee drop rate still applies.");
+                      "it drops a blue rupee (5) instead. Special rupee drop % applies to both amounts.");
             changed|=ImGui::Checkbox("Lose rupees on death",&menu.lose_rupees_on_death);
             help_text("Lose all carried rupees when you die. Bank savings are unaffected.");
             changed|=ImGui::Checkbox("Increase purchase prices and fees",&menu.double_prices);
@@ -2522,6 +2595,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu.harder_swamp_shooting_gallery = false;
                 menu.harder_swordsman_school = false;
                 menu.weaker_enhanced_defense = false;
+                menu.magic_consumption_multiplier = 1;
+                menu.quick_spin_uses_magic = false;
                 menu.red_potion_hearts = menu.blue_potion_hearts = 20;
                 menu.bottled_fairy_hearts = 10;
                 menu.heart_drop_rate = menu.rupee_drop_rate = menu.magic_drop_rate = menu.ammo_drop_rate = 10;
@@ -2602,6 +2677,22 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (cruise || chest)
                 ImGui::TextWrapped("To test the swap, enable Classic Koume and graveyard rewards "
                                    "on a file where neither prize has been collected.");
+            if (!player_menu) {
+                ImGui::SeparatorText("Bomber's Notebook");
+                const bool testing = NotebookRows::Now() < NotebookRows::replay_until.load();
+                ImGui::BeginDisabled(testing || !NativeNotebook::enabled || !NotebookRows::enabled);
+                if (ImGui::Button("Stress test Event Notes rows (15 seconds)")) {
+                    NotebookRows::StartCapture(true);
+                    state.row_capture_pending = true;
+                }
+                ImGui::EndDisabled();
+                ImGui::TextWrapped("Scroll down in expanded Event Notes until the first heading is offscreen. "
+                                   "Start the test, close F1 and leave the cursor still. Reopen F1 after "
+                                   "15 seconds to save notebook-row-capture.txt.");
+                if (NotebookRows::replay_until.load())
+                    ImGui::Text("%s — %u row refreshes", testing ? "Recording" : "Finished",
+                                NotebookRows::replay_count.load());
+            }
             ImGui::SeparatorText("Town Shooting Gallery");
             bool one_hit = one_town_hit.load();
             ImGui::BeginDisabled(!available && !one_hit);
@@ -2651,7 +2742,20 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 !authoring && ClassicBombers::status == ClassicBombers::Status::Unsupported;
             const auto fairy_status = ClassicFairies::status.load();
             const bool unavailable = !authoring && fairy_status == ClassicFairies::Status::Unsupported;
-            const Presets::Availability support{original_dialogue, !unsupported, !unavailable, popup_support};
+            const Presets::Availability support{compatible_dialogue, !unsupported, !unavailable, popup_support};
+            const auto dialogue_help = [](const char* description, const char* warning) {
+                if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || !ImGui::BeginTooltip())
+                    return;
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.f);
+                ImGui::TextUnformatted(description);
+                if (warning)
+                    ImGui::TextUnformatted(warning);
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            };
+            const char* language_help = pack && !compatible_dialogue && supported_title
+                ? "Select the pack's language in the Fan translation settings, then restart."
+                : nullptr;
             const auto apply_preset = [&](Style style) {
                 Presets::Apply(menu, style, support);
                 if (!authoring)
@@ -2661,7 +2765,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             const auto current = Presets::Current(menu, support);
             constexpr const char* labels[] = {"MM3D style", "Project Restoration", "Classic", "Custom"};
             ImGui::TextWrapped("Thank you to leoetlino, creator of Project Restoration, "
-                               "whose hard work this project builds upon.");
+                               "whose work this project builds upon.");
             if (ImGui::BeginCombo("Preset *", labels[static_cast<unsigned>(current)])) {
                 for (auto style : {Style::MM3D, Style::Project, Style::Classic}) {
                     if (ImGui::Selectable(labels[static_cast<unsigned>(style)], current == style))
@@ -2669,7 +2773,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     if (current == style)
                         ImGui::SetItemDefaultFocus();
                     if (style == Style::Classic)
-                        hover_help("Enables all available N64 restorations.");
+                        hover_help("Enables all available N64 restorations.\n"
+                                   "Some restorations undo quality-of-life improvements introduced in the remake. "
+                                   "Adjust individual settings to suit your preferences.");
                     else if (style == Style::Project)
                         hover_help("Enables Project Restoration and turns off all Classic options. "
                                    "Recommended for first-time players.");
@@ -2679,7 +2785,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 }
                 ImGui::EndCombo();
             }
-            hover_help("Sets the options here, the starred QOL options and whether Bombers approach you. Restart the game to apply starred changes.");
+            hover_help("Sets the options here and the starred QOL options. Restart the game to apply starred changes.");
             if (!authoring && PR::incompatible)
                 ImGui::TextWrapped("Project Restoration settings could not be applied to this game version.");
             if (ImGui::CollapsingHeader("Project Restoration")) {
@@ -2714,12 +2820,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 project_toggle(PR::Goron, "Goron rolling *",
                                "Hold A and move to roll, then release A to stop. You can still tap A to start "
                                "rolling and tap it again to stop.");
-                const auto swim_help = std::string("Hold A to swim fast without using magic. While swimming, "
-                                                   "press D-pad Up or Down to switch speeds. ") +
-                    (menu.stick_click_controls ? "Clicking the right stick also switches speeds."
-                                               : std::string("You can also tap ") + zl + " to switch speeds or hold " +
-                                                     zr + " to swim slowly.");
-                project_toggle(PR::Zora, "Zora swimming *", swim_help.c_str());
+                project_toggle(PR::Zora, "Zora swimming *",
+                               "Hold A to swim fast without using magic.");
 
                 ImGui::SeparatorText("Songs");
                 project_toggle(PR::Inverted, "Inverted Song of Time *",
@@ -2774,19 +2876,19 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (!authoring && menu.classic_bomber_locations && ClassicBomberLocations::requested &&
                 !ClassicBomberLocations::enabled)
                 ImGui::TextWrapped("This setting requires compatible Clock Town scenes.");
+            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
+                if (!authoring)
+                    BomberApproach::disabled = menu.disable_bomber_approach;
+                save_settings();
+            }
+            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
             ImGui::BeginDisabled(!popup_support && !menu.classic_notebook_popups);
             if (ImGui::Checkbox("Classic Bomber's Notebook pop-ups *", &menu.classic_notebook_popups))
                 save_settings();
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && ImGui::BeginTooltip()) {
-                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.f);
-                ImGui::TextUnformatted("Shows rumors, events, and people you meet in a textbox "
-                                       "without opening the Notebook.");
-                if (pack && !popup_support)
-                    ImGui::TextUnformatted("This translation uses incompatible Notebook messages.");
-                ImGui::PopTextWrapPos();
-                ImGui::EndTooltip();
-            }
+            dialogue_help("Shows rumors, events, and people you meet in a textbox "
+                          "without opening the Notebook.",
+                          pack && !popup_support ? "This translation uses incompatible Notebook messages." : nullptr);
 
             ImGui::SeparatorText("Time and saving");
             if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {
@@ -2807,11 +2909,14 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
             hover_help("Replace the time selector with a Yes/No question to advance to the next dawn (6 AM) or night (6 PM). On the final night, time cannot advance further.");
 
+            ImGui::BeginDisabled(!compatible_dialogue && !menu.classic_tatl);
             if (ImGui::Checkbox("Classic Tatl *", &menu.classic_tatl))
                 save_settings();
-            hover_help("Removes Tatl's extra hints and tutorials from the 3DS remake. Requires original dialogue.");
-            if (!authoring && menu.classic_tatl && ClassicTatl::requested && !ClassicTatl::enabled)
-                ImGui::TextWrapped("Classic Tatl requires the original game dialogue.");
+            ImGui::EndDisabled();
+            dialogue_help("Removes Tatl's extra hints and tutorials.", language_help);
+            if (!authoring && menu.classic_tatl && ClassicTatl::requested &&
+                !ClassicTatl::enabled && compatible_dialogue)
+                ImGui::TextWrapped("Classic Tatl requires compatible dialogue.");
 
             ImGui::SeparatorText("Dungeons");
             if (ImGui::Checkbox("Classic Boss Warps", &menu.classic_boss_warps)) {
@@ -2874,13 +2979,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (ImGui::Checkbox("Classic Oceanside Spider House *", &menu.classic_spider_house))
                 save_settings();
             hover_help("Restores the original reward conditions.");
-            ImGui::BeginDisabled(!original_dialogue && !menu.classic_stone_mask);
+            ImGui::BeginDisabled(!compatible_dialogue && !menu.classic_stone_mask);
             if (ImGui::Checkbox("Classic Stone Mask *", &menu.classic_stone_mask))
                 save_settings();
             ImGui::EndDisabled();
-            hover_help("Restores Shiro's original location. Unavailable with imported translations.");
+            dialogue_help("Restores Shiro's original location.", language_help);
             if (!authoring && menu.classic_stone_mask && ClassicStoneMask::requested &&
-                !ClassicStoneMask::enabled && original_dialogue)
+                !ClassicStoneMask::enabled && compatible_dialogue)
                 ImGui::TextWrapped("Classic Stone Mask requires compatible game scenes and dialogue.");
 
             if (ImGui::Checkbox("Classic Koume and graveyard rewards", &menu.classic_koume_rewards)) {
@@ -2910,7 +3015,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::Separator();
             if (ImGui::Button("Reset to defaults"))
                 apply_preset(Style::Project);
-            hover_help("Restores Project Restoration defaults here and in QOL. Turns off Classic options and lets Bombers approach you.");
+            hover_help("Restores Project Restoration defaults here and for starred QOL options. Turns off Classic options.");
             ImGui::TextUnformatted("* = Restart required");
         };
         const auto actor_distance_control=[&] {
@@ -2923,7 +3028,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (!authoring) PropDrawDistance::multiplier.store(ActorDrawDistance::Clamp(menu.prop_draw_distance));
                 save_settings();
             }
-            hover_help("Extends draw distance for Stray Fairies and their bubbles, chests, owl and feather statues, lily pads, palms, bushes, grouped vegetation, Deku flowers, wooden signs, Gossip Stones, liftable rocks and bombable boulders. 1x is original. Higher values may reduce performance. Room and dense vegetation limits still apply.");
+            hover_help("Extends draw distance for Stray Fairies and their bubbles, chests, owl and feather statues, beehives, lily pads, palms, bushes, grouped vegetation, Deku flowers, wooden signs, Gossip Stones, liftable rocks and bombable boulders. 1x is original. Higher values may reduce performance. Room and dense vegetation limits still apply.");
         };
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         const auto keyboard_controls=[&]() {
@@ -3064,6 +3169,25 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         }
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
         else {
+            if (state.row_capture_pending &&
+                NotebookRows::Now() >= NotebookRows::capture_until.load()) {
+                QByteArray bytes;
+                {
+                    std::scoped_lock lock(NotebookRows::capture_mutex);
+                    for (const auto& line : NotebookRows::capture_lines) {
+                        bytes += QByteArray::fromStdString(line);
+                        bytes += '\n';
+                    }
+                }
+                if (bytes.isEmpty())
+                    bytes = "No row hook observations during capture.\n";
+                QSaveFile file(state.directory + "notebook-row-capture.txt");
+                const bool ok = file.open(QIODevice::WriteOnly) &&
+                                file.write(bytes) == bytes.size() && file.commit();
+                state.status =
+                    ok ? "Saved notebook-row-capture.txt" : "Row capture save FAILED";
+                state.row_capture_pending = false;
+            }
             if (ImGui::BeginTabBar("Editor settings")) {
                 if (ImGui::BeginTabItem("General")) {
                     general_controls();
@@ -4330,31 +4454,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             ImGui::TextDisabled(
                                 "The fade replaces the solid extension while event row colors are visible.");
                         }
-                        static bool row_capture_pending = false;
                         if (ImGui::Button("Capture event rows (15 seconds)")) {
                             NotebookRows::StartCapture();
-                            row_capture_pending = true;
+                            state.row_capture_pending = true;
                             state.status =
-                                "Capturing rows: close F1, close and reopen Event Notes, then close it again. After 15 seconds reopen this section to save.";
-                        }
-                        if (row_capture_pending &&
-                            NotebookRows::Now() >= NotebookRows::capture_until.load()) {
-                            QByteArray bytes;
-                            {
-                                std::scoped_lock lock(NotebookRows::capture_mutex);
-                                for (const auto& line : NotebookRows::capture_lines) {
-                                    bytes += QByteArray::fromStdString(line);
-                                    bytes += '\n';
-                                }
-                            }
-                            if (bytes.isEmpty())
-                                bytes = "No row hook observations during capture.\n";
-                            QSaveFile file(state.directory + "notebook-row-capture.txt");
-                            const bool ok = file.open(QIODevice::WriteOnly) &&
-                                            file.write(bytes) == bytes.size() && file.commit();
-                            state.status =
-                                ok ? "Saved notebook-row-capture.txt" : "Row capture save FAILED";
-                            row_capture_pending = false;
+                                "Capturing rows: close F1, close and reopen Event Notes, then close it again. Reopen F1 after 15 seconds to save.";
                         }
                         changed |= ImGui::Checkbox("Expand Event Notes list", &o.expanded_rows);
                         ImGui::TextWrapped(
@@ -4905,6 +5009,20 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                           origin.inventory_menu.bar_scale, LayoutUnit::Scale);
                         changed |= RelativeValue("Slot spacing", options.bar_spacing,
                                                  origin.inventory_menu.bar_spacing);
+                        changed |= ImGui::Checkbox("Header shadow on equipped-item bar",
+                                                   &options.bar_header_shadow);
+                        hover_help("Shades the top bar behind the buttons on Items, Masks and horizontal Gear.");
+                        if (options.bar_header_shadow) {
+                            changed |= ImGui::SliderFloat("Bar shadow depth", &options.bar_shadow_depth,
+                                                          .5f, 24.f, "%.1f px", ImGuiSliderFlags_AlwaysClamp);
+                            changed |= ImGui::SliderFloat("Bar shadow opacity", &options.bar_shadow_opacity,
+                                                          0.f, 1.f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                            if (ImGui::Button("Reset bar shadow")) {
+                                options.bar_shadow_depth = InventoryMenu::Options{}.bar_shadow_depth;
+                                options.bar_shadow_opacity = InventoryMenu::Options{}.bar_shadow_opacity;
+                                changed = true;
+                            }
+                        }
                         const auto bar_content = [&](const char* label,
                                                      NativeInventory::ButtonPose& pose,
                                                      const NativeInventory::ButtonPose& initial) {
@@ -5242,11 +5360,15 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             auto& p = state.settings.carrots;
                             bool changed = RelativeValue("X", p.x, origin.carrots.x);
                             changed |= RelativeValue("Y", p.y, origin.carrots.y);
+                            auto& n64_y = state.settings.player_hud.authored.n64_carrots_y;
+                            changed |= RelativeValue("N64 clock Y offset", n64_y,
+                                                     origin.player_hud.authored.n64_carrots_y);
                             changed |= final_hours_carrots(state.settings.carrots_final_hours_y);
                             changed |= RelativeValue("Scale", p.scale, origin.carrots.scale,
                                                      LayoutUnit::Scale);
                             if (ImGui::Button("Reset")) {
                                 p = origin.carrots;
+                                n64_y = origin.player_hud.authored.n64_carrots_y;
                                 state.settings.carrots_final_hours_y = origin.carrots_final_hours_y;
                                 changed = true;
                             }
@@ -5269,8 +5391,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                             }
                             if (changed) {
                                 PlayerHud::ApplyCarrots(p);
-                                PlayerHud::carrots_final_hours_y.store(
-                                    state.settings.carrots_final_hours_y);
+                                ApplyHudLayout(state.settings);
                                 ItemShadow::ApplyCarrots(shadow);
                                 if (inspection_paused.load())
                                     step_requested.store(true);

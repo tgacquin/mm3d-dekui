@@ -7,6 +7,7 @@
 #include <map>
 #include <stdexcept>
 #include "mm3d/classic_soaring_resources.h"
+#include "mm3d/classic_tatl_scene.h"
 
 namespace {
 using namespace MM3D::ResourceBytes;
@@ -67,6 +68,24 @@ void CheckPerformanceShot() {
     Check(scene == Bytes(scene.size(), 0x55), "unexpected camera data change");
 }
 
+void CheckTour(Bytes scene, bool clear) {
+    using MM3D::ClassicTatl::SkipSwampTour;
+    if (clear) {
+        const auto original = scene;
+        Check(!SkipSwampTour(scene) && scene == original, "clear swamp has no tour");
+        return;
+    }
+    auto expected = scene;
+    Check(MM3D::SceneResources::Unpack(expected, 121344), "unpack swamp for comparison");
+    Put(expected, 16 + Read(expected, 0x74) + 8 + 6, 0xffff, 2);
+    Check(SkipSwampTour(scene) && scene == expected, "only disable first-visit swamp tour");
+    Check(!SkipSwampTour(scene) && scene == expected, "already disabled tour stays disabled");
+    Put(scene, 0x1b6d2, 0x0800, 2);
+    scene[0x1b400] ^= 1;
+    const auto altered = scene;
+    Check(!SkipSwampTour(scene) && scene == altered, "custom camera script stays intact");
+}
+
 void CheckSwamp(const std::filesystem::path& root, bool clear) {
     const std::string base = clear ? "z2_20sichitai2" : "z2_20sichitai";
     const auto read = [&](std::string room) {
@@ -75,11 +94,13 @@ void CheckSwamp(const std::filesystem::path& root, bool clear) {
         return Bytes(std::istreambuf_iterator<char>(file), {});
     };
     auto scene = read(""), entrance = read("_0"), ledge = read("_1");
+    CheckTour(scene, clear);
     const auto original_ledge = ledge;
     ledge.back() ^= 1;
     Check(!Song::Prepare(scene, entrance, ledge, clear), "accepted modified room");
     ledge.back() ^= 1;
     Check(Song::Prepare(scene, entrance, ledge, clear), "unrecognized swamp");
+    CheckTour(scene, clear);
     const auto actors = [](const Bytes& room) {
         const size_t start = 16 + Read(room, 0x44);
         Check(start + room.at(0x41) * 16 == room.size(), "actor list size");

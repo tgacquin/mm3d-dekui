@@ -40,7 +40,7 @@ void CheckChanges(const Rooms& before, const Rooms& after) {
         Put(room, offset + 4, y, 2);
         Put(room, offset + 6, z, 2);
     };
-    position(bridge, 1, -1110, -1598, -120);
+    position(bridge, 1, -1110, -1598, 0);
     position(key, 3, 930, -1364, -680);
     Put(key, key.size() - 48 + 10, 0x007f, 2);
     position(ramp, 3, 1222, -315, -140);

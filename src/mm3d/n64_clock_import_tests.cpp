@@ -115,6 +115,20 @@ int main(int argc, char** argv) {
             Require(!std::memcmp(pixels + ((rect->Y + 1 + row) * width + rect->X + 1) * 4,
                                  image.constScanLine(row), image.width() * 4), "loaded pixels for " + part.name);
     }
+    if (argc < 4) {
+        // Only remove fixtures generated in the temporary test directory.
+        Require(QFile::remove(folder + Art::RiceFile(Art::Moon)), "simulate missing HD moon");
+        loaded.Load(hd, dir, pack);
+        const auto* native = loaded.Select(false);
+        const auto* mixed = loaded.Select(true);
+        Require(native && mixed && mixed->at(Art::Moon).id == native->at(Art::Moon).id &&
+                mixed->at(Art::Sun).id != native->at(Art::Sun).id,
+                "missing HD moon uses only the original moon");
+        Require(QFile::remove(dir + Art::Describe(Art::Moon).name + ".png"), "simulate missing original moon");
+        loaded.Load(hd, dir, pack);
+        Require(!loaded.Select(true) && !loaded.Select(false),
+                "missing both versions falls back to the MM3D clock");
+    }
     loaded.Invalidate();
     Require(!loaded.Select(false) && !loaded.Select(true), "upload failure leaves MM3D clock visible");
     ImGui::DestroyContext();

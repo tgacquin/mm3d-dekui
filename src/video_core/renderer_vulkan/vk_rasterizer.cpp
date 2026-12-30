@@ -1971,7 +1971,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // perspective + verified shader identify this path, not depth testing alone.
     std::optional<MM3D::EffectCapture::MapReplay> map_trace;
     std::optional<MM3D::LinkPoseCapture::Replay> skeleton_trace;
-    if(MM3D::LinkPoseCapture::Recording() && MM3D::guest_frames.load()%10<3 &&
+    if(MM3D::LinkPoseCapture::Recording() &&
+       MM3D::LinkPoseCapture::SampleReplay(MM3D::guest_frames.load(), regs.pipeline.num_vertices) &&
        !shadow_rendering && using_color_fb &&
        MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight())) {
         skeleton_trace.emplace();auto& t=*skeleton_trace;
@@ -2117,6 +2118,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 }
                 const auto saved=pipeline_info;
                 midpoint_projection=selected;
+                const MM3D::LinkPoseCapture::LivePose* zora_head = nullptr;
                 if(MM3D::LinkPoseCapture::Enabled() && !map_camera) {
                     const auto link_epoch=MM3D::LinkPoseCapture::interpolation_generation.load();
                     if(link_epoch!=link_generation) {
@@ -2239,6 +2241,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         MM3D::InterpolationPerformance::Scope performance_skeleton{MM3D::InterpolationPerformance::Part::Skeleton};
                         link_overrides=link_history.Apply(frame,now,camera,palette,link_poses,
                             !fallback && !native_preview.load(),regs.pipeline.num_vertices);
+                        if (cpu_interpolation && regs.pipeline.num_vertices == 1800 &&
+                            !fallback && !native_preview.load() && MM3D::LinkPoseCapture::interpolate_actors)
+                            zora_head = MM3D::LinkInterpolation::ZoraHeadHistory::Owner(palette, link_poses);
                         if(skeleton_trace) {
                             skeleton_trace->poses=unsigned(link_poses.size());
                             for(unsigned slot=0;slot<link_overrides.size();++slot)if(link_overrides[slot]) {
@@ -2967,6 +2972,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                     pica.ReplayCpuVertices(uniforms, [&](const auto& a, const auto& b, const auto& c) {
                         AppendTriangle(vertices, a, b, c);
                     }, particle_inputs);
+                    if (zora_head)
+                        link_history.zora_head.Apply(frame, *zora_head, vertex_batch, vertices,
+                                                     skeleton_trace ? &*skeleton_trace : nullptr);
                     if(map_trace && vertices.size()==vertex_batch.size() && !vertices.empty()) {
                         map_trace->flags|=8;
                         for(unsigned i=0;i<vertices.size();++i)for(unsigned c=0;c<4;++c)

@@ -11,6 +11,7 @@
 #include "mm3d/classic_octoroks.h"
 #include "mm3d/difficulty.h"
 #include "mm3d/repeat_chests.h"
+#include "mm3d/screen_shrink.h"
 #include <cassert>
 #include <fstream>
 #include <iostream>
@@ -26,6 +27,8 @@ struct Memory {
     std::optional<U32> Read(U32 at) const {auto i=words.find(at);return i==words.end()?std::nullopt:std::optional<U32>(i->second);}
 };
 namespace Chests = MM3D::RepeatChests;
+namespace Shrink = MM3D::ScreenShrink;
+constexpr U32 SnowheadBoulderCall = 0x52959c;
 
 namespace Playground = MM3D::DekuPlayground;
 namespace Shop = MM3D::HoneyDarling;
@@ -591,6 +594,8 @@ void CheckBossDamage() {
     m.words[sp+72]=attacker;
     for (auto [pc,word] : KnockbackCode) m.words[pc]=word;
     assert(Instruction(KnockbackPC,KnockbackWord)==(0xef000000|KnockbackSVC));
+    assert(Instruction(KnockbackPC, KnockbackWord) !=
+           Shrink::Instruction(Shrink::GuardPC, Shrink::GuardWord));
     assert(Instruction(KnockbackPC,0)==0 && CodeMatches(m,KnockbackPC));
     for (auto [pc,word] : KnockbackCode) {
         m.words[pc]^=1;
@@ -615,6 +620,18 @@ void CheckBossDamage() {
         return DamageMultiplier(m,sp,U32(-8),&pending,frame);
     };
     assert(scripted()==2); // Ignore stale r10 from a boss collision
+    {
+        // A normal Goron roll into a Snowhead boulder triggers knockback without damage.
+        queue(attacker, 0x3197c8);
+        std::array<U32, 16> hit{game, 0x097fa580, 0xfffff757, 0};
+        hit[14] = SnowheadBoulderCall + 4;
+        hit[15] = KnockbackPC + 4;
+        auto expected = hit;
+        expected[0] += 0x2000;
+        pending.Observe(m, hit, 12);
+        assert(hit == expected);
+        assert(scripted() == 2); // The earlier boss hit was discarded.
+    }
     queue(attacker,0x3197c8);
     assert(scripted()==1 && scripted()==2); // Fire ring, once
     for (U32 call : {WhipStrikeCall, WhipThrowCall}) {
@@ -653,11 +670,88 @@ void CheckBossDamage() {
     boss_damage_multiplier = 0;
 }
 
+void CheckLightArrowRewards() {
+    namespace E = MM3D::EnemyRewards;
+    constexpr U32 sp = 0x30000000, actor = 0x20000000;
+    for (U32 lr : {E::OriginalRandomDropReturn, E::RestorationRandomDropReturn}) {
+        Memory m;
+        for (auto [at, word] : E::RandomDropGuards(lr))
+            m.Write(at, word);
+        m.Write(sp + 48, actor);
+        m.Write(actor + 0x124, 0x00200000);
+        assert(E::Classify(m, sp, lr) == E::Source::Special);
+        assert(E::Classify(m, sp, lr + 4) == E::Source::Normal);
+        for (auto [at, word] : E::RandomDropGuards(lr)) {
+            m.Write(at, word ^ 1);
+            assert(E::Classify(m, sp, lr) == E::Source::Normal);
+            m.Write(at, word);
+        }
+        for (bool reduced : {true, false}) {
+            reduce_light_arrow_rewards = reduced;
+            m.Write(sp + 8, LightArrowDrop());
+            for (U32 flags : {0, 0x20, 0x21, 0x22, 0x60}) {
+                m.Write(actor + 0x124, 0xff00ffff | (flags << 16));
+                const bool bonus = flags == 0x20 || flags == 0x60;
+                for (int rate : {0, 10}) {
+                    special_rupee_drop_rate = rate;
+                    rupee_drop_rate = 10 - rate;
+                    std::array<U32, 16> regs{};
+                    regs[2] = 14;
+                    regs[13] = sp;
+                    regs[14] = lr;
+                    Spawn(m, regs);
+                    assert((regs[15] == lr) == (bonus ? rate == 0 : rate == 10));
+                }
+            }
+        }
+    }
+    rupee_drop_rate = special_rupee_drop_rate = 10;
+}
+
+void CheckRupeeTableRewards() {
+    namespace E = MM3D::EnemyRewards;
+    constexpr U32 sp = 0x30000000;
+    for (U32 lr : {E::OriginalRandomDropReturn, E::RestorationRandomDropReturn}) {
+        Memory m;
+        for (auto [at, word] : E::RandomDropGuards(lr))
+            m.Write(at, word);
+        for (auto site : E::RupeeCalls(lr)) {
+            m.Write(site.caller - 4, site.call);
+            m.Write(site.caller - 20, 0xe3a03090);
+            m.Write(sp + 92, site.caller);
+            m.Write(sp + 56, 0x90);
+            assert(E::Classify(m, sp, lr) == E::Source::Special);
+            for (U32 at : {site.caller - 4, site.caller - 20, sp + 92, sp + 56}) {
+                m.words[at] ^= 1;
+                assert(E::Classify(m, sp, lr) == E::Source::Normal);
+                m.words[at] ^= 1;
+            }
+            for (int rate : {0, 10}) {
+                special_rupee_drop_rate = rate;
+                rupee_drop_rate = 10 - rate;
+                for (U32 type : {1, 2, 0x16}) { // Blue, red, returned shield
+                    m.Write(sp + 8, type);
+                    std::array<U32, 16> regs{};
+                    regs[2] = 14;
+                    regs[13] = sp;
+                    regs[14] = lr;
+                    Spawn(m, regs);
+                    assert((regs[15] == lr) == (rate == 0 && type != 0x16));
+                }
+            }
+        }
+    }
+    rupee_drop_rate = special_rupee_drop_rate = 10;
+}
+
 void CheckEnemyRewards() {
     namespace E = MM3D::EnemyRewards;
     constexpr U32 actor = 0x20000000, play = 0x21000000, sp = 0x30000000;
     Memory m;
-    for (auto [at, word] : E::Guards) m.Write(at, word);
+    for (auto [at, word] : E::DirectDropGuards) m.Write(at, word);
+    for (auto [at, word] : E::StunnedReDeadGuards) m.Write(at, word);
+    m.Write(E::StunnedReDead.caller - 4, E::StunnedReDead.call);
+    for (auto [at, word] : E::RandomDropGuards(E::RestorationRandomDropReturn)) m.Write(at, word);
     for (auto spawn : E::Spawns) {
         const auto& site = E::Sites[spawn.hook];
         const bool direct = spawn.hook == E::Takkuri || spawn.hook == E::LargeDodongo;
@@ -672,6 +766,22 @@ void CheckEnemyRewards() {
         m.Write(actor + 8, std::bit_cast<U32>(float(spawn.x)));
         m.Write(actor + 16, std::bit_cast<U32>(float(spawn.z)));
         assert(E::Classify(m, sp, lr) == E::Source::Special);
+        if (spawn.hook == E::ReDead) {
+            m.Write(saved + 32, E::StunnedReDead.caller);
+            m.Write(sp + 48, actor);
+            assert(E::Classify(m, sp, lr) == E::Source::Special);
+            for (auto [at, word] : E::StunnedReDeadGuards) {
+                m.Write(at, word ^ 1);
+                assert(E::Classify(m, sp, lr) == E::Source::Normal);
+                m.Write(at, word);
+            }
+            m.Write(play + 0x148, 0x58);
+            assert(E::Classify(m, sp, lr) == E::Source::Normal);
+            m.Write(play + 0x148, site.scene);
+            m.Write(sp + 48, 0);
+            assert(E::Classify(m, sp, lr) == E::Source::Normal);
+            m.Write(saved + 32, site.caller);
+        }
         m.Write(sp + 8, 0x14);
         for (int rate : {0, 10, 0, 10}) {
             special_rupee_drop_rate = rate;
@@ -793,7 +903,168 @@ void CheckChests() {
         assert(offer() == item);
     }
 }
+void CheckQuickSpin() {
+    Memory code;
+    for (auto [pc, word] : QuickSpinCode)
+        code.Write(pc, word);
+    for (auto edit : SpinPayment)
+        code.Write(edit.pc, edit.original);
+    assert(CodeMatches(code, QuickSpinPC));
+    for (auto edit : SpinPayment) {
+        assert(CodeMatches(code, edit.pc));
+        assert(Instruction(edit.pc, edit.original) == edit.replacement);
+        assert(Instruction(edit.pc, 0) == 0);
+        code.Write(edit.pc, edit.original ^ 1);
+        assert(!CodeMatches(code, QuickSpinPC));
+        for (auto other : SpinPayment)
+            assert(!CodeMatches(code, other.pc));
+        code.Write(edit.pc, edit.original);
+    }
+    assert(Instruction(0x45b2b0, 0xe320f000) == 0x15c4b28a);
+    assert(Instruction(0x45b2b8, 0xe5992db4) == 0x1bfb65f8);
+    assert(Instruction(0x45b200, 0xe5c4628a) == 0xe5c4628a);
+    assert(Instruction(QuickSpinPC, QuickSpinWord) == (0xef000000 | QuickSpinSVC));
+    assert(Instruction(QuickSpinPC, 0) == 0);
+    assert(Instruction(QuickSpinPC + 4, QuickSpinWord) == QuickSpinWord);
+    for (auto [pc, word] : QuickSpinCode) {
+        code.Write(pc, word ^ 1);
+        assert(!CodeMatches(code, QuickSpinPC));
+        for (auto edit : SpinPayment) assert(!CodeMatches(code, edit.pc));
+        code.Write(pc, word);
+    }
+
+    for (U32 sword = 0; sword < 4; ++sword) {
+        assert(SpinParameters(sword, 0, false, true) == (0x200 | sword));
+        for (bool enabled : {false, true}) {
+            assert(SpinParameters(sword, 0, true, enabled) == sword); // Sword beam
+            assert(SpinParameters(sword, 0x200, false, enabled) == (0x200 | sword));
+            assert(SpinParameters(sword, 0x100, false, enabled) == (0x100 | sword));
+        }
+        assert(SpinParameters(sword, 0, false, false) == sword);
+    }
+}
+
+namespace Magic = MM3D::MagicConsumption;
+void CheckMagicConsumption() {
+    using Op = Magic::Operation;
+    struct Guest : Memory {
+        std::uint8_t Read8(U32 at) { return words.at(at); }
+        void Write16(U32 at, std::uint16_t value) { words[at] = value; }
+    } memory;
+    constexpr U32 save = MM3D::GuestAddress::ActiveSave;
+    constexpr U32 unlimited = MM3D::GuestAddress::WeekEventFlags + 14;
+    constexpr U32 timer = 0x90003c;
+    std::array<U32, 16> r{};
+    assert(Magic::multiplier == 1);
+    for (U32 quarters = 4; quarters <= 8; ++quarters) {
+        for (bool chateau : {false, true}) for (bool cheat : {false, true}) {
+            Magic::Drain drain;
+            memory.Write(unlimited, chateau ? 8 : 0);
+            const U32 factor = chateau || cheat ? 4 : quarters;
+            auto apply = [&](Op op) { drain.Apply(op, memory, r, quarters / 4.f, cheat); };
+            for (U32 mode = 0; mode < 8; ++mode) {
+                for (U32 base : {0, 1, 2, 4, 8}) {
+                    r[1] = base;
+                    r[2] = mode;
+                    apply(Op::Request);
+                    assert(r[5] == (mode == 0 || mode == 4 || mode == 7 ? base * factor / 4 : base));
+                    assert(r[1] == base && r[2] == mode);
+                }
+            }
+            // Only paid actions count toward the fractional cost.
+            r[4] = timer - 60;
+            for (U32 mode : {0, 4, 7}) {
+                const U32 base = mode == 7 ? 1 : 2;
+                U32 balance = 48;
+                for (U32 i = 1; i <= 8; ++i) {
+                    r[1] = base;
+                    r[2] = mode;
+                    apply(Op::Request);
+                    if (mode == 7) {
+                        r[0] = balance;
+                        apply(Op::Immediate);
+                        balance = r[0];
+                    } else {
+                        apply(Op::Reserve);
+                        if (i == 1) { // Cancel, then reserve again.
+                            apply(Op::Request);
+                            apply(Op::Reserve);
+                        }
+                        r[1] = 8;
+                        apply(Op::Request); // Rejected while the spin is active.
+                        r[1] = *memory.Read(r[4] + 142);
+                        r[2] = balance;
+                        apply(Op::Payment);
+                        balance = r[1];
+                    }
+                    assert(balance == 48 - i * base * factor / 4);
+                }
+            }
+            for (U32 fill = 0; fill <= 96; ++fill) {
+                memory.Write(MM3D::GuestAddress::MagicFill, fill);
+                for (Op op : {Op::Arrow, Op::Bubble, Op::Beam, Op::Spikes}) {
+                    r[0] = op == Op::Beam ? save : save + 256;
+                    r[1] = op == Op::Bubble ? save + 256 : 8;
+                    const U32 base = op == Op::Arrow ? 8 : op == Op::Beam ? 1 : 2;
+                    apply(op);
+                    const U32 cost = ((fill * 2 * factor) % 4 + base * factor) / 4;
+                    assert((r[op == Op::Bubble] >= base) == (fill >= cost));
+                }
+                r[0] = fill;
+                apply(Op::Startup);
+                assert(r[0] == fill - ((fill + 1) * 2 * factor / 4 - fill * 2 * factor / 4));
+            }
+            for (U32 interval : {15, 17, 120}) {
+                memory.Write(timer, interval);
+                U32 spent = 0;
+                for (U32 frame = 1; frame <= 4 * interval; ++frame) {
+                    r[1] = *memory.Read(timer);
+                    apply(Op::Tick);
+                    if (r[1] == 0) {
+                        ++spent;
+                        r[1] = interval;
+                        apply(Op::Reload);
+                        assert(r[1] == interval);
+                    } else {
+                        memory.Write(timer, r[1]);
+                    }
+                    const U32 ticks = frame * factor / 4;
+                    assert(spent == ticks / interval);
+                    assert(memory.Read(timer) == interval - ticks % interval);
+                }
+            }
+        }
+    }
+}
+
+void CheckMagicCode(std::ifstream& file, bool restoration) {
+    Memory code;
+    auto load = [&](U32 pc) {
+        file.seekg(pc - 0x100000);
+        file.read(reinterpret_cast<char*>(&code.words[pc]), 4);
+        assert(file);
+    };
+    load(0x68d628);
+    for (auto site : Magic::Sites) {
+        const U32 pc = restoration ? site.restoration : site.original;
+        load(pc);
+        load(pc + 4);
+    }
+    U32 svc = Magic::FirstSVC;
+    for (auto site : Magic::Sites) {
+        const U32 pc = restoration ? site.restoration : site.original;
+        assert(Instruction(pc, *code.Read(pc)) == (0xef000000 | svc++));
+        assert(Instruction(pc, 0) == 0 && CodeMatches(code, pc));
+        assert(!CodeMatches(code, restoration ? site.original : site.restoration));
+        code.Write(pc + 4, 0);
+        assert(!CodeMatches(code, restoration ? Magic::Sites.front().restoration : Magic::Sites.front().original));
+        code.Write(pc + 4, site.next);
+    }
+}
+
 int main(int argc,char** argv) {
+    CheckMagicConsumption();
+    CheckQuickSpin();
     CheckPlayground();
     CheckHoneyDarling();
     CheckTownShootingGallery();
@@ -805,6 +1076,8 @@ int main(int argc,char** argv) {
     CheckBossDamage();
     CheckChests();
     CheckEnemyRewards();
+    CheckRupeeTableRewards();
+    CheckLightArrowRewards();
     CheckPayouts();
     // Native enhanced-defense condition and exact disabled behavior.
     for(U32 flags:{0u,0x80000000u,0x10000000u,0x90000000u})for(int hit=1;hit<=320;++hit) {
@@ -865,13 +1138,14 @@ int main(int argc,char** argv) {
     }
     // Try every possible roll for every slider step. Endpoints and unrelated
     // spawns must not consume random numbers.
-    const auto check_rate = [](std::atomic<int>& slider, U32 type) {
+    namespace E = MM3D::EnemyRewards;
+    const auto check_rate = [](std::atomic<int>& slider, U32 type, E::Source source = E::Source::Normal) {
         for (int rate = 0; rate <= 10; ++rate) {
             slider = rate;
             int rolls = 0, kept = 0;
             for (int i = 0; i < 10; ++i) {
                 auto roll = [&] { ++rolls; return i; };
-                kept += !SuppressDrop(0xe, type | 0x8000, roll);
+                kept += !SuppressDrop(0xe, type | 0x8000, roll, source);
                 assert(!SuppressDrop(0xf, type, roll));
                 assert(!SuppressDrop(0xe, 6, roll));
                 assert(!SuppressDrop(0x10, 2, roll));
@@ -886,6 +1160,7 @@ int main(int argc,char** argv) {
         reduce_light_arrow_rewards = reduced;
         assert(LightArrowDrop() == (reduced ? 1u : 0x14u));
         check_rate(rupee_drop_rate, LightArrowDrop());
+        check_rate(special_rupee_drop_rate, LightArrowDrop(), E::Source::Special);
     }
     check_rate(magic_drop_rate, 0xf);
     check_rate(ammo_drop_rate, 0x17);
@@ -929,6 +1204,7 @@ int main(int argc,char** argv) {
             if(pc==RestorationPC)restoration=CodeMatches(m,pc);
         }
         assert(matched);bool spawn_matched=false;
+        CheckMagicCode(f, restoration);
         {
             Memory code;
             const U32 pc = restoration ? RestorationLightArrowPC : LightArrowPC;
@@ -939,6 +1215,19 @@ int main(int argc,char** argv) {
                 assert(f);
             }
             assert(SpawnCodeMatches(code, pc));
+            const U32 lr = restoration ? E::RestorationRandomDropReturn : E::OriginalRandomDropReturn;
+            for (auto site : E::RupeeCalls(lr)) {
+                f.seekg(site.caller - 20 - 0x100000);
+                std::array<U32, 5> instructions{};
+                f.read(reinterpret_cast<char*>(instructions.data()), sizeof(instructions));
+                assert(f && instructions[0] == 0xe3a03090 && instructions[4] == site.call);
+            }
+            for (auto [at, word] : E::RandomDropGuards(lr)) {
+                f.seekg(at - 0x100000);
+                U32 actual{};
+                f.read(reinterpret_cast<char*>(&actual), 4);
+                assert(f && actual == word);
+            }
         }
         if (restoration) {
             Memory code;
@@ -956,6 +1245,14 @@ int main(int argc,char** argv) {
             }
             for (const auto [pc, word] : KnockbackCode) read(pc);
             assert(CodeMatches(code,KnockbackPC));
+            for (const auto [pc, word] : QuickSpinCode) read(pc);
+            for (auto edit : SpinPayment) read(edit.pc);
+            assert(CodeMatches(code, QuickSpinPC));
+            for (auto edit : SpinPayment) assert(CodeMatches(code, edit.pc));
+            read(SnowheadBoulderCall - 0x14);
+            read(SnowheadBoulderCall);
+            assert(code.Read(SnowheadBoulderCall - 0x14) == 0xe3a03000); // MOV r3, #0
+            assert(code.Read(SnowheadBoulderCall) == 0xebff68f1); // BL KnockbackPC
             for (const auto [at,word] : std::array<std::array<U32,2>,6>{{
                 {0x6606ec,0x0900d1}, {0x34d62c,0xe3500064}, {0x34d634,0x13500065},
                 {0x34d884,0xe3a03005}, {0x34d894,0xebfb0fa6}, {0x38a414,0xebfa57f7}}}) {
@@ -975,10 +1272,16 @@ int main(int argc,char** argv) {
             for (const auto& entry : Chests::Checks) read(entry[0]);
             assert(Chests::CodeMatches(code));
             namespace E = MM3D::EnemyRewards;
-            for (auto [pc, word] : E::Guards) {
+            for (auto [pc, word] : E::DirectDropGuards) {
                 read(pc);
                 assert(code.Read(pc) == word);
             }
+            for (auto [pc, word] : E::StunnedReDeadGuards) {
+                read(pc);
+                assert(code.Read(pc) == word);
+            }
+            read(E::StunnedReDead.caller - 4);
+            assert(code.Read(E::StunnedReDead.caller - 4) == E::StunnedReDead.call);
             for (const auto& site : E::Sites) {
                 read(site.caller - 4);
                 assert(code.Read(site.caller - 4) == site.call);
@@ -1081,33 +1384,40 @@ int main(int argc,char** argv) {
         assert(spawn_matched);
         // Verify the healing-fairy profile, low-nibble role extraction, and
         // both native drop paths' type2/actor0x10 assignments.
-        for(auto [at,expected]:std::array<std::pair<U32,U32>,7>{{
-            {0x675328,0x00070010},{0x675338,0x31f1e4},{0x31f438,0xe200000f},
-            {0x2384d8,0xe3800002},{0x2384fc,0xe3a02010},
-            {0x547858,0xe3800002},{0x547878,0xe3a02010}}}) {
+        const U32 fairy_init = restoration ? 0x31f1e4 : 0x31f130;
+        const U32 direct_fairy = restoration ? 0x2384d8 : 0x2382e4;
+        const U32 timed_fairy = restoration ? 0x547858 : 0x5479c8;
+        for (auto [at, expected] : std::array<std::pair<U32, U32>, 7>{{
+                 {0x675328, 0x00070010}, {0x675338, fairy_init}, {fairy_init + 0x254, 0xe200000f},
+                 {direct_fairy, 0xe3800002}, {direct_fairy + 0x24, 0xe3a02010},
+                 {timed_fairy, 0xe3800002}, {timed_fairy + 0x20, 0xe3a02010}}}) {
             U32 word=0;f.clear();f.seekg(at-0x100000);
             f.read(reinterpret_cast<char*>(&word),4);assert(word==expected);
         }
+        // Both builds use the same offsets from their En_Item00 jump table.
+        const U32 pickup_table = restoration ? 0x428c24 : 0x428d7c;
         // Installed pickup dispatch identifies magic jars, bomb and arrow refill
         // items, plus the get-item IDs for sticks and both nut quantities.
-        for(const auto [type,target,word]:std::array<std::array<U32,3>,11>{{
-            {4,0x428dc4,0xe3a0108f},{11,0x428dc4,0xe3a0108f},
-            {5,0x428ddc,0xe3a01093},{8,0x428df4,0xe3a01094},
-            {9,0x428e0c,0xe3a01095},{10,0x428e24,0xe3a01096},
-            {12,0x428d40,0xe3a05028},{13,0x428d38,0xe3a05019},
-            {23,0x428d48,0xe3a0502a},{14,0x428e54,0xe3a0107a},
-            {15,0x428e6c,0xe3a01079}}}) {
-            U32 actual=0;f.clear();f.seekg(0x428c24+type*4-0x100000);
+        for(const auto [type,offset,word]:std::array<std::array<U32,3>,11>{{
+            {4,0x1a0,0xe3a0108f},{11,0x1a0,0xe3a0108f},
+            {5,0x1b8,0xe3a01093},{8,0x1d0,0xe3a01094},
+            {9,0x1e8,0xe3a01095},{10,0x200,0xe3a01096},
+            {12,0x11c,0xe3a05028},{13,0x114,0xe3a05019},
+            {23,0x124,0xe3a0502a},{14,0x230,0xe3a0107a},
+            {15,0x248,0xe3a01079}}}) {
+            const U32 target = pickup_table + offset;
+            U32 actual=0;f.clear();f.seekg(pickup_table+type*4-0x100000);
             f.read(reinterpret_cast<char*>(&actual),4);assert(actual==target);
             f.seekg(target-0x100000);f.read(reinterpret_cast<char*>(&actual),4);
             assert(actual==word);
         }
         // Native En_Item00 pickup dispatch: these five types grant rupee items.
         // Validate classification against the installed binary, not only the filter.
-        for(const auto [type, target, item]:std::array<std::array<U32,3>,5>{{
-            {0,0x428c98,0x84},{1,0x428cb8,0x85},{2,0x428cd8,0x87},
-            {19,0x428d18,0x8a},{20,0x428cf8,0x88}}}) {
-            U32 word=0;f.clear();f.seekg(0x428c24+type*4-0x100000);
+        for(const auto [type, offset, item]:std::array<std::array<U32,3>,5>{{
+            {0,0x74,0x84},{1,0x94,0x85},{2,0xb4,0x87},
+            {19,0xf4,0x8a},{20,0xd4,0x88}}}) {
+            const U32 target = pickup_table + offset;
+            U32 word=0;f.clear();f.seekg(pickup_table+type*4-0x100000);
             f.read(reinterpret_cast<char*>(&word),4);assert(word==target);
             f.seekg(target+8-0x100000);f.read(reinterpret_cast<char*>(&word),4);
             assert(word==(0xe3a01000|item));

@@ -25,17 +25,24 @@ bool Export(const std::string& path) {
         QJsonArray camera;
         for (float v : r.camera)
             camera.append(double(v));
-        rs.append(QJsonObject{{"frame", double(r.frame)},
-                              {"vertices", double(r.vertices)},
-                              {"vertex_base", QString::number(r.vertex_base, 16)},
-                              {"index_offset", double(r.index_offset)},
-                              {"gates", int(r.gates)},
-                              {"flags", int(r.flags)},
-                              {"override_mask", int(r.overrides)},
-                              {"changed_mask", int(r.changed)},
-                              {"pose_count", int(r.poses)},
-                              {"uniform_delta", double(r.uniform_delta)},
-                              {"camera", camera}});
+        QJsonObject row{{"frame", double(r.frame)},
+                        {"vertices", double(r.vertices)},
+                        {"vertex_base", QString::number(r.vertex_base, 16)},
+                        {"index_offset", double(r.index_offset)},
+                        {"gates", int(r.gates)},
+                        {"flags", int(r.flags)},
+                        {"override_mask", int(r.overrides)},
+                        {"changed_mask", int(r.changed)},
+                        {"pose_count", int(r.poses)},
+                        {"uniform_delta", double(r.uniform_delta)},
+                        {"camera", camera}};
+        if (r.head_tip) {
+            const auto& tip = *r.head_tip;
+            row["head_tip_native_ndc"] = QJsonArray{tip[0], tip[1]};
+            row["head_tip_replay_ndc"] = QJsonArray{tip[2], tip[3]};
+            row["head_recovered"] = r.head_recovered;
+        }
+        rs.append(row);
     }
     for (const auto& p : actor_poses) {
         QJsonArray topology;

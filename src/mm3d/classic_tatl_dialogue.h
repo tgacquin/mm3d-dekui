@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include "mm3d/classic_bomber_dialogue.h"
+#include "mm3d/classic_fan_dialogue.h"
 
 namespace MM3D::ClassicTatl {
 using ResourceBytes::Bytes;
@@ -21,7 +21,7 @@ inline std::string_view HorseHint(U32 language) {
     }
 }
 
-inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
+inline bool PrepareLocalized(Bytes& data, U32 language, bool verified, FanText::Language fan) {
     using namespace ClassicBombers;
     const auto* archive = FindArchive(language);
     if (!archive || data.size() < Header || Read(data, 12) != language ||
@@ -39,7 +39,10 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
         const auto offset = Read(data, row + 12), size = Read(data, row + 16);
         if (offset < Header + count * Stride || offset > data.size() ||
             size > data.size() - offset || size < 16 || Read(data, offset) != 0x003a007f ||
-            Read(data, offset + 4, 2) != 5 || Read(data, offset + size - 4) != 0x7f)
+            Read(data, offset + 4, 2) != 5)
+            return false;
+        const auto length = ResourceBytes::MessageSize(data, offset, size);
+        if (length < 16 || Read(data, offset + length - 4) != 0x7f)
             return false;
 
         const auto first = data.begin() + offset, last = first + size;
@@ -47,12 +50,14 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
         if (id == 0x25e) {
             constexpr std::uint8_t page[]{0x7f, 0, 2, 0};
             auto split = std::search(first, last, std::begin(page), std::end(page));
-            const auto hint = HorseHint(language);
+            const auto hint = fan ? ClassicFan::Text(id, fan) : HorseHint(language);
             if (split == last || hint.empty())
                 return false;
             text.assign(first, split + 4);
             auto tail = Dialogue::Encode({id, hint, true}, language == 1, Dialogue::Style::Tatl);
             text.insert(text.end(), tail.begin(), tail.end());
+        } else if (fan) {
+            text = Dialogue::Encode({id, ClassicFan::Text(id, fan), true}, false, Dialogue::Style::Tatl);
         } else {
             // Keep the wheel observation or the first pillar question.
             // Italian states the color difference before a comma. Japanese
@@ -96,5 +101,8 @@ inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
         ++changed;
     }
     return changed == 3;
+}
+inline bool PrepareDialogue(Bytes& data, U32 language, bool verified) {
+    return PrepareLocalized(data, language, verified, FanText::Off);
 }
 } // namespace MM3D::ClassicTatl

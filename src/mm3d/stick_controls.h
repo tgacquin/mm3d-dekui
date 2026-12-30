@@ -47,6 +47,8 @@ constexpr U32 MapPC = MinimapShortcut::RoutePC, MapWord = MinimapShortcut::Route
 constexpr U32 FirePC = 0x7cfbf0, FireWord = 0xe1d530b0, FireSVC = 0xfffc88;
 constexpr U32 FinTargetPC = 0x204b98, FinTargetWord = 0xe59809cc, FinTargetSVC = 0xfffc8a;
 constexpr U32 FinCatchPC = 0x22c26c, FinCatchWord = 0xe5900258, FinCatchSVC = 0xfffc8b;
+constexpr U32 FinHoldPC = 0x240c5c, FinHoldWord = 0xe3a00000, FinHoldSVC = 0xfffc8c;
+constexpr U32 CancelFins = 0x240c90;
 constexpr U32 CatchReadyCall = 0x23dc70;
 constexpr U32 State = 0x72a000, Scratch = 0x7f80fc;
 // The pad reader filters both analog pairs before the game normalizes them.
@@ -64,6 +66,8 @@ inline U32 Instruction(U32 pc, U32 word) {
         return 0xef000000 | FinTargetSVC;
     if (pc == FinCatchPC && word == FinCatchWord)
         return 0xef000000 | FinCatchSVC;
+    if (pc == FinHoldPC && word == FinHoldWord)
+        return 0xef000000 | FinHoldSVC;
     if (pc == FirePC && word == FireWord)
         return 0xef000000 | FireSVC;
     if (pc == MapPC && word == MapWord)
@@ -71,7 +75,7 @@ inline U32 Instruction(U32 pc, U32 word) {
     return word;
 }
 
-constexpr std::array<std::array<U32, 2>, 21> FinCode{{{FinTargetPC, FinTargetWord},
+constexpr std::array<std::array<U32, 2>, 28> FinCode{{{FinTargetPC, FinTargetWord},
                                                       {0x204b9c, 0xe1d000bc},
                                                       {0x204ba0, 0xe3100c02},
                                                       {0x204ba4, 0x0a000054},
@@ -81,6 +85,13 @@ constexpr std::array<std::array<U32, 2>, 21> FinCode{{{FinTargetPC, FinTargetWor
                                                       {0x204be4, 0x0a000004},
                                                       {0x204c18, 0xe3812802},
                                                       {0x204cf8, 0xe1c703b6},
+                                                      {FinHoldPC, FinHoldWord},
+                                                      {FinHoldPC + 4, 0xe2845a11},
+                                                      {CancelFins, 0xe59f111c},
+                                                      {0x240c94, 0xe59f211c},
+                                                      {0x240ca4, 0xebfec2c1},
+                                                      {0x240db4, 0x11e2c},
+                                                      {0x240db8, 0x224928},
                                                       {0x240d78, 0xe590025c},
                                                       {0x240d80, 0x1a000007},
                                                       {0x240dcc, ThirdPersonAim::ThrowFins},
@@ -103,7 +114,7 @@ bool FinCodeMatches(Memory& memory) {
 
 template <class Memory>
 bool CodeMatches(Memory& memory, U32 pc) {
-    if ((pc == FinTargetPC || pc == FinCatchPC) && !FinCodeMatches(memory))
+    if ((pc == FinTargetPC || pc == FinCatchPC || pc == FinHoldPC) && !FinCodeMatches(memory))
         return false;
     if (pc == DeadzonePC) {
         constexpr std::array<U32, 14> filters{
@@ -311,8 +322,21 @@ struct ShoulderInput {
 struct FinInput {
     static constexpr U32 B = 2, Target = 0x200;
     U32 player{}, consumed{};
-    enum class Phase { Ready, Firing, Returning };
+    bool target_held{};
+    enum class Phase { Ready, Firing, Returning, Cancelling };
     Phase phase = Phase::Ready;
+
+    template <class Registers>
+    void HoldInput(Registers& regs) {
+        regs[0] = 0; // displaced MOV r0,#0
+        if (phase != Phase::Cancelling || regs[4] != player || !ThirdPersonAim::enabled)
+            return;
+        // Use the native "lower fins" branch, which clears the action timer
+        // and returns to idle. Simply dropping B here would throw them.
+        regs[15] = CancelFins;
+        player = 0;
+        phase = Phase::Ready;
+    }
 
     template <class Memory, class Registers>
     void CatchInput(Memory& memory, Registers& regs) {
@@ -332,7 +356,8 @@ struct FinInput {
     template <class Memory, class Registers>
     void TargetInput(Memory& memory, Registers& regs) const {
         regs[0] = memory.Read(regs[8] + 0x9cc).value_or(0); // displaced LDR r0,[r8,#0x9cc]
-        if (!player || phase == Phase::Returning || player != regs[4] || !ThirdPersonAim::enabled ||
+        if (!player || phase == Phase::Returning || phase == Phase::Cancelling ||
+            player != regs[4] || !ThirdPersonAim::enabled ||
             (regs[2] & 0x20000) || memory.Read(player + 0xdfc) != 0u)
             return;
         // Enter native parallel aim without a new L press that could grab
@@ -360,10 +385,27 @@ struct FinInput {
         const bool raising_or_holding =
             action == AimState::RaisingFins || action == AimState::HoldingFins;
         const bool locked_on = current_player && memory.Read(current_player + 0xdfc) != 0u;
+        // HID has already mapped L/ZL to logical Target. B alone can latch
+        // aim, but once the player holds target its release must reach the game.
+        const bool target_down = (held & Target) != 0;
+        const bool target_up = !target_down && (target_held || (released & Target));
+        target_held = target_down;
+        if (player && player == current_player && target_up) {
+            if (phase == Phase::Ready && raising_or_holding)
+                phase = Phase::Cancelling;
+            else if (phase == Phase::Firing) {
+                // A committed shot still flies, but cannot rearm on a later press.
+                player = 0;
+                phase = Phase::Ready;
+                return consumed_buttons != 0;
+            }
+        }
+        if (phase == Phase::Cancelling && player == current_player && raising_or_holding)
+            return consumed_buttons != 0;
         // Check the real target button before we add our own target flag.
         // Holding it through the catch keeps the fins ready for another shot.
         if (player && player == current_player && action == AimState::ReturningFins &&
-            phase != Phase::Ready && !locked_on && (held & Target)) {
+            (phase == Phase::Firing || phase == Phase::Returning) && !locked_on && target_down) {
             phase = Phase::Returning;
             return consumed_buttons != 0;
         }
@@ -376,6 +418,10 @@ struct FinInput {
             if (!raising_or_holding || locked_on || !(released & B) || !FinCodeMatches(memory))
                 return consumed_buttons != 0;
             player = current_player;
+            if (!target_down && (released & Target)) {
+                phase = Phase::Cancelling;
+                return consumed_buttons != 0;
+            }
         } else if (raising_or_holding && phase == Phase::Ready) {
             const U32 fire_press = fresh & (B | (shoulder_fire ? RButton : 0u));
             if (fire_press) {
@@ -456,10 +502,8 @@ struct Hook {
         action(*held & ZR & ~blocked, *fresh & ZR & ~blocked, 2); // Item II
         action(effective & Right, new_clicks & Right, 4);         // native camera action
         memory.Write(Scratch, (native & 0xffff0000u) | touch);
-        // Consume the physical triggers so ZR cannot also modify A/D-pad or
-        // suppress swimming, and ZL cannot also activate camera/arrow actions.
-        // Right click inherits the existing contextual ZL input for the camera
-        // and swimming in addition to the native camera flag.
+        // Consume the physical item triggers so they cannot also modify A/D-pad
+        // or activate the camera. Right click supplies the contextual ZL input.
         memory.Write(State + 8, (*held & ~(ZL | ZR)) | ((effective & Right) ? ZL : 0));
         memory.Write(State + 12, (*fresh & ~(ZL | ZR)) | ((new_clicks & Right) ? ZL : 0));
         memory.Write(State + 16, (*released & ~(ZL | ZR)) | ((released_clicks & Right) ? ZL : 0));

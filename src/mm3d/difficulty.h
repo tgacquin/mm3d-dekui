@@ -3,6 +3,7 @@
 
 #include "mm3d/curiosity_shop.h"
 #include "mm3d/enemy_rewards.h"
+#include "mm3d/magic_consumption.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -18,6 +19,7 @@ using U32 = std::uint32_t;
 inline std::atomic<int> damage_multiplier{1};
 inline std::atomic<int> boss_damage_multiplier{0}; // 0 follows Damage taken.
 inline std::atomic<bool> weaker_enhanced_defense{false};
+inline std::atomic<bool> quick_spin_uses_magic{false};
 // Drop rates count successful outcomes out of ten.
 inline std::atomic<int> heart_drop_rate{10};
 inline std::atomic<int> rupee_drop_rate{10};
@@ -41,7 +43,7 @@ constexpr std::array<U32, 29> HealthCode{
     0xc3a00001, 0xe8bd8010, 0x01000777, 0x007751d8, 0x007752d8};
 // Scripted knockback queues damage for the next player update. The helper
 // discards its source actor, so observe the call before r1 is overwritten.
-constexpr U32 KnockbackPC = 0x503968, KnockbackWord = 0xe2800a02, KnockbackSVC = 0xfffe71;
+constexpr U32 KnockbackPC = 0x503968, KnockbackWord = 0xe2800a02, KnockbackSVC = 0xfffe6f;
 constexpr U32 FallingBlocksCall = 0x319ad4;
 constexpr U32 WhipStrikeCall = 0x3145ec, WhipThrowCall = 0x2a7348;
 constexpr std::array<std::array<U32, 2>, 18> KnockbackCode{{
@@ -65,11 +67,82 @@ constexpr std::array<std::array<U32, 2>, 18> KnockbackCode{{
     {0x20c5fc, 0xeb00b464},
 }};
 
+// The sword effect packs its magic cost above the sword type. Changing the
+// argument earlier would also reset the player's initial charge level.
+constexpr U32 QuickSpinPC = 0x235db8, QuickSpinWord = 0xe1800007, QuickSpinSVC = 0xfffe6e;
+// A successful request reserves magic but does not deduct it. Preserve the
+// request result through the failure branch, then call the charged spin's
+// payment routine with NE. A free attack arrives at 0x45b2b8 with Z set.
+// Move the r2 load and r1 setup after the call, which can clobber both.
+struct SpinEdit {
+    U32 pc, original, replacement;
+};
+constexpr std::array SpinPayment{
+    SpinEdit{0x45b2b0, 0xe320f000, 0x15c4b28a}, // STRBNE r11, [r4, #0x28a] (reset on destruction)
+    SpinEdit{0x45b2b8, 0xe5992db4, 0x1bfb65f8}, // BLNE 0x334aa0
+    SpinEdit{0x45b2c0, 0xe3a01004, 0xe5992db4}, // LDR r2, [r9, #0xdb4]
+    SpinEdit{0x45b2cc, 0xe5c4628a, 0xe3a01004}, // MOV r1, #4
+};
+constexpr std::array<std::array<U32, 2>, 34> QuickSpinCode{{
+    {0x20d768, 0xe3a02000}, // Quick spin or sword beam passes zero cost.
+    {0x20d770, 0xeb00a166},
+    {0x2372a4, 0xe3a02c02}, // Charged spin passes 2 << 8.
+    {0x2372b4, 0xebfffa95},
+    {0x235d18, 0xe1b07002}, // r7 = packed cost
+    {0x235d38, 0xe1a06003}, // r6 = sword beam flag
+    {0x235da4, 0xe3a0202b}, // En_M_Thunder
+    {0x235db4, 0xe2400003},
+    {QuickSpinPC, QuickSpinWord},
+    {0x235dbc, 0xe1cd00f8},
+    {0x235dcc, 0xebffaa5e}, // Actor spawn
+    {0x45b120, 0xe3a06000}, // r6 = 0
+    {0x45b178, 0xe3a0b001}, // r11 = 1
+    {0x45b200, 0xe5c4628a}, // Initialize the magic cleanup flag to zero.
+    {0x45b288, 0xe1d401fc},
+    {0x45b28c, 0xe3100cff}, // Test the packed magic cost.
+    {0x45b290, 0x0a000008}, // Free attacks skip payment with Z set.
+    {0x45b2a8, 0xebf72c87}, // Request immediate magic consumption.
+    {0x45b2ac, 0xe3500000},
+    {0x45b2b4, 0x0a000017}, // Failed requests exit before the store.
+    {0x45b2bc, 0xe59f3280},
+    {0x45b2c4, 0xe3c22802},
+    {0x45b2c8, 0xe5892db4},
+    {0x58d2ec, 0xebf69deb}, // Charged spin calls the same payment routine.
+    {0x334aa0, 0xe59f008c}, // Reloads r0 itself.
+    {0x334aa8, 0xe1d018fe}, // Reserved amount
+    {0x334abc, 0xe3100008}, // Unlimited magic
+    {0x334ad0, 0xe0421001},
+    {0x334adc, 0xe5c0113f}, // Store the remaining magic.
+    {0x334b34, 0x7787d8},
+    {0x334b38, 0x7751d8},
+    {0x45b5f4, 0xe5d0028a}, // The destructor checks this flag before resetting magic.
+    {0x45b604, 0x0a000004},
+    {0x45b618, 0x1bf63dae},
+}};
+
+// Replay ORR r0, r0, r7. The actor handles payment and the unpowered
+// fallback. Sword beams have a separate magic request after spawning.
+constexpr U32 SpinParameters(U32 sword, U32 packed_cost, bool sword_beam, bool enabled) {
+    constexpr U32 charged_spin_cost = 2u << 8;
+    if (enabled && !sword_beam && packed_cost == 0)
+        packed_cost = charged_spin_cost;
+    return sword | packed_cost;
+}
+
 inline U32 Instruction(U32 pc, U32 word) {
+    if (const auto next = MagicConsumption::Instruction(pc, word); next != word)
+        return next;
     if (const auto next = CuriosityShop::Instruction(pc, word); next != word)
         return next;
     if (pc == KnockbackPC && word == KnockbackWord)
         return 0xef000000 | KnockbackSVC;
+    if (pc == QuickSpinPC && word == QuickSpinWord)
+        return 0xef000000 | QuickSpinSVC;
+    if (pc >= SpinPayment.front().pc && pc <= SpinPayment.back().pc) {
+        for (const auto& edit : SpinPayment)
+            if (pc == edit.pc && word == edit.original)
+                return edit.replacement;
+    }
     if ((pc == OriginalPC - DefenseCheckDistance || pc == RestorationPC - DefenseCheckDistance) &&
         word == DefenseWord)
         return 0xef000000 | DefenseSVC;
@@ -80,16 +153,27 @@ template <class Memory>
 bool CodeMatches(Memory& memory, U32 pc) {
     if (pc == CuriosityShop::Offer || pc == CuriosityShop::Dialogue || pc == CuriosityShop::Accept)
         return CuriosityShop::CodeMatches(memory);
-    if (pc == KnockbackPC) {
-        for (auto [at, word] : KnockbackCode)
+    const auto matches = [&](const auto& code) {
+        for (auto [at, word] : code)
             if (memory.Read(at) != word)
                 return false;
         return true;
+    };
+    if (pc == KnockbackPC)
+        return matches(KnockbackCode);
+    if (pc == QuickSpinPC || (pc >= SpinPayment.front().pc && pc <= SpinPayment.back().pc)) {
+        bool known = pc == QuickSpinPC;
+        for (const auto& edit : SpinPayment) {
+            if (memory.Read(edit.pc) != edit.original)
+                return false;
+            known |= pc == edit.pc;
+        }
+        return known && matches(QuickSpinCode);
     }
     if (pc == OriginalPC - DefenseCheckDistance || pc == RestorationPC - DefenseCheckDistance)
         pc += DefenseCheckDistance;
     if (pc != OriginalPC && pc != RestorationPC)
-        return false;
+        return MagicConsumption::CodeMatches(memory, pc);
     for (unsigned i = 0; i < HealthCode.size(); ++i)
         if (memory.Read(pc - 0x38 + 4 * i) != std::optional<U32>(HealthCode[i]))
             return false;
