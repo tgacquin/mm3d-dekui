@@ -179,6 +179,15 @@ inline QString VerifyCartridge(const QString& path, QByteArray& digest) {
     return {};
 }
 
+// The developer build can link Release/user to a prepared profile. The setup
+// helper always appends "user" to its root, so verify the resolved name first.
+inline QString DevUpgradeRoot(const QString& user) {
+    const auto path = QDir(user).canonicalPath();
+    if (path.isEmpty() || QFileInfo(path).fileName() != QStringLiteral("user"))
+        return {};
+    return QFileInfo(path).absolutePath();
+}
+
 inline QString ValidateSetup(const QString& user, const QByteArray& digest,
                              bool* needs_upgrade = nullptr) {
     QFile ready(user + QStringLiteral("setup/ready.json"));

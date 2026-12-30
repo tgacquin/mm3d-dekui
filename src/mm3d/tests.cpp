@@ -1185,6 +1185,22 @@ int main(int argc, char** argv) {
             Require(QDir(root).mkdir("game"),"legacy game directory");
             QFile legacy(games.filePath("game/mm3d.cci"));Require(legacy.open(QIODevice::WriteOnly),"legacy game fixture");legacy.close();
             Require(MM3D::GameFolder::FindRom(root)==legacy.fileName(),"legacy portable game remains supported");
+            using MM3D::GameFolder::DevUpgradeRoot;
+            Require(QDir(root).mkpath("profile/user"), "prepared developer profile");
+            const auto profile = QDir(games.filePath("profile")).canonicalPath();
+            Require(DevUpgradeRoot(games.filePath("profile/user/")) == profile,
+                    "direct developer profile upgrades in place");
+            Require(DevUpgradeRoot(games.filePath("missing/user")).isEmpty(),
+                    "missing profile cannot select an upgrade root");
+#ifdef Q_OS_UNIX
+            Require(QFile::link(games.filePath("profile/user"), games.filePath("user")),
+                    "link the build directory to the prepared profile");
+            Require(DevUpgradeRoot(games.filePath("user/")) == profile,
+                    "upgrade the linked profile in its real parent directory");
+            Require(QFile::link(games.filePath("game"), games.filePath("profile/game-alias")) &&
+                        DevUpgradeRoot(games.filePath("profile/game-alias/")).isEmpty(),
+                    "never redirect an upgrade to a sibling user folder");
+#endif
         }
         {
             using namespace MM3D::Notebook::Paths;

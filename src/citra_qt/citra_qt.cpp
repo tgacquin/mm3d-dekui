@@ -339,7 +339,9 @@ QString CheckDevCartridge(const QString& path, MM3D::DevBoot expected, QString& 
     const auto status = MM3D::GameFolder::ValidateSetup(user, digest, &needs_upgrade);
     if (!needs_upgrade) return status;
     // Only prepared cartridge profiles reach here. The editor keeps its own config directory.
-    const auto root = QFileInfo(QDir::cleanPath(user)).absolutePath();
+    const auto root = MM3D::GameFolder::DevUpgradeRoot(user);
+    if (root.isEmpty())
+        return QObject::tr("The developer profile must resolve to an existing folder named user.");
     if (auto error = MM3D::GameFolder::Prepare(root, QFileInfo(path).absoluteFilePath(),
                                                QStringLiteral(MM3D_SOURCE_ROOT)); !error.isEmpty())
         return error;
