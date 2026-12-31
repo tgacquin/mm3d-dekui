@@ -94,8 +94,8 @@ constexpr float RevealDepth = 2.7f; // Plaster overlaps the wood as on the lotte
 // Door center and wall plane in the original West room, before its X translation.
 constexpr float LotteryX = -1844, LotteryZ = -809;
 // Scale about the left rim so the gap beside the frame stays the same.
-constexpr float SignScale = 0.9f;
-constexpr float SignLeft = 76.156f, SignHeight = 180.19f;
+constexpr float SignScale = 0.83f;
+constexpr float SignLeft = FrameHalfWidth + 1.5f, SignHeight = 177.19f;
 constexpr float SignCenter = SignLeft + 29.916f * SignScale;
 
 // Local X points right from the street and Z points through the opening.

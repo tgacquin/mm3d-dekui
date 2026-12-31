@@ -24,11 +24,11 @@ struct Option {
 
 inline constexpr Option ClassicOptions[] = {
     {&Settings::classic_bombers, true, &Availability::bombers},
-    {&Settings::classic_bomber_locations, false},
+    {&Settings::classic_bomber_locations, true},
     {&Settings::disable_bomber_approach, true},
-    {&Settings::disable_bomber_rumors, false, &Availability::bombers},
+    {&Settings::disable_bomber_rumors, true, &Availability::bombers},
     {&Settings::classic_notebook_popups, true, &Availability::notebook_popups},
-    {&Settings::classic_bank, false},
+    {&Settings::classic_bank, true},
     {&Settings::classic_saving, false},
     {&Settings::classic_soaring, true},
     {&Settings::classic_double_time, false},
@@ -37,7 +37,6 @@ inline constexpr Option ClassicOptions[] = {
     {&Settings::classic_stray_fairies, true},
     {&Settings::classic_deku_palace, false},
     {&Settings::classic_well, false},
-    {&Settings::classic_octoroks, true},
     {&Settings::classic_goron_elder, true},
     {&Settings::classic_anju_kafei, false},
     {&Settings::classic_spider_house, false},

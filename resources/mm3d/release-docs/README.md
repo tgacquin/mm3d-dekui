@@ -17,21 +17,22 @@ A custom fork of Azahar is used as the backing engine.
 - Start opens the item menu. Click the left stick to show or hide the minimap with the default controls.
 - Optional stick-click controls: ZL/ZR equip and use Items I/II, and right-stick click opens first-person view or the Pictograph Box
 - **F1 → Restoration → Preset** sets individual checkboxes. **MM3D style** turns optional restorations off. **[Project Restoration](https://restoration.zora.re/)** is the default for new profiles. **Restoration+** adds selected N64 restorations. **Classic** enables all available Classic options. Manual changes can show **Custom**. The single-screen HUD, controls and camera remain available in every preset. Restart the game for starred changes.
-  - **Restoration+** starts with Project Restoration and adds Classic Bombers Quest, Classic Notebook pop-ups, Song of Soaring, Tatl, Stray Fairies, Octoroks, Goron Elder and Stone Mask where supported. Bombers wait for you to approach them and keep their MM3D hiding spots.
+  - **Restoration+** starts with Project Restoration and adds Classic Bombers Quest, Classic Notebook pop-ups, Song of Soaring, Tatl, Stray Fairies, Goron Elder and Stone Mask where supported. It also moves the bank to West Clock Town, restores the Bombers' original hiding spots and disables rumor sharing where supported.
   - All presets keep the D-pad mask shortcuts and ZL/ZR ocarina controls. **Use stick-click controls** assigns Items I and II directly to ZL and ZR. Turn it off to use ZR + X and ZR + Y instead. These mappings assume the default shoulder layout.
   - **Save prompt after the rewind** adds a save question after Link falls and before dawn. Turn it off to continue without saving. **Classic saving** saves automatically at that point. All presets keep the original question asking whether to return to the First Day.
   - **Activate owl statues with a sword or stick** lets you check a closed statue for its inscription. Strike it once to open its wings. Use Talk to save on the first visit and every visit after that. Turn this off to use Talk for both activation and saving. Quill statues ignore strikes.
+  - **Ice Arrows** lets you freeze more water surfaces and hides the sparkles on ice targets and the blue tint on freezable Octoroks. Restart the game after changing this setting.
 - Optional **Restoration** settings
   - **Classic Song of Soaring** restores where and how you learn the song. Restart after changing this setting.
   - **Classic Anju and Kafei** lets human Link claim the room key before the Goron guest arrives. On the Final Day, meet the Curiosity Shop owner in the back room from 1 PM and deliver the letter to Madame Aroma or the Postman from 6 PM. The Notebook reflects all three times. Restart after changing this setting.
   - **Classic Boss Warps** requires you to defeat the boss to unlock the warp at the temple entrance. The warp stays unlocked across cycles. Re-enter the entrance room to apply changes.
   - **Classic Stray Fairies** restores the original locations of 2 Stray Fairies in Woodfall Temple and 1 in Snowhead Temple. Restart after changing this setting.
   - **Classic Tatl** removes Tatl's extra hints and tutorial added in MM3D. Requires the original regional dialogue. Restart after changing this setting.
-  - **Classic Octoroks** removes the blue coloring and sparkles that reveal which Octoroks to freeze with Ice Arrows. Reload the room to apply.
   - **Classic Deku Palace** removes the shortcut added in MM3D and restores the original route through Deku Palace. Restart after changing this setting.
   - **Classic Beneath the Well** restores the original trade requirements. Restart after changing this setting.
   - **Classic Oceanside Spider House** restores the original reward conditions. Restart after changing this setting.
   - **Classic Stone Mask** restores Shiro's original location. Unavailable with imported translations. Restart after changing this setting.
+  - **Classic bank location** moves the bank to West Clock Town and restores the rear wall of the Clock Tower. Restart after changing this setting.
   - **Classic Bomber locations** restores the Bombers' original hiding places. Restart after changing this setting.
   - **Classic Bombers Quest** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
   - **Bombers don't share rumors** stops automatic approaches and replaces rumors with greetings and tips. Jim still offers hide-and-seek. Restart after changing this setting.
@@ -41,7 +42,7 @@ A custom fork of Azahar is used as the backing engine.
   - **Classic saving** lets you save at owl statues and removes feather statues when an area loads. Saving at an owl statue returns you to the title screen only if you already have a save from a Song of Time reset.
   - **Classic Song of Double Time** advances to the next dawn or nightfall.
 - **F1 → QOL** groups controls, time savers, and reminders. The Project Restoration preset enables Faster Elegy of Emptiness, Faster Song of Soaring, Faster Notebook transitions, and Fewer distractions. Restart the game after changing these starred options.
-  - **Reminders and interruptions → Bombers don't approach automatically** lets you hear rumors by talking to Bombers yourself. Restoration+ and Classic enable this option. **Bombers don't share rumors** overrides it while active.
+  - **Reminders and interruptions → Bombers don't approach automatically** stops Bombers from running up to you. Restoration+ and Classic also enable **Bombers don't share rumors** where supported. Turn that setting off and restart to hear rumors when you talk to the Bombers.
   - Classic Notebook pop-ups skip the Notebook animation, so Faster Notebook transitions is unavailable while those pop-ups are active.
 - Redesigned HUD elements (smaller and wider textboxes, thicker magic bar) meant to emulate a console-like experience
 - HUD scaling, positioning, spacing, and visibility controls, with Game default, Nearest neighbor, and Linear filtering

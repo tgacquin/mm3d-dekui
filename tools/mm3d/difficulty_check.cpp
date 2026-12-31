@@ -298,12 +298,18 @@ void CheckOctoroks() {
             emitter = value;
         }
     };
-    assert(!Octoroks::enabled);
+    namespace PR = MM3D::ProjectRestoration;
+    PR::incompatible = true;
+    assert(!Octoroks::Enabled());
+    PR::incompatible = false;
     for (bool on : {false, true})
         for (U32 scene : {0x45u, 0x13u, 0x49u})
             for (U32 params : {0u, 1u})
                 for (U32 model : {0u, 2u}) {
-                    Octoroks::enabled = on;
+                    auto options = PR::Defaults;
+                    options[PR::Ice] = on;
+                    options[PR::Deku] = false;
+                    PR::requested_disabled = PR::DisabledMask(options);
                     Actor actor{scene, params};
                     std::array<U32, 16> r{};
                     r[3] = model;
@@ -314,14 +320,14 @@ void CheckOctoroks() {
                     const bool classic = on && !params && model == 2;
                     assert(r[3] == (classic ? 0 : model) && r[15] == 0x4e76e8);
                     assert(r[14] == (classic ? 0x3a1a34 : 0x3a19e8));
-                    Octoroks::enabled = !on;
+                    PR::requested_disabled = PR::DisabledMask(PR::Defaults);
                     r[15] = Octoroks::SparklesPC + 4;
                     r[1] = 5;
                     Octoroks::Handle(actor, r, Octoroks::SparklesSVC);
                     assert(!r[1] && r[15] == (classic ? 0x3a1b3c : Octoroks::SparklesPC + 4));
                     assert(actor.emitter == (classic ? 0 : 42));
                 }
-    Octoroks::enabled = false;
+    assert(Octoroks::Enabled());
 }
 
 void CheckSwordsmanSchool() {

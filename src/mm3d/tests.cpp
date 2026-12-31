@@ -402,6 +402,8 @@ int main(int argc, char** argv) {
                 for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
                     Require(settings.project_restoration[option] == (style != Style::MM3D),
                             "starred QOL options follow the Restoration preset");
+                Require(settings.project_restoration[PR::Ice] == (style != Style::MM3D),
+                        "Ice Arrows and Octorok visuals follow the Project Restoration presets");
                 Require(settings.disable_bomber_approach == (style == Style::Plus || style == Style::Classic),
                         "Restoration+ and Classic stop automatic Bomber approaches");
             };
@@ -454,12 +456,13 @@ int main(int argc, char** argv) {
                                    Style::Plus, Style::Classic, Style::Project}) {
                     P::Apply(choices, style, support);
                     const bool classic = style == Style::Classic;
+                    const bool plus_or_classic = style == Style::Plus || classic;
                     Require(P::Current(choices,support) == style, "preset selection");
-                    Require(choices.classic_bank == classic, "only Classic enables Classic Bank");
-                    choices.classic_bank = !classic;
+                    Require(choices.classic_bank == plus_or_classic, "Restoration+ and Classic restore the West Clock Town bank");
+                    choices.classic_bank = !plus_or_classic;
                     Require(P::Current(choices, support) == Style::Custom, "manual bank change makes preset custom");
                     P::Apply(choices, style, support);
-                    Require(choices.classic_bank == classic, "reapplying preset restores its bank setting");
+                    Require(choices.classic_bank == plus_or_classic, "reapplying preset restores its bank setting");
                     if (classic && support.compatible_dialogue && support.bombers &&
                         support.fairies && support.notebook_popups) {
                         const auto values = choices.Values();
@@ -468,21 +471,19 @@ int main(int argc, char** argv) {
                                 Require(values.value(key).toBool(), "Classic enables every Classic setting");
                     }
                     check_preset_options(choices, style);
-                    const bool plus_or_classic = style == Style::Plus || classic;
-                    Require(choices.classic_soaring == plus_or_classic &&
+                    Require(choices.classic_bomber_locations == plus_or_classic &&
+                            choices.classic_soaring == plus_or_classic &&
                             choices.classic_stray_fairies == plus_or_classic &&
-                            choices.classic_octoroks == plus_or_classic &&
                             choices.classic_goron_elder == plus_or_classic,
                             "Restoration+ and Classic share selected N64 restorations");
                     Require(choices.classic_boss_warps == classic, "only Classic enables Classic Boss Warps");
-                    Require(choices.classic_bomber_locations == classic &&
-                            choices.classic_double_time == classic &&
+                    Require(choices.classic_double_time == classic &&
                             choices.classic_deku_palace == classic &&
                             choices.classic_well == classic &&
                             choices.classic_anju_kafei == classic &&
                             choices.classic_spider_house == classic &&
                             choices.classic_koume_rewards == classic,
-                            "only Classic changes hiding places, time selection, trades and quest requirements");
+                            "only Classic changes time selection, trades and quest requirements");
                     Require(choices.classic_saving == classic &&
                             choices.sword_activate_owls == (style != Style::MM3D) &&
                             choices.restoration_save_prompt == (style != Style::MM3D), "saving modes");
@@ -490,19 +491,21 @@ int main(int argc, char** argv) {
                             choices.classic_notebook_popups == (plus_or_classic && support.notebook_popups) &&
                             choices.classic_tatl == (plus_or_classic && support.compatible_dialogue) &&
                             choices.classic_bombers == (plus_or_classic && support.bombers) &&
-                            choices.disable_bomber_rumors == (classic && support.bombers) &&
+                            choices.disable_bomber_rumors == (plus_or_classic && support.bombers) &&
                             choices.classic_fairy_rewards == (classic && support.fairies), "preset respects availability");
                     Require(choices.game_camera_fov == 72.f && choices.stick_click_controls == stick, "camera and controls preserved");
                     MM3D::Settings loaded;
                     Require(choices.Save(path) && loaded.Load(path) && loaded.stick_click_controls == stick && P::Current(loaded,support) == style,
                             "preset roundtrip from individual options");
                     auto old_profile = choices.Values();
+                    old_profile["classic_octoroks"] = !choices.project_restoration[PR::Ice];
                     auto old_options = old_profile["project_restoration"].toObject();
                     old_options.insert("fast_transformations", false);
                     old_options.insert("swordsman_school", false);
                     old_options.insert("console_audio", false);
                     old_profile["project_restoration"] = old_options;
                     Require(loaded.Load(old_profile) && P::Current(loaded, support) == style &&
+                            !loaded.Values().contains("classic_octoroks") &&
                             loaded.harder_swordsman_school == stick &&
                             loaded.harder_doggy_racetrack == stick &&
                             loaded.harder_treasure_chest_shop == stick &&
@@ -1639,7 +1642,6 @@ int main(int argc, char** argv) {
         Require(!settings.classic_anju_kafei,"classic Anju and Kafei defaults off");
         Require(!settings.classic_soaring,"classic Song of Soaring defaults off");
         Require(!settings.classic_tatl,"classic Tatl defaults off");
-        Require(!settings.classic_octoroks,"classic Octoroks defaults off");
         Require(!settings.classic_deku_palace,"classic Deku Palace defaults off");
         Require(!settings.classic_goron_elder,"classic Goron Elder defaults off");
         Require(!settings.classic_spider_house,"classic Oceanside Spider House defaults off");
@@ -1659,7 +1661,6 @@ int main(int argc, char** argv) {
         settings.classic_anju_kafei=true;
         settings.classic_soaring=true;
         settings.classic_tatl=true;
-        settings.classic_octoroks=true;
         settings.classic_deku_palace=true;
         settings.classic_goron_elder=true;
         settings.classic_spider_house=true;
@@ -1849,7 +1850,6 @@ int main(int argc, char** argv) {
         Require(loaded.classic_anju_kafei,"classic Anju and Kafei persists");
         Require(loaded.classic_soaring,"classic Song of Soaring persists");
         Require(loaded.classic_tatl,"classic Tatl persists");
-        Require(loaded.classic_octoroks,"classic Octoroks persists");
         Require(loaded.classic_deku_palace,"classic Deku Palace persists");
         Require(loaded.classic_goron_elder,"classic Goron Elder persists");
         Require(loaded.classic_spider_house,"classic Oceanside Spider House persists");
@@ -1945,7 +1945,6 @@ int main(int argc, char** argv) {
         Require(!loaded.classic_anju_kafei,"legacy Anju and Kafei defaults off");
         Require(!loaded.classic_soaring,"legacy Song of Soaring defaults off");
         Require(!loaded.classic_tatl,"legacy Tatl defaults off");
-        Require(!loaded.classic_octoroks,"legacy Octoroks defaults off");
         Require(!loaded.classic_deku_palace,"legacy Deku Palace defaults off");
         Require(!loaded.classic_goron_elder,"legacy Goron Elder defaults off");
         Require(!loaded.classic_spider_house,"legacy Oceanside Spider House defaults off");

@@ -645,7 +645,6 @@ void Settings::ReadValues(const QJsonObject& object) {
     classic_boss_warps = object.value("classic_boss_warps").toBool(false);
     classic_soaring = object.value("classic_soaring").toBool(false);
     classic_tatl = object.value("classic_tatl").toBool(false);
-    classic_octoroks = object.value("classic_octoroks").toBool(false);
     classic_deku_palace = object.value("classic_deku_palace").toBool(false);
     classic_goron_elder = object.value("classic_goron_elder").toBool(false);
     classic_spider_house = object.value("classic_spider_house").toBool(false);
@@ -1743,7 +1742,6 @@ QJsonObject Settings::Values() const {
     object.insert("classic_boss_warps", classic_boss_warps);
     object.insert("classic_soaring", classic_soaring);
     object.insert("classic_tatl", classic_tatl);
-    object.insert("classic_octoroks", classic_octoroks);
     object.insert("classic_deku_palace", classic_deku_palace);
     object.insert("classic_goron_elder", classic_goron_elder);
     object.insert("classic_spider_house", classic_spider_house);

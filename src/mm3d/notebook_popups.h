@@ -22,6 +22,8 @@ constexpr bool NeedsRumorDetails(std::uint16_t flags) {
     return (flags & RumorListed) && !(flags & RumorDetailsAvailable);
 }
 
+constexpr std::uint32_t NoticeMessages = 0x689270, NoticeFlags = 0x6894d4;
+
 namespace NpcClose {
 using Word = std::uint32_t;
 constexpr Word Start = 0x1d1a48, AfterLoad = Start + 4, Dispatch = 0x1d7870;
@@ -154,9 +156,9 @@ bool Eligible(Memory& memory, const Registers& regs, Press press, std::int64_t n
         return false;
     const Word owner = memory.Read16(play + 0x8402), event = memory.Read16(play + 0x83ee);
     if ((owner != 0xffff && owner != line) || event >= std::size(messages) || event == 47 ||
-        !messages[event] || memory.Read16(0x689270 + event * 2) != messages[event])
+        !messages[event] || memory.Read16(NoticeMessages + event * 2) != messages[event])
         return false;
-    const Word flag = memory.Read16(0x6894d4 + event * 2);
+    const Word flag = memory.Read16(NoticeFlags + event * 2);
     return (flag & 255) && !(memory.Read8(GuestAddress::WeekEventFlags + (flag >> 8)) & flag) &&
            CanNotify(memory, event, flag, messages[event]);
 }
@@ -174,6 +176,102 @@ struct Point {
 // instructions are replaced until the complete set of messages is ready.
 inline std::atomic_bool requested{}, enabled{};
 
+namespace EventProcessor {
+constexpr U Entry = 0x1d2714, CheckPending = 0x1d2c88, StartTextbox = 0x21bafc;
+constexpr U SavedPlay = 0x50, SavedR4 = 0x54, SavedReturn = 0x74, Notebook = 0x08;
+constexpr U LastNativeNotice = 0x40; // Signed index, negative when the native queue is empty.
+constexpr U MessageContext = 0x8020, WindowPlay = 0x444, WindowPhase = 0x3dc;
+constexpr U CloseReturnA = NpcClose::Dispatch + 4, CloseReturnB = 0x1d7e6c,
+            NextReturn = 0x1cd040;
+
+// These actors process events directly and resume gameplay with no dialogue.
+struct ActorCall {
+    U address, next_instruction;
+};
+constexpr ActorCall StandaloneCalls[]{
+    {0x257980, 0xe2840e25}, // rock sirloin
+    {0x2f84d4, 0xe1d40cf2}, // Goron Shrine torches
+    {0x3104ac, 0xe1a00004}, // Sun's Mask failure
+    {0x323e08, 0xe1a00004}, // Lottery Shop purchase
+    {0x3593e8, 0xe59f1028}, // Goron Elder's son
+    {0x5530c0, 0xe320f000}, // Gossip Stones
+};
+
+template <class Memory>
+bool Standalone(Memory& memory, U return_address) {
+    for (const auto& [call, continuation] : StandaloneCalls) {
+        if (return_address != call + 4)
+            continue;
+        const U branch = 0xeb000000u | (((Entry - call - 8) >> 2) & 0xffffff);
+        return memory.Read32OrNullopt(call) == branch &&
+               memory.Read32OrNullopt(return_address) == continuation;
+    }
+    return false;
+}
+
+constexpr U FrogReturn = 0x5865dc, FrogClose = 0x5865e4;
+constexpr U SeaSnakeReturn = 0x363be4, SeaSnakeDispatch = 0x335aa8;
+constexpr U FishermanInit = 0x45a354, FishermanDispatch = 0x45a548, ActorInit = 0x138;
+constexpr U ActorInitReturns[]{0x174b30, 0x175028, 0x19136c};
+constexpr U Fisherman = 29, JumpingFailure = 301, SeaSnakes = 200;
+constexpr U LaundryFrog = 182, SwampFrog = 184, WoodfallFrog = 186, GreatBayFrog = 188;
+
+struct Destination {
+    U box{};
+    bool open_now{};
+};
+
+// Both handlers end with B instead of BL. The saved return address belongs
+// to the actor update or initialization loop, not to the branch itself.
+template <class Memory>
+bool FishermanResult(Memory& memory, U caller, U frame, U id) {
+    if (id != Fisherman && id != JumpingFailure)
+        return false;
+    for (U address : ActorInitReturns) {
+        if (caller != address)
+            continue;
+        const U actor = memory.Read32(frame + SavedR4);
+        return actor && memory.Read32OrNullopt(actor + ActorInit) == FishermanInit &&
+               memory.Read32OrNullopt(caller - 4) == 0xe12fff32 && // BLX r2
+               memory.Read32OrNullopt(FishermanDispatch) == 0xeaf5e071;
+    }
+    return false;
+}
+
+template <class Memory>
+Destination ActorWindow(Memory& memory, U caller, U frame, U game, U id) {
+    const bool frog = caller == FrogReturn &&
+                      (id == LaundryFrog || id == SwampFrog || id == WoodfallFrog ||
+                       id == GreatBayFrog) &&
+                      memory.Read32OrNullopt(FrogReturn - 4) == 0xebf1304d &&
+                      memory.Read32OrNullopt(FrogClose) == 0xebf1a30f;
+    const bool reward = caller == SeaSnakeReturn && id == SeaSnakes &&
+                        memory.Read32OrNullopt(SeaSnakeReturn - 4) == 0xe12fff32 &&
+                        memory.Read32OrNullopt(SeaSnakeDispatch) == 0xeafa7319;
+    if (!frog && !reward && !Standalone(memory, caller) &&
+        !FishermanResult(memory, caller, frame, id))
+        return {};
+    if (!game || memory.Read32(frame + SavedPlay) != game)
+        return {};
+    // Match MM3D's pending-notice check at 1bb380 before selecting silent recording.
+    const U notebook = memory.Read32(frame + Notebook);
+    if (!notebook || !(memory.Read16(notebook + LastNativeNotice) & 0x8000))
+        return {};
+    const U box = memory.Read32(NpcClose::Window);
+    if (!box)
+        return {};
+    const U phase = memory.Read32OrNullopt(box + WindowPhase).value_or(~0u);
+    // The frog closes its own dialogue immediately. The sea snake handler
+    // reaches Record only after MM3D matches the item receipt. In both cases
+    // let the existing close hooks show the notice after the original text.
+    if ((frog || reward) && phase >= 1 && phase <= 16)
+        return {box, false};
+    if (!frog && phase == 0)
+        return {box, true};
+    return {};
+}
+} // namespace EventProcessor
+
 enum Hook : U {
     Record,
     CloseA,
@@ -187,6 +285,7 @@ enum Hook : U {
     ActorClose,
     ActorAdvance,
     QueueEvent,
+    FinishEvents,
     HookCount
 };
 
@@ -202,7 +301,8 @@ constexpr std::array<Point, HookCount> sites{{
     {0x5d2168, 0xe59d006c},          // default player priority for a single sound request
     {NpcClose::Start, 0xe5940314},   // before an actor starts closing its textbox
     {NpcClose::Advance, 0xe2000003}, // actor advance, excluding choices
-    {0x220528, 0xe003300c}           // event flag check before the duplicate return
+    {0x220528, 0xe003300c},          // event flag check before the duplicate return
+    {EventProcessor::CheckPending, 0xe59d0008}, // final native notification check
 }};
 
 constexpr U notices[] = {
@@ -241,7 +341,15 @@ bool CodeMatches(Memory& memory) {
     for (const auto& p : sites)
         if (memory.Read32OrNullopt(p.pc) != p.word)
             return false;
-    constexpr U checks[][2]{{0x1bb3ec, 0xe596500c},
+    constexpr U checks[][2]{{EventProcessor::Entry, 0xe92d4ff1},
+                            {EventProcessor::Entry + 4, 0xe24dd050},
+                            {EventProcessor::CheckPending + 4, 0xebffa1bb},
+                            {EventProcessor::CheckPending + 8, 0xe28dd054},
+                            {EventProcessor::CheckPending + 16, 0xe8bd8ff0},
+                            {EventProcessor::StartTextbox, 0xe92d40f7},
+                            {EventProcessor::StartTextbox + 0x60, 0xebfec520},
+                            {0x1bb380, 0xe1d004f0},
+                            {0x1bb3ec, 0xe596500c},
                             {0x1bb3e4, 0xe3a0904c},
                             {0x1bb438, 0xe35c007a},
                             {0x1d28c4, 0xe3100040},
@@ -255,7 +363,7 @@ bool CodeMatches(Memory& memory) {
                             {0x5d1f60, 0xe24dd0a4},
                             {0x5d2174, 0xe58d0078},
                             {0x5d2290, 0xebfffb29},
-                            {0x1d2c9c, 0x6894d4},
+                            {0x1d2c9c, NoticeFlags},
                             {0x1d78ec, 0x83ed},
                             {0x1d83a8, 0x83ed},
                             {0x1cee44, 0xe3a00008},
@@ -299,6 +407,7 @@ inline U Site(U pc, U word) {
 struct Queue {
     U play{}, box{}, current{}, deferred{}, next{}, count{};
     std::array<U, 12> ids{};
+    U standalone_frame{};
 
     bool add(U id) {
         if (!id || count >= ids.size())
@@ -587,23 +696,50 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
         return;
     }
     if (site == Record) {
-        U id = regs[0], stack_pointer = regs[13],
-          return_address = memory.Read32(stack_pointer + 0x74);
-
-        if (!(regs[1] & owned) || id >= std::size(notices) || !notices[id] ||
-            (return_address != 0x1d7874 && return_address != 0x1d7e6c &&
-             return_address != 0x1cd040))
+        using namespace EventProcessor;
+        const U id = regs[0], frame = regs[13];
+        if (!(regs[1] & owned) || id >= std::size(notices) || !notices[id])
             return;
-        const U game = regs[8] - 0x8020, message_box = memory.Read32(stack_pointer + 0x54);
-        if (!message_box || memory.Read32(message_box + 0x444) != game ||
+        const U game = regs[8] - MessageContext;
+        const U caller = memory.Read32(frame + SavedReturn);
+        const bool dialogue =
+            caller == CloseReturnA || caller == CloseReturnB || caller == NextReturn;
+        // Only the dialogue handlers save the message window in r4. Actors
+        // usually save themselves there, even when the last textbox is gone.
+        if (!dialogue && q.count && q.standalone_frame != frame)
+            return;
+        const auto [message_box, open_now] = dialogue
+            ? Destination{memory.Read32(frame + SavedR4), false}
+            : ActorWindow(memory, caller, frame, game, id);
+        if (!message_box || memory.Read32OrNullopt(message_box + WindowPlay) != game ||
             memory.Read16(regs[5] + 2 * id) != notices[id] ||
-            !NpcClose::CanNotify(memory, id, memory.Read16(0x6894d4 + 2 * id), notices[id]))
+            !NpcClose::CanNotify(memory, id, memory.Read16(NoticeFlags + 2 * id), notices[id]))
             return;
         if (q.play != game || q.box != message_box)
             q = Queue{game, message_box};
         // This one read selects MM3D's silent record path. Never write the quest field.
-        if (q.add(notices[id]))
+        if (q.add(notices[id])) {
+            q.standalone_frame = open_now ? frame : 0;
             regs[1] &= ~owned;
+        }
+        return;
+    }
+    if (site == FinishEvents) {
+        using namespace EventProcessor;
+        regs[0] = memory.Read32(regs[13] + Notebook); // displaced LDR
+        if (!q.standalone_frame || q.standalone_frame != regs[13])
+            return;
+        // The processor has drained its records. Open the first notice without
+        // a speaker, then resume the native check with its stack still intact.
+        // The ordinary close hooks will advance any remaining notices.
+        q.standalone_frame = 0;
+        q.current = q.ids[q.next++];
+        BeginNotice(now);
+        regs[0] = q.play;
+        regs[1] = q.current;
+        regs[2] = 0;
+        regs[14] = CheckPending;
+        regs[15] = StartTextbox;
         return;
     }
     if (site == StartMessage) {

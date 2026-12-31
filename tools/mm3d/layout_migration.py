@@ -26,7 +26,7 @@ PRESERVE = frozenset("""
     heart_drop_rate rupee_drop_rate magic_drop_rate ammo_drop_rate
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
     lose_rupees_on_death advance_six_hours_on_death world_ends_on_death fast_time
-    double_prices price_multiplier disable_bomber_approach disable_bomber_rumors sword_activate_owls classic_double_time classic_fairy_rewards classic_koume_rewards classic_bank classic_bombers classic_bomber_locations classic_stone_mask classic_stray_fairies classic_anju_kafei classic_boss_warps classic_soaring classic_tatl classic_octoroks classic_deku_palace classic_goron_elder project_restoration classic_well classic_spider_house classic_notebook_popups classic_saving
+    double_prices price_multiplier disable_bomber_approach disable_bomber_rumors sword_activate_owls classic_double_time classic_fairy_rewards classic_koume_rewards classic_bank classic_bombers classic_bomber_locations classic_stone_mask classic_stray_fairies classic_anju_kafei classic_boss_warps classic_soaring classic_tatl classic_deku_palace classic_goron_elder project_restoration classic_well classic_spider_house classic_notebook_popups classic_saving
 """.split())
 
 
@@ -80,6 +80,8 @@ def migrate(raw, defaults, previous_version=0):
             updated['editor_layout_origin'] = {k: v for k, v in origin.items() if k not in authored}
     else:
         updated = {**defaults, **{key: old[key] for key in PRESERVE if key in old}}
+    # Ice Arrows now controls the Octorok visuals as well.
+    updated.pop('classic_octoroks', None)
     return raw if old == updated else (json.dumps(updated, indent=2) + '\n').encode()
 
 

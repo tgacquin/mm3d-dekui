@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
-#include <atomic>
+#include "mm3d/project_restoration.h"
 #include <cstdint>
 
 namespace MM3D::ClassicOctoroks {
 
 using U32 = std::uint32_t;
-inline std::atomic_bool enabled{false};
+
+// Use the same boot snapshot as the water and target patches.
+inline bool Enabled() {
+    namespace PR = ProjectRestoration;
+    return !PR::incompatible && !(PR::requested_disabled.load() & (1u << PR::Ice));
+}
 
 constexpr U32 ModelPC = 0x3a19e4, SparklesPC = 0x3a1a68;
 constexpr U32 ModelSVC = 0xfff944, SparklesSVC = 0xfff945;
@@ -42,11 +47,11 @@ void Handle(Memory& memory, Registers& regs, U32 svc) {
         // and Ikana Canyon. Both models use the same 15 bones.
         regs[14] = ModelPC + 4;
         regs[15] = 0x4e76e8;
-        if (enabled && regs[3] == 2 && memory.Read16(regs[4] + 0x1c) == 0) {
+        if (regs[3] == 2 && Enabled() && memory.Read16(regs[4] + 0x1c) == 0) {
             regs[3] = 0;
             // Skip the ice material animation. That block normally puts
             // the archive in callee-saved r7. Mark its absence for this
-            // spawn so toggling mid-init cannot mix the two effects.
+            // spawn so the model and sparkles always agree.
             regs[7] = 0;
             regs[14] = 0x3a1a34;
         }

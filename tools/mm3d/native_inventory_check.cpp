@@ -6969,6 +6969,157 @@ void NotebookIntroductionChecks() {
     N::Reset();
     m.words[C::People + 2 * 19] = 0x17;
     assert(record(21, 0x7b02) == N::owned && !N::q.count);
+    // Declining a ticket records the attendant during dialogue. Buying one
+    // records the same person after the shop has closed the textbox.
+    namespace E = N::EventProcessor;
+    constexpr U32 lottery = 23, lotteryFlag = 0x7b08, lotteryNotice = 0x214b;
+    constexpr U32 attendant = C::People + 2 * 21, lotteryCall = 0x323e08;
+    const U32 frame = r[13], notebook = m.Alloc(0x48);
+    m.words[rows + 21 * 76] = lotteryFlag << 16;
+    m.words[attendant] = 0;
+    m.words[frame + E::Notebook] = notebook;
+    m.words[notebook + E::LastNativeNotice] = 0xffff;
+    m.words[frame + E::SavedPlay] = play;
+    m.words[C::Window] = box;
+    m.words[box + E::WindowPhase] = 7;
+    m.words[box + 0x3f4] = 0x2b5e;
+    const auto processor = r;
+    assert(record(lottery, lotteryFlag) == 0 && N::q.ids[0] == lotteryNotice);
+    N::Handle(m, r, N::FinishEvents, 0);
+    assert(r[0] == notebook && !N::q.current);
+    r[0] = 0;
+    r[4] = box;
+    N::Handle(m, r, N::ProcessedA, 0);
+    assert(r[1] == lotteryNotice && r[15] == 0x1d7840);
+    N::Reset();
+
+    r = processor;
+    m.words[frame + E::SavedR4] = 0x930000; // shop actor
+    m.words[frame + E::SavedReturn] = lotteryCall + 4;
+    m.words[lotteryCall] = 0xebfaba41;
+    m.words[lotteryCall + 4] = 0xe1a00004;
+    assert(record(lottery, lotteryFlag) == N::owned && !N::q.count); // busy
+    m.words[box + E::WindowPhase] = 0;
+    m.words[notebook + E::LastNativeNotice] = 0;
+    assert(record(lottery, lotteryFlag) == N::owned && !N::q.count); // native notice pending
+    m.words[notebook + E::LastNativeNotice] = 0xffff;
+    m.words[E::FrogReturn - 4] = 0xebf1304d;
+    m.words[E::FrogClose] = 0xebf1a30f;
+    m.words[frame + E::SavedReturn] = E::FrogReturn; // no active dialogue
+    assert(record(182, 0) == N::owned && !N::q.count);
+    m.words[frame + E::SavedReturn] = lotteryCall + 4;
+    m.words[attendant] = 1;
+    assert(record(lottery, lotteryFlag) == N::owned && !N::q.count); // already met
+    m.words[attendant] = 0;
+    m.words[lotteryCall] ^= 1;
+    assert(record(lottery, lotteryFlag) == N::owned && !N::q.count);
+    m.words[lotteryCall] ^= 1;
+    assert(record(lottery, lotteryFlag) == 0 && N::q.count == 1);
+    assert(N::q.box == box && !N::q.current && m.words[attendant] == 0);
+    N::Handle(m, r, N::FinishEvents, 100);
+    assert(r[0] == play && r[1] == lotteryNotice && r[2] == 0);
+    assert(r[14] == E::CheckPending && r[15] == E::StartTextbox);
+    // Native StartTextbox passes the notice through the direct-message hook.
+    r[4] = box;
+    r[5] = 1;
+    r[6] = lotteryNotice;
+    N::Handle(m, r, N::NextMessage, 101);
+    N::Handle(m, r, N::StartMessage, 102);
+    assert(N::displayed.id == lotteryNotice && r[0] == N::cue && N::sent);
+    r[15] = E::CheckPending + 4;
+    N::Handle(m, r, N::FinishEvents, 103);
+    assert(r[0] == notebook && r[15] == E::CheckPending + 4);
+    m.words[box + 0x3f4] = lotteryNotice;
+    N::Handle(m, r, N::CloseA, 104);
+    assert(!N::q.count && !N::q.current);
+
+    // The same route works for non-person events and leaves the native
+    // dialogue queue in charge of subsequent notices.
+    r = processor;
+    m.words[frame + E::SavedReturn] = 0x2f84d8;
+    m.words[0x2f84d4] = 0xebfb688e;
+    m.words[0x2f84d8] = 0xe1d40cf2;
+    assert(record(166, 0x7120) == 0 && record(168, 0x7180) == 0);
+    N::Handle(m, r, N::FinishEvents, 200);
+    assert(r[1] == 0x219d && r[15] == E::StartTextbox);
+    m.words[box + 0x3f4] = r[1];
+    r[4] = box;
+    N::Handle(m, r, N::CloseA, 201);
+    assert(r[1] == 0x219e && r[15] == 0x1d7840);
+    N::Reset();
+
+    // Frogs close their last line immediately. Pinnacle Rock can process
+    // the event while the reward is still on screen. Both should wait for
+    // the close hook rather than opening a new textbox during the actor call.
+    m.words[E::SeaSnakeReturn - 4] = 0xe12fff32;
+    m.words[E::SeaSnakeDispatch] = 0xeafa7319;
+    const auto afterDialogue = [&](U32 caller, U32 id, U32 flag, U32 line, U32 notice) {
+        r = processor;
+        m.words[frame + E::SavedReturn] = caller;
+        m.words[box + E::WindowPhase] = 7;
+        m.words[box + 0x3f4] = line;
+        assert(record(id, flag) == 0);
+        N::Handle(m, r, N::FinishEvents, 300);
+        assert(r[0] == notebook && !N::q.current && N::q.count == 1);
+        r[4] = box;
+        N::Handle(m, r, N::CloseB, 301);
+        assert(r[0] == notice && r[15] == 0x1d7cf4 && N::q.current == notice);
+        m.words[box + 0x3f4] = notice;
+        N::Handle(m, r, N::CloseB, 302);
+        assert(!N::q.count);
+    };
+    afterDialogue(E::FrogReturn, 182, 0x7320, 0xd85, 0x21a5);
+    afterDialogue(E::FrogReturn, 184, 0x7380, 0xd88, 0x21a6);
+    afterDialogue(E::FrogReturn, 186, 0x7402, 0xd85, 0x21a7);
+    afterDialogue(E::FrogReturn, 188, 0x7408, 0xd88, 0x21a8);
+    for (U32 receipt : {4, 12, 197, 198, 199})
+        afterDialogue(E::SeaSnakeReturn, 200, 0x7580, receipt, 0x21ae);
+    r = processor;
+    m.words[frame + E::SavedReturn] = E::FrogReturn;
+    m.words[E::FrogClose] ^= 1;
+    assert(record(182, 0x7320) == N::owned && !N::q.count);
+
+    // A failed jumping game can introduce the fisherman and report the
+    // failure in the same update. His initializer shares its caller with
+    // other actors, so the return address alone must never be sufficient.
+    const U32 fisherman = m.words[frame + E::SavedR4];
+    const U32 jumpingEvents = m.Alloc(122 * 92);
+    m.words[C::Schedule + 0xc] = jumpingEvents;
+    m.words[jumpingEvents + 100 * 92 + 76] = 0x8120;
+    m.words[rows + 26 * 76] = 0x7c020000;
+    m.words[box + E::WindowPhase] = 0;
+    m.words[box + 0x3f4] = 0;
+    m.words[E::FishermanDispatch] = 0xeaf5e071;
+    for (const U32 caller : E::ActorInitReturns) {
+        r = processor;
+        m.words[frame + E::SavedReturn] = caller;
+        m.words[caller - 4] = 0xe12fff32;
+        m.words[fisherman + E::ActorInit] = 0;
+        assert(record(301, 0x8120) == N::owned && !N::q.count);
+        m.words[fisherman + E::ActorInit] = E::FishermanInit;
+        m.words[C::People + 2 * 26] = 0;
+        m.words[C::Events + 2 * 100] = 0;
+        assert(record(29, 0x7c02) == 0 && record(301, 0x8120) == 0);
+        N::Handle(m, r, N::FinishEvents, 400);
+        assert(r[1] == 0x2151 && r[15] == E::StartTextbox);
+        r[4] = box;
+        m.words[box + 0x3f4] = r[1];
+        N::Handle(m, r, N::CloseA, 401);
+        assert(r[1] == 0x4e6f && N::expectedCue == N::failureCue);
+        m.words[box + 0x3f4] = r[1];
+        N::Handle(m, r, N::CloseA, 402);
+        assert(!N::q.count);
+        m.words[C::People + 2 * 26] = 1;
+        m.words[C::Events + 2 * 100] = 0x40;
+        assert(record(29, 0x7c02) == N::owned && record(301, 0x8120) == N::owned);
+        assert(!N::q.count);
+    }
+    m.words[C::Schedule + 0xc] = 0;
+    N::displayed = {};
+    N::gate = 0;
+    r = processor;
+    m.words[frame + E::SavedR4] = box;
+    m.words[frame + E::SavedReturn] = E::CloseReturnA;
     m.words[C::Schedule + 0x10] = 0;
     assert(record(22, 0x7b04) == N::owned && !N::q.count);
     assert(record(30, 0x4410) == 0 && N::q.count == 1);

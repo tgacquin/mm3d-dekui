@@ -63,7 +63,6 @@
 #include "mm3d/treasure_chest_shop.h"
 #include "mm3d/swordsman_school.h"
 #include "mm3d/classic_boss_warps.h"
-#include "mm3d/classic_octoroks.h"
 #include "mm3d/classic_anju_kafei.h"
 #include "mm3d/classic_well.h"
 #include "mm3d/difficulty.h"
@@ -253,7 +252,6 @@ void ApplyLiveRestorations(const Settings& settings) {
     ClassicDoubleTime::enabled.store(settings.classic_double_time);
     ClassicKoume::enabled.store(settings.classic_koume_rewards);
     ClassicFairies::enabled.store(settings.classic_fairy_rewards);
-    ClassicOctoroks::enabled.store(settings.classic_octoroks);
     ClassicBossWarps::enabled.store(settings.classic_boss_warps);
     OwlSword::enabled.store(settings.sword_activate_owls);
     OwlIntro::disabled.store(settings.sword_activate_owls);
@@ -2813,8 +2811,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             const auto current = Presets::Current(menu, support);
             constexpr const char* labels[] = {"MM3D style", "Project Restoration", "Restoration+",
                                               "Classic", "Custom"};
-            ImGui::TextWrapped("Thank you to leoetlino, creator of Project Restoration, "
-                               "whose work this project builds upon.");
             if (ImGui::BeginCombo("Preset *", labels[static_cast<unsigned>(current)])) {
                 for (auto style : {Style::MM3D, Style::Project, Style::Plus, Style::Classic}) {
                     if (ImGui::Selectable(labels[static_cast<unsigned>(style)], current == style))
@@ -2828,7 +2824,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     else if (style == Style::Plus)
                         hover_help("Adds more restorations while keeping QOL features from MM3D");
                     else if (style == Style::Project)
-                        hover_help("Enables Project Restoration and turns off all Classic options. "
+                        hover_help("Enables Project Restoration by leoetlino and turns off all Classic options. "
                                    "Recommended for first-time players.");
                     else
                         hover_help("Restores vanilla MM3D gameplay while keeping some quality-of-life features "
@@ -2884,8 +2880,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                "Platforms in Deku Palace and Woodfall Temple start moving before you land on "
                                "them. Watch their paths to time your flight.");
                 project_toggle(PR::Ice, "Ice Arrows *",
-                               "Freeze more water surfaces throughout Great Bay Temple and in some outdoor areas. "
-                               "The sparkling targets disappear. Turn this off to bring back the sparkles and MM3D's freezing rules.");
+                               "Freeze more water surfaces in Great Bay Temple and some outdoor areas. "
+                               "Hides target sparkles and the blue tint that marks which Octoroks you can freeze.");
                 project_toggle(PR::Glitches, "Classic glitches *",
                                "Brings back two optional tricks. The Infinite Sword Glitch keeps the sword's hitbox "
                                "active between swings. Ocarina diving lets you sink underwater by pulling out the ocarina.");
@@ -3005,14 +3001,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             hover_help("Restores the original trade requirements.");
             if (!authoring && menu.classic_well && ClassicWell::requested && !ClassicWell::enabled)
                 ImGui::TextWrapped("Classic Beneath the Well requires a compatible game version.");
-
-            if (ImGui::Checkbox("Classic Octoroks", &menu.classic_octoroks)) {
-                if (!authoring)
-                    ClassicOctoroks::enabled = menu.classic_octoroks;
-                save_settings();
-            }
-            hover_help("Removes the blue coloring and sparkles that reveal which Octoroks to freeze "
-                       "with Ice Arrows. Reload the room to apply.");
 
             ImGui::SeparatorText("Rewards");
             if (ImGui::Checkbox("Classic Goron Elder *", &menu.classic_goron_elder))

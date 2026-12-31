@@ -160,7 +160,6 @@ struct Settings {
     bool classic_boss_warps = false;
     bool classic_soaring = false;
     bool classic_tatl = false;
-    bool classic_octoroks = false;
     bool classic_deku_palace = false;
     bool classic_goron_elder = false;
     bool classic_spider_house = false;

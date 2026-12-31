@@ -26,7 +26,7 @@ class LayoutMigrationTests(unittest.TestCase):
     def test_preserve_supported_preferences_and_default_missing_fields(self):
         choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_koume_rewards': True, 'classic_bombers': True,
                    'disable_bomber_rumors': True, 'classic_bomber_locations': True, 'classic_anju_kafei': True, 'classic_boss_warps': True,
-                   'classic_notebook_popups': True, 'classic_stray_fairies': True, 'classic_soaring': True, 'classic_octoroks': True,
+                   'classic_notebook_popups': True, 'classic_stray_fairies': True, 'classic_soaring': True,
                    'classic_deku_palace': True, 'classic_goron_elder': True, 'classic_well': True, 'classic_spider_house': True,
                    'classic_tatl': True, 'classic_bank': True, 'project_restoration': {'goht': False, 'ice_arrows': True},
                    'boss_damage_multiplier': 3, 'limit_repeat_chest_rupees': True,
@@ -45,6 +45,15 @@ class LayoutMigrationTests(unittest.TestCase):
                'widescreen': False, 'form_camera_distance_percent': {'goron': 73}}
         self.assertEqual(json.loads(migration.migrate(json.dumps(old).encode(), self.defaults)),
                          {**self.defaults, **choices})
+
+    def test_ice_arrows_supersedes_old_octorok_setting(self):
+        for version in (0, 8, 9):
+            for ice in (True, False):
+                options = {'ice_arrows': ice, 'goht': False}
+                old = {'version': 1, 'classic_octoroks': not ice, 'project_restoration': options}
+                updated = json.loads(migration.migrate(json.dumps(old).encode(), self.defaults, version))
+                self.assertEqual(updated['project_restoration'], options)
+                self.assertNotIn('classic_octoroks', updated)
 
     def test_reject_corrupt_and_future_config(self):
         for raw in (b'{', b'[]', b'{"version":999}', b'{"version":true}', b'{"version":1,"song_list_x":NaN}'):
