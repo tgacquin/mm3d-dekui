@@ -1681,6 +1681,24 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
     }
 #endif
 
+    // Boutons de la manette, par-dessus la texture originale.
+    if (const auto* atlas = surface.IsCustom() ? nullptr : FindButtonAtlas(surface);
+        atlas && surface.LevelOf(load_info.addr) == 0) {
+        const auto rect = surface.GetSubRect(load_info);
+        const u32 top = surface.height - rect.top;
+        const u32 bytes = static_cast<u32>(staging.size / (load_info.width * load_info.height));
+        ControllerButtons::Paint(
+            *atlas, CustomTexManager::PadFamily(), 1.f, 1.f, bytes, [&](int x, int y) -> u8* {
+                const int lx = x - static_cast<int>(rect.left), ly = y - static_cast<int>(top);
+                if (lx < 0 || ly < 0 || lx >= static_cast<int>(load_info.width) ||
+                    ly >= static_cast<int>(load_info.height)) {
+                    return nullptr;
+                }
+                return staging.mapped.data() +
+                       ((load_info.height - 1 - ly) * load_info.width + lx) * bytes;
+            });
+    }
+
     const bool should_dump = False(surface.flags & SurfaceFlagBits::Custom) &&
                              False(surface.flags & SurfaceFlagBits::RenderTarget);
     if (dump_textures && should_dump) {
@@ -1696,6 +1714,46 @@ void RasterizerCache<T>::UploadSurface(Surface& surface, SurfaceInterval interva
         .texture_level = surface.LevelOf(load_info.addr),
     };
     surface.Upload(upload, staging);
+}
+
+template <class T>
+const ControllerButtons::Atlas* RasterizerCache<T>::FindButtonAtlas(const SurfaceParams& params) {
+    // Les atlas à boutons sont tous en ETC1A4 ou RGBA4.
+    if (CustomTexManager::PadFamily() == ControllerButtons::Family::None || !params.is_tiled ||
+        (params.pixel_format != PixelFormat::ETC1A4 && params.pixel_format != PixelFormat::RGBA4)) {
+        return nullptr;
+    }
+    const bool candidate = std::any_of(
+        std::begin(ControllerButtons::ATLASES), std::end(ControllerButtons::ATLASES),
+        [&](const auto& a) { return a.width == params.width && a.height == params.height; });
+    if (!candidate) {
+        return nullptr;
+    }
+    const u32 size = params.width * params.height *
+                     (params.pixel_format == PixelFormat::ETC1A4 ? 1 : 2);
+    MemoryRef source = memory.GetPhysicalRef(params.addr);
+    if (!source || source.GetSize() < size) {
+        return nullptr;
+    }
+    // Les packs nomment leurs textures avec l'une de deux méthodes : essayer les deux.
+    // Nouvelle méthode : données telles qu'en mémoire.
+    const u64 hash = Common::ComputeHash64<Common::HashAlgo64::CityHash>(source.GetPtr(), size);
+    if (const auto* atlas = ControllerButtons::Find(hash, params.width, params.height)) {
+        LOG_INFO(Render, "BOUTONS: planche {}x{} {:016X} reconnue (nouveau)", params.width,
+                 params.height, hash);
+        return atlas;
+    }
+    // Ancienne méthode : données décodées.
+    std::vector<u8> decoded(params.width * params.height *
+                            GetFormatBytesPerPixel(params.pixel_format));
+    DecodeTexture(params, params.addr, params.addr + size, std::span<u8>{source.GetPtr(), size},
+                  decoded, false);
+    const u64 old_hash =
+        Common::ComputeHash64<Common::HashAlgo64::CityHash>(decoded.data(), decoded.size());
+    const auto* atlas = ControllerButtons::Find(old_hash, params.width, params.height);
+    LOG_INFO(Render, "BOUTONS: planche {}x{} nouveau {:016X} ancien {:016X} {}", params.width,
+             params.height, hash, old_hash, atlas ? "reconnue" : "inconnue");
+    return atlas;
 }
 
 template <class T>
@@ -1735,6 +1793,7 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
     }
     const u32 level = surface.LevelOf(load_info.addr);
     Material* material = custom_tex_manager.GetMaterial(*hash);
+    const auto* atlas = material ? FindButtonAtlas(surface) : nullptr;
 
     if (!material) {
         return surface.IsCustom();
@@ -1745,7 +1804,7 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
 
     surface.flags |= SurfaceFlagBits::Custom;
 
-    const auto upload = [this, level, surface_id, material]() -> bool {
+    const auto upload = [this, level, surface_id, material, atlas]() -> bool {
         const Surface& current = slot_surfaces[surface_id];
         if (level == 0 && (!current.IsCustom() || current.material != material)) {
             if (!runtime.SupportsCustomFormat(material->format) || !material->width ||
@@ -1762,6 +1821,16 @@ bool RasterizerCache<T>::UploadCustomSurface(SurfaceId surface_id, SurfaceInterv
         Surface& target = slot_surfaces[surface_id];
         if (!target.IsCustom() || !target.material->AcceptsMip(*material, level)) {
             return false;
+        }
+        // Boutons de la manette, par-dessus la texture du pack.
+        CustomTexture* const color = material->Map(VideoCore::MapType::Color);
+        if (atlas && level == 0 && color && color->format == VideoCore::CustomPixelFormat::RGBA8) {
+            const u32 width = color->width, height = color->height;
+            ControllerButtons::Paint(
+                *atlas, CustomTexManager::PadFamily(), float(width) / atlas->width,
+                float(height) / atlas->height, 4, [&](int x, int y) -> u8* {
+                    return color->data.data() + ((height - 1 - y) * width + x) * 4;
+                });
         }
         target.UploadCustom(material, level);
         if (custom_tex_manager.SkipMipmaps()) {
