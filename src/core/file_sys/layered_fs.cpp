@@ -28,6 +28,8 @@
 #include "mm3d/classic_tatl.h"
 #include "mm3d/classic_tatl_dialogue.h"
 #include "mm3d/classic_tatl_scene.h"
+#include "mm3d/classic_bank.h"
+#include "mm3d/classic_bank_dialogue.h"
 #include "mm3d/classic_bomber_locations.h"
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/translation.h"
@@ -339,7 +341,7 @@ void LayeredFS::Load() {
         if (pack ? patch_path == pack->romfs : (usa || europe || japan)) {
             const auto title = pack || usa ? MM3D::Region::USA
                                            : europe ? MM3D::Region::Europe : MM3D::Region::Japan;
-            const auto patch_dialogue = [&](auto prepare) {
+            const auto stage_dialogue = [&](auto prepare) {
                 pending.clear();
                 for (const auto& entry : MM3D::NotebookPopups::DialogueFiles(title, false)) {
                     if (pack && !pack->archives.contains(entry.language))
@@ -349,7 +351,10 @@ void LayeredFS::Load() {
                         return false;
                     pending.push_back(std::move(archive));
                 }
-                if (pending.empty())
+                return !pending.empty();
+            };
+            const auto patch_dialogue = [&](auto prepare) {
+                if (!stage_dialogue(prepare))
                     return false;
                 commit();
                 return true;
@@ -413,6 +418,31 @@ void LayeredFS::Load() {
                         return AK::PrepareDialogue(bytes, language, pack != nullptr, fan);
                     }))
                     AK::room_key = true;
+            }
+            // Stage the move on the outer layer so imported dialogue, Bomber
+            // locations and earlier notebook edits survive the relocation.
+            if (MM3D::ClassicBank::requested) {
+                namespace Bank = MM3D::ClassicBank;
+                auto west = load("/scenes/z2_ichiba_0_info.zsi", true);
+                auto south = load("/scenes/z2_clocktower_0_info.zsi", true);
+                auto north = load("/scenes/z2_backtown_0_info.zsi", true);
+                auto east = load("/scenes/z2_town_0_info.zsi", true);
+                auto tower_scene = load("/scenes/z2_clocktower_info.zsi", true);
+                auto schedule = load("/layout/schedule/schedule.scd", true);
+                if (Bank::PrepareSchedule(schedule.bytes) &&
+                    Bank::Prepare(west.bytes, south.bytes, tower_scene.bytes, north.bytes, east.bytes) &&
+                    stage_dialogue([&](auto& bytes, u32 slot) {
+                        return Bank::PrepareDirections(bytes, slot, fan);
+                    })) {
+                    pending.push_back(std::move(west));
+                    pending.push_back(std::move(south));
+                    pending.push_back(std::move(north));
+                    pending.push_back(std::move(east));
+                    pending.push_back(std::move(tower_scene));
+                    pending.push_back(std::move(schedule));
+                    commit();
+                    Bank::enabled = true;
+                }
             }
         }
 #endif

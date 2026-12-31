@@ -28,7 +28,7 @@ class LayoutMigrationTests(unittest.TestCase):
                    'classic_bomber_locations': True, 'classic_anju_kafei': True, 'classic_boss_warps': True,
                    'classic_notebook_popups': True, 'classic_stray_fairies': True, 'classic_soaring': True, 'classic_octoroks': True,
                    'classic_deku_palace': True, 'classic_goron_elder': True, 'classic_well': True, 'classic_spider_house': True,
-                   'classic_tatl': True, 'project_restoration': {'goht': False, 'ice_arrows': True},
+                   'classic_tatl': True, 'classic_bank': True, 'project_restoration': {'goht': False, 'ice_arrows': True},
                    'boss_damage_multiplier': 3, 'limit_repeat_chest_rupees': True,
                    'harder_deku_playground': True, 'harder_honey_darling': True, 'harder_koume_targets': True,
                    'harder_town_shooting_gallery': True, 'harder_swamp_shooting_gallery': True,

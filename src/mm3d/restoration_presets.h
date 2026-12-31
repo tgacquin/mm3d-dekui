@@ -52,6 +52,8 @@ inline bool Enabled(Option option, Style style, Availability support) {
 inline void Apply(Settings& settings, Style style, Availability support) {
     if (style == Style::Custom)
         return;
+    // Bank relocation is opt-in.
+    settings.classic_bank = false;
     settings.sword_activate_owls = style != Style::MM3D;
     settings.restoration_save_prompt = style != Style::MM3D;
     settings.project_restoration.fill(style != Style::MM3D);
@@ -74,6 +76,8 @@ inline void ResetQol(Settings& settings) {
 }
 
 inline Style Current(const Settings& settings, Availability support) {
+    if (settings.classic_bank)
+        return Style::Custom;
     bool none = true, plus = true, all = true;
     for (const auto& option : ClassicOptions) {
         const bool value = settings.*option.setting;

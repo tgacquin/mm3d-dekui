@@ -9,6 +9,27 @@ namespace MM3D::SceneResources {
 using ResourceBytes::Bytes;
 using ResourceBytes::Read;
 
+// For generated CMBs with nine packed vertex streams. Reading sequentially
+// must land at every declared offset, including after padded normals.
+inline bool ValidPackedVertexStreams(const Bytes& room, size_t attrs, size_t indices) {
+    constexpr size_t Channels = 9;
+    constexpr size_t Header = 12 + 8 * Channels;
+    if (indices > room.size() || attrs > indices || indices - attrs < Header)
+        return false;
+    const size_t extent = indices - attrs;
+    if (Read(room, attrs) != 0x72746176 || Read(room, attrs + 4) != extent) // vatr
+        return false;
+    size_t cursor = Header;
+    for (size_t channel = 0; channel < Channels; ++channel) {
+        const auto field = attrs + 12 + 8 * channel;
+        const auto length = Read(room, field);
+        if (Read(room, field + 4) != cursor || length % 4 || length > extent - cursor)
+            return false;
+        cursor += length;
+    }
+    return cursor == extent;
+}
+
 // Accept raw ZSI or Grezzo LzS, bounded by the expected unpacked size.
 inline bool Unpack(Bytes& data, size_t size) {
     if (size < 4)

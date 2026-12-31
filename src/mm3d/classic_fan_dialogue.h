@@ -16,6 +16,13 @@ struct Line {
     std::array<std::string_view, FanText::Count - 1> translations;
 };
 inline constexpr Line Lines[]{
+    // Bomber directions to the bank and owl statue
+    {0x0763, {
+        "O [banco] fica em Clock Town Oeste.\nE atrás da Clock Tower tem uma\n[estátua de coruja] bem estranha.",
+        "[Банк] в Западном Часовом\nгороде. А за Часовой башней\nстоит странная [статуя филина].",
+        "[Bank] jest na zachodzie\nZegarowego Miasta. Za Wieżą\nZegarową stoi dziwny [sowi posąg].",
+        ".ﺔﻋﺎﺴﻟﺍ ﺔﻨﻳﺪﻣ ﺏﺮﻏ ﻲﻓ [ﻚﻨﺒﻟﺍ]\nﺔﻋﺎﺴﻟﺍ ﺝﺮﺑ ﻒﻠﺧﻭ\n.ﺐﻳﺮﻏ [ﺔﻣﻮﺑ ﻝﺎﺜﻤﺗ] ﺪﺟﻮﻳ",
+        "[银行]在时钟镇西区。\n时钟塔后面还有一座\n奇怪的[猫头鹰雕像]。"}},
     // Shiro
     {0x1474, {
         "Eu patrulhava a estrada\npara Ikana quando caí.\nPedi ajuda, mas ninguém\nme viu!",

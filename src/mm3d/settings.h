@@ -153,6 +153,7 @@ struct Settings {
     bool classic_koume_rewards = false;
     bool classic_bombers = false;
     bool classic_stone_mask = false;
+    bool classic_bank = false;
     bool classic_bomber_locations = false;
     bool classic_stray_fairies = false;
     bool classic_anju_kafei = false;

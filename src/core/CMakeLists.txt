@@ -551,6 +551,10 @@ if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
     endif()
 endif()
 
+if (ENABLE_MM3D_PRESENTATION)
+    target_sources(citra_core PRIVATE ../mm3d/classic_bank.cpp)
+endif()
+
 if (CITRA_USE_PRECOMPILED_HEADERS)
     target_precompile_headers(citra_core PRIVATE precompiled_headers.h)
 endif()

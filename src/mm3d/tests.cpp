@@ -449,6 +449,11 @@ int main(int argc, char** argv) {
                     P::Apply(choices, style, support);
                     const bool classic = style == Style::Classic;
                     Require(P::Current(choices,support) == style, "preset selection");
+                    Require(!choices.classic_bank, "presets leave Classic Bank off");
+                    choices.classic_bank = true;
+                    Require(P::Current(choices, support) == Style::Custom, "Classic Bank is opt-in");
+                    P::Apply(choices, style, support);
+                    Require(!choices.classic_bank, "preset clears Classic Bank");
                     check_preset_options(choices, style);
                     const bool plus_or_classic = style == Style::Plus || classic;
                     Require(choices.classic_soaring == plus_or_classic &&
@@ -1613,6 +1618,7 @@ int main(int argc, char** argv) {
         Require(!settings.classic_koume_rewards,"classic Koume rewards defaults off");
         Require(!settings.classic_bombers,"classic Bombers defaults off");
         Require(!settings.classic_stone_mask,"classic Stone Mask defaults off");
+        Require(!settings.classic_bank,"classic bank defaults off");
         Require(!settings.classic_bomber_locations,"classic Bomber locations defaults off");
         Require(!settings.classic_stray_fairies,"classic Stray Fairies defaults off");
         Require(!settings.classic_boss_warps,"classic boss warp rule defaults off");
@@ -1632,6 +1638,7 @@ int main(int argc, char** argv) {
         settings.classic_koume_rewards=true;
         settings.classic_bombers=true;
         settings.classic_stone_mask=true;
+        settings.classic_bank=true;
         settings.classic_bomber_locations=true;
         settings.classic_stray_fairies=true;
         settings.classic_boss_warps=true;
@@ -1819,6 +1826,7 @@ int main(int argc, char** argv) {
         Require(loaded.classic_koume_rewards,"classic Koume rewards persists");
         Require(loaded.classic_bombers,"classic Bombers persists");
         Require(loaded.classic_stone_mask,"classic Stone Mask persists");
+        Require(loaded.classic_bank,"classic bank persists");
         Require(loaded.classic_bomber_locations,"classic Bomber locations persists");
         Require(loaded.classic_stray_fairies,"classic Stray Fairies persists");
         Require(loaded.classic_boss_warps,"classic boss warp rule persists");
@@ -1913,6 +1921,7 @@ int main(int argc, char** argv) {
         Require(!loaded.classic_koume_rewards,"legacy Koume rewards defaults off");
         Require(!loaded.classic_bombers,"legacy Bombers defaults off");
         Require(!loaded.classic_stone_mask,"legacy Stone Mask defaults off");
+        Require(!loaded.classic_bank,"legacy bank defaults off");
         Require(!loaded.classic_bomber_locations,"legacy Bomber locations defaults off");
         Require(!loaded.classic_stray_fairies,"legacy Stray Fairies defaults off");
         Require(!loaded.classic_boss_warps,"legacy boss warp rule defaults off");

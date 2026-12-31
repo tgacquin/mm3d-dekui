@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "classic_anju_kafei.h"
+#include "classic_bank.h"
 #include "classic_deku_palace.h"
 #include "classic_goron_elder.h"
 #include "classic_spider_house.h"
@@ -73,7 +74,7 @@ int main() {
     }
     StartSession(0, directory);
     Require(PR::requested_disabled == 0, "other titles ignore Project Restoration settings");
-    Write(profile, R"({"classic_deku_palace":true,"classic_goron_elder":true,"classic_spider_house":true,"classic_well":true,"classic_anju_kafei":true})");
+    Write(profile, R"({"classic_bank":true,"classic_deku_palace":true,"classic_goron_elder":true,"classic_spider_house":true,"classic_well":true,"classic_anju_kafei":true})");
     for (auto title : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
         StartSession(title, directory);
         namespace AK = MM3D::ClassicAnjuKafei;
@@ -81,6 +82,9 @@ int main() {
                 "Anju and Kafei requires fresh script and resource checks each boot");
         AK::compatible = AK::room_key = AK::handoff = true;
         Require(PR::requested_disabled == 0, "legacy profiles keep all optional features");
+        Require(MM3D::ClassicBank::requested && !MM3D::ClassicBank::enabled,
+                "Classic Bank waits for resource validation on each boot");
+        MM3D::ClassicBank::enabled = true;
         Require(MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled,
                 "Elder restoration waits for both winter rooms");
         MM3D::ClassicGoronElder::enabled = true;
@@ -90,6 +94,7 @@ int main() {
     }
     StartSession(0, directory);
     Require(!MM3D::ClassicAnjuKafei::requested && !MM3D::ClassicAnjuKafei::compatible &&
+            !MM3D::ClassicBank::requested && !MM3D::ClassicBank::enabled &&
             !MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled &&
             !MM3D::ClassicDekuPalace::requested && !MM3D::ClassicSpiderHouse::enabled && !MM3D::ClassicWell::requested,
             "unsupported games skip restorations");

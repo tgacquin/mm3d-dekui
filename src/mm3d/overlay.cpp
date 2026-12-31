@@ -42,6 +42,7 @@
 #include "mm3d/classic_soaring.h"
 #include "mm3d/classic_stone_mask.h"
 #include "mm3d/classic_tatl.h"
+#include "mm3d/classic_bank.h"
 #include "mm3d/classic_bomber_locations.h"
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/audio_capture.h"
@@ -2927,6 +2928,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             dialogue_help("Shows rumors, events, and people you meet in a textbox "
                           "without opening the Notebook.",
                           pack && !popup_support ? "This translation uses incompatible Notebook messages." : nullptr);
+
+            ImGui::SeparatorText("Clock Town");
+            if (ImGui::Checkbox("Classic Bank *", &menu.classic_bank))
+                save_settings();
+            hover_help("Moves the bank back to West Clock Town and restores the rear wall of the Clock Tower.");
+            if (!authoring && menu.classic_bank && ClassicBank::requested && !ClassicBank::enabled)
+                ImGui::TextWrapped("Classic Bank could not verify the game files. The bank remains in South Clock Town.");
 
             ImGui::SeparatorText("Time and saving");
             if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {

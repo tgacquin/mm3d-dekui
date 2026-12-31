@@ -12,6 +12,7 @@
 #include "mm3d/project_restoration.h"
 #include "mm3d/classic_stone_mask.h"
 #include "mm3d/classic_tatl.h"
+#include "mm3d/classic_bank.h"
 #include "mm3d/classic_bomber_locations.h"
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/notebook_popups.h"
@@ -192,6 +193,8 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     NotebookPopups::StartSession(title, settings.value("classic_notebook_popups").toBool());
     ClassicTatl::enabled = false;
     ClassicTatl::requested = Region::Supported(title) && settings.value("classic_tatl").toBool();
+    ClassicBank::enabled = false;
+    ClassicBank::requested = Region::Supported(title) && settings.value("classic_bank").toBool();
     ClassicBomberLocations::enabled = false;
     ClassicStrayFairies::enabled = false;
     ClassicDekuPalace::enabled = false;

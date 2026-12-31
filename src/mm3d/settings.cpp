@@ -637,6 +637,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     classic_koume_rewards = object.value("classic_koume_rewards").toBool(false);
     classic_bombers = object.value("classic_bombers").toBool(false);
     classic_stone_mask = object.value("classic_stone_mask").toBool(false);
+    classic_bank = object.value("classic_bank").toBool(false);
     classic_bomber_locations = object.value("classic_bomber_locations").toBool(false);
     classic_stray_fairies = object.value("classic_stray_fairies").toBool(false);
     classic_anju_kafei = object.value("classic_anju_kafei").toBool(false);
@@ -1734,6 +1735,7 @@ QJsonObject Settings::Values() const {
     object.insert("classic_koume_rewards", classic_koume_rewards);
     object.insert("classic_bombers", classic_bombers);
     object.insert("classic_stone_mask", classic_stone_mask);
+    object.insert("classic_bank", classic_bank);
     object.insert("classic_bomber_locations", classic_bomber_locations);
     object.insert("classic_stray_fairies", classic_stray_fairies);
     object.insert("classic_anju_kafei", classic_anju_kafei);
