@@ -231,6 +231,8 @@ private:
     void ShowCommandOutput(std::string title, std::string message);
     void ShowFFmpegErrorMessage();
 
+    bool ApplyControllerIconsProfile();
+
 private slots:
     void OnResumeGame(bool first_start);
     void OnRestartGame();
