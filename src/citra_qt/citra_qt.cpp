@@ -70,6 +70,8 @@
 #include "citra_qt/camera/qt_multimedia_camera.h"
 #include "citra_qt/camera/still_image_camera.h"
 #include "citra_qt/citra_qt.h"
+#include "mm3d/controller_autoconfig.h"
+#include "video_core/custom_textures/custom_tex_manager.h"
 #include "citra_qt/compatibility_list.h"
 #include "citra_qt/configuration/config.h"
 #include "citra_qt/configuration/configure_dialog.h"
@@ -246,6 +248,65 @@ static QString PrettyProductName() {
     }
 #endif
     return QSysInfo::prettyProductName();
+}
+
+bool GMainWindow::ApplyControllerIconsProfile() {
+    const auto controllers = InputCommon::GetConnectedControllers();
+    if (controllers.empty()) {
+        return false; // réessayer quand une manette sera branchée
+    }
+    if (VideoCore::CustomTexManager::PadFamily() == ControllerButtons::Family::None) {
+        return true;
+    }
+    // Disposition assortie aux icônes. La liaison par défaut d'Azahar suit les positions :
+    // on échange A/B pour suivre les lettres, et L/R avec ZL/ZR pour les gâchettes.
+    const auto binds = [](const Common::ParamPackage& pad, int button) {
+        using namespace Settings::NativeButton;
+        const int source = button == A    ? B
+                           : button == B  ? A
+                           : button == L  ? ZL
+                           : button == ZL ? L
+                           : button == R  ? ZR
+                           : button == ZR ? R
+                                          : button;
+        Common::ParamPackage xbox_layout = pad;
+        xbox_layout.Set("button", -1); // toujours la table Xbox, même pour une manette Nintendo
+        return InputCommon::GetControllerButtonBinds(xbox_layout, source);
+    };
+    for (const auto& pad : controllers) {
+        auto profile = Settings::values.current_input_profile;
+        if (!MM3D::ControllerAutoConfig::Map(profile, pad, binds,
+                                             InputCommon::GetControllerAnalogBinds)) {
+            continue;
+        }
+        // Un profil par famille de manettes, créé et sélectionné automatiquement.
+        using ControllerButtons::Family;
+        const Family family = VideoCore::CustomTexManager::PadFamily();
+        profile.name = family == Family::PlayStation ? "DekUI PlayStation"
+                       : family == Family::Steam     ? "DekUI Steam"
+                                                     : "DekUI Xbox";
+        auto& profiles = Settings::values.input_profiles;
+        int index = 0;
+        while (index < static_cast<int>(profiles.size()) && profiles[index].name != profile.name) {
+            ++index;
+        }
+        // Conserver le profil que le joueur utilisait.
+        const int current = Settings::values.current_input_profile_index;
+        if (current != index && current >= 0 && current < static_cast<int>(profiles.size())) {
+            Settings::SaveProfile(current);
+        }
+        if (index == static_cast<int>(profiles.size())) {
+            profiles.push_back(std::move(profile));
+        } else {
+            profiles[index] = std::move(profile);
+        }
+        Settings::LoadProfile(index);
+        system.ApplySettings();
+        config->Save();
+        LOG_INFO(Frontend, "BOUTONS: profil de manette applique ({})", index);
+        return true;
+    }
+    return false;
 }
 
 void GMainWindow::ShowCommandOutput(std::string title, std::string message) {
@@ -1422,7 +1483,13 @@ void GMainWindow::ConnectWidgetEvents() {
     });
     rumble_timer->start(16);
     auto* inspection_timer = new QTimer(this);
-    connect(inspection_timer, &QTimer::timeout, this, [this, controller_ticks=0u]() mutable {
+    connect(inspection_timer, &QTimer::timeout, this, [this, controller_ticks=0u,
+                                                        icons_profile_done=false]() mutable {
+        // Icônes Xbox / PlayStation : appliquer une fois par lancement le profil assorti.
+        if (!icons_profile_done && !QApplication::activeModalWidget() &&
+            !Settings::values.use_artic_base_controller.GetValue()) {
+            icons_profile_done = ApplyControllerIconsProfile();
+        }
         if (const auto* display=render_window->screen()) {
             const float hz=float(display->refreshRate());
             if (std::isfinite(hz)&&hz>=30&&hz<=1000) MM3D::InterpolationRate::display_hz=hz;
