@@ -64,9 +64,9 @@ QByteArray Synthetic(const QByteArray& sample = "translated-", bool bombers = fa
             ids[id] = {0x3fffffff, 0xff0060};
     }
     if (bombers) {
-        for (const U32 id : {0x70d, 0x70e, 0x737, 0x2053})
+        for (const U32 id : {0x70d, 0x70e, 0x737, 0x73e, 0x73f, 0x741, 0x742, 0x2053})
             ids[id] = {0x3fffffff, 0xff0000};
-        ids[0x70c] = {0x3fffffff, 0xff1001};
+        ids[0x740] = ids[0x70c] = {0x3fffffff, 0xff1001};
         ids[0x738] = {0x3fffffff, 0xff0001};
         ids[0x50] = {0x3fffffff, 0x6d1020};
         ids[0x2163] = {0x3fffffff, 0xcc0060};
@@ -353,7 +353,7 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
             }();
             Check(!expected.isEmpty() && payload(current, line.id) == expected, "localized Bomber row");
         }
-        for (const U32 id : {0x50, 0x70c, 0x738, 0x2053, 0x2163})
+        for (const U32 id : {0x50, 0x70c, 0x738, 0x73e, 0x73f, 0x740, 0x741, 0x742, 0x2053, 0x2163})
             Check(payload(current, id) == payload(original, id), "keep imported quest messages");
         for (const auto& [id, entry] : archive.entries) {
             Check(Word(current.bytes, current.Row(id) + 12) == entry.offset,
@@ -367,6 +367,18 @@ void CheckBomberLayer(const std::string& directory, MM3D::FanText::Language lang
         Check(current.bytes == read(pack), "variant round trip preserves all Bomber messages");
     }
     Bombers::requested = false;
+    Bombers::disable_rumors = true;
+    Check(!T::Mount(directory).empty(), "mount rumor setting without Classic Bombers");
+    const auto standalone = T::active.load();
+    for (const auto& [slot, archive] : standalone->archives) {
+        Check(archive.bomber_compatible && archive.count == Bombers::Count,
+              "standalone rumor setting includes translated human greeting");
+        const auto file = slot == 2 ? "use.gmsg" : slot == 4 ? "usf.gmsg" : "uss.gmsg";
+        Check(Read(QString::fromStdString(pack->romfs) + "message/us/" + file) ==
+                  Read(QString::fromStdString(standalone->romfs) + "message/us/" + file),
+              "both settings use the same translated dialogue");
+    }
+    Bombers::disable_rumors = false;
     Check(!T::Mount(directory).empty(), "restart without classic dialogue");
     const auto restored = T::active.load();
     for (const auto& [slot, archive] : restored->archives)

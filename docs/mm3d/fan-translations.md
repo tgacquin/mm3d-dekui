@@ -49,11 +49,11 @@ The selected language supplies prompts and replacement text for these features.
   advice and removes the obsolete shortcut hint.
 - Classic Koume and graveyard reward notes follow the active save's rewards.
   Switching to a save with the usual rewards restores the imported notes.
-- Classic Bombers. Compatible packs keep their own
+- Classic Bombers Quest. Compatible packs keep their own
   choices, farewell and Notebook notifications. The new lines follow the
   selected language regardless of which USA slot the pack uses. They require
   a supported language profile, the standard message count and compatible quest
-  entries. If the pack already uses the new message IDs, Classic Bombers
+  entries. If the pack already uses the new message IDs, Classic Bombers Quest
   stays unavailable and the imported dialogue is preserved.
 - The 147 shopping/fee messages covered by 2× and 3× prices. Message price fields
   use the same existing price tables as standard DekUI, including the 500-rupee

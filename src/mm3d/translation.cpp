@@ -125,7 +125,8 @@ bool BomberCompatible(const std::map<U32, Message>& messages) {
         if (messages.contains(line.id)) return false;
     constexpr std::pair<U32, U32> required[]{
         {0x50, 0x6d1020}, {0x70c, 0xff1001}, {0x70d, 0xff0000}, {0x737, 0xff0000},
-        {0x738, 0xff0001}, {0x2053, 0xff0000}, {0x2163, 0xcc0060},
+        {0x738, 0xff0001}, {0x73e, 0xff0000}, {0x73f, 0xff0000}, {0x740, 0xff1001},
+        {0x741, 0xff0000}, {0x742, 0xff0000}, {0x2053, 0xff0000}, {0x2163, 0xcc0060},
     };
     for (const auto& [id, flags] : required) {
         const auto it = messages.find(id);
@@ -210,7 +211,7 @@ Archive Prepare(QByteArray& bytes, U32 language, const QJsonObject& dialogue = {
     // Only the session-private layer is localized. Merge before allocating
     // variants so every runtime edit uses the final row and payload offsets.
     archive.bomber_compatible = profile != FanText::Off && BomberCompatible(messages);
-    if (archive.bomber_compatible && ClassicBombers::requested) {
+    if (archive.bomber_compatible && ClassicBombers::NeedsDialogue()) {
         const auto expanded = ClassicBombers::MergeDialogue(
             ClassicBombers::Bytes(bytes.begin(), bytes.end()),
             [profile](auto line) { return ClassicBombers::Dialogue::LocalizeFan(line, profile); },

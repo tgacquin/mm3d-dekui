@@ -233,6 +233,8 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     ClassicStoneMask::requested =
         Region::Supported(title) && settings.value("classic_stone_mask").toBool();
     ClassicBombers::requested = settings.value("classic_bombers").toBool();
+    ClassicBombers::disable_rumors =
+        Region::Supported(title) && settings.value("disable_bomber_rumors").toBool();
     std::scoped_lock lock(mutex);
     Region::active_title = title;
     ClassicFairies::active = false;

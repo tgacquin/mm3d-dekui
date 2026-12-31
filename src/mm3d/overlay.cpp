@@ -2442,6 +2442,16 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 save_settings();
             restart_help(help);
         };
+        const auto dialogue_help = [](const char* description, const char* warning) {
+            if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || !ImGui::BeginTooltip())
+                return;
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.f);
+            ImGui::TextUnformatted(description);
+            if (warning)
+                ImGui::TextUnformatted(warning);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        };
         const auto qol_controls=[&]() {
             ImGui::SeparatorText("Controls");
             bool changed = ImGui::Checkbox("Better 3rd person aiming", &menu.free_aim);
@@ -2460,6 +2470,17 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             changed |= ImGui::Checkbox("Disable low-heart beeping", &menu.disable_low_health_beep);
             changed |= ImGui::Checkbox("Disable Tatl reminders", &menu.disable_tatl_reminders);
             hover_help("Hide regular D-pad reminders. Forced dialogue and notebook alarms still appear. See Classic Tatl for extra 3DS hints.");
+
+            // Show the override without changing the player's separate approach preference.
+            ImGui::BeginDisabled(menu.disable_bomber_rumors);
+            bool stop_approach = menu.disable_bomber_rumors || menu.disable_bomber_approach;
+            if (ImGui::Checkbox("Bombers don't approach automatically", &stop_approach)) {
+                menu.disable_bomber_approach = stop_approach;
+                changed = true;
+            }
+            ImGui::EndDisabled();
+            dialogue_help("Stops Bombers from running up to offer rumors. You can still talk to them yourself.",
+                          menu.disable_bomber_rumors ? "Already covered by Bombers don't share rumors in Restoration." : nullptr);
 
             ImGui::SeparatorText("Project Restoration");
             project_toggle(PR::Elegy, "Faster Elegy of Emptiness *",
@@ -2493,6 +2514,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     TargetRecenter::enabled = menu.fast_target_recenter;
                     Music::disable_low_health_beep = menu.disable_low_health_beep;
                     TatlReminders::disabled = menu.disable_tatl_reminders;
+                    BomberApproach::disabled = menu.disable_bomber_approach;
                 }
                 menu_status = save_settings() ? "QOL settings saved" : "QOL save FAILED";
             }
@@ -2686,9 +2708,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     if (ImGui::Checkbox("Catch one Bomber to win", &one_catch))
                         one_bomber = one_catch;
                     hover_help("Your next catch wins hide-and-seek as human or Deku Link. "
-                               "Works with or without Classic Bombers. Session only.");
+                               "Works with or without Classic Bombers Quest. Session only.");
                     if (needs_bombers)
-                        ImGui::TextWrapped("To reset membership, enable Classic Bombers and restart the game.");
+                        ImGui::TextWrapped("To reset membership, enable Classic Bombers Quest and restart the game.");
                 }
                 ImGui::BeginDisabled((current_dungeon && !dungeon_ready.load()) || needs_bombers);
                 if(ImGui::Button(Labels[i]))Queue(Action(i));
@@ -2779,16 +2801,6 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             const auto fairy_status = ClassicFairies::status.load();
             const bool unavailable = !authoring && fairy_status == ClassicFairies::Status::Unsupported;
             const Presets::Availability support{compatible_dialogue, !unsupported, !unavailable, popup_support};
-            const auto dialogue_help = [](const char* description, const char* warning) {
-                if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) || !ImGui::BeginTooltip())
-                    return;
-                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 32.f);
-                ImGui::TextUnformatted(description);
-                if (warning)
-                    ImGui::TextUnformatted(warning);
-                ImGui::PopTextWrapPos();
-                ImGui::EndTooltip();
-            };
             const char* language_help = pack && !compatible_dialogue && supported_title
                 ? "Select the pack's language in the Fan translation settings, then restart."
                 : nullptr;
@@ -2903,24 +2915,25 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 
             ImGui::SeparatorText("Bomber's Notebook");
             ImGui::BeginDisabled(unsupported && !menu.classic_bombers);
-            if (ImGui::Checkbox("Classic Bombers *", &menu.classic_bombers))
+            if (ImGui::Checkbox("Classic Bombers Quest *", &menu.classic_bombers))
                 save_settings();
             ImGui::EndDisabled();
             hover_help("Restores the original way to obtain the Bombers' Notebook.");
             if (unsupported)
-                ImGui::TextWrapped("Classic Bombers requires compatible game dialogue.");
+                ImGui::TextWrapped("Classic Bombers Quest requires compatible game dialogue.");
             if (ImGui::Checkbox("Classic Bomber locations *", &menu.classic_bomber_locations))
                 save_settings();
             hover_help("Restores the Bombers' original hiding places.");
             if (!authoring && menu.classic_bomber_locations && ClassicBomberLocations::requested &&
                 !ClassicBomberLocations::enabled)
                 ImGui::TextWrapped("This setting requires compatible Clock Town scenes.");
-            if (ImGui::Checkbox("Bombers don't approach automatically", &menu.disable_bomber_approach)) {
-                if (!authoring)
-                    BomberApproach::disabled = menu.disable_bomber_approach;
+            ImGui::BeginDisabled(unsupported && !menu.disable_bomber_rumors);
+            if (ImGui::Checkbox("Bombers don't share rumors *", &menu.disable_bomber_rumors))
                 save_settings();
-            }
-            hover_help("Stops Bombers running up to offer rumors. You can still talk to them yourself.");
+            ImGui::EndDisabled();
+            dialogue_help("Stops Bombers from running up to share rumors. Talk to them to hear their "
+                          "usual greetings and learn about the Bombers. Jim still offers hide-and-seek.",
+                          unsupported ? "This setting requires compatible Bomber dialogue." : nullptr);
             ImGui::BeginDisabled(!popup_support && !menu.classic_notebook_popups);
             if (ImGui::Checkbox("Classic Bomber's Notebook pop-ups *", &menu.classic_notebook_popups))
                 save_settings();
@@ -2930,11 +2943,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                           pack && !popup_support ? "This translation uses incompatible Notebook messages." : nullptr);
 
             ImGui::SeparatorText("Clock Town");
-            if (ImGui::Checkbox("Classic Bank *", &menu.classic_bank))
+            if (ImGui::Checkbox("Classic bank location *", &menu.classic_bank))
                 save_settings();
             hover_help("Moves the bank back to West Clock Town and restores the rear wall of the Clock Tower.");
             if (!authoring && menu.classic_bank && ClassicBank::requested && !ClassicBank::enabled)
-                ImGui::TextWrapped("Classic Bank could not verify the game files. The bank remains in South Clock Town.");
+                ImGui::TextWrapped("Classic bank location could not verify the game files. The bank remains in South Clock Town.");
 
             ImGui::SeparatorText("Time and saving");
             if(ImGui::Checkbox("Classic saving",&menu.classic_saving)) {
@@ -2959,7 +2972,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             if (ImGui::Checkbox("Classic Tatl *", &menu.classic_tatl))
                 save_settings();
             ImGui::EndDisabled();
-            dialogue_help("Removes Tatl's extra hints and tutorials.", language_help);
+            dialogue_help("Removes Tatl's extra hints and tutorial added in MM3D.", language_help);
             if (!authoring && menu.classic_tatl && ClassicTatl::requested &&
                 !ClassicTatl::enabled && compatible_dialogue)
                 ImGui::TextWrapped("Classic Tatl requires compatible dialogue.");
@@ -2970,11 +2983,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     ClassicBossWarps::enabled = menu.classic_boss_warps;
                 save_settings();
             }
-            hover_help("Each temple's entrance warp unlocks once you collect its boss's remains "
-                       "and stays unlocked across cycles. Re-enter the entrance room after changing this setting.");
+            hover_help("You must defeat the boss to unlock the warp at the temple entrance. "
+                       "It stays unlocked across cycles. Re-enter the entrance room to apply changes.");
             if (ImGui::Checkbox("Classic Stray Fairies *", &menu.classic_stray_fairies))
                 save_settings();
-            hover_help("Restores the original hiding places of certain Stray Fairies.");
+            hover_help("Restores the original locations of 2 Stray Fairies in Woodfall Temple and 1 in Snowhead Temple.");
             if (!authoring && menu.classic_stray_fairies && ClassicStrayFairies::requested &&
                 !ClassicStrayFairies::enabled)
                 ImGui::TextWrapped("Classic Stray Fairies requires compatible temple scenes.");
@@ -2982,7 +2995,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 
             if (ImGui::Checkbox("Classic Deku Palace *", &menu.classic_deku_palace))
                 save_settings();
-            hover_help("Restores the original route through Deku Palace.");
+            hover_help("Removes the shortcut added in MM3D and restores the original route through Deku Palace.");
             if (!authoring && menu.classic_deku_palace && ClassicDekuPalace::requested &&
                 !ClassicDekuPalace::enabled)
                 ImGui::TextWrapped("Classic Deku Palace requires compatible game scenes.");

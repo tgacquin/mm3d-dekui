@@ -8,7 +8,7 @@
 - **Project Restoration** has 22 switches. The 20 starred options apply after restarting the game. Owl strikes and **Save prompt after the rewind** apply immediately. Every preset keeps the initial rewind confirmation. Classic saving replaces the later save question with an automatic save.
 - With **Activate owl statues with a sword or stick** on, strike each owl once to activate it, then use Talk to save. With it off, use Talk for both.
 - All presets keep the three D-pad mask shortcuts and ZL/ZR ocarina controls. The extra buttons for skipping transformation animations remain optional.
-- **Classic Bombers** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
+- **Classic Bombers Quest** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
 - **Classic Bomber's Notebook pop-ups** show rumors, events, and new people in a textbox without opening the Notebook. Supported versions include all three original regions and compatible imported translations. This option is off by default and requires a restart.
 - **Classic Great Fairy rewards** restores the original reward order. Changes apply outside the fountain. An upgraded meter may be partially filled after reloading.
 

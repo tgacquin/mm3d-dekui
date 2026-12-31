@@ -26,7 +26,9 @@ inline constexpr Option ClassicOptions[] = {
     {&Settings::classic_bombers, true, &Availability::bombers},
     {&Settings::classic_bomber_locations, false},
     {&Settings::disable_bomber_approach, true},
+    {&Settings::disable_bomber_rumors, false, &Availability::bombers},
     {&Settings::classic_notebook_popups, true, &Availability::notebook_popups},
+    {&Settings::classic_bank, false},
     {&Settings::classic_saving, false},
     {&Settings::classic_soaring, true},
     {&Settings::classic_double_time, false},
@@ -52,8 +54,6 @@ inline bool Enabled(Option option, Style style, Availability support) {
 inline void Apply(Settings& settings, Style style, Availability support) {
     if (style == Style::Custom)
         return;
-    // Bank relocation is opt-in.
-    settings.classic_bank = false;
     settings.sword_activate_owls = style != Style::MM3D;
     settings.restoration_save_prompt = style != Style::MM3D;
     settings.project_restoration.fill(style != Style::MM3D);
@@ -71,13 +71,13 @@ inline void ResetQol(Settings& settings) {
     settings.fast_target_recenter = defaults.fast_target_recenter;
     settings.disable_low_health_beep = defaults.disable_low_health_beep;
     settings.disable_tatl_reminders = defaults.disable_tatl_reminders;
+    if (!settings.disable_bomber_rumors)
+        settings.disable_bomber_approach = defaults.disable_bomber_approach;
     for (auto feature : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
         settings.project_restoration[feature] = defaults.project_restoration[feature];
 }
 
 inline Style Current(const Settings& settings, Availability support) {
-    if (settings.classic_bank)
-        return Style::Custom;
     bool none = true, plus = true, all = true;
     for (const auto& option : ClassicOptions) {
         const bool value = settings.*option.setting;

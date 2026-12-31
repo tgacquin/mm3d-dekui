@@ -1,6 +1,6 @@
-# Classic Bombers
+# Classic Bombers Quest
 
-Classic Bombers supports English, French, Spanish, German, Italian and Japanese in the original regional versions of MM3D. Compatible [fan translations](fan-translations.md) also support Brazilian Portuguese, Russian, Polish, Arabic and experimental Simplified Chinese. Restart after enabling or disabling it. Returning to the title screen or playing the Song of Time keeps the current setting.
+Classic Bombers Quest supports English, French, Spanish, German, Italian and Japanese in the original regional versions of MM3D. Compatible [fan translations](fan-translations.md) also support Brazilian Portuguese, Russian, Polish, Arabic and experimental Simplified Chinese. Restart after enabling or disabling it. Returning to the title screen or playing the Song of Time keeps the current setting.
 
 ## Dialogue
 
@@ -10,7 +10,9 @@ The [supplemental messages](../../src/mm3d/classic_bomber_dialogue.h) use the US
 
 Jim uses MM3D’s own Notebook instructions at both handoffs and when he repeats the rules. Check all three pages with START and SELECT swapped.
 
-**Bombers don't approach automatically** stops roaming Bombers from running up to Link. After joining, Link can still hear rumors by talking to them. Check this with Classic Bombers both on and off.
+**QOL → Reminders and interruptions → Bombers don't approach automatically** stops roaming Bombers from running up to Link. After joining, Link can still hear rumors by talking to them. Check this with Classic Bombers Quest both on and off.
+
+**Restoration → Bombers don't share rumors** overrides the approach setting and disables rumors during manual conversations. Check that Jim still offers hide-and-seek and that turning rumors back on restores the previous approach preference.
 
 | Encounter | Messages | What to check |
 |---|---|---|

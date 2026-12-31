@@ -350,6 +350,7 @@ void CheckRooms(const std::filesystem::path& scenes) {
     CheckView(old_north, north, North);
     CheckView(old_east, east, East);
     CheckHiddenFaces(north, North, 1, 0, 406);
+    CheckHiddenFaces(south, 0x134, 1, 0, 406);
     CheckHiddenFaces(north, North, 17, 12, 68);
     CheckHiddenFaces(east, East, 40, 0, 38);
     // Eight new meshes precede West's original translucent sign pass.
@@ -367,6 +368,7 @@ void CheckRooms(const std::filesystem::path& scenes) {
     CheckView(bomber_north, old_north, North);
     CheckView(bomber_east, old_east, East);
     CheckHiddenFaces(old_north, North, 1, 0, 406);
+    CheckHiddenFaces(old_south, 0x134, 1, 0, 406);
     CheckHiddenFaces(old_east, East, 40, 0, 38);
     Check(MM3D::SceneResources::Unpack(original, 1027624), "unpack West");
     CheckModel(west);
@@ -383,6 +385,15 @@ void CheckRooms(const std::filesystem::path& scenes) {
     Check(west[0x49] == 43 && actors + 43 * 16 == west.size(), "wrong actor count");
     Check(Read(west, banker - 16, 2) == 0x199 && Read(west, banker, 2) == 0x10f &&
               Read(west, banker + 16, 2) == 0xe1f0, "missing cow, banker or sign");
+    const auto sign = banker + 16;
+    Check(Read(west, sign + 8, 2) == 0x0387 && Read(west, sign + 14, 2) == 0xfe14,
+          "wrong bank sign attention range, day flags or message");
+    for (size_t shop : {2, 9, 20}) {
+        const auto other = actors + shop * 16;
+        Check(Read(west, other, 2) == 0xe1f0 &&
+                  (Read(west, other + 8, 2) >> 7) == (Read(west, sign + 8, 2) >> 7),
+              "Tatl should notice the bank from the same range as nearby shops");
+    }
     Check(std::int16_t(Read(west, banker + 2, 2)) == -1547 && Read(west, banker + 4, 2) == 131 &&
               std::int16_t(Read(west, banker + 6, 2)) == -457 &&
               Read(west, banker + 10, 2) == 0x9dff, "banker off counter or facing away");

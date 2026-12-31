@@ -628,6 +628,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     fast_target_recenter = object.value("fast_target_recenter").toBool(false);
     disable_tatl_reminders = object.value("disable_tatl_reminders").toBool(false);
     disable_bomber_approach = object.value("disable_bomber_approach").toBool(false);
+    disable_bomber_rumors = object.value("disable_bomber_rumors").toBool(false);
     sword_activate_owls = object.value("sword_activate_owls").toBool(true);
 
     // Restored gameplay options
@@ -1755,6 +1756,7 @@ QJsonObject Settings::Values() const {
     object.insert("classic_notebook_popups", classic_notebook_popups);
     object.insert("sword_activate_owls", sword_activate_owls);
     object.insert("disable_bomber_approach", disable_bomber_approach);
+    object.insert("disable_bomber_rumors", disable_bomber_rumors);
     object.insert("fast_target_recenter", fast_target_recenter);
     object.insert("disable_tatl_reminders", disable_tatl_reminders);
     object.insert("startup_logo_x", startup.logo.x);

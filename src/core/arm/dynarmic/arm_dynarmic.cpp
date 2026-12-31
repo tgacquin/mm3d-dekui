@@ -859,16 +859,19 @@ public:
                     return patched;
             }
         }
-        if (instruction && MM3D::ClassicBombers::requested &&
-            MM3D::ClassicBombers::Instruction(vaddr, *instruction) != *instruction) {
-            const auto process = parent.system.Kernel().GetCurrentProcess();
-            struct CodeMemory {
-                Memory::MemorySystem& memory;
-                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
-            } code{memory};
-            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
-                MM3D::ClassicBombers::CodeMatches(code) && MM3D::SingleScreenText::CodeMatches(code))
-                return MM3D::ClassicBombers::Instruction(vaddr, *instruction);
+        if (instruction && MM3D::ClassicBombers::NeedsDialogue()) {
+            namespace Bombers = MM3D::ClassicBombers;
+            const auto patched = Bombers::Instruction(vaddr, *instruction, !Bombers::requested);
+            if (patched != *instruction) {
+                const auto process = parent.system.Kernel().GetCurrentProcess();
+                struct CodeMemory {
+                    Memory::MemorySystem& memory;
+                    std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                } code{memory};
+                if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                    Bombers::CodeMatches(code) && MM3D::SingleScreenText::CodeMatches(code))
+                    return patched;
+            }
         }
         if (instruction && MM3D::ClassicFairies::Instruction(vaddr, *instruction) != *instruction) {
             const auto process = parent.system.Kernel().GetCurrentProcess();

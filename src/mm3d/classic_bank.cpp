@@ -93,7 +93,10 @@ constexpr float FrameHalfWidth = 72, FrameDepth = 2;
 constexpr float RevealDepth = 2.7f; // Plaster overlaps the wood as on the lottery door.
 // Door center and wall plane in the original West room, before its X translation.
 constexpr float LotteryX = -1844, LotteryZ = -809;
-constexpr float SignRight = 106, SignHeight = 180;
+// Scale about the left rim so the gap beside the frame stays the same.
+constexpr float SignScale = 0.9f;
+constexpr float SignLeft = 76.156f, SignHeight = 180.19f;
+constexpr float SignCenter = SignLeft + 29.916f * SignScale;
 
 // Local X points right from the street and Z points through the opening.
 Point Rotate(Point p) {
@@ -256,11 +259,12 @@ auto Storefront(Model west, Model south) {
     const auto counter = Place(CounterDepth);
     const auto safes = Place(SafeDepth);
     const auto sign = [](Vertex& v) {
-        // The round emblem hangs perpendicular to the tower. Turn it flat
-        // against the plaster and fit it before the corner of the building.
+        // Rotate the tower emblem onto the plaster. Anchor its back face
+        // at the same depth so resizing doesn't pull it away from the wall.
         const auto [x, y, z] = v.position;
-        v.position = ToRoom({SignRight + z + 1231.5f,
-                             SignHeight - Landing + y - 312, x + 198.5f});
+        v.position = ToRoom({SignLeft + (z + 1261.344f) * SignScale,
+                             SignHeight - Landing + (y - 312.19f) * SignScale,
+                             -0.266f + (x + 198.766f) * SignScale});
         v.normal = Rotate({v.normal.z, v.normal.y, v.normal.x});
     };
     bank.Faces(0, 84, safes);
@@ -648,7 +652,13 @@ void PlaceActors(Bytes& room, const Bytes& south) {
         add(actor, ToRoom(Furniture({coord(2), coord(4), coord(6)}, CounterDepth)));
     }
     // The sign is last, even when Classic Bomber Locations removes the crate and hider.
-    add(south[ActorCommand + 1] - 1, ToRoom({SignRight, SignHeight - Landing, -5}));
+    const auto sign = room.size();
+    add(south[ActorCommand + 1] - 1, ToRoom({SignCenter, SignHeight - Landing, -5}));
+    // En_Talk uses X rotation as a one-based attention range selector.
+    // Match the Bomb Shop, Trading Post and Curiosity Shop (100 units).
+    constexpr size_t RotationX = 8;
+    constexpr U32 ShopAttention = 7, DayFlags = 0x7f;
+    Put(room, sign + RotationX, (ShopAttention << 7) | (Read(room, sign + RotationX, 2) & DayFlags), 2);
 }
 
 // The other districts bake independent views of the tower into their rooms.

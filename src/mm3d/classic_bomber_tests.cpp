@@ -490,6 +490,42 @@ void Gameplay() {
             }
         }
     }
+
+    disable_rumors = true;
+    m.words[base + 8] = OriginalCount;
+    Check(start(2, false) == Status::Unsupported && !RumorsDisabled(),
+          "never select the missing human greeting on an unexpanded archive");
+    m.words[base + 8] = Count;
+    for (const auto& site : Sites) {
+        const bool roaming = site.action == Action::Rumor || site.action == Action::MemberGreeting;
+        Check((Instruction(site.pc, site.word, true) != site.word) == roaming,
+              "standalone rumor setting leaves Jim and Notebook ownership unhooked");
+    }
+    for (bool classic : {false, true}) {
+        for (const auto& archive : Archives) {
+            Check(start(archive.language, classic) == (classic ? Status::On : Status::Off) &&
+                      RumorsDisabled() && !AwaitingNotebook(m), "members can disable rumors in every region");
+            r[5] = bomber + 0xb00;
+            r[9] = SaveBase + 0x1000;
+            m.Write8(Week, JoinedThisCycle | 1);
+            for (U32 slot = 0; slot <= 4; ++slot) {
+                m.Write16(bomber + 0xbaa, slot);
+                run(0x56e41c);
+                Check(r[0] == (slot ? 1u : JoinedThisCycle | 1u) && m.Read8(Week) == (JoinedThisCycle | 1u),
+                      "blue hats use the initial greeting without changing Jim or membership");
+            }
+            for (U32 form : {0u, 1u, 2u, 3u, 4u}) {
+                r[9] = r[11] = player;
+                m.Write8(player + 0x1ff, form);
+                for (U32 pc : {0x56de8cu, 0x56e0c4u, 0x56e394u, 0x56836cu}) {
+                    run(pc);
+                    Check(r[0] == (form == 4 ? 0 : form) && m.Read8(player + 0x1ff) == form,
+                          "block approach, rumor selection and advance while preserving form reactions");
+                }
+            }
+        }
+    }
+    disable_rumors = false;
 }
 
 Bytes Load(const char* file) {

@@ -35,6 +35,7 @@
   "dialogue_y": -8.100000381469727,
   "disable_ammo_pickups": true,
   "disable_bomber_approach": false,
+  "disable_bomber_rumors": false,
   "disable_fairy_drops": true,
   "disable_heart_drops": true,
   "disable_low_health_beep": false,

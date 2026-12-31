@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "classic_anju_kafei.h"
 #include "classic_bank.h"
+#include "classic_bombers.h"
 #include "classic_deku_palace.h"
 #include "classic_goron_elder.h"
 #include "classic_spider_house.h"
@@ -98,9 +99,19 @@ int main() {
             !MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled &&
             !MM3D::ClassicDekuPalace::requested && !MM3D::ClassicSpiderHouse::enabled && !MM3D::ClassicWell::requested,
             "unsupported games skip restorations");
+    namespace B = MM3D::ClassicBombers;
+    Write(profile, R"({"disable_bomber_rumors":true})");
+    for (auto region : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
+        StartSession(region, directory);
+        Require(B::NeedsDialogue() && !B::requested && B::disable_rumors && !B::RumorsDisabled(),
+                "rumor setting waits for validation independently of the Notebook quest");
+    }
+    StartSession(0, directory);
+    Require(!B::NeedsDialogue(), "other games skip Bomber dialogue");
     Write(profile, R"({"classic_bombers":true})");
     StartSession(MM3D::Region::USA, directory);
     Require(!P::requested && !P::enabled, "Classic Bombers does not enable pop-ups");
+    Require(B::requested && !B::disable_rumors, "Classic Bombers alone keeps rumors");
     Write(profile, R"({"classic_notebook_popups":true})");
     StartSession(0, directory);
     Require(!P::requested && !P::enabled, "unrelated titles bypass pop-ups");

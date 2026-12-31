@@ -145,7 +145,7 @@ void LayeredFS::Load() {
             return {&file, std::move(bytes)};
         };
         if ((usa || europe || japan) &&
-            (MM3D::ClassicBombers::requested || MM3D::ClassicBomberLocations::requested ||
+            (MM3D::ClassicBombers::NeedsDialogue() || MM3D::ClassicBomberLocations::requested ||
              MM3D::NotebookPopups::requested ||
              MM3D::ClassicStoneMask::requested || MM3D::ClassicStrayFairies::requested ||
              MM3D::ClassicDekuPalace::requested || MM3D::ClassicSpiderHouse::enabled ||
@@ -158,7 +158,8 @@ void LayeredFS::Load() {
             std::vector<u8> scene;
             if (MM3D::ClassicBombers::requested && tower != file_path_map.end())
                 scene = MM3D::ClassicBombers::SkipSalesmanGift(read(tower->second->relocation));
-            if (!scene.empty()) {
+            // Only the Notebook quest requires a matching Clock Tower scene.
+            if (MM3D::ClassicBombers::NeedsDialogue() && (!MM3D::ClassicBombers::requested || !scene.empty())) {
                 // The imported layer sits above this one. Its messages are
                 // merged at mount time, but the Clock Tower still lives here.
                 if (pack) {
@@ -179,7 +180,8 @@ void LayeredFS::Load() {
                         MM3D::ClassicBombers::resources_ready = true;
                     }
                 }
-                tower->second->classic_tower = std::move(scene);
+                if (!scene.empty())
+                    tower->second->classic_tower = std::move(scene);
             }
             const auto title = usa ? MM3D::Region::USA
                                    : europe ? MM3D::Region::Europe : MM3D::Region::Japan;

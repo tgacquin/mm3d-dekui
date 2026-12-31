@@ -25,7 +25,7 @@ class LayoutMigrationTests(unittest.TestCase):
 
     def test_preserve_supported_preferences_and_default_missing_fields(self):
         choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_koume_rewards': True, 'classic_bombers': True,
-                   'classic_bomber_locations': True, 'classic_anju_kafei': True, 'classic_boss_warps': True,
+                   'disable_bomber_rumors': True, 'classic_bomber_locations': True, 'classic_anju_kafei': True, 'classic_boss_warps': True,
                    'classic_notebook_popups': True, 'classic_stray_fairies': True, 'classic_soaring': True, 'classic_octoroks': True,
                    'classic_deku_palace': True, 'classic_goron_elder': True, 'classic_well': True, 'classic_spider_house': True,
                    'classic_tatl': True, 'classic_bank': True, 'project_restoration': {'goht': False, 'ice_arrows': True},

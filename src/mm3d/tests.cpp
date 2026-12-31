@@ -409,16 +409,21 @@ int main(int argc, char** argv) {
             {
                 MM3D::Settings custom;
                 custom.classic_deku_palace = true;
-                custom.disable_bomber_approach = true;
                 custom.project_restoration[PR::Deku] = false;
                 const auto expected = custom.Values();
+                custom.disable_bomber_approach = true;
                 custom.free_aim = custom.fast_target_recenter = true;
                 custom.disable_aim_lock_on = true;
                 custom.disable_low_health_beep = custom.disable_tatl_reminders = true;
                 for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
                     custom.project_restoration[option] = false;
                 P::ResetQol(custom);
-                Require(custom.Values() == expected, "QOL reset preserves Restoration options including Bomber approaches");
+                Require(custom.Values() == expected, "QOL reset restores Bomber approaches and preserves Restoration options");
+                custom.disable_bomber_rumors = true;
+                custom.disable_bomber_approach = true;
+                P::ResetQol(custom);
+                Require(custom.disable_bomber_rumors && custom.disable_bomber_approach,
+                        "QOL reset preserves the approach preference while rumors are disabled");
             }
             choices.game_camera_fov = 72.f;
             QTemporaryDir folder;
@@ -436,7 +441,8 @@ int main(int argc, char** argv) {
                 Require(expected.Load(choices.Values()), "load reference settings");
                 auto previous = choices.Values();
                 for (const auto& key : previous.keys())
-                    if (key.startsWith("classic_") || key == "disable_bomber_approach")
+                    if (key.startsWith("classic_") || key == "disable_bomber_approach" ||
+                        key == "disable_bomber_rumors")
                         previous[key] = true;
                 previous.remove("project_restoration");
                 previous["sword_activate_owls"] = false;
@@ -449,11 +455,18 @@ int main(int argc, char** argv) {
                     P::Apply(choices, style, support);
                     const bool classic = style == Style::Classic;
                     Require(P::Current(choices,support) == style, "preset selection");
-                    Require(!choices.classic_bank, "presets leave Classic Bank off");
-                    choices.classic_bank = true;
-                    Require(P::Current(choices, support) == Style::Custom, "Classic Bank is opt-in");
+                    Require(choices.classic_bank == classic, "only Classic enables Classic Bank");
+                    choices.classic_bank = !classic;
+                    Require(P::Current(choices, support) == Style::Custom, "manual bank change makes preset custom");
                     P::Apply(choices, style, support);
-                    Require(!choices.classic_bank, "preset clears Classic Bank");
+                    Require(choices.classic_bank == classic, "reapplying preset restores its bank setting");
+                    if (classic && support.compatible_dialogue && support.bombers &&
+                        support.fairies && support.notebook_popups) {
+                        const auto values = choices.Values();
+                        for (const auto& key : values.keys())
+                            if (key.startsWith("classic_"))
+                                Require(values.value(key).toBool(), "Classic enables every Classic setting");
+                    }
                     check_preset_options(choices, style);
                     const bool plus_or_classic = style == Style::Plus || classic;
                     Require(choices.classic_soaring == plus_or_classic &&
@@ -477,6 +490,7 @@ int main(int argc, char** argv) {
                             choices.classic_notebook_popups == (plus_or_classic && support.notebook_popups) &&
                             choices.classic_tatl == (plus_or_classic && support.compatible_dialogue) &&
                             choices.classic_bombers == (plus_or_classic && support.bombers) &&
+                            choices.disable_bomber_rumors == (classic && support.bombers) &&
                             choices.classic_fairy_rewards == (classic && support.fairies), "preset respects availability");
                     Require(choices.game_camera_fov == 72.f && choices.stick_click_controls == stick, "camera and controls preserved");
                     MM3D::Settings loaded;
@@ -1664,6 +1678,8 @@ int main(int argc, char** argv) {
         settings.sword_activate_owls=false;
         settings.restoration_save_prompt=false;
         Require(!settings.disable_bomber_approach, "Bomber approaches enabled by default");
+        Require(!settings.disable_bomber_rumors, "Bombers share rumors by default");
+        settings.disable_bomber_rumors=true;
         settings.disable_bomber_approach=true;
         Require(!settings.disable_low_health_beep, "low heart alarm enabled by default");
         settings.disable_low_health_beep = true;
@@ -1860,6 +1876,7 @@ int main(int argc, char** argv) {
         Require(loaded.disable_low_health_beep, "low heart mute preference persists");
         Require(loaded.disable_tatl_reminders, "Tatl reminder preference persists");
         Require(!loaded.sword_activate_owls && !loaded.restoration_save_prompt,"owl and rewind preferences persist");
+        Require(loaded.disable_bomber_rumors, "Bomber rumor preference persists");
         Require(loaded.disable_bomber_approach, "Bomber approach preference persists");
         Require(loaded.widescreen,"widescreen persists");
         Require(loaded.show_performance,"frame-rate display preference persists");
@@ -1969,6 +1986,7 @@ int main(int argc, char** argv) {
         Require(!loaded.disable_tatl_reminders, "legacy settings retain Tatl reminders");
         Require(loaded.sword_activate_owls && loaded.restoration_save_prompt,"missing keys use Project Restoration defaults");
         Require(loaded.show_startup_settings_hint,"legacy settings enable startup hint");
+        Require(!loaded.disable_bomber_rumors, "legacy settings retain Bomber rumors");
         Require(!loaded.disable_bomber_approach,"legacy settings retain Bomber approaches");
         Require(corrupt.open(QIODevice::WriteOnly), "open legacy interpolation fixture");
         corrupt.write("{\"version\":1,\"interpolation_60fps\":true}"); corrupt.close();

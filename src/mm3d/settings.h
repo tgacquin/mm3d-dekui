@@ -169,6 +169,7 @@ struct Settings {
     bool classic_notebook_popups = false;
     bool sword_activate_owls = true;
     bool disable_bomber_approach = false;
+    bool disable_bomber_rumors = false;
     TextboxIndicator::Options textbox_indicator;
     bool fractional_dialogue_text = false;
     float dialogue_scale = 1.f;

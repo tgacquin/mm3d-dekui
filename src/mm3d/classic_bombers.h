@@ -17,6 +17,18 @@ enum class Status { Waiting, Off, On, Unsupported };
 inline std::atomic<Status> status{Status::Waiting};
 inline std::atomic_bool requested{false};
 inline std::atomic_bool resources_ready{false};
+inline std::atomic_bool disable_rumors{false};
+
+// The human greeting (0x73d) is missing from retail dialogue. Both options
+// need the localized messages, but only Classic Bombers changes the quest.
+inline bool NeedsDialogue() {
+    return requested || disable_rumors;
+}
+
+inline bool RumorsDisabled() {
+    const auto session = status.load();
+    return disable_rumors && (session == Status::On || session == Status::Off);
+}
 
 constexpr U32 SaveBase = GuestAddress::ActiveSave;
 constexpr U32 Quest = GuestAddress::QuestFlags, Notebook = 0x40000;
@@ -217,10 +229,15 @@ inline constexpr Site Sites[]{
 };
 static_assert(FirstSVC + std::size(Sites) <= 0xfffaf0); // DialogueScale starts here.
 
-inline U32 Instruction(U32 pc, U32 word) {
-    for (U32 i = 0; i < std::size(Sites); ++i)
-        if (pc == Sites[i].pc && word == Sites[i].word)
-            return 0xef000000 | (FirstSVC + i);
+inline U32 Instruction(U32 pc, U32 word, bool roaming_only = false) {
+    for (U32 i = 0; i < std::size(Sites); ++i) {
+        const auto& site = Sites[i];
+        if (pc != site.pc || word != site.word)
+            continue;
+        if (roaming_only && site.action != Action::Rumor && site.action != Action::MemberGreeting)
+            return word;
+        return 0xef000000 | (FirstSVC + i);
+    }
     return word;
 }
 
@@ -251,7 +268,7 @@ void Message(Memory& memory, U32 self, U32 id, bool incompatible_import) {
         const auto lang = memory.Read(base + 12).value_or(0);
         if (incompatible_import || !FindArchive(lang) || !CodeMatches(memory))
             status = Status::Unsupported;
-        else if (requested && (!resources_ready || memory.Read(base + 8) != Count))
+        else if (NeedsDialogue() && (!resources_ready || memory.Read(base + 8) != Count))
             status = Status::Unsupported;
         else
             status = requested ? Status::On : Status::Off;
@@ -385,15 +402,19 @@ void Handle(Memory& memory, Registers& regs, FloatRegisters& fp, U32 index) {
         // and head tracking still see human Link. Talk uses r11, roaming r9.
         constexpr U32 human = 4;
         const U32 form = memory.Read8(regs[site.BaseRegister()] + 0x1ff);
-        regs[0] = pending && form == human ? 0 : form;
+        regs[0] = form == human && (pending || RumorsDisabled()) ? 0 : form;
         break;
     }
-    case Action::MemberGreeting:
-        // Keep the initial 0x73d greeting until Jim hands over the Notebook.
+    case Action::MemberGreeting: {
+        // For human Link, 0x73d leads to the same Yes/No question as the
+        // Goron and Zora greetings. Deku's story-dependent lines stay native.
+        // The roaming routine keeps the Bomber number at r5 + 0xaa.
+        constexpr U32 bomberNumber = 0xaa;
         regs[0] = memory.Read8(regs[9] + 0x2a4);
-        if (pending)
+        if (pending || (RumorsDisabled() && memory.Read16(regs[5] + bomberNumber) != 0))
             regs[0] &= ~JoinedThisCycle;
         break;
+    }
     case Action::Challenge: {
         regs[2] = 0;
         if (status != Status::On)
