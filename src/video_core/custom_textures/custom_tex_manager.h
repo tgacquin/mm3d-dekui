@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "common/thread_worker.h"
+#include "video_core/custom_textures/controller_buttons.h"
 #include "video_core/custom_textures/material.h"
 #include "video_core/rasterizer_cache/slot_id.h"
 #include "video_core/rasterizer_interface.h"
@@ -73,6 +74,9 @@ public:
 
     /// Returns the material assigned to the provided data hash
     Material* GetMaterial(u64 data_hash);
+
+    /// Button icon style, chosen once per launch from the menu setting or the gamepad.
+    static ControllerButtons::Family PadFamily();
 
     /// Check the indexed pack before placing UI that depends on the selected artwork.
     [[nodiscard]] bool HasColorReplacement(u64 tiled_hash, u64 legacy_hash) const;
