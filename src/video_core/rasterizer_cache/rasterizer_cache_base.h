@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include "video_core/custom_textures/controller_buttons.h"
+
 #include <functional>
 #include <list>
 #include <memory>
@@ -204,6 +206,9 @@ private:
 
     /// Computes the hash of the provided texture data.
     u64 ComputeHash(const SurfaceParams& load_info, std::span<u8> upload_data);
+
+    /// Returns the button layout of this texture, if a controller style is selected.
+    const ControllerButtons::Atlas* FindButtonAtlas(const SurfaceParams& params);
 
     /// Update surface's texture for given region when necessary
     void ValidateSurface(SurfaceId surface, PAddr addr, u32 size);
