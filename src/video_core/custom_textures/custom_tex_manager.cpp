@@ -14,7 +14,11 @@
 #include "core/frontend/image_interface.h"
 #include "core/hle/kernel/kernel.h"
 #include "core/hle/kernel/process.h"
+#include "video_core/custom_textures/controller_choice.h"
 #include "video_core/custom_textures/custom_tex_manager.h"
+#ifdef ENABLE_SDL2
+#include <SDL.h>
+#endif
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/notebook_popup_paper.h"
 #include "mm3d/notebook_popups.h"
@@ -332,6 +336,63 @@ bool CustomTexManager::HasColorReplacement(u64 tiled_hash, u64 legacy_hash) cons
     }
     const auto it = material_map.find(indexed_with_new_hash ? tiled_hash : legacy_hash);
     return it != material_map.end() && it->second->Map(MapType::Color) && !it->second->IsFailed();
+}
+
+ControllerButtons::Family CustomTexManager::PadFamily() {
+    using ControllerButtons::Family;
+    static const Family family = [] {
+        const int choice = ControllerChoice::Read(); // ordre de ControllerChoice::NAMES
+        if (choice != 0) {
+            constexpr Family FAMILIES[] = {Family::None,        Family::Xbox,     Family::PlayStation,
+                                           Family::None,        Family::Steam};
+            return FAMILIES[choice];
+        }
+        Family found = Family::None;
+#ifdef ENABLE_SDL2
+        SDL_LockJoysticks();
+        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+            if (!SDL_IsGameController(i)) {
+                continue;
+            }
+            switch (SDL_GameControllerTypeForIndex(i)) {
+            case SDL_CONTROLLER_TYPE_XBOX360:
+            case SDL_CONTROLLER_TYPE_XBOXONE:
+                found = Family::Xbox;
+                break;
+            case SDL_CONTROLLER_TYPE_PS3:
+            case SDL_CONTROLLER_TYPE_PS4:
+            case SDL_CONTROLLER_TYPE_PS5:
+                found = Family::PlayStation;
+                break;
+            case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: // profil Xbox pour les Nintendo
+                found = Family::Xbox;
+                break;
+            default:
+                break;
+            }
+            break;
+        }
+        // Le type SDL ne suffit pas pour les modèles récents : vérifier aussi le fabricant.
+        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+            if (!SDL_IsGameController(i)) {
+                continue;
+            }
+            const u16 vendor = SDL_JoystickGetDeviceVendor(i);
+            const u16 product = SDL_JoystickGetDeviceProduct(i);
+            if (vendor == 0x057e) { // Nintendo : profil Xbox
+                found = Family::Xbox;
+            } else if (vendor == 0x28de && product != 0x11ff) { // Valve, hors manette virtuelle
+                found = Family::Steam;
+            }
+            break;
+        }
+        SDL_UnlockJoysticks();
+#endif
+        LOG_INFO(Render, "BOUTONS: detection auto = {} (0 aucun, 1 Xbox, 2 PlayStation, 3 Steam)",
+                 static_cast<int>(found));
+        return found;
+    }();
+    return family;
 }
 
 Material* CustomTexManager::GetMaterial(u64 data_hash) {
