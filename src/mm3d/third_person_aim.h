@@ -15,7 +15,7 @@ namespace MM3D::ThirdPersonAim {
 
 using U32 = std::uint32_t;
 inline std::atomic<bool> enabled{false};
-inline std::atomic<bool> disable_lock_on{false};
+inline std::atomic<bool> disable_lock_on{true};
 
 constexpr U32 MovePC = 0x23c4c8, TargetPC = 0x204d84, RecenterPC = 0x22b3cc;
 constexpr U32 MoveSVC = 0xfffb78, TargetSVC = 0xfffb79, RecenterSVC = 0xfffb7a;

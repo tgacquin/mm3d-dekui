@@ -182,6 +182,7 @@ RendererVulkan::~RendererVulkan() {
 #ifdef ENABLE_MM3D_PRESENTATION
     device.destroyPipeline(prompt_pipeline);
     device.destroyPipeline(midpoint_pipeline);
+    device.destroyPipeline(flashback_pipeline);
 #endif
     device.destroyShaderModule(cursor_vertex_shader);
     device.destroyShaderModule(cursor_fragment_shader);
@@ -271,11 +272,17 @@ void RendererVulkan::RenderToWindow(PresentWindow& window, const Layout::Framebu
     unsigned passes=1;
     [[maybe_unused]] bool sampled=false;
 #ifdef ENABLE_MM3D_PRESENTATION
-    const bool enabled=MM3D::CameraMidpoint::PresentPairs() &&
-        MM3D::CameraMidpoint::ReplayEnabled() && !secondaryWindowEnabled &&
+    const bool replay_layout = !secondaryWindowEnabled &&
         layout.top_screen_enabled && layout.is_rotated &&
         layout.render_3d_mode==Settings::StereoRenderOption::Off &&
         !layout.additional_screen_enabled;
+    // Decide from the requested mode, before the native menu gate. Otherwise
+    // entering Press Start would disable the very replay it needs to resume.
+    MM3D::NativeMenuRate::replay_title = replay_layout && MM3D::CameraMidpoint::enabled.load() &&
+        MM3D::CameraMidpoint::present_60.load() && !MM3D::CameraMidpoint::native_preview.load() &&
+        MM3D::InterpolationRate::Target() > 30;
+    const bool enabled = replay_layout && MM3D::CameraMidpoint::PresentPairs() &&
+        MM3D::CameraMidpoint::ReplayEnabled();
     midpoint_async_skip = enabled;
     if(midpoint_present_generation!=MM3D::CameraMidpoint::generation.load()) {
         midpoint_clock.Reset();
@@ -682,6 +689,16 @@ void RendererVulkan::BuildPipelines() {
             const auto [midpoint_result, opaque] = instance.GetDevice().createGraphicsPipeline({}, info);
             ASSERT_MSG(midpoint_result == vk::Result::eSuccess, "Unable to build midpoint composite pipeline");
             midpoint_pipeline = opaque;
+            const vk::Bool32 enabled = VK_TRUE;
+            const vk::SpecializationMapEntry entry{.constantID = 0, .offset = 0, .size = sizeof(enabled)};
+            const vk::SpecializationInfo specialization{
+                .mapEntryCount = 1, .pMapEntries = &entry, .dataSize = sizeof(enabled), .pData = &enabled};
+            auto flashback_stages = shader_stages;
+            flashback_stages[1].pSpecializationInfo = &specialization;
+            info.pStages = flashback_stages.data();
+            const auto [flashback_result, gray] = instance.GetDevice().createGraphicsPipeline({}, info);
+            ASSERT_MSG(flashback_result == vk::Result::eSuccess, "Unable to build flashback composite pipeline");
+            flashback_pipeline = gray;
         }
 #endif
     }
@@ -1108,7 +1125,8 @@ void RendererVulkan::DrawMidpointTop(const Common::Rectangle<u32>& top) {
         const auto& layer=*sampled_layer;
         const auto set=present_heap.Commit();
         for(u32 i=0;i<3;++i)update_queue.AddImageSampler(set,0,i,layer.View(),present_samplers[0]);
-        const auto pipeline=std::string_view(id)=="@camera_midpoint"?midpoint_pipeline:prompt_pipeline;
+        const auto scene_pipeline = rasterizer.MonochromeMidpoint() ? flashback_pipeline : midpoint_pipeline;
+        const auto pipeline = std::string_view(id) == "@camera_midpoint" ? scene_pipeline : prompt_pipeline;
         scheduler.Record([this,set,pipeline](vk::CommandBuffer cmd) {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,pipeline);
             cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics,*present_pipeline_layout,0,set,{});
@@ -1268,10 +1286,15 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
     if(MM3D::Widescreen::Active())
         layout.top_screen=MM3D::Widescreen::FitTop(layout.top_screen,layout.bottom_screen,
             layout.width,layout.bottom_screen_enabled);
-    if(wide_supported&&MM3D::ScreenShrink::native_normalized.load())
-        layout.top_screen=MM3D::ScreenShrink::Bounds(layout.top_screen,
-            MM3D::ScreenShrink::presentation_scale.load());
-    frame->keyboard_screen=wide_supported?layout.top_screen:Common::Rectangle<u32>{};
+    const float day_scale = wide_supported && MM3D::ScreenShrink::native_normalized.load()
+                                ? MM3D::ScreenShrink::presentation_scale.load()
+                                : 1.f;
+    if (day_scale > 0.f)
+        layout.top_screen = MM3D::ScreenShrink::Bounds(layout.top_screen, day_scale);
+    // The host clock and reticle use this viewport after composition. Carry
+    // blackout with the queued frame so they cannot outlive the game HUD.
+    frame->keyboard_screen = wide_supported && day_scale != 0.f ? layout.top_screen
+                                                              : Common::Rectangle<u32>{};
     if (MM3D::NativeMenuRate::scene.load(std::memory_order_relaxed)==MM3D::NativeMenuRate::Scene::FileSelect)
         frame->keyboard=MM3D::NameKeyboard::Snapshot();
     else
@@ -1451,6 +1474,26 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
         });
         screen_infos[2].texcoords = saved_coords;
     }
+    }
+    // Cover both the scene and replayed HUD on every sample of the last
+    // gameplay frame. Keep the lower screen and host controls independent.
+    if (day_scale == 0.f) {
+        const auto right = std::min(top_screen.right, layout.width);
+        const auto bottom = std::min(top_screen.bottom, layout.height);
+        if (right > top_screen.left && bottom > top_screen.top) {
+            const vk::ClearRect rect{
+                .rect = {{s32(top_screen.left), s32(top_screen.top)},
+                         {right - top_screen.left, bottom - top_screen.top}},
+                .layerCount = 1,
+            };
+            scheduler.Record([rect](vk::CommandBuffer cmd) {
+                const vk::ClearAttachment black{
+                    .aspectMask = vk::ImageAspectFlagBits::eColor,
+                    .clearValue = {.color = {std::array<float, 4>{0.f, 0.f, 0.f, 1.f}}},
+                };
+                cmd.clearAttachments(black, rect);
+            });
+        }
     }
 #endif
     DrawCursor(layout);

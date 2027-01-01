@@ -20,7 +20,7 @@
       "id": "0043",
       "start": "Toca ",
       "text": "Oprime {ZL} para mirar.\nOprime {A} para tomar\nuna luminografía.",
-      "stick_click_text": "Oprime el stick derecho\npara mirar y {A} para tomar\nuna luminografía."
+      "stick_click_text": "Oprime el {Stick} derecho para\napuntar y {A} para tomar\nuna luminografía."
     },
     {
       "id": "0078",
@@ -30,7 +30,7 @@
     {
       "id": "0078",
       "start": "Para ponerte",
-      "text": "Oprime Abajo en la cruz\npara ponerte la máscara.\nOprímelo de nuevo para\nvolver a la normalidad."
+      "text": "Oprime {Down} para ponerte\nla máscara. Oprime {Down}\nde nuevo para quitártela."
     },
     {
       "id": "00ff",
@@ -78,7 +78,7 @@
       "id": "09e3",
       "start": "Por favor, saca tu caja",
       "text": "Oprime {ZL} para apuntar y {A}\npara tomar una luminografía.",
-      "stick_click_text": "Oprime R3 para apuntar y {A}\npara tomar una luminografía."
+      "stick_click_text": "Oprime el {Stick} derecho para\napuntar y {A} para tomar\nuna luminografía."
     },
     {
       "id": "0e9b",
@@ -94,7 +94,7 @@
       "id": "1d18",
       "start": "Toque",
       "text": "{Color:11}El minimapa está abajo\na la derecha. {ZR} + SELECT\nlo muestra o lo oculta.",
-      "stick_click_text": "{Color:11}El minimapa está abajo a la derecha.\nOprime el stick izquierdo\npara mostrarlo u ocultarlo."
+      "stick_click_text": "{Color:11}Oprime el {Stick} izquierdo para\nver u ocultar el minimapa\nde abajo a la derecha."
     },
     {
       "id": "1d18",

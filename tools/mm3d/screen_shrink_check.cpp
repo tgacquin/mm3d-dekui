@@ -42,6 +42,40 @@ int main(int argc,char** argv){
     m.F(0x77889c,900);Update(m);assert(std::abs(presentation_scale-.9f)<1e-6);
     m.F(0x77889c,1000);Update(m);assert(presentation_scale==1.f);
     m.Write(G+0x13c,0x302);m.F(0x77889c,800);Update(m);assert(presentation_scale==1.f);
+    // The day timer explicitly closes to zero while it queues DayTelop.
+    constexpr U32 flags = MM3D::GuestAddress::ActiveSave + 0x2c;
+    m = Fixture();
+    m.F(0x77889c, 0);
+    assert(Read(m) == 1.f); // No flag word.
+    m.Write(flags, 0x80); // Moon crash, not a normal dawn.
+    assert(Read(m) == 1.f);
+    m.Write(flags, 0x8080);
+    Store(m, E, 0, true);
+    assert(native_normalized && presentation_scale == 0.f);
+    assert(m.Read(E + 4) == std::bit_cast<U32>(1.f));
+    assert(m.Read(0x77889c) == 0u && m.Read(flags) == 0x8080u);
+    Update(m);
+    assert(presentation_scale == 0.f);
+    m.Write(flags, 0x80);
+    Update(m);
+    assert(presentation_scale == 1.f); // Dispatcher consumed dawn before another draw.
+    m.Write(flags, 0x8000);
+    m.F(0x77889c, 800);
+    Update(m);
+    assert(std::abs(presentation_scale - .8f) < 1e-6);
+    m.F(0x77889c, -1);
+    assert(Read(m) == 1.f);
+    m.words.erase(0x77889c);
+    assert(Read(m) == 1.f);
+    m.F(0x77889c, 0);
+    Update(m);
+    assert(presentation_scale == 0.f);
+    m.Write(G + 0x13c, 0x302);
+    Update(m);
+    assert(presentation_scale == 1.f); // Non-gameplay state takes priority.
+    m.Write(G + 0x13c, 0x402);
+    Store(m, E, 0, false);
+    assert(!native_normalized && presentation_scale == 1.f && m.Read(E + 4) == 0u);
     // Unsupported compositor/code replays the exact native store and never
     // asks final composition to apply a second shrink.
     for(bool unsupported_code:{false,true}){m=Fixture();if(unsupported_code)m.Write(PC+4,0);

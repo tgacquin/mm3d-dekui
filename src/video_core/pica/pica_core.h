@@ -125,6 +125,7 @@ public:
     void ProcessCmdList(PAddr list, u32 size, bool ignore_list);
 
 #ifdef ENABLE_MM3D_PRESENTATION
+    bool IsIndexedDraw() const { return indexed_draw; }
     bool CanReplayCpuVertices() const { return cpu_vertex_replay.Ready(); }
     const CpuVertexReplay& GetCpuVertexReplay() const { return cpu_vertex_replay; }
     bool ReplayCpuVertices(const Uniforms& uniforms,
@@ -160,6 +161,7 @@ private:
 
 #ifdef ENABLE_MM3D_PRESENTATION
     CpuVertexReplay cpu_vertex_replay;
+    bool indexed_draw{};
     bool capture_cpu_vertices{};
 #endif
 

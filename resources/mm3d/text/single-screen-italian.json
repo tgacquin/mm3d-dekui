@@ -25,7 +25,7 @@
       "id": "0043",
       "start": "Tocca ",
       "text": "Mira con {ZL} e premi {A}\nper scattare una foto.",
-      "stick_click_text": "Premi lo stick destro per mirare\ne {A} per scattare una foto."
+      "stick_click_text": "Premi {Stick} destro per mirare\ne {A} per scattare una foto."
     },
     {
       "id": "0078",
@@ -35,12 +35,12 @@
     {
       "id": "0078",
       "start": "Assegna la maschera",
-      "text": "Premi giù sulla pulsantiera\nper indossare la maschera."
+      "text": "Premi {Down} per indossare\nla maschera."
     },
     {
       "id": "0078",
       "start": "Per ",
-      "text": "Premi di nuovo giù per tornare\nal tuo aspetto normale."
+      "text": "Ripremi {Down} per tornare\nal tuo aspetto normale."
     },
     {
       "id": "00ff",
@@ -83,7 +83,7 @@
       "id": "09e3",
       "start": "Prendi il tuo",
       "text": "Mira con {ZL} e scatta con {A}.",
-      "stick_click_text": "Mira con R3 e scatta con {A}."
+      "stick_click_text": "Premi {Stick} destro per mirare\ne {A} per scattare una foto."
     },
     {
       "id": "0e9b",
@@ -99,7 +99,7 @@
       "id": "1d18",
       "start": "Tocca ",
       "text": "{Color:11}La minimappa è in basso a destra.\nPremi {ZR} + SELECT per mostrarla\no nasconderla.",
-      "stick_click_text": "{Color:11}La minimappa è in basso a destra.\nPremi lo stick sinistro per\nmostrarla o nasconderla."
+      "stick_click_text": "{Color:11}La minimappa è in basso\na destra. Premi {Stick} sinistro\nper mostrarla o nasconderla."
     },
     {
       "id": "1d18",

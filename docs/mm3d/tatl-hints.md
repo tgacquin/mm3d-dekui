@@ -1,32 +1,32 @@
 # Tatl's hints in Majora's Mask 3D
 
-The strongest candidates for restoring puzzle discovery are the **Snowhead pillar** (`0253`), the **Great Bay waterwheel** (`0251`), and **Shiro** (`027C`). The first two already had shorter N64 clues. Shiro's proximity prompt is new, and Classic Stone Mask skips it. The **Octorok stepping-stone clue** (`0264`) was already in the original.
-
-**Classic Tatl** filters 18 message IDs when Tatl selects an automatic message or a prompt. It also shortens the waterwheel, pillar and horse clues in the original regional dialogue. It defaults off and takes effect on restart. Compatible imported packs use the selected fan language for the shortened clues.
+**Classic Tatl** skips all 32 entries added at the end of the main hint block (`0266`–`0285`). It edits 12 older messages in English and in supported fan translations. The other official languages already omit the weight hint, so they need 11 edits. It defaults off and takes effect on restart. Combat advice is separate.
 
 The Moon's Tear pickup starts a separate tutorial cutscene that bypasses normal hint selection. The US scene files contain two copies in `z2_00keikoku_info.zsi` and one in `z2_01keikoku_info.zsi`. Classic Tatl uses the game's repeat pickup path to skip the fade and the entire sequence (`0270`, `0271`, `0272`, `026A`). The normal pickup message and quest progress remain intact. Skipping the tutorial does not mark it as seen in the save.
 
-Classic Tatl also skips the first-visit camera tour at the entrance to the poisoned Southern Swamp. The location banner, owl lesson, pond tutorial and clear swamp keep their usual behavior. The skip leaves the save's first-visit flag untouched.
+Classic Tatl skips the flight reminder in the Deku Palace garden and the camera pan over the flower pads when leaving the palace. The Southern Swamp entrance tour remains intact.
 
-**Disable Tatl reminders** hides regular D-pad prompts independently. It leaves forced conversations and notebook alarms alone. Classic Stone Mask controls Shiro's prompt, and either Classic Tatl or sword activation skips the owl statue hint.
+**Disable Tatl reminders** hides regular D-pad prompts independently. Classic Tatl and Classic Stone Mask each suppress Shiro’s hint and targeting cue. Only Classic Stone Mask relocates him.
+
+Romani, Anju and Gorman set the alarm lesson flag when they queue `0285`. Tatl discards that queue entry before starting a conversation. Player-set alarms use the standard `5205` alert in place of `0276` and keep the normal acknowledgement path.
 
 All IDs are hexadecimal.
 
 ## What changed in existing hints
 
-| ID | N64 clue | 3DS change |
-| --- | --- | --- |
-| `0201` | Launch and descend from a Deku Flower | Adds an explanation of switching camera views. |
-| `0215`, `021D`, `021F` | Directs Link to the Great Fairy near the North Gate | The first two suggest asking children. The third names North Clock Town. |
-| `0224` | Gives the exact time the tower opens | Suggests passing time instead. |
-| `0230` | Refers to the princess as already helped | Reminds Link to help her before heading to the mountains. Check event order before changing it. |
-| `023C` | Notices the stack | Adds a clue about its weight. |
-| `023D` | Says to summon the giants at the tower | Reminds Link of the song taught by the first giant. |
-| `0244` | Suggests using the Deku Flower | Names the upper Clock Tower door as the destination. |
-| `0251` | Draws attention to the waterwheel | Explains that water from the pipe drives it. Keep the first observation for an N64-style clue. |
-| `0253` | Notices the pillar's unusual color | Rules out pushing and suggests hitting it. Keep the color clue. |
-| `0256`–`0259` | Warns of unresolved regional problems | Drops specific place names. The N64 reference only lists Japanese text for the canyon warning at `0259`. |
-| `025E` | Hints at needing a horse | Spells out jumping the barrier. |
+| ID | Classic Tatl behavior |
+| --- | --- |
+| `0201` | Keep launch and landing controls. Drop the camera lesson. German shares the last page between landing and the camera. |
+| `0215`, `021D`, `021F` | Point to the Great Fairy's shrine by the North Gate. Keep the introduction before the directions. |
+| `0224` | Give the Clock Tower opening time on the eve of the carnival. |
+| `0230` | Keep the mountains as the next destination. Omit the princess instruction without assuming the rescue has already happened. |
+| `023C` | Keep the observation about the stack and drop the weight hint. |
+| `023D` | Keep the first and last pages about calling the giants. Remove the song reminder. |
+| `0244` | Suggest the Deku Flower without naming the door. |
+| `0251` | Keep the waterwheel observation. |
+| `0253` | Keep the pillar color clue. |
+| `025E` | Keep the horse hint and apology. |
+| `0256`–`0259` | Leave the regional warnings alone. MM3D already omits some place names. |
 
 The N64 script already includes the compass directions to each region (`0231`–`0233`), a presence in the blizzard (`0237`), the Moon's Tear trade (`0242`), time warnings (`0245`–`0249`), carrying an egg (`024B`), summoning the unseen with a mask (`024E`), cracked rocks (`0250`), and what the wheel powers (`0252`). It also includes blasting snowballs, shooting through bars, using the Hookshot on a chest, standing on an Octorok and rolling on ice (`0260`–`0261`, `0263`–`0265`).
 
@@ -36,7 +36,7 @@ Some are variants, reactions or instructions for new features. The count describ
 
 | ID | What Tatl adds | Treatment |
 | --- | --- | --- |
-| `0266`, `0267` | Return to the big Goron after passing or failing the Powder Keg exam | Keep the result. Review the directions separately. |
+| `0266`, `0267` | Return to the big Goron after passing or failing the Powder Keg exam | Skip both messages. Exam state is unchanged. |
 | `0268` | Identifies the figure causing the blizzard as the obstacle | Skip with Classic Tatl |
 | `0269` | Reminds Link to collect a Great Fairy reward | Skip with Classic Tatl |
 | `026A` | Redirects attention from the moon to Skull Kid at the Clock Tower | Skip during the Moon's Tear tutorial with Classic Tatl |
@@ -47,13 +47,13 @@ Some are variants, reactions or instructions for new features. The count describ
 | `0271`, `0272` | Short reaction and a comment about the moon | Skip during the Moon's Tear tutorial with Classic Tatl |
 | `0273` | Suggests a break and saving | Skip with Classic Tatl |
 | `0274`, `0275` | Counts eggs remaining in the fortress and announces when all are collected | Skip with Classic Tatl |
-| `0276` | Reminds Link about an appointment | Keep notebook alarms |
-| `0277`–`0279` | Warns against flying, rolling or drinking while carrying Mystery Milk | Preserve explanations of action restrictions |
+| `0276` | Reminds Link about an appointment | Use the standard player-set alarm |
+| `0277`–`0279` | Warns against flying, rolling or drinking while carrying Mystery Milk | Skip the explanations. Restrictions still apply. |
 | `027A` | Explains looking down during Deku flight | Skip with Classic Tatl |
-| `027B` | Reports missing the Bombers' deadline and directs Link back to their leader | Keep failure feedback. Compare the retry suggestion with `0241`. |
-| `027C` | Reports hearing someone nearby when approaching hidden Shiro | Skipped with Classic Stone Mask enabled |
-| `027D` | Suggests backing away to draw someone out | Review the trigger and camera before changing |
-| `027E`, `027F` | Reports spoiled Mystery Milk, then suggests rewinding time | Preserve the spoilage notice. Review the rewind suggestion. |
+| `027B` | Reports missing the Bombers' deadline and directs Link back to their leader | Skip the extra message. Keep the original `0241`. |
+| `027C` | Reports hearing someone nearby when approaching hidden Shiro | Skip with either Classic Tatl or Classic Stone Mask |
+| `027D` | Suggests backing away to draw someone out | Skip the follow-up. Keep the locked-door text. |
+| `027E`, `027F` | Reports spoiled Mystery Milk, then suggests rewinding time | Skip both messages. The milk timer still runs. |
 | `0280` | Suggests using a larger explosion after a failed attempt | Skip with Classic Tatl |
 | `0282` | Points to the statue behind the Clock Tower | Skip with Classic Tatl or sword activation |
 | `0283`, `0284` | Suggests luring out more Garo and leads Link to Ikana Graveyard | Skip with Classic Tatl |
@@ -79,7 +79,7 @@ These entries are outside the main range. Check the caller before treating them 
 
 ## Shiro and the Stone Mask
 
-With Classic Stone Mask on, the game skips Shiro's proximity hint before Tatl picks a target. The Lens of Truth and normal conversation remain available. The coastal NPC at `1091` retains the warning about fortress security and drops the second page pointing to a soldier there. The location-specific Gossip Stone at `20B5` directs players to the Road to Ikana. The Moon stone's `20E3` and `2112` refer to the Lens or the reward without naming a location, so both still work.
+With either Classic Tatl or Classic Stone Mask on, the game skips Shiro's proximity hint before Tatl picks a target. The Lens of Truth and normal conversation remain available. With Classic Stone Mask on, the coastal NPC at `1091` retains the warning about fortress security and drops the second page pointing to a soldier there. The location-specific Gossip Stone at `20B5` directs players to the Road to Ikana. The Moon stone's `20E3` and `2112` refer to the Lens or the reward without naming a location, so both still work.
 
 ## Scope and references
 

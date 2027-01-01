@@ -10,34 +10,15 @@ using U32 = std::uint32_t;
 inline std::atomic_bool requested{false}, enabled{false};
 
 constexpr bool ExtraHint(U32 id) {
-    switch (id) {
-    case 0x268: // Snowhead blizzard
-    case 0x269: // Great Fairy reward
-    case 0x26b: // Assigning and using items
-    case 0x26c:
-    case 0x26d:
-    case 0x281: // Jim's balloon, by quest progress
-    case 0x26e:
-    case 0x26f: // Deku hops
-    case 0x270: // Gear screen
-    case 0x273: // Take a break
-    case 0x274:
-    case 0x275: // Fortress egg count and completion
-    case 0x27a: // Deku flight camera
-    case 0x280: // Larger explosion
-    case 0x282: // Clock Town owl statue (also generated locally via OwlIntro)
-    case 0x283:
-    case 0x284: // Garo and graveyard directions
-    case 0x285: // Alarm setup lesson only. Scheduled alerts use 0x5205 and 0x276.
-        return true;
-    default:
-        return false;
-    }
+    // The original hint block ends at 0x265. MM3D appended the exam results,
+    // tutorials, Mystery Milk warnings and other unsolicited guidance here.
+    return id >= 0x266 && id <= 0x285;
 }
 
 // Filter at selection time, before En_Elf starts a conversation. The actors
 // requesting the hints still run their normal quest and player cleanup.
 constexpr U32 PromptPC = 0x47b068, QueuePC = 0x47b0b8, FairyPC = 0x47b108;
+constexpr U32 AlarmVariant = 0x47b2bc;
 constexpr U32 PromptSVC = 0xfff949, QueueSVC = 0xfff94a;
 // The Moon's Tear gear lesson is a cutscene. Its text track never goes
 // through En_Elf. The player prepares the transition for item 0x5a, and
@@ -46,6 +27,8 @@ constexpr U32 GearTransition = 0x21cc90, GearPickup = 0x4e5dcc, GearWait = 0x4e5
 constexpr U32 Guards[][2]{
     {0x47b014, 0xe92d4ff0}, {PromptPC, 0xe1d61cbc},       {0x47b07c, 0xe3510000},
     {QueuePC, 0xe59004f4},  {0x47b0c4, 0x11c60cbc},       {FairyPC, 0x059f0468},
+    {0x47b280, 0xe59f0308}, {AlarmVariant, 0x359f02dc}, {0x47b2c0, 0x3a000032},
+    {0x47b390, 0xe1c60cbc}, {0x47b590, 0x5205},        {0x47b5a0, 0x276},
     {0x47b114, 0xe1c60cbc}, {0x47b1c0, 0xe1d60cfc},       {0x47b4a0, 0x058014f4},
     {0x47b578, 0x269},      {0x21cc84, 0xe350005a},       {0x21cc88, 0x1a00000b},
     {0x21cc8c, 0xe59f01ac}, {GearTransition, 0xe5d002d3}, {0x21cc94, 0xe3100020},
@@ -69,6 +52,10 @@ constexpr U32 Instruction(U32 pc, U32 word) {
         return 0xef000000 | PromptSVC;
     if (pc == QueuePC && word == 0xe59004f4)
         return 0xef000000 | QueueSVC;
+    // Player-set alarms choose an alternate speech after both hooks. Use
+    // the ordinary schedule alert so the alarm still rings and is acknowledged.
+    if (pc == AlarmVariant && word == 0x359f02dc)
+        return 0x359f02cc; // ldrlo r0, [pc, #0x2cc] -> 0x47b590 (0x5205)
     // The reward reminder is generated locally after both reads. Keep the
     // native cooldown and write zero instead of loading message 0x269.
     if (pc == FairyPC && word == 0x059f0468)

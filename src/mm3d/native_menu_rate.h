@@ -27,6 +27,9 @@ enum class Scene : U32 {
 };
 constexpr U32 ShowPictographVtable = 0x63a904;
 inline std::atomic<Scene> scene{Scene::Other};
+// The renderer can present the title's 30 Hz world through gameplay replay.
+// Keep the page identity for Start handling and title artwork in both modes.
+inline std::atomic<bool> replay_title{false};
 inline auto& target_hz = InterpolationRate::target;
 
 constexpr bool Inventory(Scene page) {
@@ -47,7 +50,8 @@ constexpr bool PauseLayout(Scene page) {
 
 inline bool Active() {
     const Scene page = scene.load(std::memory_order_relaxed);
-    return page == Scene::PressStart || page == Scene::FileSelect || Inventory(page) ||
+    return (page == Scene::PressStart && !replay_title.load(std::memory_order_relaxed)) ||
+           page == Scene::FileSelect || Inventory(page) ||
            page == Scene::Gear || MapPage(page) || page == Scene::Notebook ||
            page == Scene::ShowPictograph;
 }
@@ -495,7 +499,7 @@ void Execute(unsigned site, Memory& memory, Registers& regs, FloatRegisters& fp,
     const bool map = MapPage(page);
     const bool preview_page = gear || inventory || map;
     const double map_ticks = map ? 30.0 / hz : 1.0;
-    const bool title = page == Scene::PressStart;
+    const bool title = active && page == Scene::PressStart;
     const float title_ticks = title ? hz / 30.f : 1.f;
     switch (site) {
     case StartFilePanel:
@@ -863,7 +867,7 @@ void Execute(unsigned site, Memory& memory, Registers& regs, FloatRegisters& fp,
         break;
     case MenuPad: {
         regs[0] = memory.Read32(regs[4]);
-        if (active) {
+        if (active || page == Scene::PressStart) {
             const U32 ring = memory.Read32(memory.Read32(regs[5]) + 4);
             const U32 index = memory.Read32(regs[13] + 12);
             const auto stamp =

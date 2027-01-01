@@ -448,6 +448,46 @@ bool WaterValveSequenceActive(Memory& memory, U32 game) {
     return false;
 }
 
+struct FountainHud {
+    bool hide = false;
+    float refill_opacity = 0.f;
+};
+
+// Follow the Great Fairy (actor 0xd2) through the flash, gift and dialogue.
+// Only the beam can show hearts and magic independently of the other groups.
+template <class Memory>
+FountainHud GreatFairyHud(Memory& memory, U32 game) {
+    if (!Pointer(game, 0x2110) || (memory.Read(game + 0x148).value_or(~0u) & 0xffff) != 0x26)
+        return {};
+    U32 actor = memory.Read(game + 0x210c).value_or(0);
+    for (unsigned count = 0; count < 256 && Pointer(actor, 0xda8); ++count) {
+        if ((memory.Read(actor).value_or(0) & 0xffffff) == 0x0600d2 &&
+            memory.Read(actor + 0x140) == 0x4b24b8) {
+            switch (memory.Read(actor + 0x1f8).value_or(0)) {
+            case 0x26de84: {
+                // MM3D requests hearts + magic at 90 (0x26df7c), then undims
+                // them at 75 for both rewards and repeat visits. The actor
+                // decrements the timer after its action. Ease out over the
+                // last eight updates at Restoration's usual 1/8 fade step.
+                const U32 timer = memory.Read(actor + 0xda4).value_or(~0u) & 0xffff;
+                if (timer > 0 && timer < 90)
+                    return {false, std::min(1.f, timer / 8.f)};
+                return {true};
+            }
+            case 0x2be700:
+            case 0x2a1db8:
+            case 0x3326c0:
+            case 0x332564:
+            case 0x3327f0:
+            case 0x26e03c:
+                return {true};
+            }
+        }
+        actor = memory.Read(actor + 0x134).value_or(0);
+    }
+    return {};
+}
+
 template <class Memory>
 bool HoneyDarlingPlatformRising(Memory& memory, U32 game) {
     if (!Pointer(game, 0x20f8) || (memory.Read(game + 0x148).value_or(~0u) & 0xffff) != 0x11)
@@ -496,7 +536,8 @@ HudFade ResolveHudFade(Memory& memory, U32 game, HudMessage message, bool hud_hi
     // arrive before the cutscene or transition that produced it has finished.
     if (SlidingDoorTraversal(memory, game) || MinigameResultActive(memory, game) ||
         WaterValveSequenceActive(memory, game) || HoneyDarlingPlatformRising(memory, game) ||
-        MinigameDialogue(message.id) || HideCruiseHud(memory, message.id, hud_hidden))
+        GreatFairyHud(memory, game).hide || MinigameDialogue(message.id) ||
+        HideCruiseHud(memory, message.id, hud_hidden))
         return HudFade::Hide;
     if (!message.notice)
         return HudFade::Native;
@@ -585,8 +626,16 @@ HudOpacity ResolveHudOpacity(Memory& memory, Find find, HudMessage message) {
 
     const U32 game = CurrentGameplay(memory);
     const U32 scene = game ? (memory.Read(game + 0x148).value_or(~0u) & 0xffff) : ~0u;
-    if (scene == 0x26)
-        return result; // Great Fairy healing owns both hearts and magic.
+    if (scene == 0x26) {
+        // The fairy returns to idle before the camera hands control back.
+        // Keep following the HUD even after the actor disappears.
+        // A button-only fade during normal play should not hide the meters.
+        const auto fountain = GreatFairyHud(memory, game);
+        const float limit = fountain.hide ? common : std::max(counters, fountain.refill_opacity);
+        const float hearts = GroupOpacity(memory, find("heart_g"), 0.f);
+        result.factor[Hearts] = result.factor[Magic] = FadeFactor(hearts, limit);
+        return result;
+    }
     result.hide_heart_slots = HideHeartSlots(memory, game, scene);
     if (common == 1.f)
         return result;

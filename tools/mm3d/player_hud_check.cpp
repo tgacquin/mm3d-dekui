@@ -603,8 +603,8 @@ void DialogueHeartFadeChecks() {
     m.words[0x7cff70]=0x7f8100;m.words[0x7d3e38]=0xe58501f0;m.words[0x7f82f4]=buttons;
     m.words[buttons+0x84]=1;
     const auto bits=[](float x){return std::bit_cast<U32>(x);};
-    enum class Mode { Dialogue, Gameplay, Native };
-    const auto check=[&](U32 scene,U32 message,Mode mode,U32 phase=7) {
+    enum class Mode { Dialogue, Gameplay, Native, Refill };
+    const auto check=[&](U32 scene,U32 message,Mode mode,U32 phase=7,float refill=0.f) {
         m.words[game+0x148]=scene;m.words[window+0x3f4]=message;m.words[window+0x3dc]=phase;
         for(float button:{0.f,.25f,1.f})for(float own:{0.f,.5f,1.f})for(float counter:{0.f,.5f,1.f}) {
             m.words[outer+0x80]=bits(counter);m.words[rupees+0x134]=bits(.5f*counter);
@@ -614,9 +614,10 @@ void DialogueHeartFadeChecks() {
             const auto before=m.words;
             hook.Begin(m,hud);
             const float common=std::min(button,counter);
-            const float limit=mode==Mode::Dialogue?common:mode==Mode::Gameplay?counter:1.f;
+            const float limit=mode==Mode::Refill?std::max(counter,refill):
+                              mode==Mode::Dialogue?common:mode==Mode::Gameplay?counter:1.f;
             assert(m.words.at(heart+8+0x134)==bits(.5f*std::min(own,limit)));
-            assert(m.words.at(meter+0x134)==bits(scene==0x26?own:std::min(own,common)));
+            assert(m.words.at(meter+0x134)==bits(std::min(own,scene==0x26?limit:common)));
             assert(m.words.at(rupees+0x134)==bits(.5f*common));
             hook.End(m);assert(m.words==before);
         }
@@ -630,7 +631,37 @@ void DialogueHeartFadeChecks() {
         for(U32 id:{0x2927u,0x2928u,0x2929u})check(0x6d,id,Mode::Dialogue,phase);
     }
     check(0x2e,0x1234,Mode::Dialogue); // No message ID exception needed.
-    check(0x26,0x2199,Mode::Native); // Great Fairy.
+    check(0x26,0x2199,Mode::Gameplay); // No active fairy.
+    const U32 fairy=m.Alloc(0x14a0);
+    m.words[game+0x210c]=fairy;m.words[fairy]=0x0600d2;m.words[fairy+0x140]=0x4b24b8;
+    for(U32 i=0;i<5;++i){
+        m.words[fairy+0x1c]=i*0x201;
+        m.words[game+0x210c]=fairy;
+        for(U32 action:{0x2be700u,0x2a1db8u,0x3326c0u,0x332564u,0x3327f0u,0x26e03cu}){
+            m.words[fairy+0x1f8]=action;
+            assert(P::ResolveHudFade(m,game,{})==P::HudFade::Hide);
+            check(0x26,0,Mode::Dialogue,0);
+            check(0x26,0x2199,Mode::Dialogue);
+        }
+        for(U32 flags:{0u,1u<<i}) { // First reward and repeat healing.
+            m.words[game+0x22f4]=flags;
+            m.words[fairy+0x1f8]=0x26de84;
+            for(U32 timer:{180u,90u,89u,75u,74u,8u,7u,4u,1u,0u}) {
+                m.words[fairy+0xda4]=timer;
+                const bool beam=timer>0 && timer<90;
+                assert(P::ResolveHudFade(m,game,{})==(beam?P::HudFade::Native:P::HudFade::Hide));
+                check(0x26,0,beam?Mode::Refill:Mode::Dialogue,0,timer>=8?1.f:timer*.125f);
+            }
+        }
+        // The beam ends, the fairy leaves, then the common HUD fades back in.
+        for(U32 action:{0x332564u,0x26e03cu,0x3e30b8u}) {
+            m.words[fairy+0x1f8]=action;
+            check(0x26,0,action==0x3e30b8?Mode::Gameplay:Mode::Dialogue,0);
+        }
+        assert(P::ResolveHudFade(m,game,{})==P::HudFade::Native);
+        m.words[game+0x210c]=0;
+        check(0x26,0,Mode::Gameplay,0);
+    }
     check(0x11,0x52,Mode::Native); // Gameplay notice.
     check(0x11,0,Mode::Gameplay,0); // A button-only fade must not hide health.
     check(0x2e,0x2794,Mode::Gameplay,0); // Closed, with the previous ID still present.
@@ -1674,6 +1705,17 @@ void CarrotChecks() {
     P::carrots_final_hours_y=0;check(1300000,160);
     check_moon(0);
     P::carrots_final_hours_y=-12.5f;check(1300000,147.5f);
+    // Switch clocks with the countdown and mounted row already visible.
+    // Only the N64 offset may move the row until the regular clock returns.
+    MM3D::N64Clock::enabled=true;
+    for(float offset:{-240.f,-12.5f,0.f,240.f}) {
+        P::carrots_final_hours_y=offset;
+        H::n64_carrots_y=0;check(1310000,160);
+        H::n64_carrots_y=-32.25f;check(1320000,127.75f);
+    }
+    MM3D::N64Clock::enabled=false;
+    P::carrots_final_hours_y=-12.5f;check(1330000,147.5f);
+    H::n64_carrots_y=0;
     P::carrots_final_hours_y=H::FinalHoursCarrotY;
     H::Options options;options.player.overall=.8f;options.opacity=.5f;H::ApplyResolved(options,options.player,1.f);
     check(1400000,245+(154-245)*.8f);

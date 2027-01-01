@@ -1477,10 +1477,14 @@ int main() {
         Check(!diverging.Apply(2,33,Identity(),palette,{pose},true,384)[0],"ocarina coincident bones with divergent history stay native");
     }
 
-    for(unsigned vertices:{180u,42u,408u}) {
+    // The Piece of Heart and Heart Container share an archive but have distinct rigs.
+    for (const auto& [signature, vertices] : {
+             std::pair{0xb8b55777b90f150eull, 180u}, {0xb8b55777b90f150eull, 42u},
+             {0xb8b55777b90f150eull, 408u}, {0x98c0a86382123032ull, 216u},
+             {0x98c0a86382123032ull, 408u}}) {
         namespace L=MM3D::LinkInterpolation;using namespace MM3D::LinkPoseMath;
         MM3D::LinkPoseCapture::LivePose pose;
-        pose.signature=0xb8b55777b90f150eull;pose.pose.instance=810;pose.model=811;
+        pose.signature=signature;pose.pose.instance=810;pose.model=811;
         pose.words={0xffff0000,1,2};pose.bind.assign(3,Flatten(Identity()));
         const auto model=[](double angle,double x) {
             auto m=Camera(angle,x);
@@ -2932,6 +2936,41 @@ int main() {
         const float dy=q.vertices[1][0][1]-q.vertices[0][0][1];
         Check(Near(std::atan2(dy,dx)*180/3.141592653589793f,10) && Near(dx*dx+dy*dy,4),
               "spin rotates halfway without shrinking its square");
+        const auto burst = [&](float angle, float x, float size, float first_size = 0) {
+            auto stars = spin(angle, 0);
+            for (unsigned i = 0; i < 8; ++i) {
+                auto& v = stars[i];
+                const float scale = i < 4 && first_size > 0 ? first_size : size;
+                v[0][0] = x + v[0][0] * scale;
+                v[0][1] *= scale;
+                v[1] = {250.f / 255, 180.f / 255, 1, 1};
+            }
+            return Decode(stars, order);
+        };
+        const auto start = burst(0, 0, 12), end = burst(20, 8, 12);
+        Check(start && end && !burst(0, 0, 2), "balloon burst requires large purple stars");
+        h.Reset();
+        h.Apply(1, 1, 1, *start);
+        const auto middle = h.Apply(2, 1, 1, *end);
+        Check(middle && Near(Center((*middle)[0])[0], 4), "balloon star moves halfway");
+        const auto& star = (*middle)[0].vertices;
+        const float x = star[1][0][0] - star[0][0][0], y = star[1][0][1] - star[0][0][1];
+        Check(Near(std::hypot(x, y), 24) && Near(std::atan2(y, x) * 180 / 3.14159265f, 10),
+              "balloon star rotates without shrinking");
+        Check(!Compatible((*start)[0], (*burst(20, 1, 11))[0]),
+              "crossing balloon particles cannot swap sizes");
+        const auto small = burst(0, 0, 12, 8.964f), rotated = burst(20, 6, 12, 8.964f);
+        Check(small && rotated && small->size() == 2 && rotated->size() == 2,
+              "17.928-unit balloon star keeps the whole burst");
+        h.Reset();
+        h.Apply(1, 1, 1, *small);
+        const auto second = h.Apply(2, 1, 1, *rotated);
+        Check(second && Near(Center((*second)[0])[0], 3) && Near(Center((*second)[1])[0], 243),
+              "both sizes interpolate in the same burst");
+        const auto outlier = burst(0, 0, 12, 20);
+        Check(outlier && outlier->size() == 1 &&
+                  outlier->front().indices == std::array<std::uint32_t, 4>{4, 5, 6, 7},
+              "oversized star stays native and preserves neighboring input slots");
         const auto flipped=Decode(spin(160,1),order,true);
         Check(flipped && !Compatible((*a)[0],(*flipped)[0]),"nearby respawn with unrelated rotation rejected");
         auto bad=inputs;bad[0][2][1]=1;
@@ -3411,6 +3450,21 @@ int main() {
         Check(!TransformationFeedback(p,m,true,4,1),"different quad placement excluded");
     }
     {
+        Flashback effect;
+        Check(!effect.Observe(1,512,512,true,FlashbackMonochrome),"unpaired scene copy stays native");
+        Check(!effect.Observe(1,256,256,false,FlashbackFeedback),"blend before conversion");
+        Check(!effect.Observe(2,512,512,true,FlashbackMonochrome),"different framebuffer excluded");
+        auto other = FlashbackMonochrome;
+        other[1][3] ^= 1;
+        effect.Observe(1,256,256,false,FlashbackFeedback);
+        Check(!effect.Observe(1,512,512,true,other) && !effect.monochrome,"different color filter excluded");
+        effect.Observe(1,256,256,false,FlashbackFeedback);
+        Check(effect.Observe(1,512,512,true,FlashbackMonochrome) && effect.monochrome,
+              "flashback conversion runs on the interpolated scene");
+        effect = {};
+        Check(!effect.monochrome && !effect.feedback_target,"flashback state ends on frame change");
+    }
+    {
         using namespace MM3D::LinkPoseMath;
         using MM3D::LinkPoseCapture::LivePose;
         const auto pose=[](unsigned count,unsigned instance,std::uint64_t signature) {
@@ -3420,6 +3474,111 @@ int main() {
             for(unsigned i=1;i<count;++i)p.words[i]=i;
             return p;
         };
+        for (const auto& model : MM3D::LinkInterpolation::RewardModels) {
+            namespace L = MM3D::LinkInterpolation;
+            auto item = pose(model.count, 620, model.signature);
+            // Rotate about a fixed root. Kamaro's child joints trace an arc.
+            const auto offset = Camera(0, model.first ? 8 : 0);
+            const auto draw = [&](double angle) {
+                L::Palette palette{};
+                palette[0] = Multiply(Camera(angle), offset);
+                item.pose.bones.assign(model.count, Flatten(palette[0]));
+                item.pose.bones[0] = Flatten(Camera(angle));
+                return palette;
+            };
+            L::History h;
+            const auto a = draw(0);
+            h.Apply(1, 0, Identity(), a, {item}, true, model.meshes[0]);
+            const auto b = draw(30);
+            for (auto vertices : model.meshes) {
+                if (!vertices) continue;
+                const auto half = h.Apply(2, 33, Identity(), b, {item}, true, vertices);
+                Check(half[0] && Near(*half[0], Multiply(Camera(15), offset), 1e-5),
+                      "held reward rotates halfway around its pivot");
+            }
+            Check(!L::RigidRewardBone(b, item, 0), "zero-size reward draw rejected");
+            item.pose.bones.back() = Flatten(Identity());
+            Check(!L::RigidRewardBone(b, item, model.meshes[0]), "unrelated reward pose rejected");
+        }
+        for (const auto& model : MM3D::LinkInterpolation::JointedRewards) {
+            namespace L = MM3D::LinkInterpolation;
+            auto item = pose(model.count, 621, model.signature);
+            const auto draw = [&](double angle, unsigned joint) {
+                for (unsigned i = 0; i < model.count; ++i)
+                    item.pose.bones[i] =
+                        Flatten(Multiply(Camera(angle), Camera(0, i * (1 + angle / 30))));
+                L::Palette palette{};
+                palette[0] = Expand(item.pose.bones[joint]);
+                return palette;
+            };
+            for (const auto& part : model.parts) {
+                if (!part.vertices) continue;
+                for (unsigned j = part.first; j <= part.last; ++j) {
+                    L::History h;
+                    const auto a = draw(0, j);
+                    h.Apply(1, 0, Identity(), a, {item}, true, part.vertices);
+                    const auto b = draw(30, j);
+                    const auto half = h.Apply(2, 33, Identity(), b, {item}, true, part.vertices);
+                    Check(half[0] && Near(*half[0], Multiply(Camera(15), Camera(0, j * 1.5)), 1e-5),
+                          "each moving pickup part follows its own joint");
+                }
+            }
+        }
+        {
+            namespace L = MM3D::LinkInterpolation;
+            auto tear = pose(1, 622, 0x6647368401f3b3a6ull);
+            auto glow = pose(1, 623, 0xef72b2775021e6e2ull);
+            auto stars = pose(11, 624, 0x7d43d1f362167452ull);
+            L::History h;
+            L::Palette palette{};
+            palette[0] = Identity();
+            constexpr unsigned draws[]{312, 48, 120, 6};
+            for (unsigned vertices : draws)
+                h.Apply(1, 0, Identity(), palette, {tear, glow, stars}, true, vertices);
+            palette[0] = Camera(30);
+            for (auto* model : {&tear, &glow, &stars})
+                for (auto& bone : model->pose.bones)
+                    bone = Flatten(palette[0]);
+            for (unsigned vertices : draws) {
+                const auto half = h.Apply(2, 33, Identity(), palette, {tear, glow, stars}, true, vertices);
+                Check(half[0] && Near(*half[0], Camera(15), 1e-5),
+                      "Moon's Tear, glow and sparkles rotate together");
+            }
+            L::History crossing;
+            stars.pose.bones[1] = Flatten(Camera(30, -1));
+            stars.pose.bones[2] = Flatten(Camera(30, 1));
+            crossing.Apply(1, 0, Identity(), palette, {stars}, true, 6);
+            stars.pose.bones.assign(11, Flatten(palette[0]));
+            Check(!crossing.Apply(2, 33, Identity(), palette, {stars}, true, 6)[0],
+                  "coincident sparkles with different histories are ambiguous");
+        }
+        {
+            namespace L = MM3D::LinkInterpolation;
+            auto red = pose(18, 610, 0xe7d1cee58c7c427dull), blue = red;
+            blue.pose.instance = 611;
+            constexpr unsigned shirt[]{10, 15, 12, 1, 5, 2};
+            const auto draw = [&](LivePose& sister, double x) {
+                L::Palette palette{};
+                for (unsigned i = 0; i < 18; ++i)
+                    sister.pose.bones[i] = Flatten(Camera(0, x + i));
+                for (unsigned i = 0; i < 6; ++i)
+                    palette[i] = Expand(sister.pose.bones[shirt[i]]);
+                return palette;
+            };
+            L::History h;
+            draw(blue, 100);
+            auto a = draw(red, 0);
+            Check(!h.Apply(1, 0, Identity(), a, {red, blue}, true, 438)[0],
+                  "Rosa shirt seeds on first draw");
+            auto b = draw(red, 4);
+            const auto half = h.Apply(2, 33, Identity(), b, {blue, red}, true, 438);
+            for (unsigned i = 0; i < 6; ++i)
+                Check(half[i] && Near(*half[i], Camera(0, 2 + shirt[i]), 1e-6),
+                      "Rosa shirt follows the correct sister");
+            Check(!L::NpcSkinBones(b, red, 439), "unrelated Rosa mesh excluded");
+            b[5] = b[4];
+            Check(!L::NpcSkinBones(b, red, 438), "all six Rosa shirt bones required");
+        }
         {
             namespace L=MM3D::LinkInterpolation;
             auto octo=pose(19,452,0x0b26f727a9cd7ca6ull);

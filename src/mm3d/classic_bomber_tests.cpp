@@ -923,7 +923,7 @@ void CheckDialogue(const Dialogue::Line& english, const Dialogue::Line& line,
             width += japanese || chinese ? cell : Advance(ch);
         }
         if (row > (japanese ? 3 : 4) || width > max_width) {
-            std::cerr << "Bomber message 0x" << std::hex << line.id << std::dec << " page "
+            std::cerr << "Dialogue 0x" << std::hex << line.id << std::dec << " page "
                       << page << " row " << row << " width " << width << " in " << line.text << '\n';
             throw std::runtime_error("Bomber dialogue exceeds the text box");
         }
@@ -973,6 +973,30 @@ namespace Stone = MM3D::ClassicStoneMask;
 
 void CheckStoneMask() {
     Check(!Stone::requested && !Stone::enabled, "Stone Mask is opt-in");
+    struct Code {
+        std::map<U32, U32> words;
+        U32 Read32OrNullopt(U32 pc) const { return words.at(pc); }
+    } code{{{0x4bb97c, 0xe19000b5}, {0x4bb9a8, 0x0a000001}, {0x4bb9ac, 0xe1a00004},
+            {0x2c4784, 0xe3811040}, {0x569f1c, 0xecbd8b02}, {0x569f28, 0xeaf68967},
+            {0x571f54, 0x1a000016}, {0x571fb4, 0xe5c489a6}}};
+    for (const auto& patch : Stone::Patches)
+        code.words[patch.pc] = patch.original;
+    for (bool relocate : {true, false}) {
+        Stone::enabled = relocate;
+        for (bool tatl : {true, false}) {
+            MM3D::ClassicTatl::enabled = tatl;
+            for (const auto& patch : Stone::Patches) {
+                const bool apply = relocate || (tatl && patch.pc == 0x571f58);
+                Check(Stone::Instruction(code, patch.pc, patch.original) ==
+                          (apply ? patch.replacement : patch.original),
+                      "Classic Tatl alone skips Shiro's hint without relocating him");
+            }
+            code.words[0x571fb4] ^= 1;
+            Check(Stone::Instruction(code, 0x571f58, 0xe5950024) == 0xe5950024,
+                  "preserve unexpected Shiro code");
+            code.words[0x571fb4] ^= 1;
+        }
+    }
     Bytes bad;
     Check(!Stone::PrepareRoad({}, bad) && !Stone::PrepareSchedule(bad) &&
               !Stone::PrepareDialogue(bad, 2, true), "reject missing Stone Mask files");
@@ -1088,7 +1112,20 @@ void StoneAssets(const Bytes& scene, Bytes room, Bytes schedule) {
 
 namespace Tatl = MM3D::ClassicTatl;
 void CheckTatl() {
+    namespace Fan = MM3D::FanText;
     Check(!Tatl::enabled && !Tatl::requested, "Classic Tatl defaults off");
+    for (U32 id : {0x215, 0x21d, 0x21f, 0x224, 0x230, 0x23c, 0x244}) {
+        const Dialogue::Line english{id, Tatl::ShortHint(id, 2)};
+        for (const auto& archive : Archives) {
+            const auto language = MM3D::Region::TextLanguage(archive.language);
+            if (id != 0x23c || language == 2)
+                CheckDialogue(english, {id, Tatl::ShortHint(id, archive.language)}, language);
+        }
+        for (unsigned i = 1; i < Fan::Count; ++i) {
+            const auto fan = static_cast<Fan::Language>(i);
+            CheckDialogue(english, {id, MM3D::ClassicFan::Text(id, fan)}, 0, fan == Fan::Chinese);
+        }
+    }
     Bytes empty;
     Check(!Tatl::PrepareDialogue(empty, 0, false), "unknown language");
     Memory memory;
@@ -1097,9 +1134,7 @@ void CheckTatl() {
     const U32 prompt = r[6] + 0xcc;
     constexpr U32 queue = 0x08000000 + 0x4f4;
     for (U32 id = 0; id <= 0x7fff; ++id) {
-        const bool skip = id == 0x268 || id == 0x269 || (id >= 0x26b && id <= 0x270) ||
-                          (id >= 0x273 && id <= 0x275) || id == 0x27a ||
-                          (id >= 0x280 && id <= 0x285);
+        const bool skip = id >= 0x266 && id <= 0x285;
         for (U32 value : {id, (0u - id) & 0xffff}) {
             memory.Write32(prompt, 0xabcd0000 | value);
             Tatl::Handle(memory, r, Tatl::PromptSVC);
@@ -1115,6 +1150,9 @@ void CheckTatl() {
         const auto out = Tatl::Instruction(pc, word);
         if (pc == Tatl::GearTransition || pc == Tatl::GearWait)
             Check(out == 0xe3a00020, "skip gear transition and cutscene queue");
+        else if (pc == Tatl::AlarmVariant)
+            Check((out & 0xfffff000) == 0x359f0000 && pc + 8 + (out & 0xfff) == 0x47b590,
+                  "keep the requested alarm without the extra speech");
         else if (pc == Tatl::GearPickup)
             Check(out == 0xe3a01020, "finish the Tear pickup normally");
         else
@@ -1214,10 +1252,35 @@ void CheckTatlDialogue(Bytes data, bool verified) {
         const auto id = Read(data, row, 2), offset = Read(data, row + 12);
         const U32 size = Read(data, row + 16);
         Check(offset == Read(before, row + 12), "Tatl message offsets");
-        if (id == 0x251 || id == 0x253 || id == 0x25e) {
-            Check(size < Read(before, row + 16) && !(size % 2) &&
-                  Read(data, offset + size - 10) == 0x31007f &&
+        const bool stack = id == 0x23c && MM3D::Region::TextLanguage(language) == 2;
+        const bool prompt = id == 0x21d || id == 0x21f || id == 0x244;
+        if (stack || prompt || id == 0x201 || id == 0x215 || id == 0x224 || id == 0x230 ||
+            id == 0x23d || id == 0x251 || id == 0x253 || id == 0x25e) {
+            Check(size >= 16 && size < Read(before, row + 16) && !(size % 2) &&
                   Read(data, offset + size - 4) == 0x7f, "end shortened Tatl clue");
+            const auto commands = [&](const Bytes& archive, U32 command) {
+                unsigned matches = 0;
+                for (U32 at = 2; at + 4 <= Read(archive, row + 16); at += 2)
+                    matches += Read(archive, offset + at) == command &&
+                               (archive[offset + at - 1] == 0x7f || Read(archive, offset + at - 2, 2) == 0x7f);
+                return matches;
+            };
+            Check(commands(data, prompt ? 0x1002b : 0x31) >= 1, "keep Tatl conversation type");
+            if (id == 0x201)
+                Check(commands(data, 0x10025) == 3 && !commands(data, 0x60025),
+                      "keep launch and landing buttons, remove the camera tip");
+            if (id == 0x215 || id == 0x23d) {
+                const auto pages = Tatl::PageEnds(data, offset, size);
+                const auto old = Tatl::PageEnds(before, offset, Read(before, row + 16));
+                Check(pages.size() + (id == 0x215 ? 2 : 1) == old.size() && !pages.empty() &&
+                          std::equal(before.begin() + offset, before.begin() + offset + pages.back(),
+                                     data.begin() + offset),
+                      "preserve Tatl's opening pages");
+                if (id == 0x23d)
+                    Check(std::equal(data.begin() + offset + pages.back(), data.begin() + offset + size,
+                                     before.begin() + offset + old.back()),
+                          "keep Tatl's final line about the giants");
+            }
         } else {
             Check(size == Read(before, row + 16) &&
                   std::equal(data.begin() + offset, data.begin() + offset + size,

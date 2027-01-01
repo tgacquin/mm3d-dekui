@@ -37,6 +37,9 @@ inline unsigned Kind(const Vertex& v) {
     // Deku spin stars use a signed blue tint, doubled UVs and rotating squares.
     if (Near(c[0], 0) && Near(c[1], -55.f / 255) && Near(c[2], 200.f / 255))
         return 4;
+    // North Clock Town balloon burst, 16x16 star texture.
+    if (Near(c[0], 250.f / 255) && Near(c[1], 180.f / 255) && Near(c[2], 1))
+        return 5;
     return 0;
 }
 
@@ -107,17 +110,23 @@ inline std::optional<std::vector<Quad>> Decode(std::span<const Vertex> inputs,
             if (std::abs(q.vertices[3][0][a] - q.vertices[0][0][a] - u - v) > .01f)
                 return {};
         }
-        if (aa < .5f || aa > 64.1f || std::abs(aa - bb) > .1f || std::abs(ab) > .1f)
+        if (std::abs(aa - bb) > .1f || std::abs(ab) > .1f)
             return {};
-        if (kind == 3 || kind == 4) {
+        if (kind != 5 && (aa < .5f || aa > 64.1f))
+            return {};
+        if (kind >= 3) {
             // Boss stars are 1.1--4.1 units wide; spin stars span 1.4--4.5.
             // Both use a fixed doubled UV square. Exclude flames/water sprites.
-            if (aa < (kind == 4 ? 1.9f : 1.f) || aa > (kind == 4 ? 21.f : 17.f))
+            if (kind != 5 && (aa < (kind == 4 ? 1.9f : 1.f) || aa > (kind == 4 ? 21.f : 17.f)))
                 return {};
             for (unsigned k = 0; k < 4; ++k)
                 if (!Near(q.vertices[k][2][0], k < 2 ? 0.f : 2.f) ||
                     !Near(q.vertices[k][2][1], k % 2 ? 0.f : 2.f))
                     return {};
+            // Balloon stars vary in size per spawn (17.93 to 33.58 in captures).
+            // Leave an outlier's four slots native without dropping its neighbors.
+            if (kind == 5 && (aa < 16.f * 16.f || aa > 36.f * 36.f))
+                continue;
             out.push_back(q);
             continue;
         }
@@ -144,7 +153,8 @@ inline bool Compatible(const Quad& a, const Quad& b) {
     for (unsigned k = 0; k < 3; ++k)
         distance += (ac[k] - bc[k]) * (ac[k] - bc[k]);
     const bool boss_sparkle = Kind(a.vertices[0]) == 3;
-    if (Kind(a.vertices[0]) == 4) {
+    const bool balloon = Kind(a.vertices[0]) == 5;
+    if (Kind(a.vertices[0]) == 4 || balloon) {
         // Match continuous rotation, not a newly spawned square at a nearby
         // position. The capture rotates about twenty degrees per game frame.
         float dot = 0, aa = 0, bb = 0;
@@ -154,6 +164,12 @@ inline bool Compatible(const Quad& a, const Quad& b) {
             dot += u * v;
             aa += u * u;
             bb += v * v;
+        }
+        if (balloon) {
+            // A rotating corner can travel farther than the center. Use
+            // the individual star's edge length to reject crossing neighbors.
+            return distance <= 144.f && std::abs(aa - bb) < .1f &&
+                   dot >= .9f * std::sqrt(aa * bb);
         }
         if (dot < .7f * std::sqrt(aa * bb))
             return false;
@@ -315,7 +331,7 @@ public:
                             out[i].vertices[v][a][c] =
                                 (quads[i].vertices[v][a][c] + e.quads[*match].vertices[v][a][c]) *
                                 .5f;
-                if (Kind(quads[i].vertices[0]) == 4)
+                if (Kind(quads[i].vertices[0]) >= 4)
                     PreserveSpinSize(out[i], quads[i], e.quads[*match]);
                 changed = true;
             }

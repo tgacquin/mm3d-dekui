@@ -11,7 +11,8 @@ SPEC = ROOT / 'resources/mm3d/text/single-screen.json'
 ARGS = {0:0, 1:0, 2:0, 0x25:1, 0x27:0, 0x28:0, 0x29:1,
         0x2b:1, 0x31:1, 0x32:2, 0x38:0, 0x3a:1}
 # The game's message-to-frame table maps ZL/ZR operands 52/53 to pictogram frames 45/46.
-ICONS = {'A':1, 'B':2, 'X':3, 'Y':4, 'L':5, 'R':6, 'ZL':52, 'ZR':53, 'Dpad':0x0a, 'Stick':0x11}
+ICONS = {'A':1, 'B':2, 'X':3, 'Y':4, 'L':5, 'R':6, 'ZL':52, 'ZR':53, 'Dpad':0x0a,
+         'Right':0x0c, 'Down':0x0d, 'Stick':0x11}
 
 def decode(raw):
     result=[];i=0

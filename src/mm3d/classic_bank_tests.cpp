@@ -340,7 +340,19 @@ void CheckRooms(const std::filesystem::path& scenes) {
     Check(!Prepare(west, south, scene, north, bad) && west == original && south == old_south &&
               scene == old_scene && north == old_north && bad == invalid_east,
           "partial relocation with modified East");
+    auto unpacked = scene;
+    Check(MM3D::SceneResources::Unpack(unpacked, 60784), "unpack Clock Tower scene");
+    for (const size_t offset : {0x11ba, 0xde72}) {
+        bad = unpacked;
+        bad[offset] ^= 1;
+        const auto invalid = bad;
+        Check(!Prepare(west, south, bad, north, east) && bad == invalid && west == original &&
+                  south == old_south && north == old_north && east == old_east,
+              "accepted an unknown regional scene or partially moved the bank");
+    }
     Check(Prepare(west, south, scene, north, east), "unrecognized Clock Town rooms");
+    for (const size_t offset : {0x11ba, 0xde72})
+        Check(Read(scene, offset, 2) == Read(unpacked, offset, 2), "regional scene bytes changed");
     Check(MM3D::SceneResources::Unpack(old_south, 987980), "unpack South");
     CheckSouth(south, old_south, scene);
     CheckSchedule(load("../layout/schedule/schedule.scd"));

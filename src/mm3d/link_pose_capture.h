@@ -102,7 +102,7 @@ inline bool Recording() {
     return now >= begins && now < ends;
 }
 
-inline void Start() {
+inline void Start(int delay_ms = 3000) {
     std::scoped_lock lock{mutex};
     active = false;
     poses.clear();
@@ -112,7 +112,7 @@ inline void Start() {
     truncated = false;
     pose_count = 0;
     draw_count = 0;
-    begins = Now() + 3000;
+    begins = Now() + delay_ms;
     ends = begins.load() + 10000;
     active = true;
 }

@@ -111,6 +111,9 @@
 #include "mm3d/camera_writer.h"
 #include "mm3d/camera_live.h"
 #include "mm3d/camera_midpoint.h"
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+#include "mm3d/hold_up_preview.h"
+#endif
 #include "mm3d/link_pose_capture.h"
 #include "mm3d/effect_capture.h"
 #include "mm3d/form_camera.h"
@@ -303,6 +306,7 @@ void ApplyPresentationSettings(const Settings& settings) {
     BottleHealing::red_hearts.store(settings.red_potion_hearts);
     BottleHealing::blue_hearts.store(settings.blue_potion_hearts);
     BottleHealing::fairy_hearts.store(settings.bottled_fairy_hearts);
+    BottleHealing::temple_fairy_hearts.store(settings.temple_fairy_hearts);
     PropDrawDistance::multiplier.store(ActorDrawDistance::Clamp(settings.prop_draw_distance));
     ActorDrawDistance::multiplier.store(ActorDrawDistance::Clamp(settings.actor_draw_distance));
     Prices::Initialize(settings.double_prices,settings.price_multiplier);
@@ -662,6 +666,8 @@ struct Overlay::Impl {
     Settings settings;
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
     std::optional<PlayerDefaultsDraft> defaults;
+    unsigned preview_item{};
+    bool repeat_preview{};
 #endif
     ImGuiStyle base_style;
     bool resize_settings_window=false;
@@ -964,6 +970,10 @@ Overlay::~Overlay() {
     CameraLive::enabled.store(false);
     CameraMidpoint::enabled.store(false);
     CameraMidpoint::present_60.store(false);
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    HoldUpPreview::Stop();
+    HoldUpPreview::phase = HoldUpPreview::Phase::Idle;
+#endif
     LinkPoseCapture::active=false;
     LinkPoseCapture::interpolate=false;LinkPoseCapture::interpolate_actors=false;++LinkPoseCapture::interpolation_generation;
     CameraLive::Stop();
@@ -1779,7 +1789,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
         const auto final_hours_carrots=[&](float& offset) {
             const bool changed=ImGui::DragFloat("Final Hours Y offset",&offset,.1f,-240.f,240.f,
                                                 "%+.2f px",ImGuiSliderFlags_AlwaysClamp);
-            hover_help("Adjusts where the carrots fade in over the Final Hours moon. Negative values move them up. Zero keeps the normal row position.");
+            hover_help("MM3D clock only. Moves the carrots when they overlap the Final Hours moon. Negative values move them up.");
             return changed;
         };
         const auto hud_controls=[&]() {
@@ -1810,10 +1820,11 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if(ImGui::Button("Reset")){factor=base;changed=true;}
                 ImGui::PopID();
             };
-            const auto percent_control=[&](const char* label,float& value,float fallback,const char* help) {
+            const auto percent_control=[&](const char* label,float& value,float fallback,const char* help,
+                                           float minimum=0.f,float maximum=100.f) {
                 ImGui::PushID(label);
                 float percent=value*100.f;
-                if(ImGui::SliderFloat(label,&percent,0,100,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){value=percent/100.f;changed=true;}
+                if(ImGui::SliderFloat(label,&percent,minimum,maximum,"%.0f%%",ImGuiSliderFlags_AlwaysClamp)){value=percent/100.f;changed=true;}
                 hover_help(help);
                 ImGui::SameLine();
                 if(ImGui::Button("Reset")){value=fallback;changed=true;}
@@ -1863,6 +1874,17 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                         percent_control("Darkness",hud.banner_darkness,0.f,"Darkens the location banner background. Text and the game's fades stay unchanged.");
                         if(ImGui::Button("Reset element")){layout.banner_y=initial.banner_y;hud.banner_darkness=0.f;changed=true;}
                         ImGui::PopID();
+                        ImGui::TreePop();
+                    }
+                    if(ImGui::TreeNode("Day/night banner")) {
+                        percent_control("Height",hud.time_banner_height,1.f,
+                                        "Narrows the purple banner equally from the top and bottom.",50,100);
+                        percent_control("Text scale",hud.time_banner_text_scale,1.f,
+                                        "Resizes both lines together around the center of the banner.",50,150);
+                        if(ImGui::Button("Reset element")){
+                            hud.time_banner_height=hud.time_banner_text_scale=1.f;
+                            changed=true;
+                        }
                         ImGui::TreePop();
                     }
                     for(unsigned i=0;i<HudAdjustments::Count;++i) {
@@ -2156,6 +2178,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::Separator();
             if(ImGui::Button("Reset HUD layout")){
                 layout=initial;
+                hud.time_banner_height=hud.time_banner_text_scale=1.f;
                 if(!player_menu)menu.carrots_final_hours_y=origin.carrots_final_hours_y;
                 if(player_menu)hud.magic_border_scale=1.f;
                 changed=true;
@@ -2518,42 +2541,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             }
         };
         const auto difficulty_controls=[&]() {
-            ImGui::SeparatorText("Damage");
-            int multiplier=menu.damage_multiplier;
-            bool changed=ImGui::SliderInt("General damage taken",&multiplier,1,16,"%dx",ImGuiSliderFlags_AlwaysClamp);
-            const auto inherited = "Same as general (" + std::to_string(multiplier) + "x)";
-            changed |= ImGui::SliderInt("Boss damage taken", &menu.boss_damage_multiplier, 0, 16,
-                                        menu.boss_damage_multiplier ? "%dx" : inherited.c_str(),
-                                        ImGuiSliderFlags_AlwaysClamp);
-            help_text("Boss attacks use this value alone, including Goht's rocks and lightning and "
-                      "Odolwa's fire ring and bugs. Regular enemies still use general damage. "
-                      "Move fully left to use the general multiplier.");
-            changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
-            hover_help("Once earned, enhanced defense reduces incoming damage by 25% instead of 50%. Damage rounds to the nearest health unit before the general or boss multiplier applies.");
-
-            ImGui::SeparatorText("Magic");
-            constexpr const char* magic_labels[] = {"1.00x", "1.25x", "1.50x", "1.75x", "2.00x"};
-            int quarters = MagicConsumption::Quarters(menu.magic_consumption_multiplier);
-            if (ImGui::SliderInt("Magic consumption multiplier", &quarters, 4, 8,
-                                 magic_labels[quarters - 4], ImGuiSliderFlags_NoInput)) {
-                menu.magic_consumption_multiplier = quarters / 4.f;
-                changed = true;
-            }
-            hover_help("Increases magic costs and continuous drain. Fractional costs carry over "
-                       "between uses. Free actions, refills and unlimited magic are unaffected.");
-            changed |= ImGui::Checkbox("Quick spin attacks use magic", &menu.quick_spin_uses_magic);
-            hover_help("Spin the stick and swing your sword to use the same amount of magic as a charged spin. "
-                       "Without enough magic, you still perform a regular spin.");
-
-            ImGui::SeparatorText("Healing");
-            changed|=ImGui::SliderInt("Red potion healing",&menu.red_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
-            help_text("Hearts restored, up to your maximum health.");
-            changed|=ImGui::SliderInt("Blue potion healing",&menu.blue_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
-            help_text("Hearts restored, up to your maximum health. Blue potions still refill magic.");
-            changed|=ImGui::SliderInt("Bottled fairy healing",&menu.bottled_fairy_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
-            help_text("Hearts restored, up to your maximum health, when a bottled fairy is released or revives you.");
-
-            ImGui::SeparatorText("Drops");
+            bool changed = false;
+            int multiplier = menu.damage_multiplier;
             constexpr auto drop_help =
                 "100% keeps normal drops, 50% gives each loose pickup a one-in-two chance to appear, and 0% disables it. "
                 "Ammo includes arrows, bombs, Deku sticks and Deku nuts. Chests and direct rewards are unchanged.";
@@ -2563,46 +2552,98 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (description) help_text(description);
                 else if (player_menu) hover_help(drop_help);
             };
-            drop_slider("Ammo drop %", menu.ammo_drop_rate);
-            drop_slider("Heart drop %", menu.heart_drop_rate);
-            drop_slider("Magic drop %", menu.magic_drop_rate);
-            if (!player_menu) ImGui::TextWrapped("%s", drop_help);
-            changed|=ImGui::Checkbox("Disable fairy drops",&menu.disable_fairy_drops);
+            const auto set_minigames = [&](bool enabled) {
+                menu.harder_deku_playground = menu.harder_honey_darling = enabled;
+                menu.harder_koume_targets = menu.harder_town_shooting_gallery = enabled;
+                menu.harder_swamp_shooting_gallery = menu.harder_spirit_house = enabled;
+                menu.harder_swordsman_school = menu.harder_doggy_racetrack = enabled;
+                menu.harder_treasure_chest_shop = enabled;
+                changed = true;
+            };
 
-            ImGui::SeparatorText("Time and death");
-            changed|=ImGui::Checkbox("Dying moves time forward 6 hours",&menu.advance_six_hours_on_death);
-            help_text("Advances time by six hours when you continue after dying. Reaching or passing the end of the final day ends the world. Fairy revivals, pit falls and deaths on the Moon are unaffected. World ends on death takes priority if both are enabled.");
-            changed|=ImGui::Checkbox("Fast time",&menu.fast_time);
-            help_text("Uses the first-cycle clock speed (50% faster than normal), including faster time with Inverted Song of Time. Song of Double Time is unchanged.");
-            changed|=ImGui::Checkbox("Stop time in dungeons",&menu.stop_time_in_dungeons);
-            hover_help("Pauses the three-day clock inside the four main temples and their boss rooms. Time resumes when you leave.");
-            changed|=ImGui::Checkbox("World ends on death",&menu.world_ends_on_death);
-
-            ImGui::SeparatorText("Economy");
-            drop_slider("Rupee drop %", menu.rupee_drop_rate);
-            drop_slider("Special rupee drop %", menu.special_rupee_drop_rate,
-                        "Applies to Light Arrow bonuses, Like Likes, Wallmasters, Floormasters, "
-                        "the Takkuri and Dodongos in Termina Field, and ReDeads in Ikana Castle. "
-                        "Each rupee gets one roll. Stolen pickups are always returned.");
-            changed |= ImGui::Checkbox("Cap repeat chest rewards at 5 rupees", &menu.limit_repeat_chest_rupees);
-            help_text("Collect the full amount the first time. After a time reset, the same chest gives at most "
-                      "5 rupees. Only chests opened with this option on are recorded.");
-            changed |= ImGui::Checkbox("Reduce Curiosity Shop payouts", &menu.reduce_curiosity_payouts);
-            help_text("Water, bugs and fish sell for 5 rupees, potions, milk and fairies for 10, and Poes for 25. "
-                      "Other offers stay the same.");
-            changed |= ImGui::Checkbox("Reduce Light Arrow rewards", &menu.reduce_light_arrow_rewards);
-            help_text("When a Light Arrow kill would turn an enemy's drop into a purple rupee (50), "
-                      "it drops a blue rupee (5) instead. Special rupee drop % applies to both amounts.");
-            changed|=ImGui::Checkbox("Lose rupees on death",&menu.lose_rupees_on_death);
-            help_text("Lose all carried rupees when you die. Bank savings are unaffected.");
-            changed|=ImGui::Checkbox("Increase purchase prices and fees",&menu.double_prices);
-            restart_help("Multiplies purchase prices and fees by the selected amount.");
-            ImGui::BeginDisabled(!menu.double_prices);
-            changed|=ImGui::SliderInt("Price multiplier",&menu.price_multiplier,2,3,"%dx",ImGuiSliderFlags_AlwaysClamp);
-            restart_help("All-Night Mask, Biggest Bomb Bag upgrade and Chateau Romani cost at most 500 rupees.");
-            ImGui::EndDisabled();
-
-            if (ImGui::TreeNode("Harder minigames")) {
+            if (ImGui::CollapsingHeader("Damage", ImGuiTreeNodeFlags_DefaultOpen)) {
+                changed |= ImGui::SliderInt("General damage taken",&multiplier,1,16,"%dx",ImGuiSliderFlags_AlwaysClamp);
+                const auto inherited = "Same as general (" + std::to_string(multiplier) + "x)";
+                changed |= ImGui::SliderInt("Boss damage taken", &menu.boss_damage_multiplier, 0, 16,
+                                            menu.boss_damage_multiplier ? "%dx" : inherited.c_str(),
+                                            ImGuiSliderFlags_AlwaysClamp);
+                help_text("Boss attacks use this value alone, including Goht's rocks and lightning and "
+                          "Odolwa's fire ring and bugs. Regular enemies still use general damage. "
+                          "Move fully left to use the general multiplier.");
+                changed|=ImGui::Checkbox("Weaker enhanced defense",&menu.weaker_enhanced_defense);
+                hover_help("Once earned, enhanced defense reduces incoming damage by 25% instead of 50%. Damage rounds to the nearest health unit before the general or boss multiplier applies.");
+            }
+            if (ImGui::CollapsingHeader("Magic")) {
+                constexpr const char* magic_labels[] = {"1.00x", "1.25x", "1.50x", "1.75x", "2.00x"};
+                int quarters = MagicConsumption::Quarters(menu.magic_consumption_multiplier);
+                if (ImGui::SliderInt("Magic consumption multiplier", &quarters, 4, 8,
+                                     magic_labels[quarters - 4], ImGuiSliderFlags_NoInput)) {
+                    menu.magic_consumption_multiplier = quarters / 4.f;
+                    changed = true;
+                }
+                hover_help("Increases magic costs and continuous drain. Fractional costs carry over "
+                           "between uses. Free actions, refills and unlimited magic are unaffected.");
+                changed |= ImGui::Checkbox("Quick spin attacks use magic", &menu.quick_spin_uses_magic);
+                hover_help("Spin the stick and swing your sword to use the same amount of magic as a charged spin. "
+                           "Without enough magic, you still perform a regular spin.");
+            }
+            if (ImGui::CollapsingHeader("Healing")) {
+                changed|=ImGui::SliderInt("Red potion healing",&menu.red_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
+                help_text("Hearts restored, up to your maximum health.");
+                changed|=ImGui::SliderInt("Blue potion healing",&menu.blue_potion_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
+                help_text("Hearts restored, up to your maximum health. Blue potions still refill magic.");
+                changed|=ImGui::SliderInt("Bottled fairy healing",&menu.bottled_fairy_hearts,1,20,"%d hearts",ImGuiSliderFlags_AlwaysClamp);
+                help_text("Hearts restored, up to your maximum health, when a bottled fairy is released or revives you.");
+                changed |= ImGui::SliderInt("Temple fairy healing", &menu.temple_fairy_hearts, 0, 20,
+                                            menu.temple_fairy_hearts == 1 ? "%d heart" : "%d hearts",
+                                            ImGuiSliderFlags_AlwaysClamp);
+                help_text("Each Stray Fairy collected in a temple restores 3 hearts by default. "
+                          "At 0, fairies still count toward the temple total.");
+            }
+            if (ImGui::CollapsingHeader("Drops")) {
+                drop_slider("Ammo drop %", menu.ammo_drop_rate);
+                drop_slider("Heart drop %", menu.heart_drop_rate);
+                drop_slider("Magic drop %", menu.magic_drop_rate);
+                if (!player_menu) ImGui::TextWrapped("%s", drop_help);
+                changed|=ImGui::Checkbox("Disable fairy drops",&menu.disable_fairy_drops);
+            }
+            if (ImGui::CollapsingHeader("Time and death")) {
+                changed|=ImGui::Checkbox("Dying moves time forward 6 hours",&menu.advance_six_hours_on_death);
+                help_text("Advances time by six hours when you continue after dying. Reaching or passing the end of the final day ends the world. Fairy revivals, pit falls and deaths on the Moon are unaffected. World ends on death takes priority if both are enabled.");
+                changed|=ImGui::Checkbox("Fast time",&menu.fast_time);
+                help_text("Uses the first-cycle clock speed (50% faster than normal), including faster time with Inverted Song of Time. Song of Double Time is unchanged.");
+                changed|=ImGui::Checkbox("Stop time in dungeons",&menu.stop_time_in_dungeons);
+                hover_help("Pauses the three-day clock inside the four main temples and their boss rooms. Time resumes when you leave.");
+                changed|=ImGui::Checkbox("World ends on death",&menu.world_ends_on_death);
+            }
+            if (ImGui::CollapsingHeader("Economy")) {
+                drop_slider("Rupee drop %", menu.rupee_drop_rate);
+                drop_slider("Special rupee drop %", menu.special_rupee_drop_rate,
+                            "Applies to Light Arrow bonuses, Like Likes, Wallmasters, Floormasters, "
+                            "the Takkuri and Dodongos in Termina Field, and ReDeads in Ikana Castle. "
+                            "Each rupee gets one roll. Stolen pickups are always returned.");
+                changed |= ImGui::Checkbox("Cap repeat chest rewards at 5 rupees", &menu.limit_repeat_chest_rupees);
+                help_text("Collect the full amount the first time. After a time reset, the same chest gives at most "
+                          "5 rupees. Only chests opened with this option on are recorded.");
+                changed |= ImGui::Checkbox("Reduce Curiosity Shop payouts", &menu.reduce_curiosity_payouts);
+                help_text("Water, bugs and fish sell for 5 rupees, potions, milk and fairies for 10, and Poes for 25. "
+                          "Other offers stay the same.");
+                changed |= ImGui::Checkbox("Reduce Light Arrow rewards", &menu.reduce_light_arrow_rewards);
+                help_text("When a Light Arrow kill would turn an enemy's drop into a purple rupee (50), "
+                          "it drops a blue rupee (5) instead. Special rupee drop % applies to both amounts.");
+                changed|=ImGui::Checkbox("Lose rupees on death",&menu.lose_rupees_on_death);
+                help_text("Lose all carried rupees when you die. Bank savings are unaffected.");
+                changed|=ImGui::Checkbox("Increase purchase prices and fees",&menu.double_prices);
+                restart_help("Multiplies purchase prices and fees by the selected amount.");
+                ImGui::BeginDisabled(!menu.double_prices);
+                changed|=ImGui::SliderInt("Price multiplier",&menu.price_multiplier,2,3,"%dx",ImGuiSliderFlags_AlwaysClamp);
+                restart_help("All-Night Mask, Biggest Bomb Bag upgrade and Chateau Romani cost at most 500 rupees.");
+                ImGui::EndDisabled();
+            }
+            if (ImGui::CollapsingHeader("Harder minigames")) {
+                if (ImGui::Button("All on")) set_minigames(true);
+                ImGui::SameLine();
+                if (ImGui::Button("All off")) set_minigames(false);
                 changed |= ImGui::Checkbox("Deku Playground", &menu.harder_deku_playground);
                 help_text("Finish in under 45 seconds on Day 1, 40 on Day 2, and 35 on Day 3. "
                           "Platforms move 25% faster and are 15% narrower in both directions. "
@@ -2628,12 +2669,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                           "Finish first and win at least 150 Rupees for the bonus prize.");
                 changed |= ImGui::Checkbox("Treasure Chest Shop", &menu.harder_treasure_chest_shop);
                 help_text("Starting next round, you get 35 seconds instead of 45 to open the chest.");
-                ImGui::BeginDisabled();
-                bool unavailable = false;
-                ImGui::Checkbox("Beaver Races", &unavailable);
-                ImGui::EndDisabled();
-                ImGui::TreePop();
             }
+            ImGui::Separator();
             if (ImGui::Button("Reset difficulty")) {
                 multiplier = 1;
                 menu.boss_damage_multiplier = 0;
@@ -2641,20 +2678,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 menu.special_rupee_drop_rate = 10;
                 menu.reduce_curiosity_payouts = false;
                 menu.reduce_light_arrow_rewards = false;
-                menu.harder_deku_playground = false;
-                menu.harder_honey_darling = false;
-                menu.harder_koume_targets = false;
-                menu.harder_town_shooting_gallery = false;
-                menu.harder_swamp_shooting_gallery = false;
-                menu.harder_spirit_house = false;
-                menu.harder_swordsman_school = false;
-                menu.harder_doggy_racetrack = false;
-                menu.harder_treasure_chest_shop = false;
+                set_minigames(false);
                 menu.weaker_enhanced_defense = false;
                 menu.magic_consumption_multiplier = 1;
                 menu.quick_spin_uses_magic = false;
                 menu.red_potion_hearts = menu.blue_potion_hearts = 20;
                 menu.bottled_fairy_hearts = 10;
+                menu.temple_fairy_hearts = 3;
                 menu.heart_drop_rate = menu.rupee_drop_rate = menu.magic_drop_rate = menu.ammo_drop_rate = 10;
                 menu.disable_fairy_drops = false;
                 menu.double_prices = false;
@@ -2669,6 +2699,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                     BottleHealing::red_hearts.store(menu.red_potion_hearts);
                     BottleHealing::blue_hearts.store(menu.blue_potion_hearts);
                     BottleHealing::fairy_hearts.store(menu.bottled_fairy_hearts);
+                    BottleHealing::temple_fairy_hearts.store(menu.temple_fairy_hearts);
                     ApplyDifficultyModifiers(menu);
                     DeathPenalties::lose_rupees.store(menu.lose_rupees_on_death);
                     DeathPenalties::world_ends.store(menu.world_ends_on_death);
@@ -3323,6 +3354,58 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                                         camera.target[1], camera.target[2]);
                         }
                     }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+                    if (ImGui::CollapsingHeader("Item pickup preview")) {
+                        namespace Preview = HoldUpPreview;
+                        using Phase = Preview::Phase;
+                        const auto phase = Preview::phase.load();
+                        const bool busy = phase == Phase::Pending || phase == Phase::Playing ||
+                                          phase == Phase::Stopping;
+                        ImGui::TextWrapped("Stand still as human Link. Preview closes F1 and opens the pickup "
+                                           "textbox without granting the item. Dismiss the text to finish.");
+                        ImGui::BeginDisabled(busy);
+                        auto& selected = state.preview_item;
+                        if (ImGui::BeginCombo("Item", Preview::Items[selected].name)) {
+                            for (unsigned i = 0; i < std::size(Preview::Items); ++i) {
+                                if (ImGui::Selectable(Preview::Items[i].name, selected == i))
+                                    selected = i;
+                                if (selected == i) ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::EndCombo();
+                        }
+                        ImGui::Checkbox("Repeat after dismissal", &state.repeat_preview);
+                        const bool preview = ImGui::Button("Preview");
+                        ImGui::SameLine();
+                        const bool can_capture = LinkPoseCapture::interpolate_actors &&
+                            !LinkPoseCapture::active && state.link_pose_path.isEmpty();
+                        ImGui::BeginDisabled(!can_capture);
+                        const bool capture = ImGui::Button("Preview and capture");
+                        ImGui::EndDisabled();
+                        ImGui::EndDisabled();
+                        if (preview || capture) {
+                            if (capture) {
+                                state.link_pose_path = state.directory + "link-pose-" +
+                                    QString::number(QDateTime::currentMSecsSinceEpoch()) + ".json";
+                                LinkPoseCapture::Start(0);
+                            }
+                            Preview::Request(selected, state.repeat_preview, guest_frames.load());
+                            overlay_visible = false;
+                        }
+                        if (phase == Phase::Pending || (phase == Phase::Playing && Preview::repeat)) {
+                            ImGui::SameLine();
+                            if (ImGui::Button(phase == Phase::Pending ? "Cancel" : "Stop repeating"))
+                                Preview::Stop();
+                        }
+                        if (!LinkPoseCapture::interpolate_actors)
+                            ImGui::TextWrapped("Enable actor interpolation under Camera midpoint prototype to capture.");
+                        if (phase == Phase::Blocked)
+                            ImGui::TextWrapped("Preview unavailable. Check that Link is idle and the game build is supported.");
+                        if (phase == Phase::NoModel)
+                            ImGui::TextWrapped("The pickup animation ran, but the item model wasn't ready to draw.");
+                        if (!state.link_pose_path.isEmpty())
+                            ImGui::TextWrapped("Recording actor skeletons to %s", state.link_pose_path.toUtf8().constData());
+                    }
+#endif
                     if (ImGui::CollapsingHeader("Camera midpoint prototype")) {
                         ImGui::BeginDisabled(!state.effect_capture_path.isEmpty());
                         if (ImGui::Button("Capture song effect (20 seconds)")) {
@@ -6516,6 +6599,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             state.effect_capture_path.clear();
         }
     }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    HoldUpPreview::Poll(guest_frames.load());
+#endif
     if (!state.link_pose_path.isEmpty()) {
         LinkPoseCapture::Poll();
         if (!LinkPoseCapture::active.load()) {

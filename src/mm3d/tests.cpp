@@ -256,6 +256,8 @@ static void HudPresetChecks() {
     source.player_hud.player.textbox_scale = .875f;
     source.player_hud.player.button_y[2] = 9;
     source.player_hud.magic_border_scale = .65f;
+    source.player_hud.time_banner_height = .7f;
+    source.player_hud.time_banner_text_scale = 1.125f;
     source.player_hud.filtering = MM3D::HudSampling::Mode::Nearest;
     source.hd_text_scale = 1.5f;
     source.hd_text_types &= ~MM3D::HDFont::Group::Map;
@@ -284,6 +286,7 @@ static void HudPresetChecks() {
     Require(loaded.Load(profile) && target.LayoutOrigin() == origin, "HUD import keeps the reset reference");
     for (auto* s : {&target, &loaded}) {
         Require(s->player_hud.use_n64_clock && s->player_hud.player == source.player_hud.player && s->player_hud.magic_border_scale == .65f &&
+                s->player_hud.time_banner_height == .7f && s->player_hud.time_banner_text_scale == 1.125f &&
                 s->player_hud.filtering == source.player_hud.filtering && s->hd_text_scale == 1.5f &&
                 s->hd_text_types == source.hd_text_types && s->minimap_opacity == .25f &&
                 s->minimap_parchment.enabled, "player HUD round trip, including neutral offsets");
@@ -298,6 +301,8 @@ static void HudPresetChecks() {
     legacy_values.remove("n64_clock_y");
     legacy_values.remove("padding_all");
     legacy_values.remove("n64_carrots_y");
+    legacy_values.remove("time_banner_height");
+    legacy_values.remove("time_banner_text_scale");
     legacy_values.remove("use_n64_clock");
     legacy["settings"] = legacy_values;
     QFile legacy_file(temp.filePath("legacy.json"));
@@ -308,6 +313,7 @@ static void HudPresetChecks() {
     Require(P::Import(target, legacy_file.fileName(), profile).isEmpty() &&
             target.player_hud.player.padding_all == 0 &&
             target.player_hud.player.n64_carrots_y == 0 &&
+            target.player_hud.time_banner_height == 1 && target.player_hud.time_banner_text_scale == 1 &&
             target.player_hud.use_n64_clock && target.player_hud.player.n64_clock == H::Pose{0,0,1.125f},
             "older HUD presets keep the previous clock size for both displays");
     target.player_hud.player.top = 22;
@@ -402,12 +408,22 @@ int main(int argc, char** argv) {
                 for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
                     Require(settings.project_restoration[option] == (style != Style::MM3D),
                             "starred QOL options follow the Restoration preset");
+                Require(settings.project_restoration[PR::Odolwa] == (style != Style::MM3D) &&
+                        !settings.Values().contains("classic_odolwa"), "Presets use only the standard Odolwa toggle");
                 Require(settings.project_restoration[PR::Ice] == (style != Style::MM3D),
                         "Ice Arrows and Octorok visuals follow the Project Restoration presets");
                 Require(settings.disable_bomber_approach == (style == Style::Plus || style == Style::Classic),
                         "Restoration+ and Classic stop automatic Bomber approaches");
             };
             check_preset_options(choices, Style::Project);
+            for (bool original : {false, true}) {
+                MM3D::Settings legacy;
+                legacy.project_restoration[PR::Odolwa] = original;
+                auto profile = legacy.Values();
+                profile["classic_odolwa"] = true;
+                Require(legacy.Load(profile) && legacy.project_restoration[PR::Odolwa] == original &&
+                        !legacy.Values().contains("classic_odolwa"), "Ignore the experimental Odolwa setting");
+            }
             {
                 MM3D::Settings custom;
                 custom.classic_deku_palace = true;
@@ -415,7 +431,7 @@ int main(int argc, char** argv) {
                 const auto expected = custom.Values();
                 custom.disable_bomber_approach = true;
                 custom.free_aim = custom.fast_target_recenter = true;
-                custom.disable_aim_lock_on = true;
+                custom.disable_aim_lock_on = false;
                 custom.disable_low_health_beep = custom.disable_tatl_reminders = true;
                 for (auto option : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})
                     custom.project_restoration[option] = false;
@@ -1214,6 +1230,19 @@ int main(int argc, char** argv) {
             using MM3D::GameFolder::DevUpgradeRoot;
             Require(QDir(root).mkpath("profile/user"), "prepared developer profile");
             const auto profile = QDir(games.filePath("profile")).canonicalPath();
+            const auto user = games.filePath("profile/user/");
+            Require(QDir(user).mkpath("setup"), "setup marker directory");
+            for (int revision : {9, 10, 11}) {
+                QFile marker(user + "setup/ready.json");
+                Require(marker.open(QIODevice::WriteOnly), "write setup marker");
+                marker.write(QJsonDocument(QJsonObject{{"version", 1}, {"resource_version", 4},
+                    {"layout_version", revision}, {"rom_sha256", "fixture"}}).toJson());
+                marker.close();
+                bool upgrade = false;
+                const auto status = MM3D::GameFolder::ValidateSetup(user, "fixture", &upgrade);
+                Require(upgrade == (revision < 11) && status.isEmpty() == (revision == 11),
+                        "only previous HUD revisions need an upgrade");
+            }
             Require(DevUpgradeRoot(games.filePath("profile/user/")) == profile,
                     "direct developer profile upgrades in place");
             Require(DevUpgradeRoot(games.filePath("missing/user")).isEmpty(),
@@ -1531,6 +1560,7 @@ int main(int argc, char** argv) {
         {
             MM3D::Settings difficulty;
             Require(difficulty.Load(QJsonObject{{"version", 1}, {"damage_multiplier", 4}}) &&
+                    difficulty.temple_fairy_hearts == 3 &&
                     difficulty.magic_consumption_multiplier == 1 &&
                     difficulty.boss_damage_multiplier == 0 && !difficulty.limit_repeat_chest_rupees &&
                     !difficulty.reduce_light_arrow_rewards,
@@ -1550,6 +1580,7 @@ int main(int argc, char** argv) {
             difficulty.harder_treasure_chest_shop = true;
             difficulty.magic_consumption_multiplier = 1.75f;
             difficulty.boss_damage_multiplier = 3;
+            difficulty.temple_fairy_hearts = 0;
             MM3D::Settings restored;
             Require(restored.Load(difficulty.Values()) && restored.harder_deku_playground &&
                     restored.harder_honey_darling &&
@@ -1562,9 +1593,15 @@ int main(int argc, char** argv) {
                     restored.harder_treasure_chest_shop &&
                     restored.magic_consumption_multiplier == 1.75f &&
                     restored.boss_damage_multiplier == 3 &&
+                    restored.temple_fairy_hearts == 0 && restored.bottled_fairy_hearts == 10 &&
                     restored.damage_multiplier == 4 && restored.limit_repeat_chest_rupees &&
                     restored.special_rupee_drop_rate == 3 && restored.reduce_curiosity_payouts && restored.reduce_light_arrow_rewards,
                     "difficulty settings round trip");
+            for (int hearts : {-1, 1, 3, 20, 21}) {
+                Require(restored.Load(QJsonObject{{"version", 1}, {"temple_fairy_hearts", hearts}}) &&
+                            restored.temple_fairy_hearts == std::clamp(hearts, 0, 20),
+                        "temple fairy healing stays in range");
+            }
             for (double value : {-1., 1., 1.25, 1.49, 1.50, 1.75, 2., 3., 5.}) {
                 const double expected = value == 1.49 ? 1.5 : std::clamp(value, 1., 2.);
                 Require(restored.Load(QJsonObject{{"version", 1}, {"magic_consumption_multiplier", value}}) &&
@@ -1973,7 +2010,8 @@ int main(int argc, char** argv) {
                 loaded.camera_response.deceleration == MM3D::CameraResponse::NativeTime, "older settings retain native free-camera response");
         Require(!loaded.controller_deadzones_only,"legacy profiles keep game deadzones");
         Require(!loaded.free_aim,"legacy settings keep native aiming controls");
-        Require(!loaded.disable_aim_lock_on,"legacy settings keep projectile lock-on");
+        Require(loaded.disable_aim_lock_on, "profiles without a lock-on preference default to manual aim");
+        Require(MM3D::Settings{}.disable_aim_lock_on, "manual aim is the default for Better 3rd person");
         Require(!loaded.fast_target_recenter,"legacy settings keep native Z-target timing");
         Require(!loaded.use_c_stick_distance, "older settings keep existing follow framing");
         Require(loaded.smooth_camera_pullback && loaded.camera_distance == 1.f, "older settings retain the native camera distance");

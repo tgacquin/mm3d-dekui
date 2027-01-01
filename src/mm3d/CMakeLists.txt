@@ -206,6 +206,10 @@ add_executable(mm3d_stray_fairy_tests classic_stray_fairy_tests.cpp)
 target_include_directories(mm3d_stray_fairy_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_stray_fairies COMMAND mm3d_stray_fairy_tests)
 
+add_executable(mm3d_odolwa_tests classic_odolwa_tests.cpp)
+target_include_directories(mm3d_odolwa_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME mm3d_classic_odolwa COMMAND mm3d_odolwa_tests)
+
 add_executable(mm3d_classic_fairy_tests classic_fairy_tests.cpp)
 target_include_directories(mm3d_classic_fairy_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_classic_fairies COMMAND mm3d_classic_fairy_tests)
@@ -252,6 +256,10 @@ if(TARGET dynarmic)
     set_tests_properties(mm3d_camera_writer_jit PROPERTIES TIMEOUT 15)
 endif()
 
+add_executable(mm3d_hold_up_preview_tests hold_up_preview_tests.cpp)
+target_include_directories(mm3d_hold_up_preview_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME mm3d_hold_up_preview COMMAND mm3d_hold_up_preview_tests)
+
 add_executable(mm3d_camera_live_tests camera_live_tests.cpp)
 target_include_directories(mm3d_camera_live_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_camera_live COMMAND mm3d_camera_live_tests)
@@ -297,6 +305,15 @@ add_test(NAME mm3d_dungeon_map_interpolation COMMAND mm3d_dungeon_map_interpolat
 add_executable(mm3d_camera_midpoint_tests camera_midpoint_tests.cpp)
 target_include_directories(mm3d_camera_midpoint_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_camera_midpoint COMMAND mm3d_camera_midpoint_tests)
+
+add_executable(mm3d_screen_shrink_tests ../../tools/mm3d/screen_shrink_check.cpp)
+target_include_directories(mm3d_screen_shrink_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+if(MSVC)
+    target_compile_options(mm3d_screen_shrink_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(mm3d_screen_shrink_tests PRIVATE -UNDEBUG)
+endif()
+add_test(NAME mm3d_screen_shrink COMMAND mm3d_screen_shrink_tests)
 
 add_executable(mm3d_stick_controls_tests ../../tools/mm3d/stick_controls_check.cpp)
 target_include_directories(mm3d_stick_controls_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")

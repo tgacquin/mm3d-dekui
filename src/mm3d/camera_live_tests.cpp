@@ -120,8 +120,10 @@ static void ThirdPersonAimChecks() {
             Aim::Handle(test, r, Aim::ServiceFor(Aim::TargetPC), input, 1000);
             return r[15];
         };
-        Check(!Aim::disable_lock_on && target(locked) == Aim::LockedBranch && !locked.writes,
-              "better aim preserves native lock-on by default");
+        Check(Aim::disable_lock_on, "better third-person aim disables lock-on by default");
+        Aim::disable_lock_on = false;
+        Check(target(locked) == Aim::LockedBranch && !locked.writes,
+              "unchecking the option preserves native lock-on");
         Aim::disable_lock_on = true;
         Aim::enabled = false;
         Check(target(locked) == Aim::LockedBranch && !locked.writes, "hidden option stays inactive");
@@ -767,6 +769,7 @@ static void ThirdPersonAimChecks() {
             }
             Check(args[13] == sp && args[15] == D::Restoration.look_at &&
                   std::equal(args.begin(), args.begin()+4, entry.begin()), "restore view call after shoulder test");
+            MM3D::DekuAimFade::Publish(us/33333, 1, D::DekuFade(world, args));
             D::Vec output{}, target{};
             D::ReadVec(world,args[1],output);
             D::ReadVec(world,args[2],target);
@@ -832,6 +835,45 @@ static void ThirdPersonAimChecks() {
         Check(publish(25*33333)[2] == 55, "Zora fins use the same sweep");
         world.words[player+0x11e20] = Aim::FinsInFlight;
         Check(publish(26*33333)[2] == 0, "returning fins release the camera");
+
+        namespace Fade = MM3D::DekuAimFade;
+        world.words[player+0x1fc] = 3u << 24;
+        world.words[item] = 0x12u << 24;
+        const auto fade = [&](int frame, D::Vec contact) {
+            obstruction = contact;
+            publish(frame*33333);
+            return Fade::Amount(frame, 1);
+        };
+        const D::Vec close{0,45,-15}, floor{0,4,-18};
+        Check(!fade(27, {}) && !fade(28, low_eye), "clear bubble camera keeps Deku visible");
+        Check(fade(29, {0,45,-39}) == 128 && fade(30, floor) == 255,
+              "Deku fades with final wall and floor distance");
+        world.words[player+Aim::HeldActor] = world.words[player+0x12c] = 0;
+        Check(fade(31, floor) == 255, "releasing a bubble stays faded while aiming");
+        world.words[player+Aim::HeldActor] = world.words[player+0x12c] = arrow;
+        Check(fade(32, close) == 255, "reloading a bubble keeps the close fade");
+        Check(Fade::Amount(33, 1) == 255 && !Fade::Amount(34, 1) && !Fade::Amount(31, 1) &&
+              !Fade::Amount(32, 2), "missed frames, rewinds and resets invalidate the fade");
+        Aim::enabled = false;
+        Check(!Fade::Amount(32, 1) && !fade(33, close), "disabling better aim clears the fade");
+        Aim::enabled = true;
+        int frame = 34;
+        for (const auto [address, value] : std::array<std::pair<U32,U32>,7>{{
+                 {mode,0}, {mode,12}, {flags,0x120000}, {player+0xdfc,col},
+                 {game+0xa78,1u<<16}, {player+0x1fc,4u<<24}, {item,0}}}) {
+            const auto original = world.words[address];
+            Check(fade(frame++, close) == 255, "Deku can re-enter close bubble aim");
+            world.words[address] = value;
+            Check(!fade(frame++, close), "leaving free Deku bubble aim clears the fade immediately");
+            world.words[address] = original;
+        }
+        Check(fade(frame++, close) == 255, "Deku starts close to the wall");
+        bool partial = false;
+        for (int i = 0; i < 30; ++i) {
+            const auto amount = fade(frame++, {});
+            partial |= amount > 0 && amount < 255;
+        }
+        Check(partial && !Fade::Amount(frame-1, 1), "wall recovery restores full visibility");
     }
     m.Float(arrow+0x2ec,0.f);
     sight.Observe(m,game,62,100000);

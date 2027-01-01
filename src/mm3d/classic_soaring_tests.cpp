@@ -68,22 +68,61 @@ void CheckPerformanceShot() {
     Check(scene == Bytes(scene.size(), 0x55), "unexpected camera data change");
 }
 
-void CheckTour(Bytes scene, bool clear) {
-    using MM3D::ClassicTatl::SkipSwampTour;
+void CheckPond(Bytes ledge, bool clear) {
+    using MM3D::ClassicTatl::SkipPondTutorial;
+    auto expected = ledge;
     if (clear) {
-        const auto original = scene;
-        Check(!SkipSwampTour(scene) && scene == original, "clear swamp has no tour");
+        Check(!SkipPondTutorial(ledge) && ledge == expected, "clear swamp has no pond pan");
         return;
     }
-    auto expected = scene;
-    Check(MM3D::SceneResources::Unpack(expected, 121344), "unpack swamp for comparison");
-    Put(expected, 16 + Read(expected, 0x74) + 8 + 6, 0xffff, 2);
-    Check(SkipSwampTour(scene) && scene == expected, "only disable first-visit swamp tour");
-    Check(!SkipSwampTour(scene) && scene == expected, "already disabled tour stays disabled");
-    Put(scene, 0x1b6d2, 0x0800, 2);
-    scene[0x1b400] ^= 1;
-    const auto altered = scene;
-    Check(!SkipSwampTour(scene) && scene == altered, "custom camera script stays intact");
+    // Only the original final actor goes away, even after moving the owl here.
+    const auto trigger = expected.end() - (expected[0x41] == 42 ? 48 : 16);
+    expected.erase(trigger, trigger + 16);
+    --expected[0x41];
+    Check(SkipPondTutorial(ledge) && ledge == expected, "only remove the pond trigger");
+    Check(!SkipPondTutorial(ledge) && ledge == expected, "do not remove another actor");
+}
+
+void CheckPalaceFlightHint() {
+    using MM3D::ClassicTatl::SkipPalaceFlightHint;
+    Bytes room(0x60 + 35 * 16, 0);
+    Put(room, 0, 0x0949535a);
+    Put(room, 0x40, 0x2401);
+    Put(room, 0x44, 0x50);
+    room.insert(room.end(), {0x60, 0xe0, 0xe7, 0x04, 0xa0, 0x00, 0x84, 0x03,
+                             0x87, 0x03, 0x00, 0x00, 0xff, 0x3f, 0x7a, 0x9f});
+    for (size_t offset : {size_t(0x44), room.size() - 16, room.size() - 14, room.size() - 2}) {
+        auto custom = room;
+        custom[offset] ^= 1;
+        const auto before = custom;
+        Check(!SkipPalaceFlightHint(custom) && custom == before, "preserve custom palace rooms");
+    }
+    auto expected = room;
+    --expected[0x41];
+    Check(SkipPalaceFlightHint(room) && room == expected, "skip only the palace flight reminder");
+    Check(!SkipPalaceFlightHint(room) && room == expected, "do not hide a second actor");
+    room.clear();
+    Check(!SkipPalaceFlightHint(room), "missing garden in sparse update");
+}
+
+void CheckPondTrigger() {
+    Bytes room(0x60 + 39 * 16, 0);
+    Put(room, 0, 0x0949535a);
+    Put(room, 0x40, 0x2801);
+    Put(room, 0x44, 0x50);
+    room.insert(room.end(), {0x50, 0x02, 0x1d, 0xfa, 0xd8, 0x00, 0xf9, 0x05,
+                             0x00, 0x00, 0x24, 0x00, 0x00, 0x00, 0x08, 0x89});
+    CheckPond(room, false);
+    room[0x41] += 2;
+    room.insert(room.end(), 32, 0x55);
+    CheckPond(room, false);
+    for (size_t offset : {size_t(0x44), room.size() - 38, room.size() - 33}) {
+        auto modified = room;
+        modified[offset] ^= 1;
+        const auto original = modified;
+        Check(!MM3D::ClassicTatl::SkipPondTutorial(modified) && modified == original,
+              "custom list, cutscene or flag should be left alone");
+    }
 }
 
 void CheckSwamp(const std::filesystem::path& root, bool clear) {
@@ -94,13 +133,19 @@ void CheckSwamp(const std::filesystem::path& root, bool clear) {
         return Bytes(std::istreambuf_iterator<char>(file), {});
     };
     auto scene = read(""), entrance = read("_0"), ledge = read("_1");
-    CheckTour(scene, clear);
+    CheckPond(ledge, clear);
     const auto original_ledge = ledge;
     ledge.back() ^= 1;
     Check(!Song::Prepare(scene, entrance, ledge, clear), "accepted modified room");
     ledge.back() ^= 1;
     Check(Song::Prepare(scene, entrance, ledge, clear), "unrecognized swamp");
-    CheckTour(scene, clear);
+    CheckPond(ledge, clear);
+    if (!clear) {
+        const size_t tour = 16 + Read(scene, 0x74) + 8;
+        Check(Read(scene, tour) == 0x1b328 - 16 && Read(scene, tour + 4) == 0x0800ffff &&
+              Hash(scene, 0x1b328, 0x1b5a0) == 0x6575d1d410f5a0faULL,
+              "preserve the first-visit swamp introduction");
+    }
     const auto actors = [](const Bytes& room) {
         const size_t start = 16 + Read(room, 0x44);
         Check(start + room.at(0x41) * 16 == room.size(), "actor list size");
@@ -181,6 +226,8 @@ int main(int argc, char** argv) {
     Check(!Song::requested && !Song::enabled, "must be opt-in");
     CheckCode();
     CheckPerformanceShot();
+    CheckPalaceFlightHint();
+    CheckPondTrigger();
     const auto right = Song::Detail::Turn({1, 0, 0});
     Check(std::abs(right.x - .990268f) < .00001f && std::abs(right.z - .139173f) < .00001f,
           "turn the waterfall edge out by eight degrees");

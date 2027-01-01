@@ -627,28 +627,27 @@ splits, color-register relocation, discontinuities and CPU uniform isolation.
 The separate Options menu still uses its layout midpoint history for slides,
 cursor opacity and confirmation plates.
 
-### Native title and file-select timing
+### Title and file-select timing
 
-The native menu manager identifies MenuStartup and FileSelect before the game
-sets its next swap deadline. Both request one virtual VBlank per guest frame in
-Original and interpolated modes. Each iteration samples input, dispatches the
-menu update and submits a fresh frame. The handheld input reader includes
-digital presses from the HID samples since its previous menu update, so a tap
-that has already ended can still select a stone. Vulkan skips midpoint capture
-and presentation while either menu owns the frame.
+In interpolated mode above 30 FPS, the Press Start page uses the same world
+replay as gameplay on supported single-screen layouts. Its script, background
+actors and title counters advance at the original 30 Hz. Vulkan renders the
+intermediate views. The title still reads buffered Start presses.
 
-The menu runs at a minimum of 60 Hz. Target FPS and Match Refresh Rate set
-the menu rate up to 120 Hz in either graphics mode.
-The scene timestep, layout animation deltas and directional repeat thresholds
-use the same rate. The title logo advances its three material animation
-tracks by 30 / menu FPS each update. Its pulse and input debounce counters
-measure the same durations at either rate. The attract script dispatches its
-authored camera, sound and scene cues on its own 30 Hz clock. The background
-actors run their cue handlers on that clock and advance their active rotation
-each menu refresh, including after returning from file select. Leaving the menu
-restores the game's own swap interval. Headless runs of the patched game measured 16.71 ms
-and 8.36 ms between steady menu submissions, and 33.43 ms in Original mode
-after opening a save. Loading can span multiple refreshes.
+File select continues to use native menu updates at 60–120 Hz. The title also
+uses that path in Original mode and when the layout cannot replay frames.
+On this path the menu scales animation deltas and repeat thresholds to its
+refresh rate, keeps the attract script on its 30 Hz clock and skips midpoint
+capture. Leaving the menu restores the game's swap interval.
+
+### Ocarina flashback
+
+The flashback draws a translucent 256×256 feedback texture and then an opaque
+512×512 grayscale copy of the scene. Replaying that copy as a HUD layer would
+cover the interpolated view. For intermediate frames, keep the feedback with
+the world and apply the grayscale conversion during presentation, before text.
+The conversion requires the captured combiner stages in sequence on the same
+render target. Native frames use the game's original draws.
 
 ### Fireworks
 

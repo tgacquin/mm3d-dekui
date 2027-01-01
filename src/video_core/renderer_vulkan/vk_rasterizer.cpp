@@ -35,6 +35,7 @@
 #include "mm3d/notebook_popup_plate.h"
 #include "mm3d/counter_font.h"
 #include "mm3d/diagnostics.h"
+#include "mm3d/deku_aim_fade.h"
 #include "mm3d/cpu_interpolation.h"
 #include "common/hash.h"
 #include "mm3d/gpu_interpolation_inputs.h"
@@ -1329,6 +1330,17 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 style.softness[i]=c.softness;
             }
             style.pigment={hearts.pigment[0],hearts.pigment[1],hearts.pigment[2],hearts.brightness};
+        }
+    }
+    if (pica.IsIndexedDraw() && using_color_fb && !shadow_rendering && !hud_flags) {
+        const auto fade = MM3D::DekuAimFade::Amount(MM3D::guest_frames.load(),
+                                                   MM3D::LinkPoseCapture::interpolation_generation.load());
+        if (fade && MM3D::NativeMenuRate::scene == MM3D::NativeMenuRate::Scene::Other &&
+            MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(), wide_viewport.GetHeight())) {
+            const auto& pipeline = regs.pipeline;
+            const auto address = pipeline.vertex_attributes.GetPhysicalBaseAddress() + pipeline.index_array.offset;
+            if (MM3D::DekuAimFade::BodyDraw(memory, address, count, pipeline.index_array.format != 0))
+                hud_flags |= int(fade) << MM3D::Atlas::DekuFadeShift;
         }
     }
     guest_regions.info[3]=hud_flags;
@@ -2666,9 +2678,13 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         if (!quads) quads = MM3D::ForestParticleInterpolation::Decode(inputs, replay.Order(), true);
                         if (quads) {
                             const auto& textures=regs.texturing.main_config;
-                            const bool doubled_sparkle=MM3D::ForestParticleInterpolation::Kind(quads->front().vertices[0])>=3;
-                            if(!doubled_sparkle || (textures.texture0_enable && !textures.texture1_enable &&
-                               !textures.texture2_enable && !pipeline_info.state.depth_stencil.depth_write_enable))
+                            const auto kind = MM3D::ForestParticleInterpolation::Kind(quads->front().vertices[0]);
+                            const bool balloon = kind == 5;
+                            if (kind < 3 || (textures.texture0_enable && !textures.texture1_enable &&
+                                !textures.texture2_enable && !pipeline_info.state.depth_stencil.depth_write_enable &&
+                                (!balloon || (regs.texturing.texture0.width == 16 && regs.texturing.texture0.height == 16 &&
+                                 pica.vs_setup.GetProgramCodeHash() == 0x89b1ab98da3d9241ULL &&
+                                 pica.vs_setup.GetSwizzleDataHash() == 0x6f0b398b1fc186a9ULL))))
                                 half = forest_particle_history.Apply(frame,
                                     regs.texturing.texture0.GetPhysicalAddress(), epoch, *quads);
                         } else if (pica.vs_setup.GetProgramCodeHash() == 0x89b1ab98da3d9241ULL &&
@@ -3264,10 +3280,10 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto frame=MM3D::guest_frames.load();
         if(midpoint_hud_frame!=frame) {
             midpoint_hud_frame=frame;midpoint_hud_failed=false;
+            midpoint_flashback = {};
             if(const auto it=prompt_layers.find("@camera_midpoint_hud");it!=prompt_layers.end())
                 it->second->NextFrame();
         }
-        if(!replay_geometry || !succeeded)reject_midpoint_hud(0);
         const auto shader=pica.vs_setup.GetProgramCodeHash();
         const auto swizzle=pica.vs_setup.GetSwizzleDataHash();
         const bool world=shader==0x89b1ab98da3d9241ULL && swizzle==0x6f0b398b1fc186a9ULL;
@@ -3289,6 +3305,29 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const bool opaque=blend.blend_enable && blend.src_color_blend_factor==BF::One &&
             blend.dst_color_blend_factor==BF::Zero && blend.color_blend_eq==BE::Add &&
             blend.color_write_mask==15;
+        const auto& color_fb = regs.framebuffer.framebuffer;
+        const bool flashback_copy = [&] {
+            if (!succeeded || !ortho || regs.pipeline.num_vertices != 4 || texture_mask != 1 ||
+                pipeline_info.state.depth_stencil.depth_test_enable ||
+                pipeline_info.state.depth_stencil.stencil_test_enable || write_depth_fb ||
+                regs.framebuffer.output_merger.alpha_test.enable ||
+                color_fb.GetWidth() != 512 || color_fb.GetHeight() != 400 ||
+                midpoint_world_frame != frame) {
+                midpoint_flashback.feedback_target.reset();
+                return false;
+            }
+            MM3D::CameraMidpoint::CombinerStages program{};
+            const auto stages = regs.texturing.GetTevStages();
+            for (unsigned i = 0; i < stages.size(); ++i) {
+                const auto& s = stages[i];
+                program[i] = {s.sources_raw, s.modifiers_raw, s.ops_raw, s.const_color, s.scales_raw};
+            }
+            return midpoint_flashback.Observe(color_fb.GetColorBufferPhysicalAddress(),
+                regs.texturing.texture0.width, regs.texturing.texture0.height, opaque, program);
+        }();
+        // A native scene copy would cover the interpolated world. Apply this
+        // exact conversion at composition instead, below the text layer.
+        if ((!replay_geometry && !flashback_copy) || !succeeded) reject_midpoint_hud(0);
         const bool scene_copy=MM3D::CameraMidpoint::NormalizedSceneCopy(
             MM3D::ScreenShrink::native_normalized.load(),
             midpoint_scene_copies.Contains(frame,regs.texturing.texture0.GetPhysicalAddress()) || padded_scene_copy,
@@ -3335,7 +3374,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         // opaque scenery; sky alone must not disqualify the stencil pass.
         const bool lens_mask=lens_kind && *lens_kind<2 && midpoint_opaque_world_frame!=frame;
         if(lens_mask && replay_geometry && succeeded)midpoint_stencil_frame=frame;
-        if((ortho || layout || fade || midpoint_title_logo) && !scene_copy && !scene_clear) {
+        if((ortho || layout || fade || midpoint_title_logo) && !scene_copy && !scene_clear && !flashback_copy) {
             if(!replay_geometry || (pipeline_info.state.depth_stencil.stencil_test_enable &&
                               midpoint_stencil_frame!=frame && !midpoint_title_logo)) {
                 reject_midpoint_hud(1);
@@ -3345,7 +3384,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 // world geometry, sometimes after perspective sky draws. Keep
                 // them in the scene so later geometry covers them in native order.
                 bool use_hud = midpoint_title_logo ||
-                    (midpoint_opaque_world_frame == frame && midpoint_stencil_frame != frame);
+                    (midpoint_opaque_world_frame == frame && midpoint_stencil_frame != frame &&
+                     !midpoint_flashback.feedback_target);
                 if (use_hud && ortho && !midpoint_title_logo && !write_depth_fb &&
                     blend.color_write_mask == 15 && midpoint_bloom_composite()) {
                     // The native framebuffer saturates world + bloom before the textbox

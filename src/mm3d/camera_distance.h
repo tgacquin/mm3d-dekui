@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include "mm3d/deku_aim_fade.h"
 #include "mm3d/form_camera.h"
 #include "mm3d/guest_addresses.h"
 #include "mm3d/third_person_aim.h"
@@ -696,6 +697,31 @@ struct DekuShoulder {
         return true;
     }
 };
+
+// Sample the final eye after both the shoulder and collision corrections.
+// Bubble aim survives release and reloading, even with no held projectile.
+template <class Memory, class Registers>
+std::uint8_t DekuFade(Memory& memory, const Registers& regs) {
+    const U32 cam = regs[4];
+    if (!ThirdPersonAim::enabled.load() || (memory.Read(cam + 0x158).value_or(0) & 0xffff) != 4)
+        return 0;
+    const U32 game = memory.Read(cam + 0xa0).value_or(0);
+    const U32 player = memory.Read(cam + 0xa4).value_or(0);
+    if (!game || !player || cam != game + 0x408 || regs[0] != game + 0x1f8 ||
+        ThirdPersonAim::Current(memory, game, player) != ThirdPersonAim::AimState::Bubble ||
+        (memory.Read(player + 0x11db0).value_or(0) & 0x100000))
+        return 0;
+
+    Vec eye, head, feet;
+    if (!ReadVec(memory, regs[1], eye) || !ReadVec(memory, player + 0x3c, head) ||
+        !ReadVec(memory, player + 0x24, feet) || feet[1] > head[1])
+        return 0;
+    // Looking up can put the camera at Deku's feet, well below his focus.
+    head[1] = std::clamp(eye[1], feet[1], head[1]);
+    constexpr float clear = 52.f, hidden = 26.f;
+    const float t = std::clamp((clear - Distance(eye, head)) / (clear - hidden), 0.f, 1.f);
+    return std::uint8_t(255.f * t * t * (3.f - 2.f * t) + .5f);
+}
 
 struct AimView {
     DekuShoulder shoulder;

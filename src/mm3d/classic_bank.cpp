@@ -819,8 +819,17 @@ bool PrepareSchedule(Bytes& schedule) {
 
 bool Prepare(Bytes& west, Bytes& south_room, Bytes& south_scene, Bytes& north_room, Bytes& east_room) {
     constexpr size_t WestSize = 1027624, SouthSize = 987980, SceneSize = 60784;
-    constexpr std::uint64_t WestHash = 0x9890a94f890d4af2ULL, SceneHash = 0x92909e09a4a6c657ULL;
-    constexpr std::uint64_t ClearedWestHash = 0xf4723c37d18dd782ULL, ClosedSceneHash = 0xe469394a5d9ab1c9ULL;
+    constexpr std::uint64_t WestHash = 0x9890a94f890d4af2ULL, ClearedWestHash = 0xf4723c37d18dd782ULL;
+
+    // Japan Rev 1 differs at 0x11ba and 0xde72, outside the edited collision records.
+    // Verify both complete scenes and require the output paired with the input.
+    struct SceneHashes {
+        std::uint64_t original, closed;
+    };
+    constexpr std::array scenes{
+        SceneHashes{0x92909e09a4a6c657ULL, 0xe469394a5d9ab1c9ULL}, // USA and Europe
+        SceneHashes{0x376a53700f119b1bULL, 0xad0042c4a68f2b71ULL}, // Japan
+    };
 
     // Classic Bomber Locations appends actor lists in North and East and
     // removes two actors in South. Only accept complete, matching layouts.
@@ -841,8 +850,10 @@ bool Prepare(Bytes& west, Bytes& south_room, Bytes& south_scene, Bytes& north_ro
     Bytes north = north_room, east = east_room;
     const auto hash = [](const Bytes& bytes) { return Hash(bytes, 0, bytes.size()); };
     if (!SceneResources::Unpack(room, WestSize) || hash(room) != WestHash ||
-        !SceneResources::Unpack(south, SouthSize) || !SceneResources::Unpack(scene, SceneSize) ||
-        hash(scene) != SceneHash)
+        !SceneResources::Unpack(south, SouthSize) || !SceneResources::Unpack(scene, SceneSize))
+        return false;
+    const auto expected = std::ranges::find(scenes, hash(scene), &SceneHashes::original);
+    if (expected == scenes.end())
         return false;
     const auto source = hash(south);
     const auto& layout = source == MovedBombers.south ? MovedBombers : Original;
@@ -865,7 +876,7 @@ bool Prepare(Bytes& west, Bytes& south_room, Bytes& south_scene, Bytes& north_ro
     PlaceActors(result, south);
     CloseStorefront(south);
     CloseCollision(scene);
-    if (hash(south) != layout.closed_south || hash(scene) != ClosedSceneHash)
+    if (hash(south) != layout.closed_south || hash(scene) != expected->closed)
         return false;
     west = std::move(result);
     south_room = std::move(south);

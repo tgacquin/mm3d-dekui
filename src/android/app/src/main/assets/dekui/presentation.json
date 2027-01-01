@@ -44,6 +44,8 @@
   "prop_draw_distance": 1,
   "weaker_enhanced_defense": false,
   "player_hud_banner_darkness": 0,
+  "player_hud_time_banner_height": 1,
+  "player_hud_time_banner_text_scale": 1,
   "red_potion_hearts": 20,
   "blue_potion_hearts": 20,
   "bottled_fairy_hearts": 10,

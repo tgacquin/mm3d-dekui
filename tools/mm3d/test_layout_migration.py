@@ -46,8 +46,17 @@ class LayoutMigrationTests(unittest.TestCase):
         self.assertEqual(json.loads(migration.migrate(json.dumps(old).encode(), self.defaults)),
                          {**self.defaults, **choices})
 
+    def test_experimental_odolwa_setting_is_dropped(self):
+        for version in (0, 8, 9, 10):
+            for enabled in (True, False):
+                options = {'odolwa': enabled, 'goht': False}
+                old = {'version': 1, 'classic_odolwa': True, 'project_restoration': options}
+                updated = json.loads(migration.migrate(json.dumps(old).encode(), self.defaults, version))
+                self.assertEqual(updated['project_restoration'], options)
+                self.assertNotIn('classic_odolwa', updated)
+
     def test_ice_arrows_supersedes_old_octorok_setting(self):
-        for version in (0, 8, 9):
+        for version in (0, 8, 9, 10):
             for ice in (True, False):
                 options = {'ice_arrows': ice, 'goht': False}
                 old = {'version': 1, 'classic_octoroks': not ice, 'project_restoration': options}

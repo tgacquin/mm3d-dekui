@@ -151,13 +151,13 @@ class ResourceUpgradeTests(unittest.TestCase):
                 self.assertEqual(self.snapshot(), before)
                 self.assert_kept()
 
-    def test_v8_updates_authored_layout_and_keeps_player_choices(self):
+    def test_v8_resets_both_hud_layers_and_keeps_other_preferences(self):
         migration = upgrade.layout_migration
         ready = json.loads((self.user/upgrade.READY).read_bytes())
         self.put(upgrade.READY, json.dumps(dict(ready, layout_version=8)).encode())
-        keep = {'controller_rumble': False, 'player_hud_hide_minimap': True,
-                'minimap_parchment': False, 'hud_player_layout': {'hearts_y': 32}}
+        keep = {'controller_rumble': False}
         old = dict(keep, version=1, file_select_0_scale=.75, hud_authored_layout={'overall_scale': 1},
+                   player_hud_hide_minimap=True, minimap_parchment=False, hud_player_layout={'hearts_y': 32},
                    hud_sun_pivot_x=2, hud_sun_pivot_y=-2,
                    editor_layout_origin={'file_select_0_scale': .65, 'hud_sun_pivot_x': 0,
                                          'hud_sun_pivot_y': 0, 'hud_player_layout': {'hearts_y': 5}})
@@ -168,7 +168,7 @@ class ResourceUpgradeTests(unittest.TestCase):
         with self.builders():
             self.run_upgrade()
             actual = json.loads((self.user/migration.CONFIG).read_bytes())
-            self.assertEqual(actual, dict(self.defaults, **keep, editor_layout_origin={'hud_player_layout': {'hearts_y': 5}}))
+            self.assertEqual(actual, dict(self.defaults, **keep, editor_layout_origin={}))
             self.assertEqual(qt.read_bytes(), self.keep[upgrade.QT_CONFIG])
             self.assertEqual(notebook.read_bytes(), b'{"custom":true}')
             before = self.snapshot()
@@ -176,13 +176,14 @@ class ResourceUpgradeTests(unittest.TestCase):
             self.assertEqual(self.snapshot(), before)
         self.assert_kept()
 
-    def test_v9_updates_editor_values_without_resetting_player_adjustments(self):
+    def test_v9_updates_editor_values_and_replaces_player_adjustments(self):
         migration = upgrade.layout_migration
         ready = json.loads((self.user/upgrade.READY).read_bytes())
         self.put(upgrade.READY, json.dumps(dict(ready, layout_version=9)).encode())
-        keep = {'scale': 2, 'damage_multiplier': 4, 'player_hud_use_n64_clock': True,
-                'hud_player_layout': {'carrots_x': 3, 'n64_carrots_y': 8, 'clock_x': -2}}
+        keep = {'scale': 2, 'damage_multiplier': 4}
         old = dict(keep, version=1, carrots_final_hours_y=-6, dialogue_indicator_x=-173.1,
+                   player_hud_use_n64_clock=True,
+                   hud_player_layout={'carrots_x': 3, 'n64_carrots_y': 8, 'clock_x': -2},
                    magic_border_thickness=1.23, gear_1_y=27.2, notebook_event_fade_rows=.96,
                    hud_authored_layout={'hearts_y': 17, 'carrots_x': 0, 'n64_clock_scale': 1},
                    editor_layout_origin={'gear_1_y': 27.2, 'scale': 1})
@@ -193,9 +194,9 @@ class ResourceUpgradeTests(unittest.TestCase):
             for key, value in keep.items():
                 self.assertEqual(actual[key], value)
             self.assertEqual(actual['editor_layout_origin'], {'scale': 1})
-            self.assertEqual(actual['hud_authored_layout']['hearts_y'], 17)
-            for key in ('carrots_x', 'clock_x', 'n64_clock_y', 'n64_clock_scale'):
-                self.assertEqual(actual['hud_authored_layout'][key], self.defaults['hud_authored_layout'][key])
+            self.assertEqual(actual['hud_authored_layout'], self.defaults['hud_authored_layout'])
+            self.assertEqual(actual['hud_player_layout'], self.defaults['hud_player_layout'])
+            self.assertNotIn('player_hud_use_n64_clock', actual)
             for key in ('carrots_final_hours_y', 'dialogue_indicator_x', 'dialogue_indicator_japanese_y_offset',
                         'gear_1_y', 'inventory_bar_shadow_opacity', 'magic_border_thickness',
                         'notebook_event_fade_rows'):
@@ -203,6 +204,45 @@ class ResourceUpgradeTests(unittest.TestCase):
             before = self.snapshot()
             self.run_upgrade()
             self.assertEqual(self.snapshot(), before)
+
+    def test_recent_profiles_get_fresh_hud_once_with_exact_backup(self):
+        config = upgrade.layout_migration.CONFIG
+        keep = dict(classic_bank=True, project_restoration={'goht': False}, mute_music=True,
+                    hd_custom_overrides=False, disable_aim_lock_on=False, heart_drop_rate=0,
+                    magic_consumption_multiplier=2, rupee_drop_rate=1, temple_fairy_hearts=6,
+                    game_camera_fov=76, controller_rumble=False, song_list_x=17)
+        with self.builders() as (_, extract):
+            self.run_upgrade()
+            extract.reset_mock()
+            for revision in (8, 9, 10):
+                with self.subTest(revision=revision):
+                    ready = json.loads((self.user/upgrade.READY).read_bytes())
+                    self.put(upgrade.READY, json.dumps(dict(ready, layout_version=revision)).encode())
+                    old = dict(keep, version=1, hud_player_layout={'hearts_y': 32, 'padding_all': 12},
+                               hud_authored_layout={'dpad_x': 0}, player_hud_layout_version=2,
+                               player_hud_use_n64_clock=True, player_hud_opacity=.25,
+                               player_hud_animate_clock=False, player_hud_bounce_rupees=False,
+                               player_hud_magic_border_scale=.5, player_hud_time_banner_height=.7,
+                               minimap_parchment=False, minimap_opacity=.1, hud_button_0_scale=2,
+                               editor_layout_origin={'hud_player_layout': {}, 'carrots_x': 11,
+                                                     'player_hud_opacity': .9, 'song_list_x': 3})
+                    raw = json.dumps(old, indent=4).encode()
+                    self.put(config, raw)
+                    backups = set((self.user/'setup').glob('resource-upgrade-backup-*'))
+                    self.run_upgrade()
+                    backup, = set((self.user/'setup').glob('resource-upgrade-backup-*')) - backups
+                    self.assertEqual((backup/'backup'/config).read_bytes(), raw)
+                    expected = dict(self.defaults, **keep, editor_layout_origin={'song_list_x': 3})
+                    self.assertEqual(json.loads((self.user/config).read_bytes()), expected)
+                    self.assertEqual(json.loads((self.user/upgrade.READY).read_bytes())['layout_version'],
+                                     upgrade.layout_migration.VERSION)
+                    expected.update(hud_player_layout={'clock_x': -9}, player_hud_use_n64_clock=True)
+                    self.put(config, json.dumps(expected).encode())
+                    before = self.snapshot()
+                    self.run_upgrade()
+                    self.assertEqual(self.snapshot(), before)
+                    self.assert_kept()
+            extract.assert_not_called()
 
     def test_missing_profile_receives_new_player_defaults(self):
         config = upgrade.layout_migration.CONFIG

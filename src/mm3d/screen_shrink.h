@@ -59,7 +59,12 @@ float Read(Memory& memory) {
     const auto type = memory.Read(*game + 0x13c);
     if (!type || ((*type >> 8) & 255) != 4)
         return 1.f;
-    const auto value = memory.Read(0x77889c);
+    const auto value = memory.Read(GuestAddress::ActiveSave + 0x36c4);
+    // DayTimer writes +0.0 at 0x58b06c and queues dawn at 0x58b0e8.
+    // The state dispatcher clears that bit at 0x12a818 before DayTelop.
+    // A zero in an uninitialized save must still fall back to full size.
+    if (value == 0u && (memory.Read(GuestAddress::ActiveSave + 0x2c).value_or(0) & 0x8000))
+        return 0.f;
     return value ? Normalize(std::bit_cast<float>(*value)) : 1.f;
 }
 

@@ -317,21 +317,133 @@ inline bool HangingMineBone(const Palette& palette, const LinkPoseCapture::LiveP
            PaletteNear(palette[0], Expand(pose.pose.bones[0]));
 }
 
-// The Fishing Hole Pass and milk bottle spin as rigid rewards. Their three
-// joints coincide, so the generic matcher cannot pick a unique bone for slot 0.
-inline bool RigidRewardBone(const Palette& palette, const LinkPoseCapture::LivePose& pose,
-                            unsigned vertices) {
-    const bool pass = vertices == 60 && pose.signature == 0x57c620ba1f62f13cull;
-    const bool milk = (vertices == 120 || vertices == 192 || vertices == 540) &&
-                      pose.signature == 0xafcc2826b1fc5877ull;
-    if ((!pass && !milk) || pose.pose.bones.size() != 3 || pose.words.size() != 3 ||
-        pose.bind.size() != 3)
-        return false;
-    for (unsigned i = 0; i < 3; ++i)
-        if (!PaletteNear(palette[0], Expand(pose.pose.bones[i])) ||
-            !Near(Expand(pose.bind[i]), Identity(), 1e-6))
-            return false;
-    return true;
+// These pickup models use a single direct joint per draw. Several joints
+// coincide while the item spins, so generic palette matching can be ambiguous.
+// Match only the verified model and mesh, and require every drawable joint to
+// agree. Kamaro's Mask has an offset pivot above its two drawable joints.
+struct RewardModel {
+    std::uint64_t signature;
+    unsigned count, first;
+    std::array<unsigned, 5> meshes;
+};
+
+inline constexpr RewardModel RewardModels[]{
+    {0x57c620ba1f62f13cull, 3, 0, {60}},               // Fishing Hole Pass
+    {0xafcc2826b1fc5877ull, 3, 0, {120, 192, 540, 168, 24}}, // Milk and Chateau Romani
+    {0x5378b0e14225fb00ull, 3, 0, {360, 276}},         // Bremen
+    {0xc0db65e208dc7f85ull, 3, 0, {306, 234}},         // Blast
+    {0xd770fa774010dcffull, 3, 1, {804, 180, 144}},    // Kamaro
+    {0xf82fdd56e1c9eab2ull, 4, 0, {126, 564, 30}},     // Deku
+    {0xb367645c0004131dull, 3, 0, {480, 300}},         // Boss Key
+    {0x6c9ff45c7f2fac40ull, 1, 0, {666, 174}},         // Odolwa's Remains
+    {0x5f007fc1aa04087bull, 3, 0, {36, 150, 903, 24, 81}}, // face01_get
+    {0x5733a292bf1ec13cull, 3, 0, {27, 174, 99}},      // Fire Arrow
+    {0x6eef991c93e59acbull, 3, 0, {27, 174, 99}},      // Ice Arrow
+    {0xd54ddc1627d9cb82ull, 3, 0, {27, 174, 99}},      // Light Arrow
+    {0xf2b193192525d466ull, 3, 0, {324}},              // Dungeon Map
+    {0xf689435924eab619ull, 3, 0, {426, 204}},         // Keaton Mask
+    {0x9ea415889b56a5feull, 4, 0, {156, 858}},         // Don Gero's Mask
+    {0x45f0040a13ff1921ull, 3, 0, {180, 264}},         // Mask of Truth
+    {0xd50281edcd7065b7ull, 3, 0, {168, 504, 120}},    // Bottle of Red Potion
+    {0x71602a3b63b658fdull, 3, 0, {288, 168, 504}},    // Gold Dust and Seahorse trade
+    {0xfc67447baa63d4cbull, 2, 0, {168, 504, 264, 114}}, // Magic Mushroom
+    {0x6647368401f3b3a6ull, 1, 0, {312, 48}},          // Moon's Tear
+    {0xef72b2775021e6e2ull, 1, 0, {120}},              // Moon's Tear glow
+};
+
+// These direct draws can have different pivots, scales or animated contents.
+// Each range lists the possible joints for the given draw size in the archive.
+struct RewardPart {
+    unsigned vertices, first, last;
+};
+struct JointedReward {
+    std::uint64_t signature;
+    unsigned count;
+    std::array<RewardPart, 6> parts;
+};
+
+inline constexpr JointedReward JointedRewards[]{
+    {0xcfc9d7c60a40f57full, 5, // Captain's Hat
+     {{{828, 1, 1}, {12, 1, 1}, {114, 1, 1}, {102, 2, 2}, {60, 2, 2}, {96, 3, 4}}}},
+    {0x0e0b38bbd12f6556ull, 5, {{{30, 1, 2}, {636, 3, 3}, {216, 4, 4}}}}, // Troupe Leader
+    {0x8bf8eb32a59013a7ull, 3, {{{324, 1, 1}, {228, 2, 2}}}}, // Couple's Mask
+    {0x6e530ee029509efaull, 5, {{{66, 1, 2}, {381, 3, 3}, {267, 4, 4}}}}, // Gibdo
+    {0xc3f5d89c1deba4f4ull, 5, // Hookshot
+     {{{321, 1, 1}, {249, 1, 1}, {24, 2, 2}, {90, 2, 2}, {72, 3, 3}, {42, 4, 4}}}},
+    {0xfca8aa0dcfa208b3ull, 4, {{{168, 1, 1}, {504, 1, 1}, {270, 2, 2}, {120, 3, 3}}}}, // Fish
+    {0xe4377da0f9c0d484ull, 3, {{{168, 1, 1}, {504, 1, 1}, {144, 2, 2}}}}, // Bug
+    {0x7519e59f369c0d19ull, 4, {{{168, 1, 1}, {504, 1, 1}, {300, 2, 2}, {192, 3, 3}}}}, // Zora Egg
+    {0x601032fe411c7b66ull, 3, // Seahorse
+     {{{168, 0, 0}, {504, 0, 0}, {1662, 1, 1}, {72, 1, 1}, {300, 2, 2}}}},
+    {0x7d43d1f362167452ull, 11, {{{6, 1, 10}}}}, // Moon's Tear sparkles
+};
+
+inline bool RewardMeshSize(unsigned vertices) {
+    static constexpr auto sizes = [] {
+        std::array<bool, 1663> used{};
+        for (const auto& model : RewardModels)
+            for (auto count : model.meshes)
+                used[count] = true;
+        for (const auto& model : JointedRewards)
+            for (const auto& part : model.parts)
+                used[part.vertices] = true;
+        used[0] = false;
+        return used;
+    }();
+    return vertices < sizes.size() && sizes[vertices];
+}
+
+inline std::optional<unsigned> RigidRewardBone(const Palette& palette,
+                                                const LinkPoseCapture::LivePose& pose,
+                                                unsigned vertices) {
+    for (const auto& model : RewardModels) {
+        if (model.signature != pose.signature)
+            continue;
+        if (!vertices || std::find(model.meshes.begin(), model.meshes.end(), vertices) ==
+                             model.meshes.end() ||
+            pose.pose.bones.size() != model.count || pose.words.size() != model.count ||
+            pose.bind.size() != model.count)
+            return {};
+        for (unsigned i = model.first; i < model.count; ++i)
+            if (!PaletteNear(palette[0], Expand(pose.pose.bones[i])) ||
+                !Near(Expand(pose.bind[i]), Identity(), 1e-6))
+                return {};
+        return model.first;
+    }
+    return {};
+}
+
+// For repeated meshes (notably sparkles), two joints can meet for a frame.
+// Only use their shared transform if their midpoints agree as well.
+inline std::optional<unsigned> RewardBone(const Palette& palette,
+                                          const LinkPoseCapture::LivePose& pose,
+                                          unsigned vertices, std::span<const Matrix> half = {}) {
+    if (!RewardMeshSize(vertices))
+        return {};
+    if (const auto rigid = RigidRewardBone(palette, pose, vertices))
+        return rigid;
+    for (const auto& model : JointedRewards) {
+        if (model.signature != pose.signature)
+            continue;
+        if (pose.pose.bones.size() != model.count || pose.words.size() != model.count ||
+            pose.bind.size() != model.count || (!half.empty() && half.size() != model.count))
+            return {};
+        for (const auto& part : model.parts) {
+            if (part.vertices != vertices)
+                continue;
+            std::optional<unsigned> match;
+            for (unsigned i = part.first; i <= part.last; ++i) {
+                if (!PaletteNear(palette[0], Expand(pose.pose.bones[i])))
+                    continue;
+                if (match && !half.empty() && !PaletteNear(half[*match], half[i]))
+                    return {};
+                match = i;
+            }
+            return match;
+        }
+        return {};
+    }
+    return {};
 }
 
 // All four chuchu_ice primitives bind directly to joint 3. Its transform
@@ -629,6 +741,8 @@ inline std::optional<std::span<const unsigned>> NpcSkinBones(const Palette& pale
                                                              unsigned vertices) {
     static constexpr std::array<unsigned, 2> tingle{1, 3};
     static constexpr std::array<unsigned, 5> aroma{15, 16, 24, 10, 11};
+    // rosa.cmb, material 0. The sisters share a skeleton type and dance in sync.
+    static constexpr std::array<unsigned, 6> rosa_shirt{10, 15, 12, 1, 5, 2};
     static constexpr std::array<unsigned, 2> big_poe{4, 12};
     std::span<const unsigned> bones;
     unsigned count = 0;
@@ -641,6 +755,9 @@ inline std::optional<std::span<const unsigned>> NpcSkinBones(const Palette& pale
     } else if (vertices == 384 && pose.signature == 0x3f7a0820f6fb4be8ull) {
         bones = big_poe;
         count = 13;
+    } else if (vertices == 438 && pose.signature == 0xe7d1cee58c7c427dull) {
+        bones = rosa_shirt;
+        count = 18;
     } else if (pose.signature == 0xf4524eb31199f969ull)
         return TurtleSkinBones(palette, pose, vertices);
     else
@@ -1753,8 +1870,8 @@ public:
                 result[slot] = Multiply(Multiply(Multiply(view, half[bone]), bind), correction);
             }
         }
-        if (RigidRewardBone(palette, *pose, vertices))
-            result[0] = Multiply(view, half[0]);
+        if (const auto joint = RewardBone(palette, *pose, vertices, half))
+            result[0] = Multiply(view, half[*joint]);
         if (IceChuChuBone(palette, *pose, vertices))
             result[0] = Multiply(view, half[3]);
         if (BigPoeLantern(palette, *pose, vertices))
@@ -2068,15 +2185,15 @@ public:
         const LinkPoseCapture::LivePose* direct_owner = nullptr;
         if (vertices == 528 || vertices == 36 || vertices == 84 || vertices == 264 ||
             vertices == 210 || vertices == 168 || vertices == 240 || vertices == 72 ||
-            vertices == 90 || vertices == 60 || vertices == 120 || vertices == 192 ||
-            vertices == 540 || vertices == 18 || vertices == 516 || vertices == 630)
+            vertices == 90 || vertices == 18 || vertices == 516 || vertices == 630 ||
+            RewardMeshSize(vertices))
             for (const auto& pose : poses) {
                 if (!GyorgWaterBone(palette, pose, vertices) &&
                     !DungeonShutterBone(palette, pose, vertices) &&
                     !SnowBoulderBone(palette, pose, vertices) &&
                     !HangingMineBone(palette, pose, vertices) &&
                     !BigPoeLantern(palette, pose, vertices) &&
-                    !RigidRewardBone(palette, pose, vertices) &&
+                    !RewardBone(palette, pose, vertices) &&
                     !IceChuChuBone(palette, pose, vertices))
                     continue;
                 if (direct_owner)
@@ -2147,7 +2264,7 @@ public:
             return ApplyKnown(frame, now, camera, palette, *goht_owner, allow, false, false,
                               vertices);
         const LinkPoseCapture::LivePose* npc_owner = nullptr;
-        if (vertices == 30 || vertices == 144 || vertices == 384 || vertices == 354 ||
+        if (vertices == 438 || vertices == 30 || vertices == 144 || vertices == 384 || vertices == 354 ||
             vertices == 132 || vertices == 600 || vertices == 1152 || vertices == 678 ||
             vertices == 120 || vertices == 126 || vertices == 318 || vertices == 450 ||
             vertices == 852 || vertices == 510 || vertices == 180 || vertices == 258)
@@ -2684,10 +2801,12 @@ public:
                          (vertices == 228 || vertices == 90 || vertices == 390 || vertices == 66))
                         ? 3
                         : // Held Bombchu
-                        (pose.signature == 0xb8b55777b90f150eull &&
-                         (vertices == 180 || vertices == 42 || vertices == 408))
+                        ((pose.signature == 0xb8b55777b90f150eull &&
+                          (vertices == 180 || vertices == 42 || vertices == 408)) ||
+                         (pose.signature == 0x98c0a86382123032ull &&
+                          (vertices == 216 || vertices == 408)))
                         ? 3
-                        : // Held Piece of Heart
+                        : // Held Piece of Heart and Heart Container
                         (pose.signature == 0x9917e505ef9503eaull && vertices == 96)
                         ? 7
                         : // Reset rupees

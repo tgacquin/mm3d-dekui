@@ -6,11 +6,16 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#include "mm3d/fast_time.h"
 
 namespace MM3D::BottleHealing {
 
 using U32 = std::uint32_t;
 inline std::atomic<int> red_hearts{20}, blue_hearts{20}, fairy_hearts{10};
+inline std::atomic<int> temple_fairy_hearts{3};
+constexpr U32 TempleSVC = 0xfff890;
+constexpr U32 FloatingPC = 0x25a690, ChestPC = 0x3cde8c;
+constexpr U32 TempleWord = 0xe3a01030; // mov r1, #48 (three hearts)
 // Indices into the matching PC and instruction tables below.
 constexpr unsigned PotionHook = 0, FairyActorHook = 1, PlayerFairyHook = 2;
 constexpr U32 FirstSVC = 0xfffc83;
@@ -32,7 +37,16 @@ constexpr std::array<Signature, 7> Signatures{{
 }};
 
 template <class Memory>
-bool CodeMatches(Memory& memory) {
+bool CodeMatches(Memory& memory, U32 pc) {
+    // Check each Stray Fairy path independently of bottled fairy healing.
+    if (pc == FloatingPC || pc == ChestPC) {
+        const bool chest = pc == ChestPC;
+        return memory.Read(pc - 16) == (chest ? 0xebf98cedu : 0xebff5aecu) &&
+               memory.Read(pc - 12) == 0xe3500000u &&
+               memory.Read(pc - 4) == (chest ? 0x0a000009u : 0x0a000002u) &&
+               memory.Read(pc) == TempleWord && memory.Read(pc + 4) == 0xe1a00008u &&
+               memory.Read(pc + 8) == (chest ? 0xebf941a2u : 0xebff0fa1u);
+    }
     for (const auto& signature : Signatures) {
         U32 hash = 2166136261u;
         for (U32 offset = 0; offset < signature.size; offset += 4) {
@@ -51,6 +65,8 @@ bool CodeMatches(Memory& memory) {
 }
 
 inline U32 Instruction(U32 pc, U32 word) {
+    if ((pc == FloatingPC || pc == ChestPC) && word == TempleWord)
+        return 0xef000000 | TempleSVC;
     for (unsigned i = 0; i < PCs.size(); ++i)
         if (pc == PCs[i] && word == Words[i])
             return 0xef000000 | FirstSVC + i;
@@ -70,6 +86,18 @@ bool Actor(Memory& memory, U32 actor, U32 expected_id) {
         return false;
     auto actor_info = memory.Read(actor);
     return actor_info && (*actor_info & 0xffff) == expected_id;
+}
+
+// Both Stray Fairy paths call Health_ChangeBy directly. Leave the native
+// collection flags, counter and health cap alone, even at zero healing.
+template <class Memory, class Registers>
+void ApplyTemple(Memory& memory, Registers& regs, int hearts) {
+    regs[1] = 48;
+    if (!Play(memory, regs[8]) || !Actor(memory, regs[4], 0x145))
+        return;
+    const auto scene = memory.Read(regs[8] + 0x148);
+    if (scene && FastTime::TempleScene(*scene & 0xffff))
+        regs[1] = U32(std::clamp(hearts, 0, 20)) * 16;
 }
 
 // Native healing uses sixteenths of a heart.

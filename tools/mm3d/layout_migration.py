@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = 10
+VERSION = 11
 CONFIG = 'config/mm3d-local/presentation.json'
 BASELINE = 'setup/layout-baseline.json'
 RESOURCE = 'layout-migration.json'
@@ -21,7 +21,7 @@ PRESERVE = frozenset("""
     harder_swordsman_school
     harder_doggy_racetrack
     harder_treasure_chest_shop
-    red_potion_hearts blue_potion_hearts bottled_fairy_hearts weaker_enhanced_defense
+    red_potion_hearts blue_potion_hearts bottled_fairy_hearts temple_fairy_hearts weaker_enhanced_defense
     magic_consumption_multiplier quick_spin_uses_magic
     heart_drop_rate rupee_drop_rate magic_drop_rate ammo_drop_rate
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
@@ -50,6 +50,16 @@ def player_defaults():
     return settings
 
 
+def is_hud_setting(key):
+    # Avoid broad heart_, magic_ and rupee_ matches: drop rates and magic
+    # consumption belong to Difficulty. HD text and texture choices stay put.
+    return key in {'minimap', 'restoration_hud_scale', 'heart_brightness',
+                   'magic_outer_roundness', 'rupee_leading_zeros', 'hd_hud_clock'} or key.startswith((
+        'hud_', 'player_hud_', 'minimap_', 'minigame_hud_', 'dpad_', 'carrots_', 'carrot_shadow_',
+        'heart_color_', 'heart_outline_', 'defense_heart_outline_', 'magic_bar_', 'magic_border_',
+        'magic_shadow_', 'rupee_keys_', 'rupee_shadow_', 'rupee_bounce_'))
+
+
 def migrate(raw, defaults, previous_version=0):
     if len(raw) > 1024 * 1024:
         raise ValueError('Presentation settings exceed the supported size; original retained')
@@ -58,30 +68,27 @@ def migrate(raw, defaults, previous_version=0):
     old = json.loads(raw, parse_constant=invalid_constant)
     if not isinstance(old, dict) or type(old.get('version')) is not int or old['version'] != 1:
         raise ValueError('Unsupported presentation settings; original retained')
-    if previous_version in (8, 9):
-        # The editor's base layout and the player's adjustments are separate.
-        authored = {'carrots_final_hours_y', 'dialogue_indicator_x', 'dialogue_indicator_japanese_y_offset',
-                    'gear_1_y', 'inventory_bar_shadow_opacity', 'magic_border_thickness',
-                    'notebook_event_fade_rows', 'hud_authored_layout'}
+    if previous_version in (8, 9, 10):
+        # Reinstall both HUD layers and appearance together. A missing default
+        # (e.g. use_n64_clock) means the loader should use its built-in value.
+        replace = {key for key in old if is_hud_setting(key)}
+        if previous_version < 10:
+            replace.update({'dialogue_indicator_x', 'dialogue_indicator_japanese_y_offset',
+                            'gear_1_y', 'inventory_bar_shadow_opacity', 'notebook_event_fade_rows'})
         if previous_version == 8:
-            authored.update(key for key in defaults if key.startswith('file_select_particle'))
-            authored.update({'file_select_0_scale', 'hud_sun_pivot_x', 'hud_sun_pivot_y',
-                             'rupee_bounce_height_px', 'rupee_bounce_duration_ms'})
-        updated = {**defaults, **old, **{key: defaults[key] for key in authored}}
-        if previous_version == 9:
-            # Only these placements changed in the authored layer since v9.
-            layout = old.get('hud_authored_layout')
-            if isinstance(layout, dict):
-                changed = ('carrots_x', 'clock_x', 'n64_clock_y', 'n64_clock_scale')
-                updated['hud_authored_layout'] = {
-                    **layout, **{k: defaults['hud_authored_layout'][k] for k in changed}}
+            replace.update(key for key in defaults if key.startswith('file_select_particle'))
+            replace.add('file_select_0_scale')
+        updated = {**defaults, **{k: v for k, v in old.items() if k not in replace}}
+        # The editor can also store an older copy of either layer.
         origin = old.get('editor_layout_origin')
         if isinstance(origin, dict):
-            updated['editor_layout_origin'] = {k: v for k, v in origin.items() if k not in authored}
+            updated['editor_layout_origin'] = {
+                k: v for k, v in origin.items() if k not in replace and not is_hud_setting(k)}
     else:
         updated = {**defaults, **{key: old[key] for key in PRESERVE if key in old}}
     # Ice Arrows now controls the Octorok visuals as well.
     updated.pop('classic_octoroks', None)
+    updated.pop('classic_odolwa', None)
     return raw if old == updated else (json.dumps(updated, indent=2) + '\n').encode()
 
 

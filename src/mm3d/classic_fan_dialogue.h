@@ -67,6 +67,48 @@ inline constexpr Line Lines[]{
         "ﻰﻠﻋ ءﺍﻭﺩ ﻰﻟﺇ ﻭﺮﻴﺷ ﺝﺎﺘﺣﺍ\n.ﻚﻌﻣ ﻦﻜﻳ ﻢﻟﻭ ﺎﻧﺎﻜﻳﺇ ﻖﻳﺮﻃ",
         "通往伊卡纳的路上，\n希罗需要药，\n可你身上没有。"}},
     // Tatl and the owl
+    {0x215, {
+        "Vá ao santuário perto do\n[Portão Norte]. A Grande Fada\nestá lá!",
+        "Великая фея живёт\nв святилище у [северных ворот]!",
+        "Znajdziesz Wielką Wróżkę\nw sanktuarium przy\n[północnej bramie]!",
+        "ﺏﺮﻗ ﺢﻳﺮﻀﻟﺍ ﻰﻟﺇ ﺐﻫﺫﺍ\nﺔﻴﻟﺎﻤﺸﻟﺍ ﺔﺑﺍﻮﺒﻟﺍ\n!ﻙﺎﻨﻫ ﺔﻤﻴﻈﻌﻟﺍ ﺔﻴﻨﺠﻟﺍ ﺪﺠﺘﺳ",
+        "去[北门]附近的泉水吧！\n大妖精就在那里！"}},
+    {0x21d, {
+        "Ei, você não vai ao santuário\nda Grande Fada perto do\n[Portão Norte]?",
+        "Эй, ты разве не идёшь\nк святилищу Великой феи\nу [северных ворот]?",
+        "Hej, nie idziesz do sanktuarium\nWielkiej Wróżki przy\n[północnej bramie]?",
+        "ﺢﻳﺮﺿ ﻰﻟﺇ ﺐﻫﺬﺗ ﻦﻟﺃ\nﺏﺮﻗ ﺔﻤﻴﻈﻌﻟﺍ ﺔﻴﻨﺠﻟﺍ\n؟ﺔﻴﻟﺎﻤﺸﻟﺍ ﺔﺑﺍﻮﺒﻟﺍ",
+        "喂，不去[北门]附近的\n大妖精之泉吗？"}},
+    {0x21f, {
+        "O que está fazendo? Leve a\nfada ao santuário perto do\n[Portão Norte]!",
+        "Что ты делаешь? Отнеси фею\nк святилищу у [северных ворот]!",
+        "Co robisz? Zanieś wróżkę\ndo sanktuarium przy\n[północnej bramie]!",
+        "ﺔﻴﻨﺠﻟﺍ ﺬﺧ ؟ﻞﻌﻔﺗ ﺍﺫﺎﻣ\nﺏﺮﻗ ﺢﻳﺮﻀﻟﺍ ﻰﻟﺇ\n!ﺔﻴﻟﺎﻤﺸﻟﺍ ﺔﺑﺍﻮﺒﻟﺍ",
+        "你在干什么？快把妖精\n送到[北门]附近的泉水去！"}},
+    {0x224, {
+        "A porta da Clock Tower\nsó abre uma vez por ano,\nà [meia-noite] da véspera\ndo carnaval.",
+        "Дверь Часовой башни\nоткрывают раз в год,\nв [полночь] накануне карнавала.",
+        "Drzwi Zegarowej Wieży\notwierają się raz w roku,\no [północy] w przeddzień\nkarnawału.",
+        "ﺔﻋﺎﺴﻟﺍ ﺝﺮﺑ ﺏﺎﺑ ﺢﺘﻔﻳ\nﻂﻘﻓ ﺔﻨﺴﻟﺍ ﻲﻓ ﺓﺮﻣ\nﻞﻴﻠﻟﺍ ﻒﺼﺘﻨﻣ ﺪﻨﻋ\n.ﻥﺎﺟﺮﻬﻤﻟﺍ ﺔﻴﺸﻋ",
+        "时钟塔的大门一年只开一次，\n就在嘉年华前夜的[午夜]！"}},
+    {0x230, {
+        "Agora vamos às [montanhas]!\nTemos que deter o Skull Kid!",
+        "Теперь в [горы]! Надо\nостановить Скулл Кида!",
+        "Teraz w [góry]! Musimy\npowstrzymać Skull Kida!",
+        "!ﻝﺎﺒﺠﻟﺍ ﻰﻟﺇ ﻪﺠﺘﻨﻟ\n!ﺔﻤﺠﻤﺠﻟﺍ ﻰﺘﻓ ﻑﺎﻘﻳﺇ ﺎﻨﻴﻠﻋ",
+        "接下来去[山里]！\n得想办法阻止骷髅小子！"}},
+    {0x23c, {
+        "Estão todos empilhados\nuns sobre os outros?",
+        "Они что, все сложены\nдруг на друге?",
+        "Czy one są ułożone\njedno na drugim?",
+        "ﺔﺳﺪﻜﻣ ﻲﻫ ﻞﻫ\n؟ﺎﻬﻀﻌﺑ ﻕﻮﻓ",
+        "这些是叠在一起的吗？"}},
+    {0x244, {
+        "Lembra? Você é um Deku.\nQue tal usar essa [Flor Deku]?",
+        "Ты же деку! Почему бы тебе\nне использовать [цветок Деку]?",
+        "Jesteś Deku, pamiętasz?\nMoże użyjesz [Kwiatu Deku]?",
+        "!ﻮﻜﻳﺩ ﻚﻧﺃ ﺮﻛﺬﺗ\nﻡﺍﺪﺨﺘﺳﺍ ﺏﺮﺟ\n!ﻮﻜﻳﺩ ﺓﺮﻫﺯ",
+        "别忘了，你现在是德库！\n要不要试试那朵[德库花]？"}},
     {0x251, {
         "Nossa! Que [roda-d'água]\nenorme!",
         "Ух ты! Какое огромное\n[водяное колесо]!",

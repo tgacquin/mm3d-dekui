@@ -11,6 +11,49 @@ DEST = Path(__file__).resolve().parents[2] / 'src/mm3d/fan'
 BOSSES = ('odoruwa', 'goat', 'gujorg', 'twinmold', 'majora_mask', 'majora_avatar', 'majora_demon')
 
 
+# The art kit predates the directional pictograms. Keep these overrides in
+# the import step so rebuilding the pack preserves them. Arabic is stored in
+# visual order, like the rest of the kit.
+CONTROL_LINES = {
+    'pt-BR': ('Aperte o {Stick} direito\npara mirar.',
+              'Aperte {Down} para usar a\nmáscara. Aperte de novo\npara voltar ao normal.',
+              'inferior direito. Aperte o\n{Stick} esquerdo para exibi-lo\nou ocultá-lo.'),
+    'pl': ('Wciśnij prawą {Stick},\nby celować.',
+           'Naciśnij {Down}, by założyć\nmaskę. Naciśnij ponownie,\nby ją zdjąć.',
+           'prawej. Wciśnij lewą {Stick}, by\nją ukryć lub pokazać.'),
+    'ru': ('Нажми правый {Stick}, чтобы\nприцелиться.',
+           'Нажми {Down}, чтобы надеть\nмаску. Нажми ещё раз,\nчтобы снять её.',
+           'Нажми левый {Stick}, чтобы\nскрыть или показать её.'),
+    'ar': ('.ﺐﻳﻮﺼﺘﻠﻟ ﻰﻨﻤﻴﻟﺍ {Stick} ﻂﻐﺿﺍ',
+           '.ﻉﺎﻨﻘﻟﺍ ﺀﺍﺪﺗﺭﻻ {Down} ﻂﻐﺿﺍ\n.ﻚﺘﻌﻴﺒﻄﻟ ﺓﺩﻮﻌﻠﻟ ﺍﺩﺪﺠﻣ ﻂﻐﺿﺍ',
+           'ﻭﺃ ﺎﻫﺭﺎﻬﻇﻹ ﻯﺮﺴﻴﻟﺍ {Stick} ﻂﻐﺿﺍ\n.ﺎﻬﺋﺎﻔﺧﺇ'),
+    'zh-Hans': ('按下右{Stick}取景。',
+                '按{Down}戴上面具。\n再按一次即可恢复原状。',
+                '按下左{Stick}即可显示或隐藏。'),
+}
+
+
+def control_glyphs(entries, language):
+    from single_screen_text import decode, encode, markup
+    aim, mask, minimap = CONTROL_LINES[language]
+    for mid, line in [('0043', aim), ('09e3', aim), ('0078', mask), ('1d18', minimap)]:
+        variant = 'Standard' if mid == '0078' else 'Stick click'
+        tokens = decode(base64.b64decode(entries[mid][variant]))
+        if mid in ('0043', '09e3'):
+            start = tokens.index((41, 10) if mid == '0043' else (1,)) + 1
+            end = max(i for i, t in enumerate(tokens[:tokens.index((37, 1))]) if t == (1,))
+        elif mid == '0078':
+            start = max(i for i, t in enumerate(tokens) if t == (2,)) + 2
+            end = tokens.index((49, 0), start)
+        else:
+            start = tokens.index((1,), tokens.index((2,))) + 1
+            end = tokens.index((49, 1), start)
+        if not all(isinstance(t, str) or t == (1,) for t in tokens[start:end]):
+            raise ValueError(f'Unexpected control in {language} {mid}')
+        tokens[start:end] = markup(line)
+        entries[mid][variant] = base64.b64encode(encode(tokens)).decode('ascii')
+
+
 def regional_boss_titles(root):
     # Match the source card, including art shared by several cartridges.
     languages = ('usen', 'uses', 'usfr', 'euen', 'eues', 'eufr', 'eude', 'euit')
@@ -69,6 +112,7 @@ def build(root):
             assert row['variant'] not in variants
             variants[row['variant']] = row['payload']
         assert sum(map(len, entries.values())) == 319
+        control_glyphs(entries, lang)
         (folder / 'dialogue.json').write_text(json.dumps(entries, indent=1, sort_keys=True) + '\n')
         art = root / 'Artwork' / lang
         for sheet in boxes:

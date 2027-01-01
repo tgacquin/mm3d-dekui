@@ -132,6 +132,7 @@ struct RupeeBounceMotion {
 struct Options {
     Layout authored, player;
     float opacity = 1, banner_darkness = 0;
+    float time_banner_height = 1, time_banner_text_scale = 1;
     float magic_border_scale = 1;
     bool hide_minimap = false, hide_menu_prompts = false, mirror_item_buttons = true;
     bool use_n64_clock = false, animate_clock = false, bounce_rupees = false;
@@ -164,6 +165,7 @@ inline void Reset(Options& o, bool player) {
 }
 
 inline std::atomic<float> opacity{1.f}, banner_darkness{0.f}, banner_y{0.f};
+inline std::atomic<float> time_banner_height{1.f}, time_banner_text_scale{1.f};
 inline std::atomic<float> textbox_y{0.f}, textbox_scale{1.f};
 
 inline float BannerY() {
@@ -273,6 +275,8 @@ inline void ApplyResolved(const Options& o, const Layout& l, float reference_sca
     HudSampling::active.store(o.filtering, std::memory_order_relaxed);
     opacity = Unit(o.opacity, 1.f);
     banner_darkness = Unit(o.banner_darkness, 0.f);
+    time_banner_height = std::clamp(o.time_banner_height, .5f, 1.f);
+    time_banner_text_scale = std::clamp(o.time_banner_text_scale, .5f, 1.5f);
     hide_menu_prompts = o.hide_menu_prompts;
     banner_y = l.banner_y;
     textbox_y = l.textbox_y;

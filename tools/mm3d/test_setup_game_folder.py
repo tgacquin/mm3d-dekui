@@ -22,6 +22,7 @@ class GameFolderTests(unittest.TestCase):
             for key,value in defaults.items():
                 if key.startswith(('player_hud_', 'dungeon_map_', 'notebook_')) or key=='minimap_opacity':
                     self.assertEqual(actual[key],value,key)
+            self.assertIs(actual['disable_aim_lock_on'], True)
             self.assertEqual(actual['player_hud_layout_version'],3)
             self.assertEqual(actual['hud_player_layout'],defaults['hud_player_layout'])
             self.assertTrue(actual['hud_authored_layout'])

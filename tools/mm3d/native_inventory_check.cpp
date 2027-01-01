@@ -1651,6 +1651,33 @@ void NativeMenuRateChecks(const char* binary) {
             }
         }
         assert(dispatches == 2 * 2 * 30);
+        // The same page in replay mode takes one full simulation step per
+        // source frame. No 60/75/120 Hz script gating or fractional spin.
+        N::replay_title = true;
+        r[0] = menu;
+        execute(N::Deadline);
+        assert(N::scene == N::Scene::PressStart && r[0] == 2 && !N::Active());
+        assert(C::ReplayEnabled() && C::PresentPairs() && N::RefreshMultiplier() == 1);
+        execute(N::StartupLayout);
+        assert(std::bit_cast<float>(fp[16]) == 1.f / 30);
+        r[4] = actor;
+        execute(N::LogoTracks);
+        assert(std::bit_cast<float>(m.words.at(track + 0x14)) == 1.f);
+        for (unsigned tick = 0; tick < 30; ++tick) {
+            m.words[game + 0x138] = tick;
+            r[6] = r[7] = game;
+            r[0] = 2;
+            r[1] = menu;
+            execute(N::TitleScript);
+            assert(r[2] == m.words.at(menu + 8));
+            execute(N::TitleActor);
+            assert(r[2] == 0x41d9d0);
+        }
+        m.words[menu] = 0x63a550;
+        r[0] = menu;
+        execute(N::Deadline);
+        assert(N::Active() && !C::ReplayEnabled() && !C::PresentPairs() && r[0] == 1);
+        N::replay_title = false;
         m.words[menu] = 0;
         r[0] = menu;
         execute(N::Deadline);
@@ -2203,6 +2230,27 @@ void BannerChecks(){
         assert(*m.Read(p+0x134)==before.at(p+0x134));
     }
     hook.End(m);assert(m.words==before);
+    // Test each control independently, including the two endpoints and widescreen.
+    B::Apply({});
+    for (bool wide : {false, true}) for (float height : {.5f, .7f, 1.f})
+        for (float scale : {.5f, 1.f, 1.5f}) {
+            MM3D::HudAdjustments::Options options;
+            options.time_banner_height = height;
+            options.time_banner_text_scale = scale;
+            MM3D::HudAdjustments::Apply(options);
+            hook.Begin(m, layout, wide);
+            const auto at = [&](U32 addr) { return std::bit_cast<float>(*m.Read(addr)); };
+            const auto y = [&](U32 node, float v) { return at(node+0xf4)*v + at(node+0xfc); };
+            assert(std::abs(y(panes[1],75) - (120-45*height)) < .0001f);
+            assert(std::abs(y(panes[1],165) - (120+45*height)) < .0001f);
+            assert(std::abs(y(texts[1],120) - 120) < .0001f);
+            assert(std::abs(at(texts[1]+0xe0)*200 + at(texts[1]+0xec) - 200) < .0001f);
+            assert(at(texts[1]+0xe0) == scale && at(texts[1]+0xf4) == scale);
+            assert(y(panes[0],75) == 75 && y(texts[0],66) == 66);
+            hook.End(m);
+            assert(m.words == before);
+        }
+    B::Apply(o);
     MM3D::HudAdjustments::Options hud;hud.banner_darkness=.5f;hud.player.banner_y=24;MM3D::HudAdjustments::Apply(hud);
     hook.Begin(m,layout,false);
     for(unsigned i=0;i<panes.size();++i) {
@@ -2210,7 +2258,7 @@ void BannerChecks(){
         assert(std::abs(std::bit_cast<float>(*m.Read(pane+0x128))-(i?.48f:.24f))<.0001f);
         assert(*m.Read(pane+0x134)==before.at(pane+0x134));
         const float offset=i?0.f:24.f;
-        assert(std::abs(std::bit_cast<float>(*m.Read(pane+0xfc))-((i?72.f:66.f)*(1.f-1.5f)+offset))<.0001f);
+        assert(std::abs(std::bit_cast<float>(*m.Read(pane+0xfc))-((i?120.f:66.f)*(1.f-1.5f)+offset))<.0001f);
         assert(std::abs(std::bit_cast<float>(*m.Read(texts[i]+0xfc))-((i?120.f:66.f)*(1.f-.8f)+offset))<.0001f);
     }
     hook.End(m);assert(m.words==before);MM3D::HudAdjustments::Apply({});

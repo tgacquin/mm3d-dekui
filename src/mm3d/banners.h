@@ -141,8 +141,12 @@ struct Hook {
         constexpr const char* anim_names[]{"mapTelop_anim", "timeTelop_anim"};
         for (unsigned i = 0; i < 2; ++i) {
             const auto& a = parts[i];
-            const Banner p{a.height.load(), a.y.load(),      a.text_scale.load(),
-                           a.text_x.load(), a.text_y.load(), a.brightness.load()};
+            Banner p{a.height.load(), a.y.load(),      a.text_scale.load(),
+                     a.text_x.load(), a.text_y.load(), a.brightness.load()};
+            if (i == 1) {
+                p.height *= HudAdjustments::time_banner_height.load();
+                p.text_scale *= HudAdjustments::time_banner_text_scale.load();
+            }
             for (float v : {p.height, p.y, p.text_scale, p.text_x, p.text_y, p.brightness})
                 if (!std::isfinite(v))
                     return;
@@ -153,7 +157,9 @@ struct Hook {
             const auto letters = helper.Child(memory, text, text_names[i]);
             if (!pane || !letters)
                 return;
-            const float sx = wide ? 16.f / 15.f : 1.f, anchor_y = i ? 72.f : 66.f;
+            // Both time panes use the center of the 400 x 240 HUD. Apply
+            // placement offsets after scaling so neither edge anchors the resize.
+            const float sx = wide ? 16.f / 15.f : 1.f, anchor_y = i ? 120.f : 66.f;
             const float y = p.y + (i == 0 ? HudAdjustments::BannerY() : 0);
             std::vector<U32> seen;
             if (!helper.helper.Transform(
@@ -175,9 +181,9 @@ struct Hook {
                     return;
             }
             seen.clear();
-            const float text_anchor_x = i ? 200.f : 40.f, text_anchor_y = i ? 120.f : 66.f;
+            const float text_anchor_x = i ? 200.f : 40.f;
             float tx = p.text_x - text_anchor_x * p.text_scale,
-                  ty = text_anchor_y * (1 - p.text_scale) + y + p.text_y;
+                  ty = anchor_y * (1 - p.text_scale) + y + p.text_y;
             if (i == 0 && settled_location_text) {
                 // mapTelop_display moves the text group from (5,5) to (0,0).
                 // Remove that displacement in world space, keeping glyph layout

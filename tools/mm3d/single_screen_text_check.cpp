@@ -76,19 +76,21 @@ int main(int argc,char** argv) {
         for(bool clicks:{false,true})for(unsigned mode:{3u,2u,1u,0u}) {
             enabled=true; MM3D::StickControls::Configure(clicks);
             Swap::start_select=mode&1; Swap::shoulders=mode&2;
-            for(U32 id:{0x003eu,0x0043u,0x09e3u,0x170du,0x026bu,0x033fu,0x1d18u,0x0050u,0x0737u,0x1796u}) {
+            for(U32 id:{0x003eu,0x0043u,0x0078u,0x09e3u,0x170du,0x026bu,0x033fu,0x1d18u,0x0050u,0x0737u,0x1796u}) {
                 const auto entry=m.Entry(id), at=*m.Read(entry+12), size=*m.Read(entry+16);
                 assert(Apply(m,Memory::Self,id));
                 std::string_view text(reinterpret_cast<const char*>(m.data.data()+at),size);
                 if(id==0x003e || id==0x026b)assert(text.find(mode&1?"START":"SELECT")!=text.npos);
-                if(id==0x170du) {
-                    assert(text.find(clicks?"R3":(mode&2)?"L":"ZL")!=text.npos);
-                    assert(text.find(std::string_view("\x25\0\x20\0",4))==text.npos);
+                const auto icon = [&](char code) {
+                    const char op[] = {0x25, 0, code, 0};
+                    return text.find(std::string_view(op, 4)) != text.npos;
+                };
+                if(id==0x170du || id==0x0043u || id==0x09e3u) {
+                    assert(icon(clicks ? 17 : 52) && icon(1) && !icon(32));
+                    assert(text.find("R3")==text.npos);
                 }
-                if(id==0x09e3u) {
-                    assert(text.find(clicks?std::string_view("R3"):std::string_view("\x25\0\x34\0",4))!=text.npos);
-                    assert(text.find("ZR3")==text.npos);
-                }
+                if(id==0x0078u) assert(icon(13));
+                if(id==0x1d18u) assert(icon(17)==clicks);
                 if(id==0x026b) {
                     assert(text.find(std::string_view("\x25\0\x35\0",4))!=text.npos);
                     assert((text.find(std::string_view("\x25\0\x34\0",4))!=text.npos)==clicks);
@@ -99,7 +101,7 @@ int main(int argc,char** argv) {
             }
         }
         enabled=false;
-        for(U32 id:{0x003eu,0x0043u,0x09e3u,0x170du,0x026bu,0x033fu,0x1d18u})
+        for(U32 id:{0x003eu,0x0043u,0x0078u,0x09e3u,0x170du,0x026bu,0x033fu,0x1d18u})
             assert(Apply(m,Memory::Self,id));
         assert(m.data==original);
         enabled=true;MM3D::StickControls::Configure(false);

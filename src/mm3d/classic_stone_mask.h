@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include "mm3d/classic_tatl.h"
 
 namespace MM3D::ClassicStoneMask {
 
@@ -12,6 +13,8 @@ inline std::atomic_bool requested{}, enabled{};
 struct Patch {
     U32 pc, original, replacement;
 };
+
+constexpr U32 HintPC = 0x571f58;
 
 // Both of the fortress placements use this same initialization function.
 // Select the road for both states, then let Shiro choose his usual animation
@@ -24,7 +27,7 @@ constexpr Patch Patches[]{
     {0x569e88, 0xe3a0100b, 0xea000023}, // B 0x569f1c
     // B to the ordinary no-hint return. Never queue Shiro's 0x027c or
     // set Tatl's target. The Lens, talk and healed paths precede this.
-    {0x571f58, 0xe5950024, 0xea000015},
+    {HintPC, 0xe5950024, 0xea000015},
 };
 
 template <class Memory>
@@ -45,8 +48,13 @@ bool CodeMatches(Memory& memory) {
 template <class Memory>
 U32 Instruction(Memory& memory, U32 pc, U32 word) {
     for (const auto& patch : Patches)
-        if (pc == patch.pc && word == patch.original && CodeMatches(memory))
-            return patch.replacement;
+        if (pc == patch.pc && word == patch.original) {
+            // Classic Tatl alone leaves Shiro in the fortress. Classic Stone Mask
+            // also skips the hint because its trigger uses fortress coordinates.
+            if (!enabled && !(pc == HintPC && ClassicTatl::enabled))
+                return word;
+            return CodeMatches(memory) ? patch.replacement : word;
+        }
     return word;
 }
 } // namespace MM3D::ClassicStoneMask

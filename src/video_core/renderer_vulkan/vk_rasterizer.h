@@ -109,6 +109,7 @@ public:
 #ifdef ENABLE_MM3D_PRESENTATION
     void EndGuestFrame() override;
     const auto& RatePlan() const {return frame_rate_plan;}
+    bool MonochromeMidpoint() const { return midpoint_flashback.monochrome; }
     MM3D::PromptLayer* SampleLayer(unsigned slot,bool hud) const {
         if (slot) {
             const auto& sample = extra_samples.at(slot - 1)[hud];
@@ -220,6 +221,7 @@ private:
     std::optional<u64> midpoint_world_frame;
     std::optional<u64> midpoint_opaque_world_frame;
     std::optional<u64> midpoint_stencil_frame;
+    MM3D::CameraMidpoint::Flashback midpoint_flashback;
     bool midpoint_hud_failed{}, midpoint_frame_interpolated{};
     std::array<u64,6> midpoint_rejection_logged{};
     std::array<u64,2> midpoint_transfer_logged{};

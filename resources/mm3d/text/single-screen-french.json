@@ -20,7 +20,7 @@
       "id": "0043",
       "start": "Touchez ",
       "text": "Appuyez sur {ZL} pour viser.\nAppuyez sur {A} pour prendre\nune photo.",
-      "stick_click_text": "Appuyez sur le stick droit\npour viser, puis sur {A}\npour prendre une photo."
+      "stick_click_text": "Appuyez sur le {Stick} droit\npour viser, puis sur {A}\npour prendre une photo."
     },
     {
       "id": "0078",
@@ -30,7 +30,7 @@
     {
       "id": "0078",
       "start": "Touchez l'icône",
-      "text": "Appuyez sur Bas sur la croix\ndirectionnelle pour porter\nce masque."
+      "text": "Appuyez sur {Down} pour porter\nce masque."
     },
     {
       "id": "0078",
@@ -78,7 +78,7 @@
       "id": "09e3",
       "start": " Touche ",
       "text": "\nAppuie sur {ZL} pour viser,\npuis sur {A} pour prendre une photo.",
-      "stick_click_text": "\nAppuie sur R3 pour viser,\npuis sur {A} pour prendre une photo."
+      "stick_click_text": "\nAppuie sur le {Stick} droit\npour viser, puis sur {A}\npour prendre une photo."
     },
     {
       "id": "0e9b",
@@ -94,7 +94,7 @@
       "id": "1d18",
       "start": "Tu peux ",
       "text": "La mini-carte est en bas\nà droite. {ZR} + SELECT permet\nde l'afficher ou de la masquer.",
-      "stick_click_text": "La mini-carte est en bas à droite.\nAppuyez sur le stick gauche\npour l'afficher ou la masquer."
+      "stick_click_text": "La mini-carte est en bas\nà droite. Appuie sur le {Stick}\ngauche pour l'afficher\nou la masquer."
     },
     {
       "id": "1d18",

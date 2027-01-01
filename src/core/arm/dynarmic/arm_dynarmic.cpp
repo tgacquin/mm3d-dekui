@@ -34,6 +34,12 @@
 #include "mm3d/fast_time.h"
 #include "mm3d/camera_live.h"
 #include "mm3d/camera_midpoint.h"
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+#include <cstdlib>
+#include "common/file_util.h"
+#include "mm3d/hold_up_preview.h"
+#include "mm3d/ocarina_preview.h"
+#endif
 #include "mm3d/link_pose_capture.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/minimap.h"
@@ -360,6 +366,13 @@ public:
     MM3D::Banners::Hook banner_hook;
     MM3D::NativeItemPresent::Hook item_present_hook;
     MM3D::NativeStartup::Hook startup_hook;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    MM3D::HoldUpPreview::Hook hold_up_preview;
+    bool ocarina_preview = [] {
+        const char* sd = std::getenv("DEKUI_OCARINA_PREVIEW_SD");
+        return sd && *sd && sd == FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir);
+    }();
+#endif
     MM3D::LinkPoseCapture::Hook link_pose_hook;
     MM3D::NativeStartup::PressHook press_hook;
     MM3D::NativeStartup::LoadingIconHook loading_icon_hook;
@@ -464,7 +477,7 @@ public:
         if(instruction&&MM3D::BottleHealing::Instruction(vaddr,*instruction)!=*instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
             const auto process=parent.system.Kernel().GetCurrentProcess();
-            if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::BottleHealing::CodeMatches(code))
+            if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::BottleHealing::CodeMatches(code, vaddr))
                 return MM3D::BottleHealing::Instruction(vaddr,*instruction);
         }
         if(instruction&&MM3D::DeathPenalties::Instruction(vaddr,*instruction)!=*instruction) {
@@ -608,6 +621,14 @@ public:
                 MM3D::ClassicBomberGlide::CodeMatches(code) && MM3D::ClassicSaving::CodeMatches(code))
                 return MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction);
         }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (instruction && MM3D::HoldUpPreview::Instruction(vaddr, *instruction) != *instruction) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::HoldUpPreview::CodeMatches(memory))
+                return MM3D::HoldUpPreview::Instruction(vaddr, *instruction);
+        }
+#endif
         if (instruction && MM3D::ClassicKoume::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
             const auto process = parent.system.Kernel().GetCurrentProcess();
@@ -851,7 +872,7 @@ public:
                     return patched;
             }
         }
-        if (instruction && MM3D::ClassicStoneMask::enabled) {
+        if (instruction) {
             const auto patched = MM3D::ClassicStoneMask::Instruction(memory, vaddr, *instruction);
             if (patched != *instruction) {
                 const auto process = parent.system.Kernel().GetCurrentProcess();
@@ -1212,8 +1233,17 @@ public:
                       MM3D::StickControls::PadSVC && MM3D::StickControls::PadSVC < MM3D::StickControls::MapSVC);
         if (swi >= MM3D::NativeMenuRate::FirstSVC &&
             swi < MM3D::NativeMenuRate::FirstSVC + MM3D::NativeMenuRate::Sites.size()) {
-            if(swi==MM3D::NativeMenuRate::FirstSVC+MM3D::NativeMenuRate::Deadline)
+            if(swi==MM3D::NativeMenuRate::FirstSVC+MM3D::NativeMenuRate::Deadline) {
                 MM3D::GameControls::Update(memory);
+                // DayTelop can leave gameplay without another Play_Draw or HUD pass.
+                if (MM3D::ScreenShrink::presentation_scale.load() == 0.f) {
+                    struct Guest {
+                        Memory::MemorySystem& memory;
+                        auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+                    } guest{memory};
+                    MM3D::ScreenShrink::Update(guest);
+                }
+            }
             MM3D::NativeMenuRate::Execute(swi - MM3D::NativeMenuRate::FirstSVC, memory,
                                           parent.jit->Regs(), parent.jit->ExtRegs(), file_select_hook.active);
             return;
@@ -1405,8 +1435,15 @@ public:
             MM3D::MinimapShortcut::Handle(guest,parent.jit->Regs());
             return;
         }
-        if(swi>=MM3D::BottleHealing::FirstSVC&&swi<MM3D::BottleHealing::FirstSVC+MM3D::BottleHealing::PCs.size()) {
+        if (swi == MM3D::BottleHealing::TempleSVC ||
+            (swi >= MM3D::BottleHealing::FirstSVC &&
+             swi < MM3D::BottleHealing::FirstSVC + MM3D::BottleHealing::PCs.size())) {
             struct GuestMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
+            if (swi == MM3D::BottleHealing::TempleSVC) {
+                MM3D::BottleHealing::ApplyTemple(guest, parent.jit->Regs(),
+                                                MM3D::BottleHealing::temple_fairy_hearts.load());
+                return;
+            }
             MM3D::BottleHealing::Apply(guest,parent.jit->Regs(),swi-MM3D::BottleHealing::FirstSVC,
                 MM3D::BottleHealing::red_hearts.load(),MM3D::BottleHealing::blue_hearts.load(),
                 MM3D::BottleHealing::fairy_hearts.load());
@@ -1520,6 +1557,37 @@ public:
                                              swi - MM3D::ClassicBomberGlide::FirstSVC);
             return;
         }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (swi >= MM3D::HoldUpPreview::FirstSVC &&
+            swi < MM3D::HoldUpPreview::FirstSVC + MM3D::HoldUpPreview::Sites.size()) {
+            if (ocarina_preview && swi == MM3D::HoldUpPreview::FirstSVC &&
+                MM3D::OcarinaPreview::Start(memory, parent.jit->Regs())) {
+                ocarina_preview = false;
+                return;
+            }
+            namespace Preview = MM3D::HoldUpPreview;
+            const auto site = swi - Preview::FirstSVC;
+            const auto frame = MM3D::guest_frames.load();
+            const auto* item = hold_up_preview.item;
+            const auto start = hold_up_preview.started;
+            const bool textbox = hold_up_preview.textbox;
+            hold_up_preview.Handle(memory, parent.jit->Regs(), parent.jit->ExtRegs(), site, frame);
+            if (!textbox && hold_up_preview.textbox) {
+                LOG_INFO(Core_ARM11, "Item preview '{}' opened pickup text after {} frames",
+                         hold_up_preview.item->name, frame - start);
+            }
+            if (item && !hold_up_preview.item) {
+                const auto result = Preview::phase.load();
+                if (result == Preview::Phase::Blocked || result == Preview::Phase::NoModel) {
+                    LOG_WARNING(Core_ARM11, "Item preview '{}' ended after {} frames ({})",
+                                item->name, frame - start,
+                                result == Preview::Phase::Blocked ? "returned to idle" :
+                                textbox ? "no model" : "no textbox");
+                }
+            }
+            return;
+        }
+#endif
         if (swi >= MM3D::ClassicKoume::FirstSVC &&
             swi < MM3D::ClassicKoume::FirstSVC + std::size(MM3D::ClassicKoume::Sites)) {
             classic_koume_hook.Handle(memory, parent.jit->Regs(), swi - MM3D::ClassicKoume::FirstSVC,
@@ -2725,6 +2793,9 @@ public:
                     &aim_view,MM3D::guest_frame_time_us.load());
             // Publish may first call a second wall test for a scaled view.
             // Sample the final eye only when it is ready for View_LookAt.
+            if (regs[15] == site.look_at)
+                MM3D::DekuAimFade::Publish(tick, MM3D::LinkPoseCapture::interpolation_generation.load(),
+                                           DekuFade(guest, regs));
             if(capture && gameplay_orbit_return.free_view && (*gameplay_orbit_return.owner)[0]==regs[4] && regs[15]==site.look_at) {
                 const auto [cam,player,form,scene]=*gameplay_orbit_return.owner;
                 Vec eye,at;

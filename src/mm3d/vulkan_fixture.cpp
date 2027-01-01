@@ -530,7 +530,7 @@ void main() { color=sampleTexUnit0(); }
         device.updateDescriptorSets(vk::WriteDescriptorSet{.dstSet=set,.dstBinding=0,.descriptorCount=1,
             .descriptorType=vk::DescriptorType::eCombinedImageSampler,.pImageInfo=&texture},{});
     }
-    for(int test=0;test<(photo_only?5:6);++test) {
+    for(int test=0;test<(photo_only?5:9);++test) {
         MM3D::Atlas::Uniforms mask;
         const bool particles=photo_only && test>=2;
         if(particles) {
@@ -561,6 +561,8 @@ void main() { color=sampleTexUnit0(); }
                 mask.hud.shape[0]={1,2,13,15};
                 mask.hud.shape[1]={.25f,.5f,0,0};
             }
+            if(test==6 || test==7)
+                mask.info[3]=(test==6 ? 128 : 255) << MM3D::Atlas::DekuFadeShift;
             if(test<3) MM3D::Atlas::Add(mask,{.125f,.125f,.375f,.375f});
             mask.info[1]=test==1;
         }
@@ -584,6 +586,14 @@ void main() { color=sampleTexUnit0(); }
         command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,vk::PipelineStageFlagBits::eHost,{},readable,{},{});
         command.end();queue.submit(vk::SubmitInfo{.commandBufferCount=1,.pCommandBuffers=&command});queue.waitIdle();
         const auto* pixels=static_cast<unsigned char*>(device.mapMemory(*read_mem,0,1024));
+        if(test>=6) {
+            int covered=0;
+            for(int i=0;i<256;++i) covered+=pixels[i*4+3]!=0;
+            device.unmapMemory(*read_mem);
+            Require(test==6 ? std::abs(covered-128)<=8 : covered==(test==7 ? 0 : 256),
+                    "Deku fade has half coverage, clears fully and leaves the next draw visible");
+            continue;
+        }
         const int lo=test==2 ? 4 : 2,hi=test==2 ? 12 : 6;
         for(int y=0;y<16;++y) for(int x=0;x<16;++x) {
             bool visible=x>=lo && x<hi && y>=lo && y<hi;

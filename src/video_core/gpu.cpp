@@ -105,6 +105,7 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
 GPU::~GPU() {
 #ifdef ENABLE_MM3D_PRESENTATION
     MM3D::NativeMenuRate::scene = MM3D::NativeMenuRate::Scene::Other;
+    MM3D::NativeMenuRate::replay_title = false;
 #endif
 }
 

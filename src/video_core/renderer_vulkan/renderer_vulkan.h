@@ -153,6 +153,7 @@ private:
 #ifdef ENABLE_MM3D_PRESENTATION
     vk::Pipeline prompt_pipeline{};
     vk::Pipeline midpoint_pipeline{};
+    vk::Pipeline flashback_pipeline{};
 #endif
     std::array<vk::ShaderModule, PRESENT_PIPELINES> present_shaders;
     std::array<vk::Sampler, 2> present_samplers;

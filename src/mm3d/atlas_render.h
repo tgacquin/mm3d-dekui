@@ -119,6 +119,7 @@ inline bool Overlaps(const Uniforms& a, const Uniforms& b) {
     return false;
 }
 
+inline constexpr int DekuFadeShift = 22; // Eight bits of screen-door coverage.
 inline constexpr int PhotoFrameMask = 32768;
 inline constexpr int FireArrowMask = 1 << 19, IceArrowMask = 1 << 20, NotebookFlagMask = 1 << 21;
 
@@ -129,6 +130,13 @@ inline std::string Shader(std::string source) {
     if (block == std::string::npos || main == std::string::npos)
         throw std::runtime_error("Atlas shader interface changed");
     source.insert(main + 13, R"(
+    // Use the same screen-space pattern for every layer of Deku's model.
+    // Discard also leaves depth clear for the bubble and the scene behind him.
+    int dekuFade = (mm3d_atlas_info.w >> 22) & 255;
+    if (dekuFade != 0) {
+        float noise = fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(.06711056, .00583715))));
+        if (noise < float(dekuFade) / 255.) discard;
+    }
     // Only the gradient rim has colored vertices. A black backdrop can
     // share this draw and should remain visible behind the fading picture.
     if ((mm3d_atlas_info.w & 32768) != 0 && any(greaterThan(primary_color.rgb,vec3(0.))) &&

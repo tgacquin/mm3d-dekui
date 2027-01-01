@@ -70,7 +70,7 @@ A custom fork of Azahar is used as the backing engine.
 - Optional harder Swordsman's School. On the expert course, each pair of logs stays up for 4 seconds instead of 6. The one-second gap between pairs stays the same.
 - **Difficulty → Harder minigames → Doggy Racetrack** shuffles the dogs' speed profiles each race. The Mask of Truth still tells you each dog's condition. First pays triple, second pays double, third returns your bet, and fourth or worse loses it. Finish first and win at least 150 Rupees for the bonus prize.
 - **Difficulty → Harder minigames → Treasure Chest Shop** gives you 35 seconds to open the chest instead of 45. The change applies from the next round.
-- Difficulty options (damage multiplier with an optional override for direct boss hits, a 5-rupee cap on repeat chest rewards after a time reset, adjustable red potion, blue potion, and bottled fairy healing, independent 0–100% drop rates for rupees, ammo, hearts, and magic (100% is normal), optional fairy drop removal, rupee loss or moon crash on death, and 2×/3× purchase prices)
+- Difficulty options (damage multiplier with an optional override for direct boss hits, a 5-rupee cap on repeat chest rewards after a time reset, adjustable red potion, blue potion, bottled fairy, and temple Stray Fairy healing, independent 0–100% drop rates for rupees, ammo, hearts, and magic (100% is normal), optional fairy drop removal, rupee loss or moon crash on death, and 2×/3× purchase prices)
 - Widescreen and adjustable gameplay and cutscene field of view
 - References in text to the bottom screen and other 3DS specific features have been replaced with any new controls for a more console-like experience
 - Correct rupee sounds for HLE audio (for the first time through a 3DS emulator!)
@@ -136,6 +136,8 @@ Press **F1** in game to open settings, including controls, graphics, and Restora
 - **RecompLauncher.** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
 **Use the USA Rev 1 dump to continue a 1.1.0 save.** European and Japanese editions each use a separate save archive. Keep each region in its own game folder.
+
+Upgrading from 2.0.0 applies the new HUD layout and appearance once. Setup backs up your previous settings under `user/setup/resource-upgrade-backup-*/backup/config/mm3d-local/presentation.json`. You can customize the HUD again in **F1 → HUD**. Future launches keep your changes.
 
 On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, including positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume return to their release defaults. Save slots, classic checkpoints, HD pictographs, and texture packs are preserved when you update your existing installation.
 

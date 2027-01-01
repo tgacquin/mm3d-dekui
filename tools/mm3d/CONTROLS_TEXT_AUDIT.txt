@@ -19,14 +19,15 @@ Controls (Controls > Use stick-click controls)
   second. Earlier testing used the reverse assignment; this supersedes it.
 
 Language and prompt changes
-- English, French and Spanish each have optional variants for 0043 (camera),
-  026b (item assignment/use), and 1d18 (minimap). Other message IDs retain their
-  existing single-screen wording. The complete legacy inventory follows below.
+- Camera pickup 0043, boat cruise 09e3 and minimap 1d18 use the Circle Pad
+  glyph (17) with a localized direction and a press instruction. Gear 170d
+  uses the same convention on the stock archives. With clicks off the camera
+  glyph follows the shoulder swap. Item assignment remains in 026b.
 - Runtime accepts original, legacy and stick-layout hashes, and can switch
   in either direction on message open. Disabling single-screen instructions
   restores original text. No native GMSG assets are modified.
-- Camera/minimap instructions explicitly say to press the right/left stick;
-  the movement-stick glyph is not repurposed to mean a click.
+- Deku Mask 0078 uses D-pad Down (13). Ocarina 004c uses D-pad Right (12).
+  The inventory below records the earlier wording for comparison.
 - Equip prompts use the native ZL and ZR pictograms beside their localized
   labels. With stick clicks off, they show ZR + X and ZR + Y. Both vertical/horizontal layouts are supported.
 - HUD/editor help agrees with the selected layout.

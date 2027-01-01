@@ -392,12 +392,15 @@ void LayeredFS::Load() {
                     });
             }
             if (MM3D::ClassicTatl::enabled) {
-                auto swamp = load("/scenes/z2_20sichitai_info.zsi", true);
-                if (MM3D::ClassicTatl::SkipSwampTour(swamp.bytes)) {
-                    pending.clear();
-                    pending.push_back(std::move(swamp));
-                    commit();
-                }
+                pending.clear();
+                auto garden = load("/scenes/z2_22dekucity_1_info.zsi", true);
+                if (MM3D::ClassicTatl::SkipPalaceFlightHint(garden.bytes))
+                    pending.push_back(std::move(garden));
+                // Keep the swamp's first-visit scene introduction.
+                auto ledge = load("/scenes/z2_20sichitai_1_info.zsi", true);
+                if (MM3D::ClassicTatl::SkipPondTutorial(ledge.bytes))
+                    pending.push_back(std::move(ledge));
+                commit();
             }
             if (MM3D::ClassicDekuPalace::enabled)
                 patch_dialogue(MM3D::ClassicDekuPalace::RemoveShortcutHint);

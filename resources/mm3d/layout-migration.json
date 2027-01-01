@@ -1,5 +1,5 @@
 {
-  "version": 10,
+  "version": 11,
   "current": {
     "single_screen_text": true,
     "swap_start_select": false,
@@ -46,6 +46,8 @@
     "prop_draw_distance": 1,
     "weaker_enhanced_defense": false,
     "player_hud_banner_darkness": 0,
+    "player_hud_time_banner_height": 1,
+    "player_hud_time_banner_text_scale": 1,
     "red_potion_hearts": 20,
     "blue_potion_hearts": 20,
     "bottled_fairy_hearts": 10,
@@ -906,7 +908,7 @@
   },
   "profile_hashes": {
     "notebook.json": "2eec6780836b0a6ee2d8b413b98d64e6421269224973745a8ec70cc92eca0d40",
-    "presentation.json": "9cde3d27cd4a60ccbdbe87fe5bd2bf196caec9d8a4f95b8e09fc7f566eac75b0"
+    "presentation.json": "aec1bf6909c7a33bc7f9222fefb4e6a4b498e014d95024a423b6b3f6cfe7d000"
   },
   "retired_profiles": {
     "config/mm3d-local/title-screen/version.json": "b88f3593ac34151989590bd439405bced9d76f3ab73b5638f4362d0d26b5f65f",

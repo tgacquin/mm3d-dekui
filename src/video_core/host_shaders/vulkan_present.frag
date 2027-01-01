@@ -20,6 +20,7 @@ layout (push_constant, std140) uniform DrawInfo {
 };
 
 layout (set = 0, binding = 0) uniform sampler2D screen_textures[3];
+layout (constant_id = 0) const bool flashback = false;
 
 vec4 GetScreen(int screen_id) {
 #ifdef ARRAY_DYNAMIC_INDEX
@@ -38,4 +39,12 @@ vec4 GetScreen(int screen_id) {
 
 void main() {
     color = GetScreen(screen_id_l) * opacity;
+    if (flashback) {
+        // Captured PICA MultiplyThenAdd and Dot3_RGB stages, including
+        // 8-bit rounding between them. The final two stages preserve gray.
+        vec3 biased = round(color.rgb * 127.0 + 127.0) / 255.0;
+        vec3 weights = vec3(165.0, 202.0, 142.0) / 255.0;
+        float gray = clamp(4.0 * dot(biased - 0.5, weights - 0.5), 0.0, 1.0);
+        color.rgb = vec3(round(gray * 255.0) / 255.0);
+    }
 }

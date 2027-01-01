@@ -531,6 +531,39 @@ inline bool TransformationFeedback(const Matrix& projection, const Matrix& model
     return Near(projection, p, .00001) && Near(model, m, .00001);
 }
 
+// The Ocarina flashback blends the previous scene over the world, then
+// converts the resulting image to monochrome before drawing any dialogue.
+// Identify both passes by their combiner programs, independent of addresses.
+using CombinerStages = std::array<std::array<std::uint32_t, 5>, 6>;
+constexpr std::array<std::uint32_t, 5> PassThrough{0x0fff0fff, 0, 0, 0xffffffff, 0};
+constexpr CombinerStages FlashbackFeedback{{
+    {0x0eee0ee3, 0, 1, 0x96ffffff, 0},
+    PassThrough, PassThrough, PassThrough, PassThrough, PassThrough,
+}};
+constexpr CombinerStages FlashbackMonochrome{{
+    {0x0e300ee3, 0x200, 0x10008, 0x7f7f7f7f, 0},
+    {0x0eef0eef, 0, 6, 0x7f8ecaa5, 0},
+    {0x0eef0eef, 0, 1, 0xffffffff, 0},
+    {0x0eef0e3f, 0x200, 4, 0xffffffff, 0},
+    PassThrough, PassThrough,
+}};
+
+struct Flashback {
+    std::optional<std::uint32_t> feedback_target;
+    bool monochrome{};
+
+    bool Observe(std::uint32_t target, unsigned width, unsigned height, bool opaque,
+                 const CombinerStages& stages) {
+        const bool convert = feedback_target == target && opaque && width == 512 &&
+                             height == 512 && stages == FlashbackMonochrome;
+        feedback_target.reset();
+        if (!opaque && width == 256 && height == 256 && stages == FlashbackFeedback)
+            feedback_target = target;
+        monochrome |= convert;
+        return convert;
+    }
+};
+
 inline bool NormalizedSceneCopy(bool normalized, bool source_is_scene, bool ortho,
                                 unsigned vertices, unsigned textures, bool opaque, bool stencil) {
     return normalized && source_is_scene && ortho && vertices == 4 && textures == 1 && opaque &&

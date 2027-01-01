@@ -137,8 +137,7 @@ inline std::string PhysicalText(std::string_view source, unsigned mode, size_t c
     return out && out->size() <= capacity ? std::move(*out) : std::string(source);
 }
 
-// Gear message 0x170d. Only replace the inline camera button, preserving the
-// player's localized text, line breaks and separate A (shutter) pictogram.
+// Gear message 0x170d and Ocarina pickup 0x004c.
 struct MessageButton {
     unsigned archive, size, offset;
     std::uint64_t hash;
@@ -152,42 +151,77 @@ inline constexpr MessageButton CameraButtons[]{
 
 inline std::optional<std::string> CameraText(const MessageButton& recipe,
                                              const std::string& current, bool active, bool click) {
-    const auto at = recipe.offset;
-    const auto span = [&](unsigned glyph) {
-        std::string value(1, 0x7f);
-        if (!(at & 1))
-            value.push_back(0);
-        value.append("\x25\0", 2);
-        value.push_back(char(glyph));
-        value.push_back(0);
-        return value;
+    // Rebuild only the first instruction line. The shutter glyph and the
+    // storage limit on the following lines stay in the original language.
+    struct Line {
+        std::string_view before, after, click_before, click_after;
     };
-    const auto native = span(32);
-    const auto replace = [&](std::string_view from,
-                             std::string_view to) -> std::optional<std::string> {
-        if (current.compare(at, from.size(), from) != 0)
-            return {};
-        const auto newline = current.find(char(0x7f), at + from.size());
-        if (newline == current.npos)
-            return {};
-        const auto cmd = (newline + 2) & ~size_t(1);
-        if (current.compare(cmd, 2, "\x01\0", 2) != 0)
-            return {};
-        std::string out = current.substr(0, at);
-        out.append(to);
-        out.append(current, at + from.size(), newline - at - from.size());
-        out.push_back(0x7f);
-        if (out.size() & 1)
-            out.push_back(0);
-        out.append(current, cmd);
-        out.resize(recipe.size, 0);
-        return out;
+    Line line;
+    switch (recipe.archive) {
+    case 2:
+    case 16:
+        line = {"Use it with ", " and snap pictographs", "Press the right ", ", then shoot"};
+        break;
+    case 4:
+    case 64:
+        line = {"Sortez-la avec ", " et appuyez sur", "Pressez le ", " droit, puis"};
+        break;
+    case 8:
+    case 128:
+        line = {"Úsala con ", " y toma luminografías", "Pulsa el ", " derecho y dispara"};
+        break;
+    case 32:
+        line = {"Drücke ", ", um sie zu zücken.", "Drücke den rechten ", "."};
+        break;
+    case 256:
+        line = {"Usalo con ", " e scatta immagini", "Premi ", " destro e scatta"};
+        break;
+    default:
+        return {};
+    }
+    if (current.size() != recipe.size || recipe.offset < line.before.size())
+        return {};
+    const auto start = recipe.offset - line.before.size();
+    const auto instruction = [&](unsigned glyph, std::string_view legacy = {}) {
+        std::string result(glyph == 17 ? line.click_before : line.before);
+        const auto command = [&](char op) {
+            result.push_back(0x7f);
+            if ((start + result.size()) & 1)
+                result.push_back(0);
+            result.push_back(op);
+            result.push_back(0);
+        };
+        if (glyph) {
+            command(0x25);
+            result.push_back(char(glyph));
+            result.push_back(0);
+        } else {
+            result.append(legacy);
+        }
+        result.append(glyph == 17 ? line.click_after : line.after);
+        command(1);
+        return result;
     };
-    const std::string_view button = click ? "R3" : shoulders.load() ? "L" : "ZL";
-    for (const auto from : std::array<std::string_view, 4>{native, "R3", "ZL", "L"}) {
-        const auto restored = replace(from, native);
-        if (restored && Hash(*restored, recipe.size) == recipe.hash)
-            return replace(from, active ? button : std::string_view(native));
+    // ZL follows the shoulder atlas swap. Accept old printed prompts from
+    // save states, but require the reconstructed native message to match.
+    const auto native = instruction(32), shoulder = instruction(52), stick = instruction(17);
+    const auto& desired = !active ? native : click ? stick : shoulder;
+    if (desired.size() > native.size())
+        return {};
+    for (const auto& from : {native, shoulder, stick, instruction(0, "R3"), instruction(0, "ZL"),
+                             instruction(0, "L")}) {
+        if (current.compare(start, from.size(), from) != 0)
+            continue;
+        auto restored = current;
+        restored.replace(start, from.size(), native);
+        if (restored.find_last_not_of('\0') >= recipe.size)
+            return {};
+        restored.resize(recipe.size);
+        if (Hash(restored, recipe.size) != recipe.hash)
+            return {};
+        restored.replace(start, native.size(), desired);
+        restored.resize(recipe.size);
+        return restored;
     }
     return {};
 }

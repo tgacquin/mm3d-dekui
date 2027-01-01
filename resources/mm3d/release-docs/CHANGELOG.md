@@ -5,7 +5,7 @@
 ### Restoration
 
 - **F1 → Restoration** adds **MM3D style**, **Project Restoration**, **Restoration+** and **Classic** presets. Restoration+ now includes **Classic bank location**, **Classic Bomber locations** and **Bombers don't share rumors** where supported. It keeps MM3D’s permanent owl saves and time selector. You can still adjust each checkbox. The single-screen HUD, controls and camera stay in place across presets.
-- **Project Restoration** has 22 switches. The 20 starred options apply after restarting the game. Owl strikes and **Save prompt after the rewind** apply immediately. Every preset keeps the initial rewind confirmation. Classic saving replaces the later save question with an automatic save.
+- **Project Restoration** has 19 switches across Restoration and QOL. The 17 starred options apply after restarting the game. Owl strikes and **Save prompt after the rewind** apply immediately. Every preset keeps the initial rewind confirmation. Classic saving replaces the later save question with an automatic save.
 - **Ice Arrows** now includes Classic Octoroks. Your existing Ice Arrows setting controls both after a restart.
 - With **Activate owl statues with a sword or stick** on, strike each owl once to activate it, then use Talk to save. With it off, use Talk for both.
 - All presets keep the three D-pad mask shortcuts and ZL/ZR ocarina controls. The extra buttons for skipping transformation animations remain optional.
@@ -20,6 +20,8 @@
 - The harder **Town Shooting Gallery** now shuffles the 15 original waves. Octoroks dive one second sooner, and a perfect score is still 50.
 
 ### Languages and HUD
+
+- The first launch after updating applies the new HUD layout and appearance, including the clock and minimap. Setup backs up your previous settings. Later launches keep your edits.
 
 - **Boss titles** under HD text sharpens boss names and subtitles in every supported desktop language.
 - Added experimental desktop support for Japanese Rev 1 cartridges, including Japanese name entry and HD text.

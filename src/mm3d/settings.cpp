@@ -121,6 +121,8 @@ static void Fields(Profile& profile, Field field) {
     field("opacity", hud.opacity, 0, 1);
     field("magic_border_scale", hud.magic_border_scale, 0, MagicBorder::MaxThickness);
     field("banner_darkness", hud.banner_darkness, 0, 1);
+    field("time_banner_height", hud.time_banner_height, .5, 1);
+    field("time_banner_text_scale", hud.time_banner_text_scale, .5, 1.5);
     field("mirror_item_buttons", hud.mirror_item_buttons);
     field("use_n64_clock", hud.use_n64_clock);
     field("animate_clock", hud.animate_clock);
@@ -183,6 +185,9 @@ QString Import(Settings& settings, const QString& path, const QString& profile_p
         values.insert("padding_all", 0);
     if (!values.contains("n64_carrots_y"))
         values.insert("n64_carrots_y", 0);
+    for (const auto* key : {"time_banner_height", "time_banner_text_scale"})
+        if (!values.contains(key))
+            values.insert(key, 1);
     Settings candidate = settings;
     QString invalid;
     Fields(candidate, [&](const QString& key, auto& target, double low = 0, double high = 1) {
@@ -898,6 +903,8 @@ void Settings::ReadValues(const QJsonObject& object) {
     player_hud.magic_border_scale =
         read_number("player_hud_magic_border_scale", 1.f, 0.f, MagicBorder::MaxThickness);
     player_hud.banner_darkness = read_number("player_hud_banner_darkness", 0.f, 0.f, 1.f);
+    player_hud.time_banner_height = read_number("player_hud_time_banner_height", 1.f, .5f, 1.f);
+    player_hud.time_banner_text_scale = read_number("player_hud_time_banner_text_scale", 1.f, .5f, 1.5f);
     player_hud.hide_minimap = object.value("player_hud_hide_minimap").toBool(false);
     player_hud.hide_menu_prompts = object.value("player_hud_hide_menu_prompts").toBool(false);
     // One-time migration of every older audio preference to Balanced. Keep the
@@ -992,7 +999,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     controller_deadzones_only = object.value("controller_deadzones_only").toBool(false);
     // Keep the original bow-only keys for existing profiles.
     free_aim = object.value("free_bow_aim").toBool(false);
-    disable_aim_lock_on = object.value("disable_aim_lock_on").toBool(false);
+    disable_aim_lock_on = object.value("disable_aim_lock_on").toBool(true);
     right_stick_tabs = object.value("right_stick_tabs").toBool(false);
     stick_click_controls = object.value("stick_click_controls").toBool(false);
     single_screen_text = object.value("single_screen_text").toBool(true);
@@ -1072,6 +1079,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     red_potion_hearts = std::clamp(object.value("red_potion_hearts").toInt(20), 1, 20);
     blue_potion_hearts = std::clamp(object.value("blue_potion_hearts").toInt(20), 1, 20);
     bottled_fairy_hearts = std::clamp(object.value("bottled_fairy_hearts").toInt(10), 1, 20);
+    temple_fairy_hearts = std::clamp(object.value("temple_fairy_hearts").toInt(3), 0, 20);
     show_performance = object.value("show_performance").toBool(false);
     show_startup_settings_hint = object.value("show_startup_settings_hint").toBool(true);
     indicator = object.value("indicator").toBool(true);
@@ -1351,6 +1359,7 @@ QJsonObject Settings::Values() const {
         {"red_potion_hearts", red_potion_hearts},
         {"blue_potion_hearts", blue_potion_hearts},
         {"bottled_fairy_hearts", bottled_fairy_hearts},
+        {"temple_fairy_hearts", temple_fairy_hearts},
         {"widescreen", widescreen},
         {"camera_zoom_out", camera_zoom_out},
         {"game_camera_fov", game_camera_fov},
@@ -1451,6 +1460,8 @@ QJsonObject Settings::Values() const {
     object.insert("player_hud_opacity", player_hud.opacity);
     object.insert("player_hud_magic_border_scale", player_hud.magic_border_scale);
     object.insert("player_hud_banner_darkness", player_hud.banner_darkness);
+    object.insert("player_hud_time_banner_height", player_hud.time_banner_height);
+    object.insert("player_hud_time_banner_text_scale", player_hud.time_banner_text_scale);
     object.insert("hud_authored_layout", WriteHudLayout(player_hud.authored));
     object.insert("hud_player_layout", WriteHudLayout(player_hud.player));
     object.insert("player_hud_hide_minimap", player_hud.hide_minimap);

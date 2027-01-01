@@ -39,7 +39,7 @@ def controls(mid, source, layout, mode):
     if not layout:
         return source
     select = 'スタート' if mode & 1 else 'セレクト'
-    camera = '右スティックを押して' if layout == 2 else '{ZL}で'
+    camera = '右の{Stick}を押して' if layout == 2 else '{ZL}で'
     menu = select+'でメニューを開き\n{L}・{R}で'
     pages = source.split('\x7f\x02')
 
@@ -56,12 +56,12 @@ def controls(mid, source, layout, mode):
     elif mid == 0x43:
         change(0, camera+'かまえ、\n{A}で写す。', delay)
     elif mid == 0x4c:
-        change(1, '十字ボタンの右でかまえ\n{A}・{X}・{Y}・{L}・{R}で演奏。\n{B}でやめる。')
+        change(1, '{Right}でかまえ\n{A}・{X}・{Y}・{L}・{R}で演奏。\n{B}でやめる。')
     elif mid == 0x170d:
         change(0, camera+'かまえる\n{A}で写す。保存は１枚だけ', '\x7f\x01', '\x7f,')
     elif mid == 0x78:
         change(2, menu+'お面を選ぼう。')
-        change(3, '十字ボタンの下でかぶる。\nもう一度押すとはずせます。')
+        change(3, '{Down}でかぶる。\nもう一度押すとはずせます。')
     elif mid == 0xff:
         change(0, 'アイテムを選んで{A}で決定。\n{B}でやめる。', suffix='\x7f+')
     elif mid == 0x26b:
@@ -81,7 +81,7 @@ def controls(mid, source, layout, mode):
     elif mid == 0x1bae:
         change(0, '持っているルピーと一部の\nアイテムは{Color:1}なくなります{Color:11}。', '\x7f\x01')
     elif mid == 0x1d18:
-        change(1, '右下のミニマップは\n'+('左スティックを押すと' if layout == 2 else
+        change(1, '右下のミニマップは\n'+('左の{Stick}を押すと' if layout == 2 else
                '{ZR}と'+select+'で')+'\n表示を切りかえられるよ。')
         change(2, menu+'マップを選ぶゾナ。')
     elif mid == 0x2056:

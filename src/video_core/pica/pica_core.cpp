@@ -1181,7 +1181,12 @@ void PicaCore::DrawArrays(bool is_indexed) {
         vs_setup.uniforms_dirty = true;
     };
     if (snap_mask) set_snap(0);
-    SCOPE_EXIT({ if (snap_mask) set_snap(1); });
+    // Keep the original index source available after CPU vertex processing.
+    indexed_draw = is_indexed;
+    SCOPE_EXIT({
+        indexed_draw = false;
+        if (snap_mask) set_snap(1);
+    });
     boss_title_draw = ReadBossTitleDraw();
     const bool cpu_interpolation = !boss_title_draw.card && MM3D::CameraMidpoint::ReplayEnabled() &&
         (MM3D::CpuInterpolation::Enabled() ||
