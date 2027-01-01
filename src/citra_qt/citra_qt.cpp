@@ -253,13 +253,11 @@ static QString PrettyProductName() {
 bool GMainWindow::ApplyControllerIconsProfile() {
     const auto controllers = InputCommon::GetConnectedControllers();
     if (controllers.empty()) {
-        return false; // réessayer quand une manette sera branchée
+        return false;
     }
     if (VideoCore::CustomTexManager::PadFamily() == ControllerButtons::Family::None) {
         return true;
     }
-    // Disposition assortie aux icônes. La liaison par défaut d'Azahar suit les positions :
-    // on échange A/B pour suivre les lettres, et L/R avec ZL/ZR pour les gâchettes.
     const auto binds = [](const Common::ParamPackage& pad, int button) {
         using namespace Settings::NativeButton;
         const int source = button == A    ? B
@@ -270,7 +268,7 @@ bool GMainWindow::ApplyControllerIconsProfile() {
                            : button == ZR ? R
                                           : button;
         Common::ParamPackage xbox_layout = pad;
-        xbox_layout.Set("button", -1); // toujours la table Xbox, même pour une manette Nintendo
+        xbox_layout.Set("button", -1);
         return InputCommon::GetControllerButtonBinds(xbox_layout, source);
     };
     for (const auto& pad : controllers) {
@@ -279,7 +277,6 @@ bool GMainWindow::ApplyControllerIconsProfile() {
                                              InputCommon::GetControllerAnalogBinds)) {
             continue;
         }
-        // Un profil par famille de manettes, créé et sélectionné automatiquement.
         using ControllerButtons::Family;
         const Family family = VideoCore::CustomTexManager::PadFamily();
         profile.name = family == Family::PlayStation ? "DekUI PlayStation"
@@ -290,7 +287,6 @@ bool GMainWindow::ApplyControllerIconsProfile() {
         while (index < static_cast<int>(profiles.size()) && profiles[index].name != profile.name) {
             ++index;
         }
-        // Conserver le profil que le joueur utilisait.
         const int current = Settings::values.current_input_profile_index;
         if (current != index && current >= 0 && current < static_cast<int>(profiles.size())) {
             Settings::SaveProfile(current);
@@ -303,7 +299,6 @@ bool GMainWindow::ApplyControllerIconsProfile() {
         Settings::LoadProfile(index);
         system.ApplySettings();
         config->Save();
-        LOG_INFO(Frontend, "BOUTONS: profil de manette applique ({})", index);
         return true;
     }
     return false;
@@ -1485,7 +1480,6 @@ void GMainWindow::ConnectWidgetEvents() {
     auto* inspection_timer = new QTimer(this);
     connect(inspection_timer, &QTimer::timeout, this, [this, controller_ticks=0u,
                                                         icons_profile_done=false]() mutable {
-        // Icônes Xbox / PlayStation : appliquer une fois par lancement le profil assorti.
         if (!icons_profile_done && !QApplication::activeModalWidget() &&
             !Settings::values.use_artic_base_controller.GetValue()) {
             icons_profile_done = ApplyControllerIconsProfile();
