@@ -4728,6 +4728,55 @@ int main() {
         }
         {
             namespace L=MM3D::LinkInterpolation;
+            for (unsigned vertices : {48u, 72u, 90u}) {
+                const bool regular = vertices == 48;
+                const unsigned hand = regular ? 9 : 10;
+                auto poe = pose(regular ? 11 : 13, 430,
+                                regular ? L::PoeSignature : 0x3f7a0820f6fb4be8ull);
+                auto lantern = pose(1, 431, 0xe31b919205135177ull);
+                L::History history;
+                L::Palette palette{};
+                const auto move = [&](double x) {
+                    palette[0] = Camera(0, x);
+                    lantern.pose.bones[0] = poe.pose.bones[hand] = Flatten(palette[0]);
+                };
+                move(10);
+                Check(!history.Apply(1, 0, Identity(), palette, {poe, lantern}, true, vertices)[0],
+                      "Poe lantern seeds history");
+                move(14);
+                const auto native = palette;
+                for (int mesh = 0; mesh < 2; ++mesh) {
+                    const auto half = history.Apply(2, 33, Identity(), palette, {lantern, poe}, true, vertices);
+                    Check(half[0] && Near(*half[0], Camera(0, 12), .00001) && palette == native,
+                          "both Poe lantern meshes follow the hand");
+                }
+                auto other = poe;
+                other.pose.instance++;
+                Check(!history.Apply(3, 66, Identity(), palette, {poe, other}, true, vertices)[0],
+                      "coincident Poes remain ambiguous");
+                Check(!L::PoeLanternBone(palette, poe, regular ? 72 : 48), "wrong Poe mesh");
+                palette[0] = Camera(0, 20);
+                Check(!L::PoeLanternBone(palette, poe, vertices), "dropped lantern leaves hand");
+            }
+            auto poe = pose(11, 432, L::PoeSignature);
+            L::History history;
+            L::Palette arm{};
+            for (unsigned frame = 1; frame <= 2; ++frame) {
+                for (unsigned i = 0; i < 6; ++i) {
+                    arm[i] = Camera(0, (i == 4 && frame == 2 ? 3 : i) * 10 + frame * 4);
+                    poe.pose.bones[i + 3] = Flatten(arm[i]);
+                }
+                const auto mid = history.Apply(frame, frame * 33, Identity(), arm, {poe}, true, 150);
+                if (frame == 2)
+                    Check(mid[3] && mid[4] && Near(*mid[3], Camera(0, 36), .00001) &&
+                              Near(*mid[4], Camera(0, 41), .00001),
+                          "coincident Poe arm joints retain distinct previous positions");
+            }
+            arm[5] = Identity();
+            Check(!L::NpcSkinBones(arm, poe, 150), "reject a partial Poe arm palette");
+        }
+        {
+            namespace L=MM3D::LinkInterpolation;
             for(bool aroma:{false,true}) {
                 const unsigned count=aroma?26:22,vertices=aroma?144:30;
                 auto npc=pose(count,436,aroma?0x7900d5513a1e4e5dull:0x2215c979d3103929ull);

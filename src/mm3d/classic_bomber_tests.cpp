@@ -25,6 +25,7 @@
 #include "mm3d/control_swap_text.h"
 #include "mm3d/name_keyboard.h"
 #include "mm3d/notebook_popup_dialogue.h"
+#include "mm3d/poe_preview.h"
 
 using namespace MM3D::ClassicBombers;
 void Check(bool ok, const char* label) {
@@ -686,6 +687,37 @@ void CheckBomberLocations(const std::string& directory) {
             });
         }
         Check(before == after, "preserve all unrelated actors in order");
+    }
+    namespace Poe = MM3D::PoePreview;
+    for (auto pool : {original[3], rooms[3]}) {
+        auto raw = pool;
+        Check(MM3D::SceneResources::Unpack(raw, Poe::Size), "unpack Laundry Pool");
+        Check(Poe::Prepare(pool) && std::equal(raw.begin(), raw.end(), pool.begin()),
+              "Poe preview preserves original room");
+        auto view = pool;
+        Poe::enabled = false;
+        Poe::Apply(view, 0);
+        Check(view == pool, "disabled preview leaves actor and object lists alone");
+        Poe::enabled = true;
+        Poe::Apply(std::span(view).first(64), 0);
+        Poe::Apply(std::span(view).subspan(64), 64);
+        Check(view == pool, "split commands cannot enable only half the preview");
+        Poe::Apply(std::span(view).subspan(32, 64), 32);
+        Poe::enabled = false;
+        auto before = actors(raw, 0x40);
+        auto after = actors(view, 0x40);
+        Check(after.size() == before.size() + 1 && std::equal(before.begin(), before.end(), after.begin()),
+              "add one Poe without changing hiders or other actors");
+        const auto& poe = after.back();
+        Check(poe[0] == 0x83 && poe[1] == 1 && poe[14] == 0xff && poe[15] == 0,
+              "regular Stone Tower Poe");
+        const size_t old_objects = 16 + Read(raw, 0x3c), new_objects = 16 + Read(view, 0x3c);
+        Check(view[0x39] == 15 && new_objects + 30 <= view.size() &&
+                  std::equal(raw.begin() + old_objects, raw.begin() + old_objects + 28,
+                             view.begin() + new_objects) && Read(view, new_objects + 28, 2) == 0x1c3,
+              "preserve object order and load the regular Poe model");
+        raw.back() ^= 1;
+        Check(!Poe::Prepare(raw) && !Poe::Prepare(pool), "reject modified or already staged pool");
     }
     Check(!prepare(rooms), "never duplicate hiders");
     std::cout << directory << " Bomber locations passed\n";

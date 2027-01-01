@@ -456,13 +456,22 @@ inline bool IceChuChuBone(const Palette& palette, const LinkPoseCapture::LivePos
            PaletteNear(palette[0], Expand(pose.pose.bones[3]));
 }
 
-// The held Big Poe lantern is also submitted as a separate one-joint model
-// at the hand. Both lantern meshes use the transform of body joint 10.
-inline bool BigPoeLantern(const Palette& palette, const LinkPoseCapture::LivePose& pose,
-                          unsigned vertices) {
-    return (vertices == 72 || vertices == 90) && pose.signature == 0x3f7a0820f6fb4be8ull &&
-           pose.pose.bones.size() == 13 && pose.words.size() == 13 && pose.bind.size() == 13 &&
-           PaletteNear(palette[0], Expand(pose.pose.bones[10]));
+inline constexpr std::uint64_t PoeSignature = 0x97a3b027ffbf0290ull;
+
+// Both lantern meshes also match a separate one-joint model. Use the carrying
+// hand only while its transform matches, leaving a dropped lantern independent.
+inline std::optional<unsigned> PoeLanternBone(const Palette& palette,
+                                              const LinkPoseCapture::LivePose& pose,
+                                              unsigned vertices) {
+    const bool regular = vertices == 48 && pose.signature == PoeSignature;
+    const bool big = (vertices == 72 || vertices == 90) && pose.signature == 0x3f7a0820f6fb4be8ull;
+    if (!regular && !big)
+        return {};
+    const unsigned count = regular ? 11 : 13, hand = regular ? 9 : 10;
+    if (pose.pose.bones.size() != count || pose.words.size() != count || pose.bind.size() != count ||
+        !PaletteNear(palette[0], Expand(pose.pose.bones[hand])))
+        return {};
+    return hand;
 }
 
 // Snowhead's broken snow-boulder halves can share their transform with a
@@ -743,6 +752,7 @@ inline std::optional<std::span<const unsigned>> NpcSkinBones(const Palette& pale
     static constexpr std::array<unsigned, 5> aroma{15, 16, 24, 10, 11};
     // rosa.cmb, material 0. The sisters share a skeleton type and dance in sync.
     static constexpr std::array<unsigned, 6> rosa_shirt{10, 15, 12, 1, 5, 2};
+    static constexpr std::array<unsigned, 6> poe_arms{3, 4, 5, 6, 7, 8};
     static constexpr std::array<unsigned, 2> big_poe{4, 12};
     std::span<const unsigned> bones;
     unsigned count = 0;
@@ -752,6 +762,10 @@ inline std::optional<std::span<const unsigned>> NpcSkinBones(const Palette& pale
     } else if (vertices == 144 && pose.signature == 0x7900d5513a1e4e5dull) {
         bones = aroma;
         count = 26;
+    } else if (vertices == 150 && pose.signature == PoeSignature) {
+        // poh.cmb can submit coincident skin matrices for joints 6 and 7.
+        bones = poe_arms;
+        count = 11;
     } else if (vertices == 384 && pose.signature == 0x3f7a0820f6fb4be8ull) {
         bones = big_poe;
         count = 13;
@@ -1874,8 +1888,8 @@ public:
             result[0] = Multiply(view, half[*joint]);
         if (IceChuChuBone(palette, *pose, vertices))
             result[0] = Multiply(view, half[3]);
-        if (BigPoeLantern(palette, *pose, vertices))
-            result[0] = Multiply(view, half[10]);
+        if (const auto hand = PoeLanternBone(palette, *pose, vertices))
+            result[0] = Multiply(view, half[*hand]);
         if (BowStringBone(palette, *pose, vertices))
             result[0] = Multiply(view, half[24]);
         if (BunnyHoodBones(palette, *pose, vertices)) {
@@ -2185,14 +2199,14 @@ public:
         const LinkPoseCapture::LivePose* direct_owner = nullptr;
         if (vertices == 528 || vertices == 36 || vertices == 84 || vertices == 264 ||
             vertices == 210 || vertices == 168 || vertices == 240 || vertices == 72 ||
-            vertices == 90 || vertices == 18 || vertices == 516 || vertices == 630 ||
+            vertices == 48 || vertices == 90 || vertices == 18 || vertices == 516 || vertices == 630 ||
             RewardMeshSize(vertices))
             for (const auto& pose : poses) {
                 if (!GyorgWaterBone(palette, pose, vertices) &&
                     !DungeonShutterBone(palette, pose, vertices) &&
                     !SnowBoulderBone(palette, pose, vertices) &&
                     !HangingMineBone(palette, pose, vertices) &&
-                    !BigPoeLantern(palette, pose, vertices) &&
+                    !PoeLanternBone(palette, pose, vertices) &&
                     !RewardBone(palette, pose, vertices) &&
                     !IceChuChuBone(palette, pose, vertices))
                     continue;
@@ -2264,7 +2278,8 @@ public:
             return ApplyKnown(frame, now, camera, palette, *goht_owner, allow, false, false,
                               vertices);
         const LinkPoseCapture::LivePose* npc_owner = nullptr;
-        if (vertices == 438 || vertices == 30 || vertices == 144 || vertices == 384 || vertices == 354 ||
+        if (vertices == 438 || vertices == 30 || vertices == 144 || vertices == 384 ||
+            vertices == 150 || vertices == 354 ||
             vertices == 132 || vertices == 600 || vertices == 1152 || vertices == 678 ||
             vertices == 120 || vertices == 126 || vertices == 318 || vertices == 450 ||
             vertices == 852 || vertices == 510 || vertices == 180 || vertices == 258)

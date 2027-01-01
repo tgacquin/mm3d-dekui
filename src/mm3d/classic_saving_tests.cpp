@@ -11,6 +11,7 @@
 #include "classic_saving.h"
 #include "region.h"
 #include "notebook_popups.h"
+#include "poe_preview.h"
 #include "classic_save_store.h"
 #include <QTemporaryDir>
 #include <cstdlib>
@@ -70,7 +71,11 @@ int main() {
     Write(profile, R"({"classic_octoroks":true,"project_restoration":{"gyorg":false,"ice_arrows":false,"fast_transformations":false,"swordsman_school":false,"console_audio":false,"goht":"bad","arrow_cycling":true,"ocarina_shoulders":false}})");
     for (auto title : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
         PR::incompatible = true;
+        MM3D::PoePreview::enabled = true;
+        MM3D::PoePreview::ready = true;
         StartSession(title, directory);
+        Require(!MM3D::PoePreview::enabled && !MM3D::PoePreview::ready,
+                "Poe preview requires a fresh room check and opt-in each session");
         Require(!PR::incompatible && PR::requested_disabled == ((1u << PR::Gyorg) | (1u << PR::Ice)),
                 "only explicit false settings opt out on a supported launch");
         Require(!MM3D::ClassicOctoroks::Enabled(), "Ice Arrows off keeps Octorok hints despite old setting");

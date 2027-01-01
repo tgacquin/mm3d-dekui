@@ -16,6 +16,7 @@
 #include "mm3d/classic_bomber_locations.h"
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/notebook_popups.h"
+#include "mm3d/poe_preview.h"
 #include "mm3d/classic_saving.h"
 #include "mm3d/classic_save_store.h"
 #include <array>
@@ -184,6 +185,8 @@ void ObserveMessage(std::uint32_t id) {
 void StartSession(std::uint64_t title, const std::string& directory) {
     // Read these restart-only options before mounting RomFS. The overlay may
     // not be initialized yet and its live settings must not change this session.
+    PoePreview::ready = false;
+    PoePreview::enabled = false;
     ClassicBombers::resources_ready = false;
     ClassicBombers::status = ClassicBombers::Status::Waiting;
     QFile profile(QString::fromStdString(directory) + "presentation.json");

@@ -1609,8 +1609,14 @@ struct DekuFreeCamera {
             return {};
         State state{actor, *camera_setting >> 16, *scene_word & 65535, *player_flags_3,
                     bool(*ground_flags & 1)};
-        if ((*phase & 8) && !(flight_entry && Flying(state) && !(*player_flags_1 & 0x222000)))
-            return {};
+        if (*phase & 8) {
+            // A released lock can still be set on the outgoing camera. Step
+            // rechecks the free camera after Hook::Entry handles the old bit.
+            const bool leaving_hop = !state.grounded && !Flying(state) &&
+                                     (HopFollow(expected_mode) || Targeting(expected_mode));
+            if ((!leaving_hop && !(flight_entry && Flying(state))) || (*player_flags_1 & 0x222000))
+                return {};
+        }
         return state;
     }
 
@@ -1637,24 +1643,33 @@ struct DekuFreeCamera {
 
     template <class Memory>
     void Observe(Memory& memory, U32 cam, U32 previous, U32 requested) {
-        if (cam == camera && requested != FreeCameraMode)
-            *this = {};
-        // A fixed entrance can give NORMAL only its transition update (phase 20)
-        // before a held stick takes over. Recover only the grounded aim offset.
-        if (previous == 0 && requested == FreeCameraMode &&
-            (memory.Read(cam + 0x170).value_or(0) >> 16) == 20) {
-            const auto s = Read(memory, cam, 0);
-            if (s && s->grounded && !(s->flags & 0x2200) && NormalParams(memory, s->setting)) {
+        if (requested != FreeCameraMode) {
+            if (cam == camera)
                 *this = {};
-                camera = cam;
-                player = s->player;
-                scene = s->scene;
-                setting = s->setting;
-                recover_arrival_aim = true;
-            }
             return;
         }
-        if (previous != 5 || requested != FreeCameraMode)
+        if (HopFollow(previous) || Targeting(previous)) {
+            const auto s = Read(memory, cam, previous);
+            if (!s || (s->flags & 0x2200) || !NormalParams(memory, s->setting))
+                return;
+            // A fixed entrance can give NORMAL only its transition update (phase 20).
+            const bool arrival = previous == 0 && s->grounded &&
+                                 (memory.Read(cam + 0x170).value_or(0) >> 16) == 20;
+            if (s->grounded && !arrival)
+                return;
+            *this = {};
+            camera = cam;
+            player = s->player;
+            scene = s->scene;
+            setting = s->setting;
+            recover_arrival_aim = arrival;
+            // Starting stick control mid-hop has no grounded FREECAMERA tick
+            // to establish Deku's distance. Use the same orbit as at takeoff.
+            if (!s->grounded)
+                orbit = Orbit::GroundFollow;
+            return;
+        }
+        if (previous != 5)
             return;
         const auto s = Read(memory, cam, 5, true);
         if (!s || !Flying(*s))

@@ -533,6 +533,7 @@ struct FormOffset {
         float radius;
         std::optional<std::uint64_t> released;
         U32 destination;
+        float goal{};
     };
 
     std::optional<ScriptedView> handoff;
@@ -570,8 +571,11 @@ struct FormOffset {
                 if (!handoff->released) {
                     handoff->released = tick;
                     handoff->destination = form;
+                    handoff->goal = goal;
                 }
-                if (normal && radius > 0.f && std::abs(span) > 1.f &&
+                // Curling or standing up can reverse the span mid-transition.
+                // Blend from the last applied offset if the goal has changed.
+                if (normal && goal == handoff->goal && radius > 0.f && std::abs(span) > 1.f &&
                     tick - *handoff->released < 60) {
                     const float progress = std::clamp((radius - handoff->radius) / span, 0.f, 1.f);
                     // Interpolate the two *visible radii* over the game's own

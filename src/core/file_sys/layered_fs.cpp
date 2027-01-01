@@ -34,6 +34,7 @@
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/translation.h"
 #include "mm3d/notebook_popup_dialogue.h"
+#include "mm3d/poe_preview.h"
 #endif
 
 SERIALIZE_EXPORT_IMPL(FileSys::LayeredFS)
@@ -53,6 +54,9 @@ struct LayeredFS::File {
     FileRelocationInfo relocation{};
 #ifdef ENABLE_MM3D_PRESENTATION
     std::vector<u8> classic_tower;
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    bool poe_preview = false;
+#endif
 #endif
     Directory* parent;
 };
@@ -450,6 +454,20 @@ void LayeredFS::Load() {
                 }
             }
         }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (usa || europe || japan) {
+            namespace Poe = MM3D::PoePreview;
+            auto pool = load(Poe::Room, true);
+            if (Poe::Prepare(pool.bytes)) {
+                auto& file = *file_path_map.at(Poe::Room);
+                file.relocation.type = 2;
+                file.relocation.size = pool.bytes.size();
+                file.relocation.patched_file = std::move(pool.bytes);
+                file.poe_preview = true;
+                Poe::ready = true;
+            }
+        }
+#endif
 #endif
     }
 
@@ -917,6 +935,10 @@ std::size_t LayeredFS::ReadFile(std::size_t offset, std::size_t length, u8* buff
         } else if (relocation.type == 2) { // patch
             std::memcpy(buffer + read_size, relocation.patched_file.data() + relative_offset,
                         to_read);
+#if defined(ENABLE_MM3D_PRESENTATION) && !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            if (current->second->poe_preview)
+                MM3D::PoePreview::Apply({buffer + read_size, to_read}, relative_offset);
+#endif
         } else {
             UNREACHABLE();
         }

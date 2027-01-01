@@ -123,6 +123,7 @@
 #include "mm3d/owl_sword.h"
 #include "mm3d/owl_intro.h"
 #include "mm3d/simple_cheats.h"
+#include "mm3d/poe_preview.h"
 #include "mm3d/photo_capture.h"
 #include "mm3d/bomber_approach.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -2719,6 +2720,21 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             const bool available=ready.load();
             ImGui::TextWrapped("Buttons apply once. Infinite cheats last for this session. Changes to your inventory can be saved with the game.");
             if(!available)ImGui::TextWrapped("Load a save in the supported Restoration build to use cheats.");
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            if (!player_menu) {
+                bool poe = PoePreview::enabled.load();
+                const bool supported = PoePreview::ready.load();
+                ImGui::BeginDisabled(!supported);
+                if (ImGui::Checkbox("Spawn a Poe at the Laundry Pool", &poe))
+                    PoePreview::enabled = poe;
+                ImGui::EndDisabled();
+                if (!supported)
+                    ImGui::TextWrapped("Poe preview unavailable for this room version.");
+                else if (poe)
+                    ImGui::TextWrapped("Enter from South Clock Town. Re-enter to respawn it. "
+                                       "Session only. Changes take effect on entry.");
+            }
+#endif
             ImGui::BeginDisabled(!available);
             for(unsigned i=0;i<Count;++i) {
                 if (player_menu && (i == ForgetLullaby || i == ResetOwlStatues))

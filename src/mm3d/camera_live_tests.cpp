@@ -1389,6 +1389,29 @@ static void DistanceChecks() {
             publish(0,dest,1,31,160,160*(1.f+incoming/100.f));
         }
     }
+    // The first roll after an entrance changed the follow goal from 248.32 to
+    // 130.56 while the eye was still moving outward. Keep the previous offset
+    // on that frame, then complete the normal blend. Cover uncurling as well.
+    for (U32 mode : {0u, 31u}) for (int preference : {-17, 20}) for (bool curled : {false, true}) {
+        offset = {};
+        view = {};
+        D::form_percent[1] = preference;
+        m.words[player+0x11db8] = curled ? MM3D::FormCamera::GoronCurled : 0;
+        m.words[player+0x11db0] = 0x20000000;
+        constexpr float entry_radius = 209.58f;
+        publish(0,1,1,0,entry_radius,entry_radius);
+        m.words[player+0x11db0] = 0;
+        const float goal = *MM3D::FormCamera::NormalRadius(m,1,player,1);
+        const float native = curled ? 150.f : 246.78f;
+        const float visible = std::lerp(entry_radius, goal * (1.f + preference / 100.f),
+                                        (native - entry_radius) / (goal - entry_radius));
+        ++tick;
+        publish(0,1,1,mode,native,visible,visible);
+        ++tick;
+        m.words[player+0x11db8] ^= MM3D::FormCamera::GoronCurled;
+        ramp(0,1,1,mode,curled ? 149.f : 248.33f,(visible / native - 1.f) * 100.f,float(preference));
+        m.words[player+0x11db8] = 0;
+    }
     // On mask removal FREECAMERA published an adjusted eye, then the player
     // locked and NORMAL published nearly the same native pose for one tick.
     // The TRANSFORM subcamera opened on the following tick.

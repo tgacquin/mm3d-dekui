@@ -333,6 +333,77 @@ static void FreeCameraChecks() {
         m.words[actor+0xdfc]=0xb10000;check(175.f,175.f);
         m.words[actor+0xdfc]=0;m.words[cam+0x154]=27u<<16;check(175.f,175.f);
     }
+    // Scene 112. The stick first moved five frames before the first water
+    // bounce. Compare entering free camera then, on a bounce, or on land.
+    for (bool target_first : {false, true}) for (int stick_start : {-1, 0, 5, 13, 29, 39}) {
+        Memory m = base;
+        F::DekuFreeCamera deku;
+        F::Hook hook;
+        m.words[game+0x148] = 112;
+        m.words[0x667894+81*12+8] = modes;
+        m.words[cam+0x154] = 81u << 16;
+        m.words[cam+0x110] = std::bit_cast<U32>(45.f);
+        m.words[actor+0x11db8] = 0;
+        m.words[actor+0x94] = 0x81;
+        const auto request = [&](U32 next) {
+            const U32 previous = m.words[cam+0x158];
+            deku.Observe(m,cam,previous,next);
+            m.words[cam+0x158] = next;
+            m.words[cam+0x170] = previous == next ? 1u << 16 : 0;
+        };
+        if (target_first) {
+            m.words[actor+0x11db0] = 0x28000;
+            request(F::ParallelMode);
+            m.words[actor+0x11db0] = 0;
+            request(0);
+        }
+        float radius = 104.6744f;
+        for (int frame = -1; frame <= 41; ++frame) {
+            const bool airborne = frame >= 0 && frame < 40;
+            m.words[actor+0x11db0] = airborne ? 0x40000 : 0;
+            m.words[actor+0x11db8] = airborne && frame >= 5 ? 0x200000 : 0;
+            const bool bounce = frame == 5 || frame == 16 || frame == 28;
+            m.words[actor+0x94] = !airborne ? 0x83 : bounce ? 0x60 : 0;
+            if (frame < stick_start) {
+                request(airborne ? 1 : 0);
+                continue;
+            }
+            request(F::FreeCameraMode);
+            m.words[cam+0xf0] = std::bit_cast<U32>(radius);
+            const auto before = m.words;
+            deku.Step(m,cam);
+            std::array<U32,64> fp{};
+            fp[0] = std::bit_cast<U32>(frame == 0 ? 216.90463f : 227.49765f);
+            fp[2] = std::bit_cast<U32>(.8f);
+            hook.Distance(m,cam,fp);
+            deku.Distance(m,cam,fp,stack);
+            const auto goal = std::bit_cast<float>(fp[0]);
+            assert(std::abs(goal-135.68f) < .001f);
+            assert(std::bit_cast<float>(fp[1]) == radius && std::bit_cast<float>(fp[2]) == .8f);
+            assert(m.words == before && !deku.armed);
+            radius += (goal-radius)*.8f;
+        }
+    }
+    // A direct lock release can leave the old target bit on the outgoing
+    // camera. Only apply the hop distance if free camera actually takes over.
+    for (bool reacquired : {false, true}) {
+        Memory m = base;
+        F::DekuFreeCamera deku;
+        m.words[cam+0x154] = 1u << 16;
+        m.words[cam+0x158] = F::ParallelMode;
+        m.words[cam+0x170] = 0x10008;
+        m.words[actor+0x11db0] = 0x40000;
+        m.words[actor+0x11db8] = 0x200000;
+        deku.Observe(m,cam,F::ParallelMode,F::FreeCameraMode);
+        m.words[cam+0x158] = F::FreeCameraMode;
+        m.words[cam+0x170] = reacquired ? 8 : 0;
+        std::array<U32,64> fp{};
+        fp[0] = std::bit_cast<U32>(227.49765f);
+        deku.Step(m,cam);
+        deku.Distance(m,cam,fp,stack);
+        const float expected = reacquired ? 227.49765f : 135.68f;
+        assert(std::abs(std::bit_cast<float>(fp[0])-expected) < .001f);
+    }
     // Four ledge jumps in the setting-50 capture. The pitch-based request
     // varies in the air, while the lens, follow target and native rate hold.
     {
