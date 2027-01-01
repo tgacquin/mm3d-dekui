@@ -212,6 +212,8 @@ add_library(citra_qt STATIC EXCLUDE_FROM_ALL
 target_include_directories(citra_qt PUBLIC ${CMAKE_BINARY_DIR}/src)
 
 if (ENABLE_MM3D_PRESENTATION)
+    set_property(SOURCE citra_qt.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        DEKUI_RELEASE_VERSION="${DEKUI_RELEASE_VERSION}")
     if (APPLE)
         target_sources(citra_qt PRIVATE util/relative_aim_mouse_mac.mm)
         target_link_libraries(citra_qt PRIVATE "-framework ApplicationServices")

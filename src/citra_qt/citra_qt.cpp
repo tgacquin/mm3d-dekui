@@ -259,6 +259,14 @@ void GMainWindow::ShowCommandOutput(std::string title, std::string message) {
 #endif
 }
 
+static std::string FrontendVersion() {
+#ifdef ENABLE_MM3D_PRESENTATION
+    return "DekUI " DEKUI_RELEASE_VERSION;
+#else
+    return std::string("Azahar ") + Common::g_build_fullname;
+#endif
+}
+
 bool IsPrereleaseBuild() {
     return ((strstr(Common::g_build_fullname, "alpha") != NULL) ||
             (strstr(Common::g_build_fullname, "beta") != NULL) ||
@@ -552,8 +560,7 @@ GMainWindow::GMainWindow(Core::System& system_)
         }
 
         if (args[i] == QStringLiteral("--version") || args[i] == QStringLiteral("-v")) {
-            const std::string version_string = std::string("Azahar ") + Common::g_build_fullname;
-            ShowCommandOutput("Version", version_string);
+            ShowCommandOutput("Version", FrontendVersion());
             exit(0);
         }
 
@@ -5106,6 +5113,9 @@ static Qt::HighDpiScaleFactorRoundingPolicy GetHighDpiRoundingPolicy() {
 }
 
 int LaunchQtFrontend(int argc, char* argv[]) {
+#ifdef ENABLE_MM3D_PRESENTATION
+    QCoreApplication::setApplicationVersion(QStringLiteral(DEKUI_RELEASE_VERSION));
+#endif
 #ifdef ENABLE_MM3D_GAME_FOLDER
     const QDir invocation_dir = QDir::current();
     for (int i = 1; i < argc; ++i) {
@@ -5165,7 +5175,7 @@ int LaunchQtFrontend(int argc, char* argv[]) {
     // Allow release-package loader checks without a ROM, setup or user data.
     if (app.arguments().contains(QStringLiteral("--version")) ||
         app.arguments().contains(QStringLiteral("-v"))) {
-        std::cout << "Azahar " << Common::g_build_fullname << std::endl;
+        std::cout << FrontendVersion() << std::endl;
         return 0;
     }
 #ifdef ENABLE_MM3D_GAME_FOLDER

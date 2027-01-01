@@ -17,14 +17,14 @@ Project Restoration is included with its license and matching source under
 resources/mm3d/project-restoration. Game files are not included.
 
 Press F1 for General, Graphics, HUD, Difficulty, Restoration, QOL, Audio,
-Controls and About. Fresh setups start at 4x resolution; existing settings
-are preserved.
+Controls and About. Fresh setups start at 4x resolution.
 Game touchscreen input is disabled.
 Updating: close Dekui and back up the entire user/ folder. Extract the new
 release into a separate writable folder, then copy user/ and your game beside
 the new application.
-Launch the new version. Saves, preferences, textures and unrelated mods are preserved.
-Recognized older menu layouts update with backups; customized layouts are kept.
+When upgrading from 2.1.0 to 3.0.0, setup backs up your settings and applies
+the new HUD once. Later launches keep your edits. Saves, texture packs and
+unrelated mods are preserved.
 If an upgrade is interrupted, relaunch to retry. Keep user/ and upgrade backups.
 The application is unsigned.
 Source and licenses accompany the download. Report errors without sharing ROMs,

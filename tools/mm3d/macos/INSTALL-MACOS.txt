@@ -6,7 +6,7 @@ Dekui for Apple Silicon Macs (M1 or newer), macOS 13.4 or newer
    dump beside Dekui.app. Supply your own game; none is included.
 3. Open Dekui.app. If macOS blocks it because the developer cannot be verified,
    open System Settings > Privacy & Security and choose Open Anyway, then Open.
-   This beta is ad-hoc signed, not Apple-notarized.
+   The app is ad-hoc signed and lacks Apple notarization.
 4. First launch prepares the game automatically. Python and all app dependencies
    are bundled; no Homebrew or developer tools are required.
 
@@ -18,11 +18,12 @@ If macOS isolates the downloaded app and it cannot find the adjacent files,
 quit it, move the entire extracted folder with Finder, then reopen it.
 Intel Macs are not supported by this package.
 
-Fresh setups start at 4x resolution; existing settings are preserved.
+Fresh setups start at 4x resolution.
 
 Updating: close Dekui and back up the entire user/ folder. Extract the new
 release into a separate writable folder, then copy user/ and your game beside
 the new application.
-Launch the new version. Saves, preferences, textures and unrelated mods are preserved.
-Recognized older menu layouts update with backups; customized layouts are kept.
+When upgrading from 2.1.0 to 3.0.0, setup backs up your settings and applies
+the new HUD once. Later launches keep your edits. Saves, texture packs and
+unrelated mods are preserved.
 If an upgrade is interrupted, relaunch to retry. Keep user/ and upgrade backups.

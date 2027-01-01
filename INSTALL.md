@@ -10,7 +10,7 @@ Project Restoration and the required HUD layouts are included. Optional custom t
 
 ## Windows
 
-1. Extract `Dekui-1.0.0-beta.2-Windows-x64.zip` into a writable location and open the `dekui` folder.
+1. Extract `Dekui-3.0.0-Windows-x64.zip` into a writable location and open the `dekui` folder.
 2. Keep `Dekui.exe`, its DLLs, and the `plugins`, `tools`, `resources`, and `runtime` folders together.
 3. Put your game beside `Dekui.exe`, then open it.
 
@@ -18,7 +18,7 @@ Windows 10/11 x64 and a Vulkan-capable graphics driver are required. Python is b
 
 ## Linux / Steam Deck
 
-1. Put the Linux AppImage and one supported game dump together in a writable folder. If you downloaded a GitHub Actions ZIP, extract the AppImage first.
+1. Put `Dekui-3.0.0-Linux-x86_64.AppImage` and one supported game dump together in a writable folder. If you downloaded a GitHub Actions ZIP, extract the AppImage first.
 2. In the file properties, enable **Is executable**, then open the AppImage. First launch creates `user/` beside it for saves and settings.
 3. To update, close DekUI, back up `user/`, and put the new AppImage in the same folder. Make it executable and launch it. This also works if the previous release launched through `AppRun`.
 
@@ -26,7 +26,7 @@ Setup requires Python 3.9 or newer. Gameplay requires a Vulkan-capable graphics 
 
 ## macOS (Apple Silicon)
 
-1. Extract `Dekui-1.0.0-beta.2-macOS-arm64.zip`. If downloading a build artifact from Actions, extract its outer ZIP first.
+1. Extract `Dekui-3.0.0-macOS-arm64.zip`. If downloading a build artifact from Actions, extract its outer ZIP first.
 2. Move the entire `dekui` folder with Finder to a writable location, such as Documents. Keep `Dekui.app`, `tools`, and `resources` together; do not move only the app.
 3. Put your game beside `Dekui.app`, then open it.
 4. If macOS blocks the app because the developer cannot be verified, open **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**.
@@ -54,5 +54,7 @@ For an optional texture pack, use **Graphics → Open texture folder**, install 
 ## Updates and saves
 
 Back up `user/` before updating. Preserve your game and the entire `user/` folder, including saves. Replace application files with the complete new package; keep its runtime and resource folders together.
+
+When upgrading from 2.1.0 to 3.0.0, setup backs up your previous settings and applies the new HUD layout and appearance once. Later launches keep your edits.
 
 Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs. If setup reports an incomplete or incompatible installation, preserve that folder and try a fresh application folder. Do not delete saves to troubleshoot.

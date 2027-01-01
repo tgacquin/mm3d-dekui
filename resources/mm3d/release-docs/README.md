@@ -27,11 +27,11 @@ A custom fork of Azahar is used as the backing engine.
   - **Classic Anju and Kafei** lets human Link claim the room key before the Goron guest arrives. On the Final Day, meet the Curiosity Shop owner in the back room from 1 PM and deliver the letter to Madame Aroma or the Postman from 6 PM. The Notebook reflects all three times. Restart after changing this setting.
   - **Classic Boss Warps** requires you to defeat the boss to unlock the warp at the temple entrance. The warp stays unlocked across cycles. Re-enter the entrance room to apply changes.
   - **Classic Stray Fairies** restores the original locations of 2 Stray Fairies in Woodfall Temple and 1 in Snowhead Temple. Restart after changing this setting.
-  - **Classic Tatl** removes Tatl's extra hints and tutorial added in MM3D. Requires the original regional dialogue. Restart after changing this setting.
+  - **Classic Tatl** removes Tatl's extra hints and tutorial added in MM3D. Requires compatible dialogue. Restart after changing this setting.
   - **Classic Deku Palace** removes the shortcut added in MM3D and restores the original route through Deku Palace. Restart after changing this setting.
   - **Classic Beneath the Well** restores the original trade requirements. Restart after changing this setting.
   - **Classic Oceanside Spider House** restores the original reward conditions. Restart after changing this setting.
-  - **Classic Stone Mask** restores Shiro's original location. Unavailable with imported translations. Restart after changing this setting.
+  - **Classic Stone Mask** restores Shiro's original location. Requires compatible dialogue. Restart after changing this setting.
   - **Classic bank location** moves the bank to West Clock Town and restores the rear wall of the Clock Tower. Restart after changing this setting.
   - **Classic Bomber locations** restores the Bombers' original hiding places. Restart after changing this setting.
   - **Classic Bombers Quest** restores the original way to obtain the Bombers' Notebook. If you already have it, you keep it. Restart the game after changing this setting.
@@ -136,7 +136,7 @@ Press **F1** in game to open settings (**Fn–F1** on Macs using media keys). [I
 
 **Use the USA Rev 1 dump to continue a 1.1.0 save.** European and Japanese editions each use a separate save archive. Keep each region in its own game folder.
 
-Upgrading from 2.0.0 applies the new HUD layout and appearance once. Setup backs up your previous settings under `user/setup/resource-upgrade-backup-*/backup/config/mm3d-local/presentation.json`. You can customize the HUD again in **F1 → HUD**. Future launches keep your changes.
+Upgrading from 2.1.0 to 3.0.0 applies the new HUD layout and appearance once. Setup backs up your previous settings under `user/setup/resource-upgrade-backup-*/backup/config/mm3d-local/presentation.json`. You can customize the HUD again in **F1 → HUD**. Future launches keep your changes.
 
 On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, including positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume return to their release defaults. Save slots, classic checkpoints, HD pictographs, and texture packs are preserved when you update your existing installation.
 

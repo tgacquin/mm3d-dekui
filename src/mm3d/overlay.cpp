@@ -3229,6 +3229,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 ImGui::EndTabItem();
             }
             if (ImGui::BeginTabItem("About")) {
+                ImGui::TextUnformatted("DekUI " DEKUI_RELEASE_VERSION);
                 ImGui::TextWrapped(
                     "Dekui uses Azahar and Project Restoration. It is not affiliated with Nintendo.");
 #ifndef __ANDROID__

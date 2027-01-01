@@ -10,6 +10,7 @@ import tempfile
 from bundle_restoration import copy_restoration
 from macos_python import install
 from package_deck import ROOT, SCRIPTS
+from release_version import version
 
 MACH_MAGICS = {b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'}
 
@@ -53,7 +54,10 @@ def package(bundle, output, python_archive):
         shutil.copytree(bundle, app, symlinks=True)
         info = app / 'Contents/Info.plist'
         metadata = plistlib.loads(info.read_bytes())
-        metadata.update(CFBundleName='Dekui', CFBundleDisplayName='Dekui')
+        # Apple bundle versions use the numeric part of the release.
+        release = version().split('-', 1)[0]
+        metadata.update(CFBundleName='Dekui', CFBundleDisplayName='Dekui',
+                        CFBundleVersion=release, CFBundleShortVersionString=release)
         info.write_bytes(plistlib.dumps(metadata))
         runtime = app / 'Contents/Resources/runtime'
         install(python_archive, runtime)
