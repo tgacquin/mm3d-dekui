@@ -1006,6 +1006,12 @@ frame gaps, duplicates, actor ambiguity, particle sizes and layout ownership.
 
 The cutscene can retain a scene-dependent shorter far plane (depth term 1.00043–1.00051, near term about 5.00250149). Recognize this separately from the existing time-song projection families, preserving skew, lens-step, camera-cut and frame-gap guards. Replaying the sampled capture accepts all 30 consecutive cutscene pairs previously rejected for lens changes; the 15 acquisition frames after capture sampling gaps remain rejected. Native white background clearing is unchanged.
 
+Capture `song-effect-1798853010916` shows a second scene-dependent Double Time
+range. Frames 33859–34009 presented at the native rate. The projection shares
+the swimming near term (5.00208426), with an animated depth coefficient below
+the normal swimming value. Matching this range separately restores the lens
+midpoint for all 30 sampled consecutive pairs and rejects all 15 sampling gaps.
+
 ### Lock-on letterbox bar motion
 
 Interpolate the native black top/bottom bars in the ordered midpoint replay, using the captured untextured material, orthographic projection and edge-anchored transform. Keep independent histories for each edge, preserve width, depth and color, and reject gaps, duplicates and height jumps above the captured five-pixel step. Both CPU and GPU paths use the same midpoint height. All 120 sampled bar draws match; all 32 moving consecutive pairs yield midpoint heights. Acquisition/disappearance boundaries remain native; full-screen fades are excluded.

@@ -378,6 +378,11 @@ inline bool GradualTimeSkipDistortion(const Matrix& a, const Matrix& b) {
         if (p[2][2] >= 1.00043 && p[2][2] <= 1.00051 &&
             std::abs(p[2][3] - 5.002501487731934) < .000002)
             return 3u;
+        // Double Time can also use the swimming near term. Its animated
+        // depth stays below the ordinary swimming coefficient (1.00041676).
+        if (p[2][2] >= 1.00033 && p[2][2] <= 1.000415 &&
+            std::abs(p[2][3] - 5.002084255218506) < .000002)
+            return 4u;
         return 0u;
     };
     const auto kind = captured(a);

@@ -2768,6 +2768,27 @@ int main() {
         Check(!gap.Observe(3,66,Identity(),b),"white cutscene retains missing frame guard");
     }
     {
+        // Double Time, frames 33860-33861 of song-effect-1798853010916.
+        Matrix a{{{0,.9944328665733337,-2.5129572804871714e-6,0},
+                  {-.556771993637085,0,1.2742434591928031e-6,0},
+                  {0,0,1.0003331899642944,5.002084255218506},{0,0,-1,0}}};
+        Matrix b{{{0,.9347279071807861,-1.9164376681146678e-6,0},
+                  {-.5708756446838379,0,-3.707316136569716e-5,0},
+                  {0,0,1.0003498792648315,5.002084255218506},{0,0,-1,0}}};
+        History h;
+        h.Observe(33860,1735,Identity(),a);
+        const auto mid=h.Observe(33861,1768,Identity(),b);
+        auto expected=b;
+        for(unsigned r=0;r<2;++r)for(unsigned c=0;c<4;++c)expected[r][c]=(a[r][c]+b[r][c])*.5;
+        Check(mid && Near(*mid,expected,1e-9),"Double Time interpolates at the shared swimming near term");
+        auto swimming=b;
+        swimming[2][2]=1.0004167556762695;
+        Check(!GradualTimeSkipDistortion(a,swimming),"ordinary swimming depth remains separate");
+        auto inverted=b;
+        inverted[2][3]=5.001953601837158;
+        Check(!GradualTimeSkipDistortion(a,inverted),"overlapping time-song depth bands stay isolated");
+    }
+    {
         using namespace MM3D::WaterParticleInterpolation;
         const auto order_for=[](unsigned quads) {
             std::vector<std::uint32_t> order;
