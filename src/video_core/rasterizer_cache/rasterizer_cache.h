@@ -872,6 +872,20 @@ typename T::Surface* RasterizerCache<T>::GetHDCounterSurface(
             const auto staging = runtime.FindStaging(size, true);
             if (!Counter::MakeImage(sheet, bytes, linear, staging.mapped.first(size), border,
                                     ammo, menu_clock, hd_clock, scale, swap_glyphs, native_glyph_page, types, glow_percent)) return nullptr;
+            if (const auto* atlas = FindButtonAtlas(source)) {
+                ControllerButtons::Paint(
+                    *atlas, CustomTexManager::PadFamily(),
+                    static_cast<float>(params.width) / atlas->width,
+                    static_cast<float>(params.height) / atlas->height, 4,
+                    [&](int x, int y) -> u8* {
+                        if (x < 0 || y < 0 || x >= static_cast<int>(params.width) ||
+                            y >= static_cast<int>(params.height)) {
+                            return nullptr;
+                        }
+                        return staging.mapped.data() +
+                               ((params.height - 1 - y) * params.width + x) * 4;
+                    });
+            }
             if (!page.surface || page.surface->width != params.width)
                 page.surface = std::make_unique<Surface>(runtime, params);
             page.surface->Upload({staging.offset, size, params.GetRect(), 0}, staging);
