@@ -19,7 +19,7 @@ mapfile -t images < <(find build-deck/bundle -maxdepth 1 -name '*.AppImage')
 test "${#images[@]}" -eq 1
 release_version=$(python3 tools/mm3d/release_version.py)
 mkdir -p artifacts
-image="$PWD/artifacts/Dekui-${release_version}-Linux-x86_64.AppImage"
+image="$PWD/artifacts/D4RK-Dekui-${release_version}-Linux-x86_64.AppImage"
 cp "${images[0]}" "$image"
 check_dir=$(mktemp -d)
 trap 'rm -rf -- "$check_dir"' EXIT
