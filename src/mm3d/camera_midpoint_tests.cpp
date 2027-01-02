@@ -1558,7 +1558,7 @@ int main() {
         pose.signature=0x529d17c9d3dc4acbull;pose.pose.instance=700;pose.model=701;
         pose.pose.bones.resize(18);pose.bind.assign(18,Flatten(Identity()));pose.words.assign(18,0xffff0000);
         const std::vector<unsigned> bones=vertices==756?std::vector<unsigned>{4,2,11,5,12,8,15,9}:
-            std::vector<unsigned>{13,6,10};
+            std::vector<unsigned>{13,6,10,5,12,8,15,9};
         const auto update=[&](double angle) {
             for(unsigned i=0;i<18;++i)pose.pose.bones[i]=Flatten(Camera(angle+i,3*i));
         };

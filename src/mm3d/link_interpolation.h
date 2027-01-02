@@ -528,9 +528,11 @@ inline std::optional<std::vector<unsigned>> DodongoBones(const Palette& palette,
     if (pose.signature != 0x529d17c9d3dc4acbull || pose.pose.bones.size() != 18 ||
         pose.bind.size() != 18 || pose.words.size() != 18 || (vertices != 756 && vertices != 408))
         return {};
+    // The second draw replaces only slots 0–2. Its vertices also use slots
+    // 3, 4 and 7 from the body, which need the same midpoint at the seams.
     const std::vector<unsigned> bones = vertices == 756
                                             ? std::vector<unsigned>{4, 2, 11, 5, 12, 8, 15, 9}
-                                            : std::vector<unsigned>{13, 6, 10};
+                                            : std::vector<unsigned>{13, 6, 10, 5, 12, 8, 15, 9};
     for (unsigned slot = 0; slot < bones.size(); ++slot) {
         const auto bone = bones[slot];
         const auto skin = Multiply(Expand(pose.pose.bones[bone]), Expand(pose.bind[bone]));

@@ -485,8 +485,10 @@ Dodongo's verified 18-bone model uses 756- and 408-vertex palettes whose bind
 reconstruction differs by about 1.5e-5 in the basis. Complete ordered palette
 validation permits a 2e-5 basis tolerance only for these meshes, retains the
 original position tolerance, and carries the native bind correction through the
-hierarchy midpoint. Coincident actors remain ambiguous. This uses the shared
-CPU/GPU skeleton path.
+hierarchy midpoint. The 408-vertex draw replaces the first three entries of
+the body's eight-slot palette and also weights vertices against slots 3, 4 and
+7. Both draws use the same correction for these shared joints. Coincident
+actors remain ambiguous. This uses the shared CPU/GPU skeleton path.
 
 The Real Bombchu explosion capture contains ground, upright and expanding white
 rings. CPU replay interpolates their growing quads and fading opacity using the
