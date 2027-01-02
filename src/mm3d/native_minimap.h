@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/dialogue_scale.h"
 #include <algorithm>
@@ -188,7 +189,7 @@ struct Hook {
         };
         if (!valid(game, 0xf0d8))
             return;
-        auto actor = memory.Read(game + 0x20dc), rooms = memory.Read(*header),
+        auto actor = memory.Read(game + PlayField::Player), rooms = memory.Read(*header),
              count = memory.Read(*header + 4);
         auto floor = memory.Read(state + 0x54), yoffset = memory.Read(state + 0x5c),
              map_scale = memory.Read(*header + 0x10);
@@ -498,7 +499,7 @@ struct Hook {
         }
         if (opacity > 0 && std::any_of(selected.begin(), selected.end(),
                                        [&](const Entry& e) { return e.object == *radar; })) {
-            const auto scene = memory.Read(notice_game + 0x148),
+            const auto scene = memory.Read(notice_game + PlayField::SceneWord),
                        resource = memory.Read(GuestAddress::MinimapState),
                        room = memory.Read(GuestAddress::MinimapRoom);
             if (notice_game && scene && resource && room)

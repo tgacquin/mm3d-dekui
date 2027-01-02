@@ -237,6 +237,7 @@ private:
     std::optional<MM3D::MovingEffectInterpolation::Colors> moving_effect_colors;
     std::optional<std::pair<unsigned,float>> water_model_alpha_override;
     MM3D::GlareInterpolation glare_history;
+    MM3D::GlareInterpolation::WorldHistory world_glare_history;
     std::array<MM3D::GlareInterpolation::ScreenHistory,2> glare_cpu_history;
     MM3D::DungeonMapInterpolation::History dungeon_map_history;
     std::optional<float> glare_alpha_override;

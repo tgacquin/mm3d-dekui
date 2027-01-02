@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/hud_appearance.h"
 #include "mm3d/n64_clock.h"
@@ -16,6 +17,7 @@
 #include "mm3d/photo_capture.h"
 #include "mm3d/notebook_popups.h"
 #include <span>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::PlayerHud {
 
@@ -229,8 +231,9 @@ U32 CurrentGameplay(Memory& memory) {
     const U32 context = memory.Read(GuestAddress::UiContextPointer).value_or(0);
     if (!Pointer(context, 0x170))
         return 0;
-    const U32 game = memory.Read(context + 0x16c).value_or(0);
-    if (!Pointer(game, 0x14c) || ((memory.Read(game + 0x13c).value_or(0) >> 8) & 255) != 4)
+    const U32 game = memory.Read(context + UiField::Game).value_or(0);
+    if (!Pointer(game, 0x14c) ||
+        ((memory.Read(game + PlayField::StateWord).value_or(0) >> 8) & 255) != 4)
         return 0;
     return game;
 }
@@ -266,16 +269,18 @@ constexpr bool KnownGameplayNotice(U32 message) {
 
 template <class Memory>
 bool SlidingDoorTraversal(Memory& memory, U32 game) {
-    if (!Pointer(game, 0x20e0))
+    if (!Pointer(game, PlayField::Player + 4))
         return false;
-    const U32 index = memory.Read(game + 0xa78).value_or(~0u) >> 16;
-    if (index < 4 && (memory.Read(game + 0x408 + index * 0x198 + 0x154).value_or(0) >> 16) == 8)
+    const U32 index = memory.Read(game + PlayField::CameraIndices).value_or(~0u) >> 16;
+    if (index < 4 &&
+        (memory.Read(PlayField::CameraAt(game, index) + CamField::SettingWord).value_or(0) >> 16) ==
+            CamSetting::Door)
         return true; // Active DOORC camera.
     // The type-2 door branch at 0x3ef878 starts the scripted walk, then
     // copies the accepted door type to +0x92f. The nearby Open prompt only
     // sets the candidate at +0x914. Some rooms keep the gameplay camera.
-    const U32 player = memory.Read(game + 0x20dc).value_or(0);
-    return Pointer(player, 0xe18) && memory.Read(player + 0xe14) == 0x1faf14 &&
+    const U32 player = memory.Read(game + PlayField::Player).value_or(0);
+    return Pointer(player, 0xe18) && memory.Read(player + LinkField::Action) == 0x1faf14 &&
            (memory.Read(player + 0x92c).value_or(0) >> 24) == 2;
 }
 
@@ -286,11 +291,12 @@ bool GameplayHudTransition(Memory& memory, U32 game) {
     const U32 trigger = (memory.Read(game + 0xc528).value_or(0) >> 8) & 0xff;
     if (trigger == 20 || trigger == 0xec || (memory.Read(game + 0xc858).value_or(0) & 0xff0000))
         return true;
-    const U32 index = memory.Read(game + 0xa78).value_or(~0u) >> 16;
+    const U32 index = memory.Read(game + PlayField::CameraIndices).value_or(~0u) >> 16;
     if (index > 3)
         return false;
-    const U32 camera = game + 0x408 + index * 0x198;
-    return (memory.Read(camera + 0x154).value_or(0) >> 16) == 0x1b; // Active TRANSFORM camera.
+    const U32 camera = PlayField::CameraAt(game, index);
+    return (memory.Read(camera + CamField::SettingWord).value_or(0) >> 16) ==
+           CamSetting::Transformation;
 }
 
 template <class Memory>
@@ -299,10 +305,11 @@ bool MinigameResultActive(Memory& memory, U32 game) {
     // Honey & Darling clears the timer (5 -> 0) during the result dialogue,
     // so the hearts there must follow the actual HUD fade independently.
     const U32 timer = memory.Read(PhotoCapture::ActiveSave + 0x3544).value_or(0) & 0xff;
-    if ((timer != 6 && timer != 7) || !Pointer(game, 0x20e0))
+    if ((timer != 6 && timer != 7) || !Pointer(game, PlayField::Player + 4))
         return false;
-    const U32 player = memory.Read(game + 0x20dc).value_or(0);
-    return Pointer(player, 0x11db4) && (memory.Read(player + 0x11db0).value_or(0) & 0x20);
+    const U32 player = memory.Read(game + PlayField::Player).value_or(0);
+    return Pointer(player, LinkField::Flags1 + 4) &&
+           (memory.Read(player + LinkField::Flags1).value_or(0) & 0x20);
 }
 
 // MessageWindow reads this GMSG table when it opens. Inspect the final command
@@ -362,11 +369,13 @@ bool IsGameplayNotice(Memory& memory, U32 game, U32 message) {
     if (!Pointer(game, 0xc85c) || memory.Read(game + 0x837c) != 0u)
         return false; // Native talk actor.
     if (!GameplayHudTransition(memory, game) && !SlidingDoorTraversal(memory, game)) {
-        const U32 player = memory.Read(game + 0x20dc).value_or(0);
-        if (!Pointer(player, 0x11db4) || memory.Read(game + 0x408 + 0xa4) != player ||
-            memory.Read(game + 0xa78).value_or(~0u) >> 16 ||
-            (memory.Read(player + 0x11db0).value_or(~0u) & 0x20000041) ||
-            (memory.Read(game + 0x408 + 0x158).value_or(~0u) & 0xffff) == 11 ||
+        const U32 player = memory.Read(game + PlayField::Player).value_or(0);
+        if (!Pointer(player, LinkField::Flags1 + 4) ||
+            memory.Read(game + PlayField::MainCamera + CamField::Player) != player ||
+            memory.Read(game + PlayField::CameraIndices).value_or(~0u) >> 16 ||
+            (memory.Read(player + LinkField::Flags1).value_or(~0u) & 0x20000041) ||
+            (memory.Read(game + PlayField::MainCamera + CamField::ModeWord).value_or(~0u) & 0xffff) ==
+                CamMode::Talk ||
             (memory.Read(0x687c24) == game && !(memory.Read(0x687c14).value_or(~0u) & 0x8000)))
             return false;
     }
@@ -381,12 +390,12 @@ struct HudMessage {
 template <class Memory>
 HudMessage ActiveHudMessage(Memory& memory, std::optional<U32> game = std::nullopt) {
     const U32 window = memory.Read(GuestAddress::MessageWindowPointer).value_or(0);
-    if (!Pointer(window, 0x448) || !memory.Read(window + 0x3dc).value_or(0))
+    if (!Pointer(window, 0x448) || !memory.Read(window + MessageField::Phase).value_or(0))
         return {};
-    const U32 owner = memory.Read(window + 0x444).value_or(0);
+    const U32 owner = memory.Read(window + MessageField::Game).value_or(0);
     if (!owner || (game && *game != owner) || !LayoutNamed(memory, window, "MessageWindow"))
         return {};
-    const U32 id = memory.Read(window + 0x3f4).value_or(0);
+    const U32 id = memory.Read(window + MessageField::Id).value_or(0);
     return {id, owner, IsGameplayNotice(memory, owner, id)};
 }
 
@@ -412,7 +421,7 @@ template <class Memory>
 bool HideCruiseHud(Memory& memory, U32 message, bool hud_hidden) {
     // The boat sets eventInf byte 0x2f bit 1 on departure and clears it on arrival.
     // The native shutter checks this same flag before accepting a cruise photo.
-    if (!(memory.Read(PhotoCapture::ActiveSave + 0x2c).value_or(0) & 0x02000000))
+    if (!(memory.Read(GuestAddress::EventFlags).value_or(0) & 0x02000000))
         return false;
     // Follow the shared fade through the handoff out of Koume's multi-page greeting.
     if (hud_hidden || message == 0x09e3)
@@ -423,17 +432,18 @@ bool HideCruiseHud(Memory& memory, U32 message, bool hud_hidden) {
 
 template <class Memory>
 bool WaterValveSequenceActive(Memory& memory, U32 game) {
-    if (!Pointer(game, 0x20d4) || (memory.Read(game + 0x148).value_or(~0u) & 0xffff) != 0x49)
+    if (!Pointer(game, PlayField::BackgroundActors + 4) ||
+        (memory.Read(game + PlayField::SceneWord).value_or(~0u) & 0xffff) != SceneId::GreatBayTemple)
         return false;
     // The cutscene manager records the requesting actor when the camera takes over.
     constexpr U32 manager = 0x687c14;
     const bool playing =
         memory.Read(manager + 0x10) == game && (memory.Read(manager).value_or(~0u) & 0x8000) == 0;
     const U32 owner = playing ? memory.Read(manager + 8).value_or(0) : 0;
-    U32 actor = memory.Read(game + 0x20d0).value_or(0); // Background actor list.
+    U32 actor = memory.Read(game + PlayField::BackgroundActors).value_or(0); // Background actor list.
     for (unsigned count = 0; count < 256 && Pointer(actor, 0x228); ++count) {
-        if ((memory.Read(actor).value_or(0) & 0xffffff) == 0x01010c &&
-            memory.Read(actor + 0x140).value_or(0) != 0) {
+        if ((memory.Read(actor).value_or(0) & ActorIdAndCategory) == 0x01010c &&
+            memory.Read(actor + ActorField::Update).value_or(0) != 0) {
             // Both valve variants switch actions as soon as a push is accepted.
             // The wheel can request its own shot as the water flow changes.
             const auto action = memory.Read(actor + 0x20c);
@@ -443,7 +453,7 @@ bool WaterValveSequenceActive(Memory& memory, U32 game) {
                 (memory.Read(actor + 0x224).value_or(0) & (8u << 16)) || actor == owner)
                 return true;
         }
-        actor = memory.Read(actor + 0x134).value_or(0);
+        actor = memory.Read(actor + ActorField::Next).value_or(0);
     }
     return false;
 }
@@ -457,19 +467,22 @@ struct FountainHud {
 // Only the beam can show hearts and magic independently of the other groups.
 template <class Memory>
 FountainHud GreatFairyHud(Memory& memory, U32 game) {
-    if (!Pointer(game, 0x2110) || (memory.Read(game + 0x148).value_or(~0u) & 0xffff) != 0x26)
+    constexpr U32 GreatFairy = 0x0600d2, GreatFairyUpdate = 0x4b24b8;
+    constexpr U32 Action = 0x1f8, RefillBeam = 0x26de84, RefillTimer = 0xda4;
+    if (!Pointer(game, PlayField::Props + 4) ||
+        (memory.Read(game + PlayField::SceneWord).value_or(~0u) & 0xffff) != SceneId::FairyFountain)
         return {};
-    U32 actor = memory.Read(game + 0x210c).value_or(0);
+    U32 actor = memory.Read(game + PlayField::Props).value_or(0);
     for (unsigned count = 0; count < 256 && Pointer(actor, 0xda8); ++count) {
-        if ((memory.Read(actor).value_or(0) & 0xffffff) == 0x0600d2 &&
-            memory.Read(actor + 0x140) == 0x4b24b8) {
-            switch (memory.Read(actor + 0x1f8).value_or(0)) {
-            case 0x26de84: {
+        if ((memory.Read(actor).value_or(0) & ActorIdAndCategory) == GreatFairy &&
+            memory.Read(actor + ActorField::Update) == GreatFairyUpdate) {
+            switch (memory.Read(actor + Action).value_or(0)) {
+            case RefillBeam: {
                 // MM3D requests hearts + magic at 90 (0x26df7c), then undims
                 // them at 75 for both rewards and repeat visits. The actor
                 // decrements the timer after its action. Ease out over the
                 // last eight updates at Restoration's usual 1/8 fade step.
-                const U32 timer = memory.Read(actor + 0xda4).value_or(~0u) & 0xffff;
+                const U32 timer = memory.Read(actor + RefillTimer).value_or(~0u) & 0xffff;
                 if (timer > 0 && timer < 90)
                     return {false, std::min(1.f, timer / 8.f)};
                 return {true};
@@ -483,25 +496,26 @@ FountainHud GreatFairyHud(Memory& memory, U32 game) {
                 return {true};
             }
         }
-        actor = memory.Read(actor + 0x134).value_or(0);
+        actor = memory.Read(actor + ActorField::Next).value_or(0);
     }
     return {};
 }
 
 template <class Memory>
 bool HoneyDarlingPlatformRising(Memory& memory, U32 game) {
-    if (!Pointer(game, 0x20f8) || (memory.Read(game + 0x148).value_or(~0u) & 0xffff) != 0x11)
+    if (!Pointer(game, PlayField::Npcs + 4) ||
+        (memory.Read(game + PlayField::SceneWord).value_or(~0u) & 0xffff) != SceneId::HoneyAndDarling)
         return false;
-    U32 actor = memory.Read(game + 0x20f4).value_or(0); // First NPC in Honey & Darling's shop.
+    U32 actor = memory.Read(game + PlayField::Npcs).value_or(0); // First NPC in Honey & Darling's shop.
     for (unsigned count = 0; count < 256 && Pointer(actor, 0x308); ++count) {
-        if ((memory.Read(actor).value_or(0) & 0xffffff) == 0x040080 &&
-            memory.Read(actor + 0x140) == 0x356c6c) {
+        if ((memory.Read(actor).value_or(0) & ActorIdAndCategory) == 0x040080 &&
+            memory.Read(actor + ActorField::Update) == 0x356c6c) {
             // En_Fu selects one platform warm-up per day. All three hand off to
             // the round action on the same update that starts the timer.
             const auto action = memory.Read(actor + 0x304);
             return action == 0x425dc0 || action == 0x425c2c || action == 0x49ca58;
         }
-        actor = memory.Read(actor + 0x134).value_or(0);
+        actor = memory.Read(actor + ActorField::Next).value_or(0);
     }
     return false;
 }
@@ -575,17 +589,17 @@ template <class Memory>
 bool HideHeartSlots(Memory& memory, U32 game, U32 scene) {
     if (NotebookPopups::displayed.OnScreen(memory))
         return true;
-    if (!Pointer(game, 0x20e0))
+    if (!Pointer(game, PlayField::Player + 4))
         return false;
-    if (scene == 0x6d) { // West Clock Town, silent dance and bow.
+    if (scene == SceneId::WestClockTown) { // West Clock Town, silent dance and bow.
         constexpr U32 manager = 0x687c14;
         const U32 shot = memory.Read(manager).value_or(~0u) & 0xffff;
         if ((shot == 11 || shot == 12) && memory.Read(manager + 0x10) == game)
             return true;
     }
-    const U32 player = memory.Read(game + 0x20dc).value_or(0);
+    const U32 player = memory.Read(game + PlayField::Player).value_or(0);
     // The bottle dispatcher at 0x1e3990 installs this action for every drink.
-    return Pointer(player, 0xe18) && memory.Read(player + 0xe14) == 0x1e6d6c;
+    return Pointer(player, 0xe18) && memory.Read(player + LinkField::Action) == 0x1e6d6c;
 }
 
 struct HudOpacity {
@@ -625,8 +639,8 @@ HudOpacity ResolveHudOpacity(Memory& memory, Find find, HudMessage message) {
     result.factor[Rupees] = FadeFactor(counters, common);
 
     const U32 game = CurrentGameplay(memory);
-    const U32 scene = game ? (memory.Read(game + 0x148).value_or(~0u) & 0xffff) : ~0u;
-    if (scene == 0x26) {
+    const U32 scene = game ? (memory.Read(game + PlayField::SceneWord).value_or(~0u) & 0xffff) : ~0u;
+    if (scene == SceneId::FairyFountain) {
         // The fairy returns to idle before the camera hands control back.
         // Keep following the HUD even after the actor disappears.
         // A button-only fade during normal play should not hide the meters.
@@ -702,15 +716,15 @@ struct Hook {
             const auto pane = find(name);
             if (!pane)
                 continue;
-            const auto bits = memory.Read(pane + 0x134);
+            const auto bits = memory.Read(pane + PaneField::Alpha);
             if (!bits)
                 continue;
             const float opacity = std::bit_cast<float>(*bits);
             if (!(opacity > 0.f && opacity <= 1.f))
                 continue;
             const U32 faded = std::bit_cast<U32>(opacity * (1.f - alpha));
-            frames.back().push_back({pane + 0x134, *bits, faded});
-            memory.Write(pane + 0x134, faded);
+            frames.back().push_back({pane + PaneField::Alpha, *bits, faded});
+            memory.Write(pane + PaneField::Alpha, faded);
         }
     }
 
@@ -740,7 +754,7 @@ struct Hook {
         };
 
         for (auto n : nodes) {
-            auto geo = memory.Read(n + 0x28);
+            auto geo = memory.Read(n + PaneField::Geometry);
             if (!geo)
                 return false;
             if (!*geo)
@@ -751,9 +765,11 @@ struct Hook {
             if ((*type & 65535) != 6)
                 continue;
             if (visible_only &&
-                (!(memory.Read(n + 0xd4).value_or(0) & 1) || !(f(n + 0x134).value_or(0) > 0)))
+                (!(memory.Read(n + PaneField::Flags).value_or(0) & PaneField::Visible) ||
+                 !(f(n + PaneField::Alpha).value_or(0) > 0)))
                 continue;
-            auto x = f(*geo + 0x14), y = f(*geo + 0x18), w = f(*geo + 0x20), h = f(*geo + 0x24);
+            auto x = f(*geo + RectField::X), y = f(*geo + RectField::Y), w = f(*geo + RectField::Width),
+                 h = f(*geo + RectField::Height);
             // Hud2 nests the yellow cost strip inside heart_status. Its initial
             // matrix is identity until the game first shows it, then it retains
             // its last drawn pose. Preserve the idle HUD pivot across both states.
@@ -763,8 +779,9 @@ struct Hook {
                 bounds.Add(p.tx + p.xx * (*x + *w), p.ty + p.yy * (*y + *h));
                 continue;
             }
-            auto xx = f(n + 0xe0), xy = f(n + 0xe4), yx = f(n + 0xf0), yy = f(n + 0xf4),
-                 tx = f(n + 0xec), ty = f(n + 0xfc);
+            auto xx = f(n + PaneField::XX), xy = f(n + PaneField::XY), yx = f(n + PaneField::YX),
+                 yy = f(n + PaneField::YY), tx = f(n + PaneField::TranslateX),
+                 ty = f(n + PaneField::TranslateY);
             if (!x || !y || !w || !h || !xx || !xy || !yx || !yy || !tx || !ty)
                 return false;
             const float previous_left = bounds.left, previous_top = bounds.top;
@@ -780,10 +797,12 @@ struct Hook {
                 // Use the resting slot matrix for the corner of the first heart.
                 // A face can be pulsing, or still have an identity matrix in an unused slot.
                 if (!resting_heart.Valid()) {
-                    const auto xx0 = f(first_heart + 0xe0), xy0 = f(first_heart + 0xe4),
-                               tx0 = f(first_heart + 0xec);
-                    const auto yx0 = f(first_heart + 0xf0), yy0 = f(first_heart + 0xf4),
-                               ty0 = f(first_heart + 0xfc);
+                    const auto xx0 = f(first_heart + PaneField::XX),
+                               xy0 = f(first_heart + PaneField::XY),
+                               tx0 = f(first_heart + PaneField::TranslateX);
+                    const auto yx0 = f(first_heart + PaneField::YX),
+                               yy0 = f(first_heart + PaneField::YY),
+                               ty0 = f(first_heart + PaneField::TranslateY);
                     if (xx0 && xy0 && tx0 && yx0 && yy0 && ty0)
                         for (float px : {*x, *x + *w})
                             for (float py : {*y, *y + *h})
@@ -808,8 +827,8 @@ struct Hook {
         for (auto pane : nodes) {
             if (!Named(memory, pane, "heart_pane"))
                 continue;
-            const auto geo = memory.Read(pane + 0x28);
-            if (!geo || !Pointer(*geo, 0x7c))
+            const auto geo = memory.Read(pane + PaneField::Geometry);
+            if (!geo || !Pointer(*geo, RectField::Size))
                 continue;
             const auto get = [&](U32 offset) {
                 const auto word = memory.Read(*geo + offset);
@@ -822,8 +841,10 @@ struct Hook {
                 std::abs(get(0x28) - 482.f / 512.f) > .0001f || !std::isfinite(get(0x28)) ||
                 get(0x30) != 12.f / 512.f || get(0x34) != 12.f / 256.f)
                 continue;
-            const float sx = std::abs(std::bit_cast<float>(memory.Read(pane + 0xe0).value_or(0)));
-            const float sy = std::abs(std::bit_cast<float>(memory.Read(pane + 0xf4).value_or(0)));
+            const float sx =
+                std::abs(std::bit_cast<float>(memory.Read(pane + PaneField::XX).value_or(0)));
+            const float sy =
+                std::abs(std::bit_cast<float>(memory.Read(pane + PaneField::YY).value_or(0)));
             if (!(sx > 0 && sy > 0))
                 continue;
             const float expansion = std::clamp(
@@ -865,7 +886,8 @@ struct Hook {
             const U32 units = *columns.begin();
             if (!units)
                 return;
-            const auto x = memory.Read(units + 0xec), y = memory.Read(units + 0xfc);
+            const auto x = memory.Read(units + PaneField::TranslateX),
+                       y = memory.Read(units + PaneField::TranslateY);
             if (!x || !y)
                 return;
             const float tx = (1 - p.scale) * std::bit_cast<float>(*x) + row_scale * p.x;
@@ -880,7 +902,7 @@ struct Hook {
                     if (bounce && !align_baseline)
                         column_y -= rupee_bounce.Lift(index, now) * row_scale * p.scale;
                     if (align_baseline && column != units) {
-                        const auto native_y = memory.Read(column + 0xfc);
+                        const auto native_y = memory.Read(column + PaneField::TranslateY);
                         if (!native_y)
                             return;
                         column_y +=
@@ -928,13 +950,13 @@ struct Hook {
     void PlaceMinigameCounter(Memory& memory, U32 group, U32 message) {
         if (!group)
             return;
-        const auto flags = memory.Read(group + 0xd4);
+        const auto flags = memory.Read(group + PaneField::Flags);
         if (!flags || !(*flags & 1))
             return;
         // The brothers' race introductions, results and rematch choices.
         if (message >= 0x10ce && message <= 0x1109) {
-            frames.back().push_back({group + 0xd4, *flags, *flags & ~1u});
-            memory.Write(group + 0xd4, *flags & ~1u);
+            frames.back().push_back({group + PaneField::Flags, *flags, *flags & ~PaneField::Visible});
+            memory.Write(group + PaneField::Flags, *flags & ~PaneField::Visible);
             return;
         }
         const float spacing = counter_digit_spacing.load();
@@ -943,7 +965,7 @@ struct Hook {
         // Hud and Hud2 use the same 11-unit digit pitch. The rupee spacing
         // control is in HUD pixels at the rupee row's native half scale.
         constexpr float native_rupee_scale = .5f;
-        const float scale = std::bit_cast<float>(memory.Read(group + 0xe0).value_or(0));
+        const float scale = std::bit_cast<float>(memory.Read(group + PaneField::XX).value_or(0));
         const float step = spacing * scale / native_rupee_scale;
         if (!std::isfinite(step) || step == 0)
             return;
@@ -967,8 +989,8 @@ struct Hook {
     void BringBeatingHeartForward(Memory& memory, U32 group) {
         if (!group)
             return;
-        const U32 list = memory.Read(group + 0x14).value_or(0),
-                  count = memory.Read(group + 0x18).value_or(0);
+        const U32 list = memory.Read(group + PaneField::Children).value_or(0),
+                  count = memory.Read(group + PaneField::ChildCount).value_or(0);
         if (count < 2 || count > 256 || !Pointer(list, count * 4))
             return;
         std::array<U32, 20> hearts{};
@@ -980,7 +1002,7 @@ struct Hook {
             if (!Named(memory, slot, name))
                 return;
             hearts[i] = slot;
-            const U32 heart = memory.Read(slot + 0x20).value_or(0);
+            const U32 heart = memory.Read(slot + PaneField::ChildLayout).value_or(0);
             if (!LayoutNamed(memory, heart, "Heart"))
                 return;
             const U32 track = memory.Read(heart + 0x188).value_or(0);
@@ -1025,7 +1047,8 @@ struct Hook {
             const auto first = hearts[i / 10 * 10], node = hearts[i];
             if (!first || !node || i % 10 == 0)
                 continue;
-            const auto a = memory.Read(first + 0xec), b = memory.Read(node + 0xec);
+            const auto a = memory.Read(first + PaneField::TranslateX),
+                       b = memory.Read(node + PaneField::TranslateX);
             if (!a || !b)
                 return;
             const float origin = std::bit_cast<float>(*a), x = std::bit_cast<float>(*b);
@@ -1072,7 +1095,7 @@ struct Hook {
     void OffsetMagicForHeartRows(Memory& memory, U32 meter, U32 slot) {
         if (!meter || !slot)
             return;
-        const U32 heart = memory.Read(slot + 0x20).value_or(0);
+        const U32 heart = memory.Read(slot + PaneField::ChildLayout).value_or(0);
         if (!LayoutNamed(memory, heart, "Heart"))
             return;
         // UpdateHeart keeps the eleventh Heart layout locally visible for an
@@ -1101,7 +1124,7 @@ struct Hook {
         if (!helper.Transform(memory, group, unused, nodes, {1, 0, 0, 1, 0, 0}))
             return;
         for (U32 node : nodes) {
-            const U32 geo = memory.Read(node + 0x28).value_or(0);
+            const U32 geo = memory.Read(node + PaneField::Geometry).value_or(0);
             if (!Pointer(geo, 0x38) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
                 continue;
             const auto origin = memory.Read(geo + 0x28), extent = memory.Read(geo + 0x30);
@@ -1148,13 +1171,14 @@ struct Hook {
                     if (std::find(faded.begin(), faded.end(), node) != faded.end())
                         continue;
                     faded.push_back(node);
-                    const auto bits = memory.Read(node + 0x134);
+                    const auto bits = memory.Read(node + PaneField::Alpha);
                     if (!bits)
                         return false;
                     const float native = std::bit_cast<float>(*bits);
                     if (!std::isfinite(native))
                         return false;
-                    fades.push_back({node + 0x134, *bits, std::bit_cast<U32>(native * factor)});
+                    fades.push_back(
+                        {node + PaneField::Alpha, *bits, std::bit_cast<U32>(native * factor)});
                 }
             }
             return true;
@@ -1176,10 +1200,10 @@ struct Hook {
     void HideClockPane(Memory& memory, U32 node) {
         if (!node)
             return;
-        const auto flags = memory.Read(node + 0xd4);
+        const auto flags = memory.Read(node + PaneField::Flags);
         if (flags && (*flags & 1)) {
-            frames.back().push_back({node + 0xd4, *flags, *flags & ~1u});
-            memory.Write(node + 0xd4, *flags & ~1u);
+            frames.back().push_back({node + PaneField::Flags, *flags, *flags & ~PaneField::Visible});
+            memory.Write(node + PaneField::Flags, *flags & ~PaneField::Visible);
         }
     }
 
@@ -1201,7 +1225,7 @@ struct Hook {
             return {};
         const auto regular_timer = find("game_timer_g"), final_hours_timer = find("last_timer_g");
         const auto visible = [&](U32 node) {
-            return node && (memory.Read(node + 0xd4).value_or(0) & 1);
+            return node && (memory.Read(node + PaneField::Flags).value_or(0) & PaneField::Visible);
         };
         if (!visible(regular_timer) && !visible(final_hours_timer))
             return {};
@@ -1216,8 +1240,8 @@ struct Hook {
             if (detail_pane && !visible(detail_pane))
                 return 0.f;
             return Unit(std::bit_cast<float>(
-                            memory.Read((detail_pane ? detail_pane : node) + 0x134).value_or(0)),
-                        0.f);
+                    memory.Read((detail_pane ? detail_pane : node) + PaneField::Alpha).value_or(0)),
+                0.f);
         };
         const float opacity = std::max(alpha(regular_timer, find("timer_decoration_g")),
                                        alpha(final_hours_timer, find("last_counter_g")));
@@ -1268,12 +1292,12 @@ struct Hook {
             if (!helper.Transform(memory, layout + 8, unused, nodes, {1, 0, 0, 1, 0, 0}))
                 return;
             for (U32 node : nodes) {
-                const auto bits = memory.Read(node + 0x134);
+                const auto bits = memory.Read(node + PaneField::Alpha);
                 if (!bits)
                     return;
                 const float opacity = std::bit_cast<float>(*bits) * visibility;
                 if (!std::isfinite(opacity) ||
-                    !helper.Stage(memory, writes, node + 0x134, std::bit_cast<U32>(opacity)))
+                    !helper.Stage(memory, writes, node + PaneField::Alpha, std::bit_cast<U32>(opacity)))
                     return;
             }
             for (auto w : writes)
@@ -1403,8 +1427,9 @@ struct Hook {
             if (auto countdown = find("last_counter_g")) {
                 InsetCountdown(memory, countdown);
                 const auto last = find("last_timer_g");
-                if (!message.notice && last && (memory.Read(last + 0xd4).value_or(0) & 1) &&
-                    (memory.Read(countdown + 0xd4).value_or(0) & 1) &&
+                if (!message.notice && last &&
+                    (memory.Read(last + PaneField::Flags).value_or(0) & PaneField::Visible) &&
+                    (memory.Read(countdown + PaneField::Flags).value_or(0) & PaneField::Visible) &&
                     Measure(memory, last, countdown_bounds, nullptr, 0, false, true))
                     FadeCountdownMoon(memory, find);
             }
@@ -1676,11 +1701,12 @@ struct Hook {
             const U32 hearts = find("heart_status");
             if (hearts && opacity.hide_heart_slots) {
                 VisibleChildren(memory, hearts, [&](U32 slot) {
-                    if (!LayoutNamed(memory, memory.Read(slot + 0x20).value_or(0), "Heart"))
+                    if (!LayoutNamed(memory, memory.Read(slot + PaneField::ChildLayout).value_or(0),
+                                     "Heart"))
                         return;
-                    const U32 flags = *memory.Read(slot + 0xd4);
-                    frames.back().push_back({slot + 0xd4, flags, flags & ~1u});
-                    memory.Write(slot + 0xd4, flags & ~1u);
+                    const U32 flags = *memory.Read(slot + PaneField::Flags);
+                    frames.back().push_back({slot + PaneField::Flags, flags, flags & ~1u});
+                    memory.Write(slot + PaneField::Flags, flags & ~1u);
                 });
             } else
                 BringBeatingHeartForward(memory, hearts);

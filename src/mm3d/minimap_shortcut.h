@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <optional>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/hud_adjustments.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MinimapShortcut {
 
@@ -61,10 +63,10 @@ bool Handle(Memory& memory, Registers& regs) {
     const auto ui = memory.Read(GuestAddress::UiContextPointer),
                main = memory.Read(GuestAddress::GameplayPagePointer),
                current = memory.Read(GuestAddress::CurrentPagePointer);
-    const auto state = memory.Read(game + 0x13c), held = memory.Read(game + 0x30),
-               pressed = memory.Read(game + 0x34);
-    if (!game || (game & 3) || !ui || !*ui || memory.Read(*ui + 0x16c) != game || !main || !*main ||
-        current != main || memory.Read(GuestAddress::NextPagePointer) != 0 || !state ||
+    const auto state = memory.Read(game + PlayField::StateWord), held = memory.Read(game + 0x30),
+               pressed = memory.Read(game + PlayField::PressedButtons);
+    if (!game || (game & 3) || !ui || !*ui || memory.Read(*ui + UiField::Game) != game || !main ||
+        !*main || current != main || memory.Read(GuestAddress::NextPagePointer) != 0 || !state ||
         (*state & 0xffff) != 0x0402 || !held || !pressed || !(*held & 0x8000) || !(*pressed & 4))
         return false;
     HudAdjustments::ToggleMinimap();

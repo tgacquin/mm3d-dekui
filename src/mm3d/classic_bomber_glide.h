@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iterator>
 #include "mm3d/classic_bomber_locations.h"
+#include "mm3d/guest_layout.h"
 
 namespace MM3D::ClassicBomberGlide {
 
@@ -78,7 +79,7 @@ template <class Memory>
 bool Carry(Memory& memory, U32 actor, U32 play) {
     const U32 bird = memory.Read32(actor + Bird);
     const bool live =
-        bird && memory.Read16(bird) == Cucco && memory.Read32(bird + 0x140) == CuccoUpdate;
+        bird && memory.Read16(bird) == Cucco && memory.Read32(bird + ActorField::Update) == CuccoUpdate;
     const bool ground = memory.Read8(actor + 0x94) & 1;
     const bool hit = memory.Read8(actor + 0xbd5) & 2;
     const auto step = memory.Read16(actor + Step);
@@ -107,7 +108,7 @@ bool Carry(Memory& memory, U32 actor, U32 play) {
 
     const auto value = [&](U32 at) { return std::bit_cast<float>(memory.Read32(at)); };
     if (!step) {
-        const U32 player = memory.Read32(play + 0x20dc);
+        const U32 player = memory.Read32(play + PlayField::Player);
         if (!ground || !player || value(actor + 0x9c) >= 200 ||
             std::abs(value(player + 40) - value(actor + 40)) >= 40)
             return true;

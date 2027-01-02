@@ -3,6 +3,7 @@
 #include "classic_bank.h"
 #include "classic_bombers.h"
 #include "classic_deku_palace.h"
+#include "classic_deku_shrine.h"
 #include "classic_goron_elder.h"
 #include "classic_octoroks.h"
 #include "classic_spider_house.h"
@@ -12,6 +13,7 @@
 #include "region.h"
 #include "notebook_popups.h"
 #include "poe_preview.h"
+#include "odolwa_arena.h"
 #include "classic_save_store.h"
 #include <QTemporaryDir>
 #include <cstdlib>
@@ -68,6 +70,15 @@ int main() {
     Require(!PR::Snapshot(MM3D::Region::USA, {}, 1).Apply(invalid) &&
             !PR::Snapshot(MM3D::Region::Japan, invalid, 1).Apply(invalid) &&
             invalid == unchanged, "reject unknown code without partial changes");
+    Write(profile, R"({"project_restoration":{"odolwa":false}})");
+    StartSession(MM3D::Region::USA, directory);
+    Require(!MM3D::OdolwaArena::Enabled(), "MM3D Odolwa keeps all five flowers");
+    Write(profile, R"({"project_restoration":{"odolwa":true}})");
+    Require(!MM3D::OdolwaArena::Enabled(), "menu change waits for a restart");
+    StartSession(MM3D::Region::USA, directory);
+    Require(MM3D::OdolwaArena::Enabled(), "restored Odolwa enables the center flower layout");
+    PR::incompatible = true;
+    Require(!MM3D::OdolwaArena::Enabled(), "unrecognized code keeps the original arena");
     Write(profile, R"({"classic_octoroks":true,"project_restoration":{"gyorg":false,"ice_arrows":false,"fast_transformations":false,"swordsman_school":false,"console_audio":false,"goht":"bad","arrow_cycling":true,"ocarina_shoulders":false}})");
     for (auto title : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
         PR::incompatible = true;
@@ -78,11 +89,12 @@ int main() {
                 "Poe preview requires a fresh room check and opt-in each session");
         Require(!PR::incompatible && PR::requested_disabled == ((1u << PR::Gyorg) | (1u << PR::Ice)),
                 "only explicit false settings opt out on a supported launch");
+        Require(MM3D::OdolwaArena::Enabled(), "other restoration toggles leave Odolwa independent");
         Require(!MM3D::ClassicOctoroks::Enabled(), "Ice Arrows off keeps Octorok hints despite old setting");
     }
     StartSession(0, directory);
     Require(PR::requested_disabled == 0, "other titles ignore Project Restoration settings");
-    Write(profile, R"({"classic_octoroks":false,"classic_bank":true,"classic_deku_palace":true,"classic_goron_elder":true,"classic_spider_house":true,"classic_well":true,"classic_anju_kafei":true})");
+    Write(profile, R"({"classic_octoroks":false,"classic_bank":true,"classic_deku_palace":true,"classic_deku_shrine":true,"classic_goron_elder":true,"classic_spider_house":true,"classic_well":true,"classic_anju_kafei":true})");
     for (auto title : {MM3D::Region::Japan, MM3D::Region::Europe, MM3D::Region::USA}) {
         StartSession(title, directory);
         namespace AK = MM3D::ClassicAnjuKafei;
@@ -97,12 +109,18 @@ int main() {
         Require(MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled,
                 "Elder restoration waits for both winter rooms");
         MM3D::ClassicGoronElder::enabled = true;
+        namespace Shrine = MM3D::ClassicDekuShrine;
+        Require(Shrine::requested && !Shrine::compatible && !Shrine::enabled,
+                "Deku Shrine checks code and room on every launch");
+        Shrine::compatible = Shrine::enabled = true;
         Require(MM3D::ClassicDekuPalace::requested && !MM3D::ClassicDekuPalace::enabled &&
                 MM3D::ClassicSpiderHouse::enabled && MM3D::ClassicWell::requested &&
                 !MM3D::ClassicWell::enabled, "restorations start independently of classic saving");
     }
     StartSession(0, directory);
     Require(!MM3D::ClassicAnjuKafei::requested && !MM3D::ClassicAnjuKafei::compatible &&
+            !MM3D::ClassicDekuShrine::requested && !MM3D::ClassicDekuShrine::compatible &&
+            !MM3D::ClassicDekuShrine::enabled &&
             !MM3D::ClassicBank::requested && !MM3D::ClassicBank::enabled &&
             !MM3D::ClassicGoronElder::requested && !MM3D::ClassicGoronElder::enabled &&
             !MM3D::ClassicDekuPalace::requested && !MM3D::ClassicSpiderHouse::enabled && !MM3D::ClassicWell::requested,

@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include "mm3d/guest_layout.h"
 
 namespace MM3D::TargetRecenter {
 
@@ -28,15 +29,17 @@ template <class Memory>
 U32 EntryTicks(Memory& memory, U32 camera, U32 ticks) {
     if (!enabled.load() || ticks != NativeTicks)
         return ticks;
-    const auto mode = memory.Read(camera + 0x158);
+    const auto mode = memory.Read(camera + CamField::ModeWord);
     const auto params = memory.Read(camera + 0x24); // upper half holds PARALLEL1 interface flags
-    if (!mode || (*mode & 0xffff) != 10 || !params || ((*params >> 16) & 0xe) != 2)
+    if (!mode || (*mode & 0xffff) != CamMode::Parallel || !params || ((*params >> 16) & 0xe) != 2)
         return ticks;
-    const U32 play = memory.Read(camera + 0xa0).value_or(0);
-    if (!play || camera != play + 0x408 || (memory.Read(play + 0xa78).value_or(~0u) >> 16) != 0)
+    const U32 play = memory.Read(camera + CamField::Game).value_or(0);
+    if (!play || camera != play + PlayField::MainCamera ||
+        (memory.Read(play + PlayField::CameraIndices).value_or(~0u) >> 16) != 0)
         return ticks;
-    const U32 player = memory.Read(play + 0x20dc).value_or(0);
-    if (!player || memory.Read(camera + 0xa4) != player || memory.Read(player + 0xdfc) != 0u)
+    const U32 player = memory.Read(play + PlayField::Player).value_or(0);
+    if (!player || memory.Read(camera + CamField::Player) != player ||
+        memory.Read(player + LinkField::FocusActor) != 0u)
         return ticks;
     return OotTicks;
 }

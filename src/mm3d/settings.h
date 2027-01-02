@@ -41,6 +41,60 @@
 
 namespace MM3D {
 
+struct MinigameDifficulty {
+    bool enabled = false;
+    bool deku_playground = false;
+    bool honey_darling = false;
+    bool koume_targets = false;
+    bool town_shooting_gallery = false;
+    bool swamp_shooting_gallery = false;
+    bool spirit_house = false;
+    bool swordsman_school = false;
+    bool doggy_racetrack = false;
+    bool treasure_chest_shop = false;
+    bool romani_ranch = false;
+    bool fisherman = false;
+    bool beaver_race = false;
+
+    bool operator==(const MinigameDifficulty&) const = default;
+    bool AnySelected() const;
+    void SetEnabled(bool value);
+
+    // Pausing the harder rules leaves the saved choices intact.
+    MinigameDifficulty Active() const {
+        return enabled ? *this : MinigameDifficulty{};
+    }
+};
+
+// Selecting Default resets just this group of settings.
+struct DifficultySettings {
+    int damage_multiplier = 1;
+    int boss_damage_multiplier = 0;
+    bool limit_repeat_chest_rupees = false;
+    int special_rupee_drop_rate = 10;
+    bool reduce_curiosity_payouts = false;
+    bool reduce_light_arrow_rewards = false;
+    MinigameDifficulty harder_minigames;
+    bool weaker_enhanced_defense = false;
+    bool weaker_gilded_sword = false;
+    bool weaker_great_fairy_sword = false;
+    float magic_consumption_multiplier = 1.f;
+    int quick_spin_magic_units = 0;
+    int red_potion_hearts = 20, blue_potion_hearts = 20, bottled_fairy_hearts = 10;
+    int temple_fairy_hearts = 3;
+    int heart_drop_rate = 10, rupee_drop_rate = 10, magic_drop_rate = 10, ammo_drop_rate = 10;
+    bool disable_fairy_drops = false;
+    bool lose_rupees_on_death = false;
+    bool world_ends_on_death = false;
+    int hours_lost_on_death = 0;
+    bool fast_time = false;
+    bool stop_time_in_dungeons = false;
+    bool double_prices = false;
+    int price_multiplier = 2;
+
+    bool operator==(const DifficultySettings&) const = default;
+};
+
 struct Settings {
     SubmenuHeader::Options submenu_header;
     SubmenuHeader::ClockMotionOptions header_clock;
@@ -79,36 +133,8 @@ struct Settings {
     NativeStartup::Options startup;
     float actor_draw_distance = 1.f;
     float prop_draw_distance = 1.f;
-    int damage_multiplier = 1;
-    int boss_damage_multiplier = 0;
-    bool limit_repeat_chest_rupees = false;
-    int special_rupee_drop_rate = 10;
-    bool reduce_curiosity_payouts = false;
-    bool reduce_light_arrow_rewards = false;
-    bool harder_deku_playground = false;
-    bool harder_honey_darling = false;
-    bool harder_koume_targets = false;
-    bool harder_town_shooting_gallery = false;
-    bool harder_swamp_shooting_gallery = false;
-    bool harder_spirit_house = false;
-    bool harder_swordsman_school = false;
-    bool harder_doggy_racetrack = false;
-    bool harder_treasure_chest_shop = false;
-    bool weaker_enhanced_defense = false;
-    float magic_consumption_multiplier = 1.f;
-    bool quick_spin_uses_magic = false;
-    int red_potion_hearts = 20, blue_potion_hearts = 20, bottled_fairy_hearts = 10;
-    int temple_fairy_hearts = 3;
-    int heart_drop_rate = 10, rupee_drop_rate = 10, magic_drop_rate = 10, ammo_drop_rate = 10;
-    bool disable_fairy_drops = false;
-    bool lose_rupees_on_death = false;
-    bool world_ends_on_death = false;
-    bool advance_six_hours_on_death = false;
-    bool fast_time = false;
-    bool stop_time_in_dungeons = false;
+    DifficultySettings difficulty;
     bool fast_target_recenter = false;
-    bool double_prices = false;
-    int price_multiplier = 2;
     int hle_audio_accuracy =
         1; // 1: Balanced, 2: Accurate HLE. All pre-migration preferences become 1.
     bool mute_music = false;
@@ -162,6 +188,7 @@ struct Settings {
     bool classic_soaring = false;
     bool classic_tatl = false;
     bool classic_deku_palace = false;
+    bool classic_deku_shrine = false;
     bool classic_goron_elder = false;
     bool classic_spider_house = false;
     ProjectRestoration::Options project_restoration = ProjectRestoration::Defaults;

@@ -15,11 +15,31 @@
 #include "mm3d/counter_font.h"
 #include "mm3d/actor_draw_distance.h"
 #include "mm3d/camera_distance.h"
+#include "mm3d/death_penalties.h"
 #include "mm3d/magic_consumption.h"
 
 namespace MM3D {
 
 namespace {
+// Keep the original profile keys so a partial selection survives upgrades.
+constexpr struct {
+    const char* key;
+    bool MinigameDifficulty::* selected;
+} Minigames[] = {
+    {"harder_deku_playground", &MinigameDifficulty::deku_playground},
+    {"harder_honey_darling", &MinigameDifficulty::honey_darling},
+    {"harder_koume_targets", &MinigameDifficulty::koume_targets},
+    {"harder_town_shooting_gallery", &MinigameDifficulty::town_shooting_gallery},
+    {"harder_swamp_shooting_gallery", &MinigameDifficulty::swamp_shooting_gallery},
+    {"harder_spirit_house", &MinigameDifficulty::spirit_house},
+    {"harder_swordsman_school", &MinigameDifficulty::swordsman_school},
+    {"harder_doggy_racetrack", &MinigameDifficulty::doggy_racetrack},
+    {"harder_treasure_chest_shop", &MinigameDifficulty::treasure_chest_shop},
+    {"harder_romani_ranch", &MinigameDifficulty::romani_ranch},
+    {"harder_fisherman", &MinigameDifficulty::fisherman},
+    {"harder_beaver_race", &MinigameDifficulty::beaver_race},
+};
+
 constexpr std::array PressStartColorKeys{"startup_press_start_r", "startup_press_start_g",
                                          "startup_press_start_b"};
 
@@ -105,6 +125,32 @@ bool PlacementKey(const QString& key) {
 }
 } // namespace
 
+bool MinigameDifficulty::AnySelected() const {
+    for (const auto& game : Minigames) {
+        if (this->*game.selected)
+            return true;
+    }
+    return false;
+}
+
+void MinigameDifficulty::SetEnabled(bool value) {
+    enabled = value;
+    if (enabled && !AnySelected()) {
+        for (const auto& game : Minigames)
+            this->*game.selected = true;
+    }
+}
+
+// The old location slider applied extra darkness on top of the authored color.
+static float LegacyBannerDarkness(float extra, float brightness) {
+    return extra == 0.f ? HudAdjustments::UseBannerDefault : 1.f - brightness * (1.f - extra);
+}
+
+// Prefer an explicit day/night adjustment when an older profile set both differently.
+static float SharedBannerDarkness(float location, float time) {
+    return time >= 0.f ? time : location;
+}
+
 namespace HudPreset {
 // Write every player control, including neutral offsets, so importing a preset
 // also clears adjustments the sender left at their defaults.
@@ -120,7 +166,12 @@ static void Fields(Profile& profile, Field field) {
     field("filtering", hud.filtering, 0, int(HudSampling::Mode::Nearest));
     field("opacity", hud.opacity, 0, 1);
     field("magic_border_scale", hud.magic_border_scale, 0, MagicBorder::MaxThickness);
-    field("banner_darkness", hud.banner_darkness, 0, 1);
+    // Keep both version 1 preset keys readable by earlier builds.
+    float location = hud.banner_darkness, time = hud.banner_darkness;
+    field("location_banner_darkness", location, HudAdjustments::UseBannerDefault, 1);
+    field("time_banner_darkness", time, HudAdjustments::UseBannerDefault, 1);
+    if constexpr (!std::is_const_v<Profile>)
+        hud.banner_darkness = SharedBannerDarkness(location, time);
     field("time_banner_height", hud.time_banner_height, .5, 1);
     field("time_banner_text_scale", hud.time_banner_text_scale, .5, 1.5);
     field("mirror_item_buttons", hud.mirror_item_buttons);
@@ -188,6 +239,14 @@ QString Import(Settings& settings, const QString& path, const QString& profile_p
     for (const auto* key : {"time_banner_height", "time_banner_text_scale"})
         if (!values.contains(key))
             values.insert(key, 1);
+    if (!values.contains("location_banner_darkness") && !values.contains("time_banner_darkness")) {
+        const double extra = values.value("banner_darkness").toDouble(-1);
+        if (extra < 0 || extra > 1)
+            return "Invalid location banner darkness.";
+        values.insert("location_banner_darkness",
+                      LegacyBannerDarkness(float(extra), settings.banners.parts[0].brightness));
+        values.insert("time_banner_darkness", HudAdjustments::UseBannerDefault);
+    }
     Settings candidate = settings;
     QString invalid;
     Fields(candidate, [&](const QString& key, auto& target, double low = 0, double high = 1) {
@@ -444,7 +503,7 @@ void Settings::ReadValues(const QJsonObject& object) {
         p.text_scale = read_number((key + "text_scale").toUtf8().constData(), 1, .25f, 3);
         p.text_x = read_number((key + "text_x").toUtf8().constData(), i ? 200 : 40, -400, 400);
         p.text_y = read_number((key + "text_y").toUtf8().constData(), 0, -240, 240);
-        p.brightness = read_number((key + "brightness").toUtf8().constData(), 1, 0, 1);
+        p.brightness = read_number((key + "brightness").toUtf8().constData(), Banners::DefaultBrightness, 0, 1);
     }
     const auto read_diamond = [&](const QString& key, HudButtons::Diamond& d) {
         d.enabled = object.value(key + "enabled").toBool(false);
@@ -651,6 +710,7 @@ void Settings::ReadValues(const QJsonObject& object) {
     classic_soaring = object.value("classic_soaring").toBool(false);
     classic_tatl = object.value("classic_tatl").toBool(false);
     classic_deku_palace = object.value("classic_deku_palace").toBool(false);
+    classic_deku_shrine = object.value("classic_deku_shrine").toBool(false);
     classic_goron_elder = object.value("classic_goron_elder").toBool(false);
     classic_spider_house = object.value("classic_spider_house").toBool(false);
     const auto restoration = object.value("project_restoration").toObject();
@@ -862,6 +922,8 @@ void Settings::ReadValues(const QJsonObject& object) {
         read_number("inventory_background_darkness", 0.f, 0.f, 1.f);
     inventory_menu.background_enabled = object.value("inventory_background_enabled").toBool(true);
     inventory_menu.background.x = read_number("inventory_background_x", 0.f, -400.f, 400.f);
+    inventory_menu.background_y_offset =
+        read_number("inventory_background_y_offset", 0.f, -240.f, 240.f);
     inventory_menu.background.y =
         read_number("brown_background_y", read_number("inventory_background_y", 0.f, -240.f, 240.f),
                     -240.f, 240.f);
@@ -902,7 +964,18 @@ void Settings::ReadValues(const QJsonObject& object) {
     player_hud.opacity = read_number("player_hud_opacity", 1.f, 0.f, 1.f);
     player_hud.magic_border_scale =
         read_number("player_hud_magic_border_scale", 1.f, 0.f, MagicBorder::MaxThickness);
-    player_hud.banner_darkness = read_number("player_hud_banner_darkness", 0.f, 0.f, 1.f);
+    const float extra = read_number("player_hud_banner_darkness", 0.f, 0.f, 1.f);
+    const float location_darkness = read_number("player_hud_location_banner_darkness",
+        LegacyBannerDarkness(extra, banners.parts[0].brightness), HudAdjustments::UseBannerDefault, 1.f);
+    const float time_darkness = read_number("player_hud_time_banner_darkness",
+        HudAdjustments::UseBannerDefault, HudAdjustments::UseBannerDefault, 1.f);
+    player_hud.banner_darkness = SharedBannerDarkness(location_darkness, time_darkness);
+    // Move the previous 36% default to 40% only after resolving legacy adjustments.
+    if (!object.contains("player_hud_location_banner_darkness")) {
+        for (auto& part : banners.parts)
+            if (part.brightness == .64f)
+                part.brightness = Banners::DefaultBrightness;
+    }
     player_hud.time_banner_height = read_number("player_hud_time_banner_height", 1.f, .5f, 1.f);
     player_hud.time_banner_text_scale = read_number("player_hud_time_banner_text_scale", 1.f, .5f, 1.5f);
     player_hud.hide_minimap = object.value("player_hud_hide_minimap").toBool(false);
@@ -925,41 +998,44 @@ void Settings::ReadValues(const QJsonObject& object) {
         const int fallback = object.value(legacy_key).toBool(false) ? 0 : 10;
         return std::clamp(object.value(key).toInt(fallback), 0, 10);
     };
-    heart_drop_rate = drop_rate("heart_drop_rate", "disable_heart_drops");
-    rupee_drop_rate = drop_rate("rupee_drop_rate", "disable_rupee_drops");
-    magic_drop_rate = drop_rate("magic_drop_rate", "disable_magic_drops");
-    ammo_drop_rate = drop_rate("ammo_drop_rate", "disable_ammo_pickups");
-    disable_fairy_drops = object.value("disable_fairy_drops").toBool(false);
-    lose_rupees_on_death = object.value("lose_rupees_on_death").toBool(false);
-    world_ends_on_death = object.value("world_ends_on_death").toBool(false);
-    advance_six_hours_on_death = object.value("advance_six_hours_on_death").toBool(false);
-    fast_time = object.value("fast_time").toBool(false);
-    stop_time_in_dungeons = object.value("stop_time_in_dungeons").toBool(false);
+    difficulty.heart_drop_rate = drop_rate("heart_drop_rate", "disable_heart_drops");
+    difficulty.rupee_drop_rate = drop_rate("rupee_drop_rate", "disable_rupee_drops");
+    difficulty.magic_drop_rate = drop_rate("magic_drop_rate", "disable_magic_drops");
+    difficulty.ammo_drop_rate = drop_rate("ammo_drop_rate", "disable_ammo_pickups");
+    difficulty.disable_fairy_drops = object.value("disable_fairy_drops").toBool(false);
+    difficulty.lose_rupees_on_death = object.value("lose_rupees_on_death").toBool(false);
+    difficulty.world_ends_on_death = object.value("world_ends_on_death").toBool(false);
+    const int legacy_hours = object.value("advance_six_hours_on_death").toBool() ? 6 : 0;
+    difficulty.hours_lost_on_death = std::clamp(object.value("hours_lost_on_death").toInt(legacy_hours),
+                                     0, DeathPenalties::MaxHoursLost);
+    difficulty.fast_time = object.value("fast_time").toBool(false);
+    difficulty.stop_time_in_dungeons = object.value("stop_time_in_dungeons").toBool(false);
     prop_draw_distance =
         ActorDrawDistance::Clamp(float(object.value("prop_draw_distance").toDouble(1.)));
     actor_draw_distance =
         ActorDrawDistance::Clamp(float(object.value("actor_draw_distance").toDouble(1.)));
 
     // Combat, minigames and rewards
-    weaker_enhanced_defense = object.value("weaker_enhanced_defense").toBool(false);
-    magic_consumption_multiplier = MagicConsumption::Quarters(
+    difficulty.weaker_enhanced_defense = object.value("weaker_enhanced_defense").toBool(false);
+    difficulty.weaker_gilded_sword = object.value("weaker_gilded_sword").toBool(false);
+    difficulty.weaker_great_fairy_sword = object.value("weaker_great_fairy_sword").toBool(false);
+    difficulty.magic_consumption_multiplier = MagicConsumption::Quarters(
         read_number("magic_consumption_multiplier", 1.f, 1.f, 2.f)) / 4.f;
-    quick_spin_uses_magic = object.value("quick_spin_uses_magic").toBool(false);
-    damage_multiplier = int(read_number("damage_multiplier", 1.f, 1.f, 16.f));
-    boss_damage_multiplier = std::clamp(object.value("boss_damage_multiplier").toInt(), 0, 16);
-    harder_deku_playground = object.value("harder_deku_playground").toBool();
-    harder_honey_darling = object.value("harder_honey_darling").toBool();
-    harder_koume_targets = object.value("harder_koume_targets").toBool();
-    harder_town_shooting_gallery = object.value("harder_town_shooting_gallery").toBool();
-    harder_swamp_shooting_gallery = object.value("harder_swamp_shooting_gallery").toBool();
-    harder_spirit_house = object.value("harder_spirit_house").toBool();
-    harder_swordsman_school = object.value("harder_swordsman_school").toBool();
-    harder_doggy_racetrack = object.value("harder_doggy_racetrack").toBool();
-    harder_treasure_chest_shop = object.value("harder_treasure_chest_shop").toBool();
-    special_rupee_drop_rate = std::clamp(object.value("special_rupee_drop_rate").toInt(10), 0, 10);
-    reduce_curiosity_payouts = object.value("reduce_curiosity_payouts").toBool();
-    reduce_light_arrow_rewards = object.value("reduce_light_arrow_rewards").toBool();
-    limit_repeat_chest_rupees = object.value("limit_repeat_chest_rupees").toBool();
+    const int legacy_spin_cost = object.value("quick_spin_uses_magic").toBool()
+                                     ? MagicConsumption::ChargedSpinUnits : 0;
+    difficulty.quick_spin_magic_units = std::clamp(
+        object.value("quick_spin_magic_units").toInt(legacy_spin_cost), 0, MagicConsumption::MaxQuickSpinUnits);
+    difficulty.damage_multiplier = int(read_number("damage_multiplier", 1.f, 1.f, 16.f));
+    difficulty.boss_damage_multiplier = std::clamp(object.value("boss_damage_multiplier").toInt(), 0, 16);
+    for (const auto& game : Minigames)
+        difficulty.harder_minigames.*game.selected = object.value(game.key).toBool();
+    // Older profiles had only the nine individual switches.
+    difficulty.harder_minigames.enabled =
+        object.value("harder_minigames_enabled").toBool(difficulty.harder_minigames.AnySelected());
+    difficulty.special_rupee_drop_rate = std::clamp(object.value("special_rupee_drop_rate").toInt(10), 0, 10);
+    difficulty.reduce_curiosity_payouts = object.value("reduce_curiosity_payouts").toBool();
+    difficulty.reduce_light_arrow_rewards = object.value("reduce_light_arrow_rewards").toBool();
+    difficulty.limit_repeat_chest_rupees = object.value("limit_repeat_chest_rupees").toBool();
     const TextboxIndicator::Options indicator_defaults;
     textbox_indicator.stable =
         object.value("dialogue_indicator_stable").toBool(indicator_defaults.stable);
@@ -983,8 +1059,8 @@ void Settings::ReadValues(const QJsonObject& object) {
     dialogue_background_width = read_number("dialogue_background_width", 1.f, 1.f, 2.f);
     dialogue_indicator_x = read_number("dialogue_indicator_x", 0.f, -200.f, 200.f);
     dialogue_indicator_y = read_number("dialogue_indicator_y", 0.f, -64.f, 64.f);
-    double_prices = object.value("double_prices").toBool(false);
-    price_multiplier = std::clamp(object.value("price_multiplier").toInt(2), 2, 3);
+    difficulty.double_prices = object.value("double_prices").toBool(false);
+    difficulty.price_multiplier = std::clamp(object.value("price_multiplier").toInt(2), 2, 3);
     // Existing profiles without this setting keep the original controls.
     controller_rumble = object.value("controller_rumble").toBool(true);
     rumble_strength = std::clamp(object.value("rumble_strength").toInt(100), 0, 100);
@@ -1076,10 +1152,10 @@ void Settings::ReadValues(const QJsonObject& object) {
     match_refresh_rate = object.value("match_refresh_rate").toBool(false);
     interpolation_60fps = object.value("interpolation_60fps").toBool(true);
     interpolation_cpu_vertices = object.value("interpolation_cpu_vertices").toBool(true);
-    red_potion_hearts = std::clamp(object.value("red_potion_hearts").toInt(20), 1, 20);
-    blue_potion_hearts = std::clamp(object.value("blue_potion_hearts").toInt(20), 1, 20);
-    bottled_fairy_hearts = std::clamp(object.value("bottled_fairy_hearts").toInt(10), 1, 20);
-    temple_fairy_hearts = std::clamp(object.value("temple_fairy_hearts").toInt(3), 0, 20);
+    difficulty.red_potion_hearts = std::clamp(object.value("red_potion_hearts").toInt(20), 1, 20);
+    difficulty.blue_potion_hearts = std::clamp(object.value("blue_potion_hearts").toInt(20), 1, 20);
+    difficulty.bottled_fairy_hearts = std::clamp(object.value("bottled_fairy_hearts").toInt(10), 1, 20);
+    difficulty.temple_fairy_hearts = std::clamp(object.value("temple_fairy_hearts").toInt(3), 0, 20);
     show_performance = object.value("show_performance").toBool(false);
     show_startup_settings_hint = object.value("show_startup_settings_hint").toBool(true);
     indicator = object.value("indicator").toBool(true);
@@ -1266,33 +1342,25 @@ QJsonObject Settings::Values() const {
         {"accurate_hle_audio", hle_audio_accuracy == 2},
         {"hle_audio_accuracy", hle_audio_accuracy},
         {"hle_audio_mode_version", 1},
-        {"damage_multiplier", damage_multiplier},
-        {"special_rupee_drop_rate", special_rupee_drop_rate},
-        {"reduce_curiosity_payouts", reduce_curiosity_payouts},
-        {"reduce_light_arrow_rewards", reduce_light_arrow_rewards},
-        {"harder_deku_playground", harder_deku_playground},
-        {"harder_honey_darling", harder_honey_darling},
-        {"harder_koume_targets", harder_koume_targets},
-        {"harder_town_shooting_gallery", harder_town_shooting_gallery},
-        {"harder_swamp_shooting_gallery", harder_swamp_shooting_gallery},
-        {"harder_spirit_house", harder_spirit_house},
-        {"harder_swordsman_school", harder_swordsman_school},
-        {"harder_doggy_racetrack", harder_doggy_racetrack},
-        {"harder_treasure_chest_shop", harder_treasure_chest_shop},
-        {"boss_damage_multiplier", boss_damage_multiplier},
-        {"limit_repeat_chest_rupees", limit_repeat_chest_rupees},
-        {"heart_drop_rate", heart_drop_rate},
-        {"rupee_drop_rate", rupee_drop_rate},
-        {"magic_drop_rate", magic_drop_rate},
-        {"ammo_drop_rate", ammo_drop_rate},
-        {"disable_fairy_drops", disable_fairy_drops},
-        {"lose_rupees_on_death", lose_rupees_on_death},
-        {"world_ends_on_death", world_ends_on_death},
-        {"advance_six_hours_on_death", advance_six_hours_on_death},
-        {"fast_time", fast_time},
-        {"stop_time_in_dungeons", stop_time_in_dungeons},
-        {"double_prices", double_prices},
-        {"price_multiplier", price_multiplier},
+        {"damage_multiplier", difficulty.damage_multiplier},
+        {"special_rupee_drop_rate", difficulty.special_rupee_drop_rate},
+        {"reduce_curiosity_payouts", difficulty.reduce_curiosity_payouts},
+        {"reduce_light_arrow_rewards", difficulty.reduce_light_arrow_rewards},
+        {"harder_minigames_enabled", difficulty.harder_minigames.enabled},
+        {"boss_damage_multiplier", difficulty.boss_damage_multiplier},
+        {"limit_repeat_chest_rupees", difficulty.limit_repeat_chest_rupees},
+        {"heart_drop_rate", difficulty.heart_drop_rate},
+        {"rupee_drop_rate", difficulty.rupee_drop_rate},
+        {"magic_drop_rate", difficulty.magic_drop_rate},
+        {"ammo_drop_rate", difficulty.ammo_drop_rate},
+        {"disable_fairy_drops", difficulty.disable_fairy_drops},
+        {"lose_rupees_on_death", difficulty.lose_rupees_on_death},
+        {"world_ends_on_death", difficulty.world_ends_on_death},
+        {"hours_lost_on_death", difficulty.hours_lost_on_death},
+        {"fast_time", difficulty.fast_time},
+        {"stop_time_in_dungeons", difficulty.stop_time_in_dungeons},
+        {"double_prices", difficulty.double_prices},
+        {"price_multiplier", difficulty.price_multiplier},
         {"inventory_panel_x", inventory_menu.x},
         {"inventory_panel_y", inventory_menu.y},
         {"inventory_panel_scale", inventory_menu.scale},
@@ -1356,10 +1424,10 @@ QJsonObject Settings::Values() const {
         {"depth_of_field_transition", depth_of_field.transition},
         {"depth_of_field_strength", depth_of_field.strength},
         {"interpolation_60fps", interpolation_60fps},
-        {"red_potion_hearts", red_potion_hearts},
-        {"blue_potion_hearts", blue_potion_hearts},
-        {"bottled_fairy_hearts", bottled_fairy_hearts},
-        {"temple_fairy_hearts", temple_fairy_hearts},
+        {"red_potion_hearts", difficulty.red_potion_hearts},
+        {"blue_potion_hearts", difficulty.blue_potion_hearts},
+        {"bottled_fairy_hearts", difficulty.bottled_fairy_hearts},
+        {"temple_fairy_hearts", difficulty.temple_fairy_hearts},
         {"widescreen", widescreen},
         {"camera_zoom_out", camera_zoom_out},
         {"game_camera_fov", game_camera_fov},
@@ -1421,9 +1489,11 @@ QJsonObject Settings::Values() const {
     object.insert("interpolation_cpu_vertices", interpolation_cpu_vertices);
     object.insert("prop_draw_distance", ActorDrawDistance::Clamp(prop_draw_distance));
     object.insert("actor_draw_distance", ActorDrawDistance::Clamp(actor_draw_distance));
-    object.insert("weaker_enhanced_defense", weaker_enhanced_defense);
-    object.insert("magic_consumption_multiplier", magic_consumption_multiplier);
-    object.insert("quick_spin_uses_magic", quick_spin_uses_magic);
+    object.insert("weaker_enhanced_defense", difficulty.weaker_enhanced_defense);
+    object.insert("weaker_gilded_sword", difficulty.weaker_gilded_sword);
+    object.insert("weaker_great_fairy_sword", difficulty.weaker_great_fairy_sword);
+    object.insert("magic_consumption_multiplier", difficulty.magic_consumption_multiplier);
+    object.insert("quick_spin_magic_units", difficulty.quick_spin_magic_units);
     object.insert("player_hud_layout_version", HudAdjustments::LayoutVersion);
     object.insert("player_hud_mirror_item_buttons", player_hud.mirror_item_buttons);
     for (unsigned i = 0; i < hearts.layers.size(); ++i) {
@@ -1459,7 +1529,8 @@ QJsonObject Settings::Values() const {
     object.insert("player_hud_filtering", int(player_hud.filtering));
     object.insert("player_hud_opacity", player_hud.opacity);
     object.insert("player_hud_magic_border_scale", player_hud.magic_border_scale);
-    object.insert("player_hud_banner_darkness", player_hud.banner_darkness);
+    object.insert("player_hud_location_banner_darkness", player_hud.banner_darkness);
+    object.insert("player_hud_time_banner_darkness", player_hud.banner_darkness);
     object.insert("player_hud_time_banner_height", player_hud.time_banner_height);
     object.insert("player_hud_time_banner_text_scale", player_hud.time_banner_text_scale);
     object.insert("hud_authored_layout", WriteHudLayout(player_hud.authored));
@@ -1754,6 +1825,7 @@ QJsonObject Settings::Values() const {
     object.insert("classic_soaring", classic_soaring);
     object.insert("classic_tatl", classic_tatl);
     object.insert("classic_deku_palace", classic_deku_palace);
+    object.insert("classic_deku_shrine", classic_deku_shrine);
     object.insert("classic_goron_elder", classic_goron_elder);
     object.insert("classic_spider_house", classic_spider_house);
     QJsonObject restoration;
@@ -1924,6 +1996,7 @@ QJsonObject Settings::Values() const {
     object.insert("inventory_background_darkness", inventory_menu.background_darkness);
     object.insert("inventory_background_enabled", inventory_menu.background_enabled);
     object.insert("inventory_background_x", inventory_menu.background.x);
+    object.insert("inventory_background_y_offset", inventory_menu.background_y_offset);
     object.insert("brown_background_y", inventory_menu.background.y);
     object.insert("brown_background_scale", inventory_menu.background.scale);
     for (unsigned i = 0; i < inventory_menu.buttons.size(); ++i) {
@@ -1946,6 +2019,8 @@ QJsonObject Settings::Values() const {
                                        {"depth", double(d.depth)}});
     }
     object.insert("fullscreen_draws", saved_draws);
+    for (const auto& game : Minigames)
+        object.insert(game.key, difficulty.harder_minigames.*game.selected);
     QJsonObject text_types;
     for (const auto& choice : HDFont::Choices)
         text_types.insert(choice.key, bool(hd_text_types & choice.type));

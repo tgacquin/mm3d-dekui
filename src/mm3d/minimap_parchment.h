@@ -4,6 +4,7 @@
 #include "mm3d/native_inventory.h"
 #include "mm3d/native_minimap.h"
 #include <mutex>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MinimapParchment {
 
@@ -64,12 +65,12 @@ struct Hook {
             if (std::ranges::find(bucket, layout) != bucket.end())
                 return;
         const U32 n = static_cast<U32>(to.back().size());
-        const U32 slot = *top + 4 + 15 * 0x80 + n * 4;
+        const U32 slot = DrawQueue::Entry(*top, DrawQueue::LastPriority, n);
         if (n >= 32 || !memory.Read(slot))
             return;
         memory.Write(slot, layout);
-        memory.Write(*top + 0x840, n + 1);
-        memory.Write(*top + 0x844, *memory.Read(*top + 0x844) + 1);
+        memory.Write(DrawQueue::Count(*top, DrawQueue::LastPriority), n + 1);
+        memory.Write(*top + DrawQueue::Total, *memory.Read(*top + DrawQueue::Total) + 1);
         map = current;
     }
 
@@ -85,12 +86,12 @@ struct Hook {
             return 0;
         const U32 pane =
             NativeInventory::VisiblePath(memory, layout + 8, {"backGround", "map_base"});
-        const U32 geometry = pane ? memory.Read(pane + 0x28).value_or(0) : 0;
-        if (!NativeInventory::Pointer(geometry, 0x7c) ||
+        const U32 geometry = pane ? memory.Read(pane + PaneField::Geometry).value_or(0) : 0;
+        if (!NativeInventory::Pointer(geometry, RectField::Size) ||
             (memory.Read(geometry + 4).value_or(0) & 65535) != 6 ||
             !NativeInventory::Pointer(memory.Read(geometry + 0x10).value_or(0)))
             return 0;
-        constexpr U32 NodeBytes = 0x140, GeoBytes = 0x7c, First = 0x168, Stride = 0x1c0;
+        constexpr U32 NodeBytes = PaneField::Size, GeoBytes = 0x7c, First = 0x168, Stride = 0x1c0;
         const float feather = std::clamp(frame.fade, 0.f, 1.f);
         const unsigned sides = feather > 0 ? 3 : 1;
         const U32 bytes = First + Stride * sides * sides;
@@ -131,8 +132,8 @@ struct Hook {
         data[0x18 / 4] = sides * sides;
         data[0x20 / 4] = data[0x28 / 4] = 0;
         data[0x24 / 4] = 0xffff;
-        data[0xd4 / 4] = 15;
-        data[0x134 / 4] = std::bit_cast<U32>(1.f);
+        data[PaneField::Flags / 4] = 15;
+        data[PaneField::Alpha / 4] = std::bit_cast<U32>(1.f);
         for (unsigned row = 0; row < sides; ++row)
             for (unsigned col = 0; col < sides; ++col) {
                 const unsigned i = row * sides + col, at = First + Stride * i;
@@ -144,13 +145,13 @@ struct Hook {
                 node[0x14 / 4] = node[0x18 / 4] = node[0x20 / 4] = 0;
                 node[0x24 / 4] = 0xffff;
                 node[0x28 / 4] = base + at + NodeBytes;
-                node[0xd4 / 4] = 15;
+                node[PaneField::Flags / 4] = 15;
                 node[0xdc / 4] &= ~0xff00u;
-                node[0x134 / 4] = std::bit_cast<U32>(opacity);
+                node[PaneField::Alpha / 4] = std::bit_cast<U32>(opacity);
                 const float l = cuts[col], t = cuts[row], r = sides == 1 ? 1 : cuts[col + 1],
                             b = sides == 1 ? 1 : cuts[row + 1];
                 for (unsigned j = 0; j < 12; ++j)
-                    node[0xe0 / 4 + j] =
+                    node[PaneField::XX / 4 + j] =
                         std::bit_cast<U32>(j == 0 || j == 5 || j == 10 ? 1.f : 0.f);
                 const auto put = [&](unsigned off, float value) {
                     g[off / 4] = std::bit_cast<U32>(value);

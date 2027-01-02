@@ -8,6 +8,7 @@
 #include <optional>
 #include "mm3d/classic_bomber_dialogue.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 
 namespace MM3D::ClassicBombers {
 
@@ -36,9 +37,10 @@ constexpr U32 Events = SaveBase + 0x1294, Received = 0x20u << 16; // event 47, b
 constexpr U32 Week = SaveBase + 0x12a4, JoinedThisCycle = 0x80, Retry = 1u << 8;
 constexpr U32 AlarmFlags = SaveBase + 0x12d9, AlarmTutorialSeen = 0x40;
 constexpr U32 NotebookPickup = 0x0050;
-constexpr U32 ReceiptEvent = 47;
-constexpr U32 PendingEventCount = 0x83ed; // PlayState's message context + 0x3cd
-constexpr U32 PendingEvents = PendingEventCount + 1, EventMessage = 0x8402;
+constexpr U32 ReceiptEvent = NoticeQueue::NotebookReceipt;
+constexpr U32 PendingEventCount = PlayField::MessageContext + NoticeQueue::Count;
+constexpr U32 PendingEvents = PlayField::MessageContext + NoticeQueue::Events;
+constexpr U32 EventMessage = PlayField::MessageContext + NoticeQueue::OwnerMessage;
 constexpr U32 CurrentMessage = 0x3f4;
 constexpr U32 FirstSVC = 0xfffac8;
 
@@ -113,11 +115,12 @@ void BeginTalk(Memory& memory, Registers& regs) {
     if (status != Status::On || memory.Read(sp + 0x24) != cam + 0x30 ||
         memory.Read(sp + 0x78) != cam + 0x100)
         return;
-    const U32 play = memory.Read(cam + 0xa0).value_or(0);
-    if (!play || cam != play + 0x408 || memory.Read16(play + 0xa7a) ||
-        memory.Read16(cam + 0x158) != 11)
+    const U32 play = memory.Read(cam + CamField::Game).value_or(0);
+    if (!play || cam != play + PlayField::MainCamera ||
+        memory.Read16(play + PlayField::ActiveCameraIndex) ||
+        memory.Read16(cam + CamField::ModeWord) != CamMode::Talk)
         return;
-    const U32 jim = memory.Read(cam + 0xbc).value_or(0);
+    const U32 jim = memory.Read(cam + CamField::Target).value_or(0);
     if (!jim || memory.Read(cam + 0x3c) != jim || memory.Read16(jim + 0x11a) != JimRules)
         return;
     // Only the lineup advances a step counter. The hideout resumes directly
@@ -127,8 +130,9 @@ void BeginTalk(Memory& memory, Registers& regs) {
     if (hideout ? action != Hideout::Dialogue
                 : (action != Lineup::ChallengeDialogue || memory.Read16(jim + 0xb98) != 3))
         return;
-    const U32 player = memory.Read(cam + 0xa4).value_or(0);
-    if (!player || memory.Read(play + 0x20dc) != player || memory.Read8(player + 0x1ff) != 4)
+    const U32 player = memory.Read(cam + CamField::Player).value_or(0);
+    if (!player || memory.Read(play + PlayField::Player) != player ||
+        memory.Read8(player + LinkField::FormByte) != LinkForm::Human)
         return;
 
     const auto start = memory.Read16(sp + 0x40);
@@ -400,9 +404,10 @@ void Handle(Memory& memory, Registers& regs, FloatRegisters& fp, U32 index) {
     case Action::Rumor: {
         // Only the rumor tests see a different form. The dialogue selector
         // and head tracking still see human Link. Talk uses r11, roaming r9.
-        constexpr U32 human = 4;
-        const U32 form = memory.Read8(regs[site.BaseRegister()] + 0x1ff);
-        regs[0] = form == human && (pending || RumorsDisabled()) ? 0 : form;
+        // The rumor check only distinguishes Human from every other form.
+        const U32 form = memory.Read8(regs[site.BaseRegister()] + LinkField::FormByte);
+        regs[0] =
+            form == LinkForm::Human && (pending || RumorsDisabled()) ? LinkForm::FierceDeity : form;
         break;
     }
     case Action::MemberGreeting: {

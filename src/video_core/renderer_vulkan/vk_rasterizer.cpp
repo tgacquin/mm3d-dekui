@@ -236,7 +236,7 @@ void RasterizerVulkan::TickFrame() {
     MM3D::CameraMidpoint::fallback_draws=midpoint_fallback;
     midpoint_copies=midpoint_rejected=midpoint_fallback=0;
     if(!MM3D::CameraMidpoint::ReplayEnabled()) {
-        midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();
+        midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};world_glare_history={};dungeon_map_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();
     }
     TickPhoto();
     MM3D::Minimap::NextFrame();
@@ -808,6 +808,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             pica.vs_setup.GetSwizzleDataHash(),accelerate?u32(regs.pipeline.num_vertices):vertex_batch.size(),projection,model,tev);
     }();
     const bool dungeon_map_draw=!accelerate&&dungeon_map_candidate&&dungeon_map_identity&&MM3D::CameraMidpoint::PresentPairs();
+    bool world_glare_material = false;
     const bool glare_material=[&] {
         if(!MM3D::CameraMidpoint::PresentPairs() ||
            !MM3D::GlareInterpolation::ScreenVertexCount(regs.pipeline.num_vertices) ||
@@ -819,6 +820,14 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         MM3D::GlareInterpolation::Tev tev{};const auto stages=regs.texturing.GetTevStages();
         for(unsigned i=0;i<6;++i)tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,
             stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
+        if (projection[3][3] == 0) {
+            world_glare_material = regs.pipeline.num_vertices == 72 &&
+                regs.pipeline.triangle_topology == Pica::PipelineRegs::TriangleTopology::Strip &&
+                regs.vs.max_input_attribute_index == 1 && regs.vs.GetRegisterForAttribute(0) == 0 &&
+                regs.vs.GetRegisterForAttribute(1) == 4 && regs.texturing.texture0.width == 128 &&
+                regs.texturing.texture0.height == 128 && MM3D::GlareInterpolation::GlareMaterial(tev);
+            return false;
+        }
         return MM3D::GlareInterpolation::ScreenDraw(projection,model,tev,regs.pipeline.num_vertices);
     }();
     // Map quads use shaded vertices in both user modes. Retain them for
@@ -1392,18 +1401,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     }
 #endif
 #ifdef ENABLE_MM3D_PRESENTATION
-    const bool glare_candidate=[&] {
+    const bool glare_blend=[&] {
         using BF=Pica::FramebufferRegs::BlendFactor;
         const auto& blend=pipeline_info.state.blending;
         const auto& depth=pipeline_info.state.depth_stencil;
         const auto& texture=regs.texturing.main_config;
-        return glare_material && !shadow_rendering && using_color_fb &&
+        return (glare_material || world_glare_material) && !shadow_rendering && using_color_fb &&
             MM3D::Widescreen::IsTopViewport(wide_viewport.GetWidth(),wide_viewport.GetHeight()) &&
             blend.blend_enable && blend.src_color_blend_factor==BF::SourceAlpha &&
             blend.dst_color_blend_factor==BF::One && blend.color_blend_eq==Pica::FramebufferRegs::BlendEquation::Add &&
-            blend.color_write_mask==15 && !depth.depth_test_enable && !depth.depth_write_enable &&
+            blend.color_write_mask==15 && !depth.depth_write_enable &&
             !depth.stencil_test_enable && texture.texture0_enable && !texture.texture1_enable && !texture.texture2_enable;
     }();
+    const bool glare_candidate = glare_blend && glare_material && !pipeline_info.state.depth_stencil.depth_test_enable;
+    const bool world_glare = glare_blend && world_glare_material && pipeline_info.state.depth_stencil.depth_test_enable;
     const auto read_effect_memory=[&](u32 address,void* out,unsigned size) {
         const auto memory_ref=memory.GetPhysicalRef(address);
         if(memory_ref.GetSize()<size)return false;
@@ -1416,7 +1427,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
        regs.pipeline.num_vertices<=MM3D::GpuInterpolation::Snapshot::Limit &&
        regs.vs.GetRegisterForAttribute(0)==0 &&
        pipeline_info.state.blending.src_color_blend_factor==Pica::FramebufferRegs::BlendFactor::SourceAlpha &&
-       ((regs.vs.max_input_attribute_index==2 &&
+       (world_glare || (regs.vs.max_input_attribute_index==2 &&
          ((regs.vs.GetRegisterForAttribute(1)==3 && regs.vs.GetRegisterForAttribute(2)==4) ||
           (regs.vs.GetRegisterForAttribute(1)==1 && regs.vs.GetRegisterForAttribute(2)==4) ||
           (regs.vs.GetRegisterForAttribute(1)==4 && regs.vs.GetRegisterForAttribute(2)==1))) ||
@@ -2052,7 +2063,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         const auto epoch=generation.load();
         if(epoch!=midpoint_generation || midpoint_width!=unsigned(viewport.width) || midpoint_height!=unsigned(viewport.height)) {
             midpoint_scene_clear.Reset();
-            midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_generation=epoch;
+            midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};world_glare_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_generation=epoch;
             link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
             midpoint_width=unsigned(viewport.width);midpoint_height=unsigned(viewport.height);
         }
@@ -2176,6 +2187,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             }
                         }
                     }
+                    std::optional<double> shrine_height_ratio;
                     song_overrides.reset();fire_effect_overrides.reset();
                     if(pica.vs_setup.GetProgramCodeHash()==0x89b1ab98da3d9241ULL &&
                        pica.vs_setup.GetSwizzleDataHash()==0x6f0b398b1fc186a9ULL) {
@@ -2195,7 +2207,18 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             Fire::Tev tev{};const auto stages=regs.texturing.GetTevStages();
                             for(unsigned i=0;i<6;++i)tev[i]={stages[i].sources_raw,stages[i].modifiers_raw,
                                 stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
-                            if(const auto kind=Fire::Identify(regs.pipeline.num_vertices,texture_mask,
+                            if (regs.pipeline.num_vertices == 96 && texture_mask == 7 &&
+                                blend.src_color_blend_factor == BF::SourceAlpha &&
+                                blend.dst_color_blend_factor == BF::One &&
+                                !pipeline_info.state.depth_stencil.depth_write_enable &&
+                                tev == Fire::ShrineWall::Material) {
+                                const auto half = fire_effect_history.shrine_walls.Apply(
+                                    frame, values, camera, palette[0]);
+                                if (half && !fallback && !native_preview.load()) {
+                                    fire_effect_overrides = half->uv;
+                                    shrine_height_ratio = half->height_ratio;
+                                }
+                            } else if(const auto kind=Fire::Identify(regs.pipeline.num_vertices,texture_mask,
                                     unsigned(blend.src_color_blend_factor.Value()),unsigned(blend.dst_color_blend_factor.Value()),
                                     pipeline_info.state.depth_stencil.depth_write_enable,values,tev)) {
                                 fire_effect_overrides=fire_effect_history.Apply(frame,{
@@ -2253,6 +2276,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                         MM3D::InterpolationPerformance::Scope performance_skeleton{MM3D::InterpolationPerformance::Part::Skeleton};
                         link_overrides=link_history.Apply(frame,now,camera,palette,link_poses,
                             !fallback && !native_preview.load(),regs.pipeline.num_vertices);
+                        if (shrine_height_ratio && !link_overrides[0]) {
+                            auto wall = palette[0];
+                            for (unsigned r = 0; r < 3; ++r)
+                                wall[r][1] *= *shrine_height_ratio;
+                            link_overrides[0] = wall;
+                        }
                         if (cpu_interpolation && regs.pipeline.num_vertices == 1800 &&
                             !fallback && !native_preview.load() && MM3D::LinkPoseCapture::interpolate_actors)
                             zora_head = MM3D::LinkInterpolation::ZoraHeadHistory::Owner(palette, link_poses);
@@ -2411,12 +2440,12 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                     const auto& blend=pipeline_info.state.blending;
                     const auto& depth=pipeline_info.state.depth_stencil;
                     const unsigned count=regs.pipeline.num_vertices;
-                    const bool bubble_shell=count==6 && regs.texturing.texture0.width==64 &&
+                    const bool effect_quad=count==6 && regs.texturing.texture0.width==64 &&
                         regs.texturing.texture0.height==64 && regs.vs.max_input_attribute_index==2 &&
                         regs.vs.GetRegisterForAttribute(0)==0 && regs.vs.GetRegisterForAttribute(1)==4 &&
                         regs.vs.GetRegisterForAttribute(2)==1;
                     const bool alpha_song=count==90 && blend.dst_color_blend_factor==BF::OneMinusSourceAlpha;
-                    if((bubble_shell || count==96 || count==12 || count==24 || count==30 || count==60 || count==90 || count==144 || count==180 || count==324) && !map_camera &&
+                    if((effect_quad || count==96 || count==12 || count==24 || count==30 || count==60 || count==90 || count==144 || count==180 || count==324) && !map_camera &&
                        blend.blend_enable && blend.src_color_blend_factor==BF::SourceAlpha &&
                        (blend.dst_color_blend_factor==BF::One || alpha_song) &&
                        blend.color_blend_eq==Pica::FramebufferRegs::BlendEquation::Add &&
@@ -2436,7 +2465,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                             stages[i].ops_raw,stages[i].const_color,stages[i].scales_raw};
                         const auto kind=E::Identify(count,mask,sample.uv,tev);
                         const auto mesh=kind?E::MeshIndex(*kind,pica.vs_setup.uniforms.f[90][1].ToFloat32()):std::nullopt;
-                        if(mesh && E::AlphaBlend(*kind)==alpha_song) {
+                        if (mesh && E::AlphaBlend(*kind) == alpha_song &&
+                           (*kind != E::RanchUfo || regs.texturing.texture0.GetPhysicalAddress() ==
+                                                    regs.texturing.texture1.GetPhysicalAddress())) {
                             if(E::AnimatedColors(*kind))for(unsigned stage=0;stage<6;++stage)for(unsigned c=0;c<4;++c)
                                 sample.colors[stage][c]=fs_data.const_color[stage][c];
                             const auto half=moving_effect_history.Apply(frame,
@@ -2444,8 +2475,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                                  tex.texture1_enable?regs.texturing.texture1.GetPhysicalAddress():0u,
                                  tex.texture2_enable?regs.texturing.texture2.GetPhysicalAddress():0u,epoch,*kind,*mesh},sample);
                             if(half && !fallback && !native_preview.load()) {
-                                if(!E::PoundRing(*kind) && (bubble_shell || E::Mirrored(*kind) || !link_overrides[0]))link_overrides[0]=Multiply(InverseRigid(camera),half->model);
-                                if(!bubble_shell && mask)song_overrides=half->uv;
+                                if(!E::PoundRing(*kind) && (effect_quad || E::Mirrored(*kind) || !link_overrides[0]))link_overrides[0]=Multiply(InverseRigid(camera),half->model);
+                                if (*kind == E::RanchUfo)
+                                    fire_effect_overrides = half->uv; // full UV rotation and pivot
+                                else if (!effect_quad && mask)
+                                    song_overrides = half->uv;
                                 if(E::AnimatedColors(*kind)){moving_effect_colors=half->colors;fs_data_dirty=true;}
                             }
                         }
@@ -2464,6 +2498,38 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                     std::optional<Matrix> moth_override;
                     const auto& blend = pipeline_info.state.blending;
                     using BF = Pica::FramebufferRegs::BlendFactor;
+                    if (world_glare && !map_camera) {
+                        auto model = Identity();
+                        for (unsigned r = 0; r < 3; ++r)
+                            for (unsigned c = 0; c < 4; ++c)
+                                model[r][c] = pica.vs_setup.uniforms.f[20 + r][c].ToFloat32();
+                        // Only the world-space strip carries the live corners.
+                        // Its companion draw uses the same texture with a local transform.
+                        if (Near(Multiply(camera, model), Identity(), .001)) {
+                            const auto& inputs = effect_replay.Inputs();
+                            const auto sample = MM3D::GlareInterpolation::DecodeWorld(
+                                inputs.size(), effect_replay.Order(), fs_data.const_color[1][3],
+                                [&](unsigned i, unsigned a, unsigned c) { return inputs[i][a][c].ToFloat32(); });
+                            if (sample) {
+                                const auto half = world_glare_history.Apply(frame,
+                                    {regs.texturing.texture0.GetPhysicalAddress(),
+                                     regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress(), epoch}, *sample);
+                                if (half && !fallback && !native_preview.load() && !link_overrides[0]) {
+                                    particle_inputs = inputs;
+                                    phase_particle_motion = true;
+                                    for (unsigned i = 0; i < half->points.size(); ++i)
+                                        for (unsigned c = 0; c < 3; ++c)
+                                            particle_inputs[i][0][c] = Pica::f24::FromFloat32(half->points[i][c]);
+                                    auto& colors = moving_effect_colors.emplace();
+                                    for (unsigned stage = 0; stage < colors.size(); ++stage)
+                                        for (unsigned c = 0; c < 4; ++c)
+                                            colors[stage][c] = fs_data.const_color[stage][c];
+                                    colors[1][3] = half->alpha;
+                                    fs_data_dirty = true;
+                                }
+                            }
+                        }
+                    }
                     if(regs.pipeline.num_vertices==54 && !map_camera &&
                        regs.pipeline.triangle_topology==Pica::PipelineRegs::TriangleTopology::Strip &&
                        regs.vs.max_input_attribute_index==4 && regs.vs.GetRegisterForAttribute(0)==0 &&
@@ -4680,7 +4746,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
     midpoint_color_clears.Reset();
     ResetVisibilityDepth();
     ResetPause();DiscardPhoto();
-    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
+    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};world_glare_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
     midpoint_scene_clear.Reset();
     midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_fade_frame.reset();midpoint_title_depth_frame.reset();
     for(const auto id : {"@camera_midpoint","@camera_midpoint_fade","@camera_midpoint_hud"})
@@ -5094,7 +5160,7 @@ void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
     effects_scene={};
     midpoint_color_clears.Reset();
     ResetPause();DiscardPhoto();
-    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
+    midpoint_history.Reset();world_map_history.Reset();glare_cpu_history={};world_glare_history={};dungeon_map_history.Reset();forest_particle_history.Reset();snow_history.Reset();fire_impact_history.Reset();leaf_particle_history.Reset();moth_history.Reset();message_history.Reset();message_glyphs={};message_override.reset();item_slide_history.Reset();item_slide_override.reset();file_select_history.Reset();file_select_override.reset();inventory_history.Reset();banner_history.Reset();magic_meter_history.Reset();heart_history.Reset();countdown_history.Reset();perfect_history.Reset();lens_history.Reset();letterbox_history.Reset();iris_history={};inventory_override.reset();torch_history.Reset();water_particle_history.Reset();water_model_history.Reset();moving_effect_history.Reset();mirror_projection_history.Reset();splash_cpu_history.Reset();burst_particle_history.Reset();spark_history.Reset();firework_history.Reset();chest_particle_history.Reset();sword_trail_history.Reset();shockwave_history.Reset();bubble_history.Reset();ice_particle_history.Reset();link_history.Reset();song_history.Reset();fire_effect_history.Reset();garo_flame_history.Reset();song_overrides.reset();fire_effect_overrides.reset();link_frame.reset();link_overrides={};
     midpoint_target_frame.reset();midpoint_world_frame.reset();midpoint_opaque_world_frame.reset();midpoint_stencil_frame.reset();midpoint_fade_frame.reset();midpoint_title_depth_frame.reset();
     for(const auto id : {"@camera_midpoint","@camera_midpoint_fade","@camera_midpoint_hud"})
         if(const auto it=prompt_layers.find(id);it!=prompt_layers.end())it->second->NextFrame();

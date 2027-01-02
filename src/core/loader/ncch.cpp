@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 #include <fmt/format.h>
+#include "common/arch.h"
 #include "common/file_derived.h"
 #include "common/file_util.h"
 #include "common/literals.h"
@@ -32,6 +33,7 @@
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/restoration_startup.h"
 #include "mm3d/classic_anju_kafei.h"
+#include "mm3d/classic_deku_shrine.h"
 #include "mm3d/classic_well.h"
 #include "mm3d/project_restoration_patch.h"
 #endif
@@ -186,6 +188,11 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
         MM3D::SilenceRestorationStartupChime(program_id, code);
         if (MM3D::ClassicAnjuKafei::requested && MM3D::Region::Supported(program_id))
             MM3D::ClassicAnjuKafei::compatible = MM3D::ClassicAnjuKafei::Matches(code);
+#if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
+        if (MM3D::ClassicDekuShrine::requested && MM3D::Region::Supported(program_id))
+            MM3D::ClassicDekuShrine::compatible =
+                Settings::values.use_cpu_jit && MM3D::ClassicDekuShrine::Matches(code);
+#endif
         if (MM3D::ClassicWell::requested && MM3D::Region::Supported(program_id))
             MM3D::ClassicWell::enabled = MM3D::ClassicWell::Apply(program_id, code);
 #endif

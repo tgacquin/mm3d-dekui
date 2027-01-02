@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/native_inventory.h"
 #include "mm3d/file_name_outline.h"
 #include "mm3d/native_minimap.h"
@@ -12,6 +13,7 @@
 #include "mm3d/ocarina_prompt.h"
 #include "mm3d/message_layout.h"
 #include "mm3d/dungeon_map_interpolation.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::DungeonMap {
 
@@ -416,7 +418,8 @@ struct Hook {
     static std::optional<U32> ZoomScene(Memory& memory, U32 game) {
         if (!Pointer(game, 0x170))
             return {};
-        const auto state = memory.Read(game + 0x13c), scene = memory.Read(game + 0x148);
+        const auto state = memory.Read(game + PlayField::StateWord),
+                   scene = memory.Read(game + PlayField::SceneWord);
         if (!state || ((*state >> 8) & 255) != 4 || !scene || (*scene & 65535) > 0x74)
             return {};
         return *scene & 65535;
@@ -518,8 +521,9 @@ struct Hook {
         auto context = ActiveContext(memory);
         if (!context || !LayoutNamed(memory, layout, "MessageWindow"))
             return false;
-        auto state = memory.Read(*context + 0x16c), window = memory.Read(layout + 0x444),
-             id = memory.Read(layout + 0x3f4);
+        auto state = memory.Read(*context + UiField::Game),
+             window = memory.Read(layout + MessageField::Game),
+             id = memory.Read(layout + MessageField::Id);
         // Native Map selection table6207FA: seven descriptions17AC..17B2.
         return state && *state && window && *window == *state && id && *id >= 0x17ac &&
                *id <= 0x17b2;
@@ -568,8 +572,8 @@ struct Hook {
             const U32 group = panel_scratch.Child(memory, root, name.c_str());
             const U32 pane =
                 group ? panel_scratch.Child(memory, group, (name + "_pane").c_str()) : 0;
-            const auto geo = pane ? memory.Read(pane + 0x28) : std::optional<U32>{};
-            if (!geo || !Pointer(*geo, 0x7c))
+            const auto geo = pane ? memory.Read(pane + PaneField::Geometry) : std::optional<U32>{};
+            if (!geo || !Pointer(*geo, RectField::Size))
                 return false;
             const auto kind = memory.Read(*geo + 4);
             if (!kind || (*kind & 65535) != 6)
@@ -581,10 +585,11 @@ struct Hook {
                 const float v = std::bit_cast<float>(*bits);
                 return std::isfinite(v) ? std::optional<float>(v) : std::nullopt;
             };
-            const auto gx = f(*geo + 0x14), gy = f(*geo + 0x18), w = f(*geo + 0x20),
-                       h = f(*geo + 0x24), xx = f(pane + 0xe0), xy = f(pane + 0xe4),
-                       yx = f(pane + 0xf0), yy = f(pane + 0xf4), tx = f(pane + 0xec),
-                       ty = f(pane + 0xfc);
+            const auto gx = f(*geo + RectField::X), gy = f(*geo + RectField::Y),
+                       w = f(*geo + RectField::Width), h = f(*geo + RectField::Height),
+                       xx = f(pane + PaneField::XX), xy = f(pane + PaneField::XY),
+                       yx = f(pane + PaneField::YX), yy = f(pane + PaneField::YY),
+                       tx = f(pane + PaneField::TranslateX), ty = f(pane + PaneField::TranslateY);
             if (!gx || !gy || !w || !h || !xx || !xy || !yx || !yy || !tx || !ty || *w <= 0 ||
                 *h <= 0)
                 return false;
@@ -615,15 +620,15 @@ struct Hook {
                        : 0;
             if (!pane)
                 continue;
-            const U32 geo = memory.Read(pane + 0x28).value_or(0);
+            const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
             if (!Pointer(geo, 0x28))
                 continue;
             const auto read = [&](U32 at) {
                 return std::bit_cast<float>(memory.Read(at).value_or(0x7fc00000));
             };
-            const float y = read(geo + 0x18), h = read(geo + 0x24);
-            const float scale = pose.scale * read(pane + 0xf4),
-                        origin = pose.y + pose.scale * read(pane + 0xfc);
+            const float y = read(geo + RectField::Y), h = read(geo + RectField::Height);
+            const float scale = pose.scale * read(pane + PaneField::YY),
+                        origin = pose.y + pose.scale * read(pane + PaneField::TranslateY);
             const float first = origin + scale * y, last = origin + scale * (y + h);
             const float height = std::abs(last - first);
             if (!std::isfinite(first) || !std::isfinite(last) || !(height > 0))
@@ -632,8 +637,8 @@ struct Hook {
             // The sibling item icons and floor selector keep their native pose.
             const float bottom_local = first > last ? y : y + h;
             const float new_scale = scale * (1.f + extension / height);
-            helper.Stage(memory, writes, pane + 0xf4, std::bit_cast<U32>(new_scale));
-            helper.Stage(memory, writes, pane + 0xfc,
+            helper.Stage(memory, writes, pane + PaneField::YY, std::bit_cast<U32>(new_scale));
+            helper.Stage(memory, writes, pane + PaneField::TranslateY,
                          std::bit_cast<U32>(origin + (scale - new_scale) * bottom_local));
         }
     }
@@ -679,13 +684,15 @@ struct Hook {
         }
         if (layout != panel)
             return transform(layout + 8, Background);
-        auto roots = memory.Read(layout + 8 + 0x14), n = memory.Read(layout + 8 + 0x18);
+        auto roots = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+             n = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!roots || n != std::optional<U32>(1))
             return false;
         auto all = memory.Read(*roots);
         if (!all || !Named(memory, *all, "all"))
             return false;
-        auto list = memory.Read(*all + 0x14), count = memory.Read(*all + 0x18);
+        auto list = memory.Read(*all + PaneField::Children),
+             count = memory.Read(*all + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(11))
             return false;
         constexpr std::array<const char*, 11> names{
@@ -724,8 +731,9 @@ struct Hook {
             if (j == 2 || j == 7 || j == 8 || (j == 10 && zoomed) ||
                 (arrows_early && (pass == 2 || pass == 3) &&
                  ((pass == 2) != (j == 0 || j == 10)))) {
-                auto flags = memory.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                auto flags = memory.Read(*child + PaneField::Flags);
+                if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                            *flags & ~PaneField::Visible))
                     return false;
             }
             found |= 1u << j;
@@ -768,41 +776,42 @@ struct Hook {
         const U32 pane = panel_scratch.Child(memory, group, "disp_no_map_pane");
         if (!pane)
             return false;
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
-        if (!Pointer(geo, 0x7c) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
+        if (!Pointer(geo, RectField::Size) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
             return false;
         const auto read = [&](U32 at) {
             return std::bit_cast<float>(memory.Read(at).value_or(0x7fc00000u));
         };
-        const float scale = no_map_label.scale.load(), w = read(geo + 0x20), h = read(geo + 0x24);
-        const float x = 200 + no_map_label.x.load() - scale * (read(geo + 0x14) + w * .5f);
-        const float y = 120 + no_map_label.y.load() - scale * (read(geo + 0x18) + h * .5f);
+        const float scale = no_map_label.scale.load(), w = read(geo + RectField::Width),
+                    h = read(geo + RectField::Height);
+        const float x = 200 + no_map_label.x.load() - scale * (read(geo + RectField::X) + w * .5f);
+        const float y = 120 + no_map_label.y.load() - scale * (read(geo + RectField::Y) + h * .5f);
         if (!(scale > 0 && w > 0 && h > 0) || !std::isfinite(x) || !std::isfinite(y))
             return false;
         // Submit only the original localized sprite. Its native parent may be
         // hidden based on ownership even when the current entrance is mapless.
-        const U32 list = memory.Read(root + 0x14).value_or(0);
-        const auto flags = memory.Read(pane + 0xd4);
+        const U32 list = memory.Read(root + PaneField::Children).value_or(0);
+        const auto flags = memory.Read(pane + PaneField::Flags);
         if (!Pointer(list) || !flags || !helper.Stage(memory, writes, list, pane) ||
-            !helper.Stage(memory, writes, root + 0x18, 1) ||
-            !helper.Stage(memory, writes, pane + 0xd4, *flags | 1u))
+            !helper.Stage(memory, writes, root + PaneField::ChildCount, 1) ||
+            !helper.Stage(memory, writes, pane + PaneField::Flags, *flags | PaneField::Visible))
             return false;
         const U32 title = memory.Read(owner + 0x20).value_or(0);
         float alpha = 1.f;
         if (LayoutNamed(memory, title, "SubMenuTitle")) {
             const U32 title_all = panel_scratch.Child(memory, title + 8, "all");
             if (title_all)
-                alpha = read(title_all + 0x134) * NoMapCloseOpacity(memory, title);
+                alpha = read(title_all + PaneField::Alpha) * NoMapCloseOpacity(memory, title);
         }
         if (!(alpha >= 0.f && alpha <= 1.f))
             return false;
-        for (auto [offset, v] : {std::pair{0xe0u, scale},
-                                 {0xe4u, 0.f},
-                                 {0xecu, x},
-                                 {0xf0u, 0.f},
-                                 {0xf4u, scale},
-                                 {0xfcu, y},
-                                 {0x134u, alpha}})
+        for (auto [offset, v] : {std::pair{PaneField::XX, scale},
+                                 {PaneField::XY, 0.f},
+                                 {PaneField::TranslateX, x},
+                                 {PaneField::YX, 0.f},
+                                 {PaneField::YY, scale},
+                                 {PaneField::TranslateY, y},
+                                 {PaneField::Alpha, alpha}})
             if (!helper.Stage(memory, writes, pane + offset, std::bit_cast<U32>(v)))
                 return false;
         return true;
@@ -910,18 +919,18 @@ struct Hook {
         for (unsigned q = 0; q < queues.size(); ++q)
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < queues[q][p].size(); ++i)
-                    if (!memory.Read(addresses[q] + 4 + p * 0x80 + i * 4))
+                    if (!memory.Read(DrawQueue::Entry(addresses[q], p, i)))
                         return;
         for (unsigned q = 0; q < queues.size(); ++q) {
             unsigned total = 0;
             for (unsigned p = 0; p < 16; ++p) {
                 auto& b = queues[q][p];
                 for (unsigned i = 0; i < b.size(); ++i)
-                    memory.Write(addresses[q] + 4 + p * 0x80 + i * 4, b[i]);
-                memory.Write(addresses[q] + 0x804 + p * 4, b.size());
+                    memory.Write(DrawQueue::Entry(addresses[q], p, i), b[i]);
+                memory.Write(DrawQueue::Count(addresses[q], p), b.size());
                 total += b.size();
             }
-            memory.Write(addresses[q] + 0x844, total);
+            memory.Write(addresses[q] + DrawQueue::Total, total);
         }
         routed = std::move(moved);
         border_overlay = overlay;
@@ -979,15 +988,15 @@ struct Hook {
             map_prompts.texture = map_prompts.Parts(memory);
             if (helper.Transform(memory, layout + 8, probe, nodes, {1, 0, 0, 1, 0, 0}))
                 for (auto node : nodes) {
-                    auto geo = memory.Read(node + 0x28);
+                    auto geo = memory.Read(node + PaneField::Geometry);
                     if (!geo)
                         continue;
                     auto kind = memory.Read(*geo + 4);
                     if (!kind)
                         continue;
-                    if (!map_prompts.icon && (*kind & 65535) == 6 && Pointer(*geo, 0x7c))
+                    if (!map_prompts.icon && (*kind & 65535) == 6 && Pointer(*geo, RectField::Size))
                         map_prompts.icon = node;
-                    if (!map_prompts.text && (*kind & 65535) == 3 && Pointer(*geo, 0x30c)) {
+                    if (!map_prompts.text && (*kind & 65535) == 3 && Pointer(*geo, TextField::Size)) {
                         auto font = memory.Read(*geo + 0x28);
                         if (font && Pointer(*font, 0x14))
                             map_prompts.text = node;
@@ -995,7 +1004,7 @@ struct Hook {
                 }
             auto group = shadow_scratch.Child(memory, backgrounds[1] + 8, "backGround");
             auto pane = group ? shadow_scratch.Child(memory, group, "map_base") : 0;
-            auto alpha = pane ? memory.Read(pane + 0x134) : std::optional<U32>{};
+            auto alpha = pane ? memory.Read(pane + PaneField::Alpha) : std::optional<U32>{};
             if (alpha && map_prompts.icon && map_prompts.text && map_prompts.texture) {
                 float a = std::bit_cast<float>(*alpha);
                 if (std::isfinite(a) && a >= 0 && a <= 1) {
@@ -1016,8 +1025,8 @@ struct Hook {
             return {};
         auto group = panel_scratch.Child(memory, backgrounds[1] + 8, "backGround");
         auto pane = group ? panel_scratch.Child(memory, group, "map_base") : 0;
-        auto geo = pane ? memory.Read(pane + 0x28) : std::optional<U32>{};
-        if (!geo || !Pointer(*geo, 0x7c))
+        auto geo = pane ? memory.Read(pane + PaneField::Geometry) : std::optional<U32>{};
+        if (!geo || !Pointer(*geo, RectField::Size))
             return {};
         auto kind = memory.Read(*geo + 4);
         if (!kind || (*kind & 65535) != 6)
@@ -1029,9 +1038,10 @@ struct Hook {
             float v = std::bit_cast<float>(*bits);
             return std::isfinite(v) ? std::optional<float>(v) : std::nullopt;
         };
-        auto x = f(pane + 0xec), y = f(pane + 0xfc), sx = f(pane + 0xe0), sy = f(pane + 0xf4),
-             xy = f(pane + 0xe4), yx = f(pane + 0xf0), gx = f(*geo + 0x14), gy = f(*geo + 0x18),
-             w = f(*geo + 0x20), h = f(*geo + 0x24);
+        auto x = f(pane + PaneField::TranslateX), y = f(pane + PaneField::TranslateY),
+             sx = f(pane + PaneField::XX), sy = f(pane + PaneField::YY), xy = f(pane + PaneField::XY),
+             yx = f(pane + PaneField::YX), gx = f(*geo + RectField::X), gy = f(*geo + RectField::Y),
+             w = f(*geo + RectField::Width), h = f(*geo + RectField::Height);
         if (!x || !y || !sx || !sy || !xy || !yx || !gx || !gy || !w || !h || *sx <= 0 ||
             *sy <= 0 || *w <= 0 || std::abs(*xy) > .0001f || std::abs(*yx) > .0001f)
             return {};
@@ -1098,13 +1108,13 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, root, 0x140))
+        if (!copy(0, root, PaneField::Size))
             return root;
-        put(0x14, base + 0x140);
-        put(0x18, count);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, count);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
         // This root contains border pieces only. Existing UI roots remain in
         // their native queues, after the border, without any added nesting.
         // Both native halves form a complete320x240 panel. Repeat above it,
@@ -1116,8 +1126,9 @@ struct Hook {
             const unsigned upper = shadow || top_tile ? 0 : (i % 4) / 2,
                            band = shadow ? (i - 8) % 3 : 0;
             const auto source = sources[half];
-            auto geo = memory.Read(source + 0x28), alpha = memory.Read(source + 0x134);
-            if (!geo || !Pointer(*geo, 0x7c) || !alpha)
+            auto geo = memory.Read(source + PaneField::Geometry),
+                 alpha = memory.Read(source + PaneField::Alpha);
+            if (!geo || !Pointer(*geo, RectField::Size) || !alpha)
                 return root;
             auto kind = memory.Read(*geo + 4);
             if (!kind || (*kind & 65535) != 6)
@@ -1125,31 +1136,34 @@ struct Hook {
             const float a = std::bit_cast<float>(*alpha);
             if (!std::isfinite(a) || a < 0 || a > 1)
                 return root;
-            const U32 node = 0x200 + i * 0x200, g = node + 0x140;
-            if (!copy(node, source, 0x140) || !copy(g, *geo, 0x7c))
+            const U32 node = 0x200 + i * 0x200, g = node + PaneField::Size;
+            if (!copy(node, source, PaneField::Size) || !copy(g, *geo, RectField::Size))
                 return root;
-            put(0x140 + i * 4, base + node);
-            put(node + 0x28, base + g);
-            put(node + 0x14, 0);
-            put(node + 0x18, 0);
-            put(node + 0x20, 0);
-            put(node + 0x24, 0xffff);
+            put(PaneField::Size + i * 4, base + node);
+            put(node + PaneField::Geometry, base + g);
+            put(node + PaneField::Children, 0);
+            put(node + PaneField::ChildCount, 0);
+            put(node + PaneField::ChildLayout, 0);
+            put(node + PaneField::ChildGroup, 0xffff);
             auto p = top_tile ? strip : poses[side];
             // Four complete panels, edge-to-edge; one pose moves/scales them all.
             if (top_tile)
                 p.x += ((i - side_count) / 2) * 320 * p.scale;
             for (unsigned j = 0; j < 8; ++j)
-                f(node + 0xe0 + j * 4, (j == 0 || j == 5) ? p.scale : 0);
-            f(node + 0xec, p.x);
-            f(node + 0xfc, p.y + (shadow ? 240 + 2.f * band : upper ? -240.f : 0.f) * p.scale);
+                f(node + PaneField::XX + j * 4, (j == 0 || j == 5) ? p.scale : 0);
+            f(node + PaneField::TranslateX, p.x);
+            f(node + PaneField::TranslateY, p.y + (shadow  ? 240 + 2.f * band
+                                                   : upper ? -240.f
+                                                           : 0.f) *
+                                                      p.scale);
             for (unsigned c = 0; c < 3; ++c) {
-                const float color = std::bit_cast<float>(words[(node + 0x128 + c * 4) / 4]);
+                const float color = std::bit_cast<float>(words[(node + PaneField::Red + c * 4) / 4]);
                 if (!std::isfinite(color))
                     return root;
-                f(node + 0x128 + c * 4, shadow ? 0 : color * (1 - dark));
+                f(node + PaneField::Red + c * 4, shadow ? 0 : color * (1 - dark));
             }
             if (shadow) {
-                f(node + 0x134, a * (.32f - .09f * band));
+                f(node + PaneField::Alpha, a * (.32f - .09f * band));
                 f(g + 0x14, 0);
                 f(g + 0x18, 0);
                 f(g + 0x20, 320);
@@ -1162,8 +1176,8 @@ struct Hook {
                 // native fade opacity instead of drawing translucent tiles twice.
                 const U32 axis = top_tile ? 1 : 0;
                 const auto get = [&](U32 at) { return std::bit_cast<float>(words[at / 4]); };
-                const U32 basis = node + (axis ? 0xf4 : 0xe0),
-                          translation = node + (axis ? 0xfc : 0xec);
+                const U32 basis = node + (axis ? PaneField::YY : PaneField::XX),
+                          translation = node + (axis ? PaneField::TranslateY : PaneField::TranslateX);
                 const float origin = get(g + 0x14 + axis * 4), extent = get(g + 0x20 + axis * 4),
                             scale = get(basis);
                 const float begin = get(translation) + origin * scale, end = begin + extent * scale;
@@ -1175,7 +1189,7 @@ struct Hook {
                 const float lo = keep_before ? begin : std::max(begin, edge),
                             hi = keep_before ? std::min(end, edge) : end;
                 if (hi <= lo)
-                    put(node + 0xd4, words[(node + 0xd4) / 4] & ~1u);
+                    put(node + PaneField::Flags, words[(node + PaneField::Flags) / 4] & ~1u);
                 else if (lo != begin || hi != end) {
                     const float fraction = (lo - begin) / (end - begin),
                                 ratio = (hi - lo) / (end - begin);
@@ -1185,7 +1199,7 @@ struct Hook {
                                 uv_extent = get(g + 0x30 + axis * 4);
                     if (!std::isfinite(uv_origin) || !std::isfinite(uv_extent))
                         return root;
-                    for (U32 row : {0x110u, 0x11cu}) {
+                    for (U32 row : {PaneField::UvTransform, PaneField::UvSecondRow}) {
                         const float uv_basis = get(node + row + axis * 4),
                                     offset = get(node + row + 8);
                         if (!std::isfinite(uv_basis) || !std::isfinite(offset))
@@ -1286,7 +1300,7 @@ struct Hook {
         const auto fallback = [&]() -> U32 {
             if (!foreground)
                 return root;
-            constexpr U32 EmptySize = 0x140;
+            constexpr U32 EmptySize = PaneField::Size;
             if (stack_pointer < 0x104000 || (stack_pointer & 7))
                 return root;
             const U32 base = stack_pointer - EmptySize;
@@ -1321,12 +1335,13 @@ struct Hook {
         auto source = all ? shadow_scratch.Child(memory, all, "map_base") : 0;
         if (!source)
             return fallback();
-        auto geometry = memory.Read(source + 0x28), flags = memory.Read(source + 0xd4);
-        const auto xy = memory.Read(source + 0xe4), yx = memory.Read(source + 0xf0);
+        auto geometry = memory.Read(source + PaneField::Geometry),
+             flags = memory.Read(source + PaneField::Flags);
+        const auto xy = memory.Read(source + PaneField::XY), yx = memory.Read(source + PaneField::YX);
         // Native animation can leave -0.0 in the off-axis terms. It describes
         // the same axis-aligned rectangle as +0.0; compare numbers, not bits.
-        if (!geometry || !Pointer(*geometry, 0x7c) || !flags || !(*flags & 1) || !xy || !yx ||
-            std::bit_cast<float>(*xy) != 0.f || std::bit_cast<float>(*yx) != 0.f)
+        if (!geometry || !Pointer(*geometry, RectField::Size) || !flags || !(*flags & 1) || !xy ||
+            !yx || std::bit_cast<float>(*xy) != 0.f || std::bit_cast<float>(*yx) != 0.f)
             return fallback();
         auto type = memory.Read(*geometry + 4);
         if (!type || (*type & 65535) != 6)
@@ -1338,8 +1353,9 @@ struct Hook {
             float v = std::bit_cast<float>(*bits);
             return std::isfinite(v) ? std::optional<float>(v) : std::nullopt;
         };
-        auto x = read(source + 0xec), sx = read(source + 0xe0), gx = read(*geometry + 0x14),
-             gw = read(*geometry + 0x20), alpha = read(source + 0x134);
+        auto x = read(source + PaneField::TranslateX), sx = read(source + PaneField::XX),
+             gx = read(*geometry + RectField::X), gw = read(*geometry + RectField::Width),
+             alpha = read(source + PaneField::Alpha);
         if (!x || !sx || !gx || !gw || !alpha || *sx <= 0 || *gw <= 0 || *alpha <= 0 || *alpha > 1)
             return fallback();
         // Begin has already applied the background pose in this layout.
@@ -1349,9 +1365,9 @@ struct Hook {
                     band_width = 16.f * *sx * background.scale * width / 12.f;
         // Begin applied the live backdrop transform. Fill just the gap between
         // its top edge and the screen edge while the title slides over it.
-        const auto y = read(source + 0xfc), sy = read(source + 0xf4), gy = read(*geometry + 0x18),
-                   gh = read(*geometry + 0x24), v = read(*geometry + 0x2c),
-                   dv = read(*geometry + 0x34);
+        const auto y = read(source + PaneField::TranslateY), sy = read(source + PaneField::YY),
+                   gy = read(*geometry + RectField::Y), gh = read(*geometry + RectField::Height),
+                   v = read(*geometry + 0x2c), dv = read(*geometry + 0x34);
         const float top = y && sy && gy ? *y + *sy * *gy : 0;
         // Extend the two shadow bands in screen pixels at any map scale.
         // Keep their original bottom edge and clip the added height at screen Y=0.
@@ -1385,14 +1401,14 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, root, 0x140))
+        if (!copy(0, root, PaneField::Size))
             return fallback();
-        put(0x14, base + 0x140);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
         if (!foreground)
-            put(0x140, root);
+            put(PaneField::Size, root);
         // Match the brown background's twelve-band quadratic falloff. Bands
         // sit entirely beyond either edge, so they cannot darken the map itself.
         unsigned emitted = 0;
@@ -1400,40 +1416,41 @@ struct Hook {
             for (unsigned band = 0; band < 12; ++band) {
                 const unsigned index = emitted;
                 const U32 node = (description ? 0x300u : 0x200u) + index * 0x200,
-                          geo = node + 0x140;
-                if (!copy(node, source, 0x140) || !copy(geo, *geometry, 0x7c))
+                          geo = node + PaneField::Size;
+                if (!copy(node, source, PaneField::Size) || !copy(geo, *geometry, RectField::Size))
                     return fallback();
-                put(node + 0x28, base + geo);
-                put(node + 0x14, 0);
-                put(node + 0x18, 0);
-                put(node + 0x20, 0);
-                put(node + 0x24, 0xffff);
+                put(node + PaneField::Geometry, base + geo);
+                put(node + PaneField::Children, 0);
+                put(node + PaneField::ChildCount, 0);
+                put(node + PaneField::ChildLayout, 0);
+                put(node + PaneField::ChildGroup, 0xffff);
                 if (extend > 0) {
-                    f(geo + 0x18, *gy - extend);
-                    f(geo + 0x24, *gh + extend);
+                    f(geo + RectField::Y, *gy - extend);
+                    f(geo + RectField::Height, *gh + extend);
                 }
                 const float scale = band_width / *gw, t = (band + .5f) / 12.f;
                 const float x = side ? left - (band + 1) * band_width : right + band * band_width;
-                f(node + 0xe0, scale);
-                f(node + 0xec, x - *gx * scale);
+                f(node + PaneField::XX, scale);
+                f(node + PaneField::TranslateX, x - *gx * scale);
                 if (foreground) {
-                    const float y = std::bit_cast<float>(words[(node + 0xfc) / 4]);
-                    const float sy = std::bit_cast<float>(words[(node + 0xf4) / 4]);
+                    const float y = std::bit_cast<float>(words[(node + PaneField::TranslateY) / 4]);
+                    const float sy = std::bit_cast<float>(words[(node + PaneField::YY) / 4]);
                     if (!std::isfinite(y) || !std::isfinite(sy))
                         return fallback();
-                    f(node + 0xfc, y * background.scale + background.y);
-                    f(node + 0xf4, sy * background.scale);
+                    f(node + PaneField::TranslateY, y * background.scale + background.y);
+                    f(node + PaneField::YY, sy * background.scale);
                 }
                 for (unsigned c = 0; c < 3; ++c)
-                    f(node + 0x128 + c * 4, 0);
-                f(node + 0x134, *alpha * opacity * .5f * (1 - t) * (1 - t));
+                    f(node + PaneField::Red + c * 4, 0);
+                f(node + PaneField::Alpha, *alpha * opacity * .5f * (1 - t) * (1 - t));
                 if (!description) {
-                    put(0x140 + (emitted++ + (foreground ? 0 : 1)) * 4, base + node);
+                    put(PaneField::Size + (emitted++ + (foreground ? 0 : 1)) * 4, base + node);
                     continue;
                 }
                 const auto get = [&](U32 at) { return std::bit_cast<float>(words[at / 4]); };
-                const float gy = get(geo + 0x18), gh = get(geo + 0x24), sy = get(node + 0xf4),
-                            y = get(node + 0xfc) + gy * sy;
+                const float gy = get(geo + RectField::Y), gh = get(geo + RectField::Height),
+                            sy = get(node + PaneField::YY),
+                            y = get(node + PaneField::TranslateY) + gy * sy;
                 if (!std::isfinite(y) || !std::isfinite(gh) || !std::isfinite(sy) || gh <= 0 ||
                     sy <= 0)
                     return fallback();
@@ -1444,22 +1461,23 @@ struct Hook {
                     if (emitted >= 96)
                         return fallback();
                     const U32 dest = (description ? 0x300u : 0x200u) + emitted * 0x200,
-                              dg = dest + 0x140;
+                              dg = dest + PaneField::Size;
                     std::copy(original.begin(), original.end(), words.begin() + dest / 4);
-                    put(0x140 + (emitted++ + (foreground ? 0 : 1)) * 4, base + dest);
-                    put(dest + 0x28, base + dg);
+                    put(PaneField::Size + (emitted++ + (foreground ? 0 : 1)) * 4, base + dest);
+                    put(dest + PaneField::Geometry, base + dg);
                     for (unsigned axis = 0; axis < 2; ++axis) {
                         const float extent = full[axis + 2] - full[axis],
                                     ratio = (part[axis + 2] - part[axis]) / extent,
                                     fraction = (part[axis] - full[axis]) / extent;
-                        const U32 basis = dest + (axis ? 0xf4 : 0xe0),
-                                  translation = dest + (axis ? 0xfc : 0xec);
+                        const U32 basis = dest + (axis ? PaneField::YY : PaneField::XX),
+                                  translation =
+                                      dest + (axis ? PaneField::TranslateY : PaneField::TranslateX);
                         const float scaled = get(basis) * ratio;
                         f(basis, scaled);
                         f(translation, part[axis] - get(dg + 0x14 + axis * 4) * scaled);
                         const float uv_origin = get(dg + 0x28 + axis * 4),
                                     uv_extent = get(dg + 0x30 + axis * 4);
-                        for (U32 row : {0x110u, 0x11cu}) {
+                        for (U32 row : {PaneField::UvTransform, PaneField::UvSecondRow}) {
                             const float uv_basis = get(dest + row + axis * 4),
                                         offset = get(dest + row + 8);
                             f(dest + row + axis * 4, uv_basis * ratio);
@@ -1470,31 +1488,31 @@ struct Hook {
                 }
             }
         if (strip) {
-            const U32 node = first_node + emitted * 0x200, geo = node + 0x140;
-            if (!copy(node, source, 0x140) || !copy(geo, *geometry, 0x7c))
+            const U32 node = first_node + emitted * 0x200, geo = node + PaneField::Size;
+            if (!copy(node, source, PaneField::Size) || !copy(geo, *geometry, RectField::Size))
                 return fallback();
-            put(node + 0x28, base + geo);
-            put(node + 0x14, 0);
-            put(node + 0x18, 0);
-            put(node + 0x20, 0);
-            put(node + 0x24, 0xffff);
+            put(node + PaneField::Geometry, base + geo);
+            put(node + PaneField::Children, 0);
+            put(node + PaneField::ChildCount, 0);
+            put(node + PaneField::ChildLayout, 0);
+            put(node + PaneField::ChildGroup, 0xffff);
             // Sample past the dark rim when feathering. At the seam the cover
             // below starts on exactly the same texel as the reflected strip.
             const float local_height = top / *sy, overlap = blend / *sy;
             const float join_v = *v + *dv * (overlap / *gh);
             const float uv_height = *dv * std::min(local_height / *gh, 1.f - overlap / *gh);
-            f(geo + 0x18, *gy - local_height);
-            f(geo + 0x24, local_height);
+            f(geo + RectField::Y, *gy - local_height);
+            f(geo + RectField::Height, local_height);
             f(geo + 0x2c, join_v + uv_height);
             f(geo + 0x34, -uv_height);
-            put(0x140 + (emitted++ + (foreground ? 0 : 1)) * 4, base + node);
+            put(PaneField::Size + (emitted++ + (foreground ? 0 : 1)) * 4, base + node);
             if (blend > 0) {
                 // The early foreground pass draws after the dungeon floor and
                 // before buttons and arrows. Fade this private copy of map_base
                 // over the room art, keeping custom textures and native opacity.
-                const U32 cover = node + 0x200, cg = cover + 0x140;
+                const U32 cover = node + 0x200, cg = cover + PaneField::Size;
                 std::copy_n(words.begin() + node / 4, 0x200 / 4, words.begin() + cover / 4);
-                put(cover + 0x28, base + cg);
+                put(cover + PaneField::Geometry, base + cg);
                 f(cg + 0x18, *gy);
                 f(cg + 0x24, overlap);
                 f(cg + 0x2c, join_v);
@@ -1511,10 +1529,10 @@ struct Hook {
                                 : words[(geo + 0x3c) / 4 + ((flags & 0xff00u) ? channel : i)];
                         put(cg + 0x3c + 4 * i, corner >= 2 && channel == 3 ? 0 : value);
                     }
-                put(0x140 + (emitted++ + (foreground ? 0 : 1)) * 4, base + cover);
+                put(PaneField::Size + (emitted++ + (foreground ? 0 : 1)) * 4, base + cover);
             }
         }
-        put(0x18, emitted + (foreground ? 0 : 1));
+        put(PaneField::ChildCount, emitted + (foreground ? 0 : 1));
         for (U32 i = 0; i < words.size(); ++i)
             saved.writes.push_back({base + 4 * i, *memory.Read(base + 4 * i), words[i]});
         for (auto w : saved.writes)

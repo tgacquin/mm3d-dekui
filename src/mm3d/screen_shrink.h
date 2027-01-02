@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <optional>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ScreenShrink {
 
@@ -53,17 +55,17 @@ float Read(Memory& memory) {
     const auto ui = memory.Read(GuestAddress::UiContextPointer);
     if (!ui || *ui < 0x100000 || *ui > 0x3ffffe90)
         return 1.f;
-    const auto game = memory.Read(*ui + 0x16c);
+    const auto game = memory.Read(*ui + UiField::Game);
     if (!game || *game < 0x100000 || *game > 0x3ffffec0)
         return 1.f;
-    const auto type = memory.Read(*game + 0x13c);
+    const auto type = memory.Read(*game + PlayField::StateWord);
     if (!type || ((*type >> 8) & 255) != 4)
         return 1.f;
     const auto value = memory.Read(GuestAddress::ActiveSave + 0x36c4);
     // DayTimer writes +0.0 at 0x58b06c and queues dawn at 0x58b0e8.
     // The state dispatcher clears that bit at 0x12a818 before DayTelop.
     // A zero in an uninitialized save must still fall back to full size.
-    if (value == 0u && (memory.Read(GuestAddress::ActiveSave + 0x2c).value_or(0) & 0x8000))
+    if (value == 0u && (memory.Read(GuestAddress::EventFlags).value_or(0) & 0x8000))
         return 0.f;
     return value ? Normalize(std::bit_cast<float>(*value)) : 1.f;
 }

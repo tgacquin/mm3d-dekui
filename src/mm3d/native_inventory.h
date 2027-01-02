@@ -17,6 +17,7 @@
 #include "mm3d/hud_sampling.h"
 #include "mm3d/native_menu_rate.h"
 #include "mm3d/photo_capture.h"
+#include "mm3d/ui_layout.h"
 #include "mm3d/widescreen.h"
 
 namespace MM3D::NativeInventory {
@@ -44,6 +45,12 @@ inline std::array<AtomicButtonPose, 3> buttons; // Back, Masks, Items
 inline std::atomic<bool> background_enabled{true};
 inline std::atomic<float> background_darkness{0.f};
 inline AtomicButtonPose background_pose, bar_letter_pose, bar_item_pose;
+inline std::atomic<float> inventory_background_y_offset{0.f};
+
+// Give Item, Songs and Song of Time use the shared position directly.
+inline float InventoryBackgroundY() {
+    return background_pose.y.load() + inventory_background_y_offset.load();
+}
 inline std::atomic<float> shadow_width{1.f}, shadow_opacity{1.f};
 inline std::atomic<unsigned> status{0}, routed_icons{0};
 
@@ -141,23 +148,25 @@ inline bool Pointer(U32 p, U32 bytes = 4) {
 
 template <class Memory>
 bool Named(Memory& memory, U32 widget, const char* name) {
-    if (!Pointer(widget, 0x140))
+    if (!Pointer(widget, PaneField::Size))
         return false;
-    auto p = memory.Read(widget + 0x10);
+    auto p = memory.Read(widget + PaneField::Name);
     return p && DialogueScale::Name(memory, *p, name);
 }
 
 template <class Memory, class F>
 void VisibleChildren(Memory& memory, U32 node, F visit) {
-    if (!Pointer(node, 0x140) || !(memory.Read(node + 0xd4).value_or(0) & 1))
+    if (!Pointer(node, PaneField::Size) ||
+        !(memory.Read(node + PaneField::Flags).value_or(0) & PaneField::Visible))
         return;
-    const U32 list = memory.Read(node + 0x14).value_or(0),
-              count = memory.Read(node + 0x18).value_or(0);
+    const U32 list = memory.Read(node + PaneField::Children).value_or(0),
+              count = memory.Read(node + PaneField::ChildCount).value_or(0);
     if (count > 256 || !Pointer(list, count * 4))
         return;
     for (unsigned i = 0; i < count; ++i) {
         const U32 child = memory.Read(list + 4 * i).value_or(0);
-        if (Pointer(child, 0x140) && (memory.Read(child + 0xd4).value_or(0) & 1))
+        if (Pointer(child, PaneField::Size) &&
+            (memory.Read(child + PaneField::Flags).value_or(0) & PaneField::Visible))
             visit(child);
     }
 }
@@ -209,24 +218,26 @@ struct PanelFace {
 
 template <class Memory>
 PanelFace ReadPanelFace(Memory& memory, U32 pane) {
-    if (!Pointer(pane, 0x140) || !(memory.Read(pane + 0xd4).value_or(0) & 1))
+    if (!Pointer(pane, PaneField::Size) ||
+        !(memory.Read(pane + PaneField::Flags).value_or(0) & PaneField::Visible))
         return {};
-    const U32 geo = memory.Read(pane + 0x28).value_or(0);
-    if (!Pointer(geo, 0x7c) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
+    const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
+    if (!Pointer(geo, RectField::Size) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
         return {};
     const auto read = [&](U32 at) {
         return std::bit_cast<float>(memory.Read(at).value_or(0x7fc00000u));
     };
-    const float xx = read(pane + 0xe0), xy = read(pane + 0xe4), yx = read(pane + 0xf0),
-                yy = read(pane + 0xf4);
+    const float xx = read(pane + PaneField::XX), xy = read(pane + PaneField::XY),
+                yx = read(pane + PaneField::YX), yy = read(pane + PaneField::YY);
     const bool straight = xy == 0 && yx == 0 && xx != 0 && yy != 0;
     const bool rotated = xx == 0 && yy == 0 && xy != 0 && yx != 0;
-    const float w = read(geo + 0x20), h = read(geo + 0x24), alpha = read(pane + 0x134);
+    const float w = read(geo + RectField::Width), h = read(geo + RectField::Height),
+                alpha = read(pane + PaneField::Alpha);
     if (!(straight || rotated) || !(w > 0 && h > 0 && alpha > 0 && alpha <= 1))
         return {};
-    const float x = read(geo + 0x14), y = read(geo + 0x18);
-    const float x0 = read(pane + 0xec) + xx * x + xy * y, x1 = x0 + xx * w + xy * h;
-    const float y0 = read(pane + 0xfc) + yx * x + yy * y, y1 = y0 + yx * w + yy * h;
+    const float x = read(geo + RectField::X), y = read(geo + RectField::Y);
+    const float x0 = read(pane + PaneField::TranslateX) + xx * x + xy * y, x1 = x0 + xx * w + xy * h;
+    const float y0 = read(pane + PaneField::TranslateY) + yx * x + yy * y, y1 = y0 + yx * w + yy * h;
     if (!std::isfinite(x0) || !std::isfinite(x1) || !std::isfinite(y0) || !std::isfinite(y1))
         return {};
     return {{std::min(x0, x1), std::min(y0, y1), std::max(x0, x1), std::max(y0, y1)},
@@ -298,7 +309,8 @@ struct Hook {
     float NativeShift(Memory& memory, U32 widget) const {
         if (!slide_active || slide_remaining == 0)
             return 0;
-        auto world = memory.Read(widget + 0xec), local = memory.Read(widget + 0x3c);
+        auto world = memory.Read(widget + PaneField::TranslateX),
+             local = memory.Read(widget + PaneField::LocalX);
         if (!world || !local)
             return 0;
         float dx = std::bit_cast<float>(*world) - std::bit_cast<float>(*local);
@@ -368,7 +380,8 @@ struct Hook {
                 auto node = memory.Read(*widgets + j * 4);
                 if (!node || !Named(memory, *node, "right_item_set_l"))
                     continue;
-                auto world_x = memory.Read(*node + 0xec), local_x = memory.Read(*node + 0x3c);
+                auto world_x = memory.Read(*node + PaneField::TranslateX),
+                     local_x = memory.Read(*node + PaneField::LocalX);
                 if (!world_x || !local_x)
                     return;
                 const float native_offset =
@@ -578,7 +591,8 @@ struct Hook {
                        right = Named(memory, *node, "right_base_g");
             if (!left && !right)
                 continue;
-            auto world = memory.Read(*node + 0xec), local = memory.Read(*node + 0x3c);
+            auto world = memory.Read(*node + PaneField::TranslateX),
+                 local = memory.Read(*node + PaneField::LocalX);
             if (!world || !local)
                 return;
             const float dx = std::bit_cast<float>(*world) - std::bit_cast<float>(*local);
@@ -604,7 +618,7 @@ struct Hook {
             auto p = GearMenu::Get(part);
             if (part == GearMenu::Background) {
                 p.x = background_pose.x.load();
-                p.y = background_pose.y.load();
+                p.y = InventoryBackgroundY();
                 p.scale = background_pose.scale.load();
             }
             float l = p.x, r = p.x + 264 * p.scale, top = p.y, bottom = p.y + 240 * p.scale;
@@ -743,26 +757,26 @@ struct Hook {
         return false;
     }
 
-    using Buckets = std::array<std::vector<U32>, 16>;
+    using Buckets = std::array<std::vector<U32>, DrawQueue::Priorities>;
 
     template <class Memory>
     bool ReadQueue(Memory& memory, U32 queue, Buckets& result) {
-        if (!Pointer(queue, 0x848))
+        if (!Pointer(queue, DrawQueue::Size))
             return false;
         U32 total = 0;
-        for (unsigned p = 0; p < 16; ++p) {
-            auto count = memory.Read(queue + 0x804 + p * 4);
-            if (!count || *count > 32)
+        for (unsigned p = 0; p < DrawQueue::Priorities; ++p) {
+            auto count = memory.Read(DrawQueue::Count(queue, p));
+            if (!count || *count > DrawQueue::CapacityPerPriority)
                 return false;
             for (unsigned i = 0; i < *count; ++i) {
-                auto entry = memory.Read(queue + 4 + p * 0x80 + i * 4);
-                if (!entry || !Pointer(*entry, 0x140))
+                auto entry = memory.Read(DrawQueue::Entry(queue, p, i));
+                if (!entry || !Pointer(*entry, PaneField::Size))
                     return false;
                 result[p].push_back(*entry);
             }
             total += *count;
         }
-        return memory.Read(queue + 0x844) == std::optional<U32>(total);
+        return memory.Read(queue + DrawQueue::Total) == std::optional<U32>(total);
     }
 
     template <class Memory>
@@ -790,7 +804,8 @@ struct Hook {
                         auto node = memory.Read(*widgets + i * 4);
                         if (!node || !Named(memory, *node, "menu_title_base"))
                             continue;
-                        auto world = memory.Read(*node + 0xfc), local = memory.Read(*node + 0x40);
+                        auto world = memory.Read(*node + PaneField::TranslateY),
+                             local = memory.Read(*node + PaneField::LocalY);
                         if (!world || !local)
                             continue;
                         const float dy =
@@ -980,18 +995,18 @@ struct Hook {
         for (auto [address, queue] : {std::pair{*bottom, &from}, std::pair{*top, &to}})
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < (*queue)[p].size(); ++i)
-                    if (!memory.Read(address + 4 + p * 0x80 + i * 4))
+                    if (!memory.Read(DrawQueue::Entry(address, p, i)))
                         return;
         for (auto [address, queue] : {std::pair{*bottom, &from}, std::pair{*top, &to}}) {
             U32 total = 0;
             for (unsigned p = 0; p < 16; ++p) {
                 const auto& bucket = (*queue)[p];
                 for (unsigned i = 0; i < bucket.size(); ++i)
-                    memory.Write(address + 4 + p * 0x80 + i * 4, bucket[i]);
-                memory.Write(address + 0x804 + p * 4, static_cast<U32>(bucket.size()));
+                    memory.Write(DrawQueue::Entry(address, p, i), bucket[i]);
+                memory.Write(DrawQueue::Count(address, p), static_cast<U32>(bucket.size()));
                 total += bucket.size();
             }
-            memory.Write(address + 0x844, total);
+            memory.Write(address + DrawQueue::Total, total);
         }
         routed = std::move(selected);
         routed_icons.store(std::count_if(routed.begin(), routed.end(), [&](U32 entry) {
@@ -1040,9 +1055,10 @@ struct Hook {
         }
         if (!left || !right)
             return false;
-        auto flags = memory.Read(left + 0xd4), geo = memory.Read(right + 0x28),
-             alpha = memory.Read(right + 0x134);
-        if (!flags || !geo || !Pointer(*geo, 0x7c) || !alpha)
+        auto flags = memory.Read(left + PaneField::Flags),
+             geo = memory.Read(right + PaneField::Geometry),
+             alpha = memory.Read(right + PaneField::Alpha);
+        if (!flags || !geo || !Pointer(*geo, RectField::Size) || !alpha)
             return false;
         auto kind = memory.Read(*geo + 4);
         if (!kind || (*kind & 65535) != 6)
@@ -1055,21 +1071,21 @@ struct Hook {
         };
         const auto b = frame_background;
         const float w = b.scale * frame_shadow_width;
-        if (!Stage(memory, writes, left + 0xd4, *flags & ~1u))
+        if (!Stage(memory, writes, left + PaneField::Flags, *flags & ~PaneField::Visible))
             return false;
         // Exact native shadow rectangle/UV, mirrored beyond the brown edge.
         for (unsigned i = 0; i < 8; ++i)
-            if (!f(right + 0xe0 + 4 * i, i == 0 ? -w : i == 5 ? b.scale : 0))
+            if (!f(right + PaneField::XX + 4 * i, i == 0 ? -w : i == 5 ? b.scale : 0))
                 return false;
-        if (!f(right + 0xec, b.x + 320 * b.scale + 256 * w) ||
-            !f(right + 0xfc, b.y - (draw ? 240 * b.scale : 0)))
+        if (!f(right + PaneField::TranslateX, b.x + 320 * b.scale + 256 * w) ||
+            !f(right + PaneField::TranslateY, b.y - (draw ? 240 * b.scale : 0)))
             return false;
         if (!Stage(memory, writes, *geo + 0x10, texture) ||
             !Stage(memory, writes, *geo + 0xc, 0x10101))
             return false;
         constexpr std::array<float, 9> geometry{240, 0, 0, 16, 240, .0625f, .96875f, -.0625f, 0};
         for (unsigned i = 0; i < geometry.size(); ++i)
-            if (!f(*geo + 0x14 + i * 4, geometry[i]))
+            if (!f(*geo + RectField::X + i * 4, geometry[i]))
                 return false;
         if (!Stage(memory, writes, *geo + 0x38, 0))
             return false;
@@ -1077,9 +1093,9 @@ struct Hook {
             if (!f(*geo + 0x3c + i * 4, 1))
                 return false;
         for (unsigned i = 0; i < 3; ++i)
-            if (!f(right + 0x128 + i * 4, frame_shadow_opacity))
+            if (!f(right + PaneField::Red + i * 4, frame_shadow_opacity))
                 return false;
-        return f(right + 0x134, a * frame_shadow_opacity);
+        return f(right + PaneField::Alpha, a * frame_shadow_opacity);
     }
 
     // Background-only pages lack ItemIconSet2. Feather a black-tinted native
@@ -1088,14 +1104,15 @@ struct Hook {
     bool PrepareBrownShadow(Memory& memory, U32 layout, unsigned draw, std::vector<Write>& writes) {
         if (gear && brown_shadow_steps == 2)
             return PrepareGearShadow(memory, layout, draw, writes);
-        auto list = memory.Read(layout + 8 + 0x14), count = memory.Read(layout + 8 + 0x18);
+        auto list = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+             count = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(1))
             return false;
         auto all = memory.Read(*list);
         if (!all || !Named(memory, *all, "all"))
             return false;
-        list = memory.Read(*all + 0x14);
-        count = memory.Read(*all + 0x18);
+        list = memory.Read(*all + PaneField::Children);
+        count = memory.Read(*all + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(2) || !Pointer(*list, 8))
             return false;
         U32 left = 0, right = 0;
@@ -1110,7 +1127,8 @@ struct Hook {
         }
         if (!left || !right)
             return false;
-        auto flags = memory.Read(left + 0xd4), alpha = memory.Read(right + 0x134);
+        auto flags = memory.Read(left + PaneField::Flags),
+             alpha = memory.Read(right + PaneField::Alpha);
         if (!flags || !alpha)
             return false;
         const float a = std::bit_cast<float>(*alpha);
@@ -1122,15 +1140,15 @@ struct Hook {
         const auto& b = frame_background;
         const float width = 16 * b.scale * frame_shadow_width / 12.f;
         std::vector<U32> seen;
-        if (!Stage(memory, writes, left + 0xd4, *flags & ~1u) ||
+        if (!Stage(memory, writes, left + PaneField::Flags, *flags & ~PaneField::Visible) ||
             !Transform(memory, right, writes, seen,
                        {width / 160, 0, 0, b.scale, b.x + 320 * b.scale + band * width - width,
                         b.y - (upper ? 240 * b.scale : 0)}))
             return false;
-        for (U32 offset : {0x128u, 0x12cu, 0x130u})
+        for (U32 offset : {PaneField::Red, PaneField::Green, PaneField::Blue})
             if (!Stage(memory, writes, right + offset, 0))
                 return false;
-        return Stage(memory, writes, right + 0x134,
+        return Stage(memory, writes, right + PaneField::Alpha,
                      std::bit_cast<U32>(a * frame_shadow_opacity * .5f * (1 - t) * (1 - t)));
     }
 
@@ -1156,7 +1174,8 @@ struct Hook {
 
     template <class Memory>
     bool PrepareShadow(Memory& memory, bool upper, std::vector<Write>& writes) {
-        auto count = memory.Read(shadow_group + 0x18), list = memory.Read(shadow_group + 0x14);
+        auto count = memory.Read(shadow_group + PaneField::ChildCount),
+             list = memory.Read(shadow_group + PaneField::Children);
         if (!count || !list || *count > 64 || !Pointer(*list, *count * 4))
             return false;
         bool found = false;
@@ -1164,17 +1183,18 @@ struct Hook {
             auto child = memory.Read(*list + 4 * i);
             if (!child)
                 return false;
-            auto flags = memory.Read(*child + 0xd4);
+            auto flags = memory.Read(*child + PaneField::Flags);
             if (!flags)
                 return false;
             if (*child == shadow_pane)
                 found = true;
-            else if (!Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+            else if (!Stage(memory, writes, *child + PaneField::Flags, *flags & ~PaneField::Visible))
                 return false;
         }
         if (!found)
             return false;
-        auto wx = memory.Read(shadow_pane + 0xec), wy = memory.Read(shadow_pane + 0xfc);
+        auto wx = memory.Read(shadow_pane + PaneField::TranslateX),
+             wy = memory.Read(shadow_pane + PaneField::TranslateY);
         if (!wx || !wy)
             return false;
         const auto& b = frame_background;
@@ -1189,7 +1209,7 @@ struct Hook {
         std::vector<U32> seen;
         if (!Transform(memory, shadow_pane, writes, seen, Slide(pose)))
             return false;
-        for (U32 at : {0x128u, 0x12cu, 0x130u, 0x134u}) {
+        for (U32 at : {PaneField::Red, PaneField::Green, PaneField::Blue, PaneField::Alpha}) {
             auto bits = memory.Read(shadow_pane + at);
             if (!bits)
                 return false;
@@ -1216,16 +1236,18 @@ struct Hook {
             auto node = memory.Read(*list + 4 * i);
             if (!node || !Named(memory, *node, "right_item_set_l"))
                 continue;
-            auto layout = memory.Read(*node + 0x20);
+            auto layout = memory.Read(*node + PaneField::ChildLayout);
             if (!layout || !LayoutNamed(memory, *layout, "ItemIconSet2"))
                 return;
-            auto children = memory.Read(*layout + 8 + 0x14), n = memory.Read(*layout + 8 + 0x18);
+            auto children = memory.Read(*layout + PaneField::RootOffset + PaneField::Children),
+                 n = memory.Read(*layout + PaneField::RootOffset + PaneField::ChildCount);
             if (!children || n != std::optional<U32>(1))
                 return;
             auto group = memory.Read(*children);
             if (!group || !Named(memory, *group, "all"))
                 return;
-            auto panes = memory.Read(*group + 0x14), total = memory.Read(*group + 0x18);
+            auto panes = memory.Read(*group + PaneField::Children),
+                 total = memory.Read(*group + PaneField::ChildCount);
             if (!panes || !total || *total > 64 || !Pointer(*panes, *total * 4))
                 return;
             for (unsigned j = 0; j < *total; ++j) {
@@ -1273,10 +1295,10 @@ struct Hook {
         // The shared background also belongs to other menus. Require the Items
         // panel to be submitted in this frame, rather than trusting a stale pointer.
         const unsigned layers = (inventory_page || gear) ? 2u : 1u;
-        if (!active || occurrences != 1 || to[15].size() + layers > 32 ||
+        if (!active || occurrences != 1 || to[DrawQueue::LastPriority].size() + layers > 32 ||
             !LayoutNamed(memory, background, "CommonBottomBg"))
             return;
-        frame_background = {background_pose.x.load(), background_pose.y.load(),
+        frame_background = {background_pose.x.load(), InventoryBackgroundY(),
                             background_pose.scale.load()};
         auto& b = frame_background;
         if (!std::isfinite(b.x) || !std::isfinite(b.y) || !std::isfinite(b.scale))
@@ -1294,36 +1316,36 @@ struct Hook {
             frame_shadow_width > 0 && frame_shadow_opacity > 0 && frame_shadow_opacity <= 1) {
             FindShadow(memory);
             std::vector<Write> shadow_preview;
-            if (shadow_layout &&
-                (to[15].size() + layers + 2 > 32 || !PrepareShadow(memory, false, shadow_preview)))
+            if (shadow_layout && (to[DrawQueue::LastPriority].size() + layers + 2 > 32 ||
+                                  !PrepareShadow(memory, false, shadow_preview)))
                 shadow_layout = 0;
         }
         if (gear)
-            ConfigureBrownShadow(memory, background, 32 - to[15].size() - layers,
+            ConfigureBrownShadow(memory, background, 32 - to[DrawQueue::LastPriority].size() - layers,
                                  shadow_width.load(), shadow_opacity.load());
         for (auto& bucket : from)
             bucket.erase(std::remove(bucket.begin(), bucket.end(), background), bucket.end());
         // Last in the selected backdrop pass, before preview-model rendering.
         if (shadow_layout) {
-            to[15].push_back(shadow_layout);
-            to[15].push_back(shadow_layout);
+            to[DrawQueue::LastPriority].push_back(shadow_layout);
+            to[DrawQueue::LastPriority].push_back(shadow_layout);
         }
         for (unsigned i = 0; i < layers + brown_shadow_steps; ++i)
-            to[15].push_back(background);
+            to[DrawQueue::LastPriority].push_back(background);
         for (auto [address, queue] : {std::pair{*bottom, &from}, std::pair{*top, &to}})
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < (*queue)[p].size(); ++i)
-                    if (!memory.Read(address + 4 + p * 0x80 + i * 4))
+                    if (!memory.Read(DrawQueue::Entry(address, p, i)))
                         return;
         for (auto [address, queue] : {std::pair{*bottom, &from}, std::pair{*top, &to}}) {
             U32 total = 0;
             for (unsigned p = 0; p < 16; ++p) {
                 for (unsigned i = 0; i < (*queue)[p].size(); ++i)
-                    memory.Write(address + 4 + p * 0x80 + i * 4, (*queue)[p][i]);
-                memory.Write(address + 0x804 + p * 4, static_cast<U32>((*queue)[p].size()));
+                    memory.Write(DrawQueue::Entry(address, p, i), (*queue)[p][i]);
+                memory.Write(DrawQueue::Count(address, p), static_cast<U32>((*queue)[p].size()));
                 total += (*queue)[p].size();
             }
-            memory.Write(address + 0x844, total);
+            memory.Write(address + DrawQueue::Total, total);
         }
         routed_background = background;
     }
@@ -1361,7 +1383,7 @@ struct Hook {
         // Guard all three paths through the widget tree. A layout can reference
         // another layout, a named group, or an ordinary list of children.
         constexpr unsigned max_depth = 64, max_nodes = 4096;
-        if (!Pointer(node, 0x140) || depth > max_depth || visited.size() >= max_nodes)
+        if (!Pointer(node, PaneField::Size) || depth > max_depth || visited.size() >= max_nodes)
             return false;
         if (std::find(visited.begin(), visited.end(), node) != visited.end())
             return false;
@@ -1381,7 +1403,7 @@ struct Hook {
             transform.tx += row_scale * bar_letters.x;
             transform.ty += row_scale * bar_letters.y;
             if (bar_letters.scale != 1.f) {
-                const U32 geometry = memory.Read(node + 0x28).value_or(0);
+                const U32 geometry = memory.Read(node + PaneField::Geometry).value_or(0);
                 if (!Pointer(geometry, 0x28))
                     return false;
                 // The pane's rectangle contains the letter's position inside the strip.
@@ -1404,10 +1426,10 @@ struct Hook {
         }
         for (unsigned row = 0; row < 2; ++row)
             for (unsigned column = 0; column < 4; ++column) {
-                const U32 address = node + 0xe0 + row * 16 + column * 4;
+                const U32 address = node + PaneField::XX + row * 16 + column * 4;
                 auto original_bits = memory.Read(address),
-                     x_bits = memory.Read(node + 0xe0 + column * 4),
-                     y_bits = memory.Read(node + 0xf0 + column * 4);
+                     x_bits = memory.Read(node + PaneField::XX + column * 4),
+                     y_bits = memory.Read(node + PaneField::YX + column * 4);
                 if (!original_bits || !x_bits || !y_bits)
                     return false;
                 const float source_x = std::bit_cast<float>(*x_bits),
@@ -1420,7 +1442,8 @@ struct Hook {
                     return false;
                 writes.push_back({address, *original_bits, std::bit_cast<U32>(result)});
             }
-        auto embedded_layout = memory.Read(node + 0x20), group_index = memory.Read(node + 0x24);
+        auto embedded_layout = memory.Read(node + PaneField::ChildLayout),
+             group_index = memory.Read(node + 0x24);
         if (!embedded_layout || !group_index)
             return false;
         if (*embedded_layout)
@@ -1440,7 +1463,8 @@ struct Hook {
                                            Transform(memory, *target + 4, writes, visited,
                                                      transform, on_item_bar, slot, depth + 1)));
         }
-        auto count = memory.Read(node + 0x18), entries = memory.Read(node + 0x14);
+        auto count = memory.Read(node + PaneField::ChildCount),
+             entries = memory.Read(node + PaneField::Children);
         if (!count || !entries || *count > 256 || (*count && !Pointer(*entries, *count * 4)))
             return false;
         for (unsigned i = 0; i < *count; ++i) {
@@ -1464,12 +1488,14 @@ struct Hook {
     template <class Memory>
     bool TransformMenuButtons(Memory& memory, U32 group, std::vector<Write>& writes,
                               std::vector<U32>& seen) {
-        auto count = memory.Read(group + 0x18), list = memory.Read(group + 0x14);
+        auto count = memory.Read(group + PaneField::ChildCount),
+             list = memory.Read(group + PaneField::Children);
         if (!count || *count != 4 || !list || !Pointer(*list, 16))
             return false;
         float native_y = 0, down = 0;
         if (slide_active) {
-            auto world = memory.Read(group + 0xfc), local = memory.Read(group + 0x40);
+            auto world = memory.Read(group + PaneField::TranslateY),
+                 local = memory.Read(group + PaneField::LocalY);
             if (!world || !local)
                 return false;
             native_y = std::bit_cast<float>(*world) - std::bit_cast<float>(*local);
@@ -1565,7 +1591,7 @@ struct Hook {
                     if (!Named(memory, pane, "common_bottom_bg_pane0") &&
                         !Named(memory, pane, "common_bottom_bg_pane1"))
                         continue;
-                    for (const U32 offset : {0x128u, 0x12cu, 0x130u}) {
+                    for (const U32 offset : {PaneField::Red, PaneField::Green, PaneField::Blue}) {
                         const U32 address = pane + offset;
                         const auto bits = memory.Read(address);
                         if (!bits)
@@ -1580,14 +1606,16 @@ struct Hook {
             return true;
         }
         if (layout == panel) {
-            const U32 root = layout + 8;
-            auto list = memory.Read(root + 0x14);
-            if (!list || !Pointer(*list) || memory.Read(root + 0x18) != std::optional<U32>(1))
+            const U32 root = layout + PaneField::RootOffset;
+            auto list = memory.Read(root + PaneField::Children);
+            if (!list || !Pointer(*list) ||
+                memory.Read(root + PaneField::ChildCount) != std::optional<U32>(1))
                 return false;
             auto all = memory.Read(*list);
             if (!all || !Named(memory, *all, "all"))
                 return false;
-            auto count = memory.Read(*all + 0x18), children = memory.Read(*all + 0x14);
+            auto count = memory.Read(*all + PaneField::ChildCount),
+                 children = memory.Read(*all + PaneField::Children);
             if (!count || !children || *count != (gear ? 5u : 9u) ||
                 !Pointer(*children, *count * 4))
                 return false;
@@ -1608,8 +1636,9 @@ struct Hook {
                         return false;
                     found |= 1u << role;
                     if (screen == 5 || role == 3) { // Gear Options is no longer exposed.
-                        auto flags = memory.Read(*child + 0xd4);
-                        if (!flags || !Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                        auto flags = memory.Read(*child + PaneField::Flags);
+                        if (!flags || !Stage(memory, writes, *child + PaneField::Flags,
+                                             *flags & ~PaneField::Visible))
                             return false;
                     } else if (screen == 3) {
                         const unsigned part = role == 1   ? GearMenu::Panel
@@ -1627,15 +1656,16 @@ struct Hook {
             }
             for (unsigned i = 0; i < *count; ++i) {
                 auto child = memory.Read(*children + i * 4);
-                if (!child || !Pointer(*child, 0x140))
+                if (!child || !Pointer(*child, PaneField::Size))
                     return false;
                 const bool grid = GridBranch(memory, *child),
                            bar = frame_bar && Named(memory, *child, "right_item_set_l");
                 const bool back = frame_buttons && Named(memory, *child, "btn_return_l");
                 const bool menu_buttons = frame_buttons && Named(memory, *child, "btn_item_omen_g");
                 if ((grid || bar || back || menu_buttons) != (screen == 3)) {
-                    auto flags = memory.Read(*child + 0xd4);
-                    if (!flags || !Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                    auto flags = memory.Read(*child + PaneField::Flags);
+                    if (!flags ||
+                        !Stage(memory, writes, *child + PaneField::Flags, *flags & ~PaneField::Visible))
                         return false;
                 } else if (screen == 3) {
                     if (menu_buttons) {
@@ -1649,12 +1679,12 @@ struct Hook {
                     // The mounted slot strip carries its own bottom shadow. The
                     // foreground now casts onto the brown tiles in InventoryShadow.
                     if (bar) {
-                        const U32 strip = memory.Read(*child + 0x20).value_or(0);
+                        const U32 strip = memory.Read(*child + PaneField::ChildLayout).value_or(0);
                         if (LayoutNamed(memory, strip, "ItemIconSet2")) {
                             const U32 old =
                                 VisiblePath(memory, strip + 8, {"all", "shadow_pane01"});
-                            if (old && !Stage(memory, writes, old + 0xd4,
-                                              memory.Read(old + 0xd4).value_or(0) & ~1u))
+                            if (old && !Stage(memory, writes, old + PaneField::Flags,
+                                              memory.Read(old + PaneField::Flags).value_or(0) & ~1u))
                                 return false;
                         }
                     }
@@ -1686,7 +1716,8 @@ struct Hook {
     template <class Memory>
     bool TransformGearStrip(Memory& memory, U32 group, std::vector<Write>& writes,
                             std::vector<U32>& seen) {
-        auto count = memory.Read(group + 0x18), list = memory.Read(group + 0x14);
+        auto count = memory.Read(group + PaneField::ChildCount),
+             list = memory.Read(group + PaneField::Children);
         if (!count || *count != 5 || !list || !Pointer(*list, 20))
             return false;
         constexpr std::array<const char*, 5> names{"icon_event00_l", "icon_event01_l",
@@ -1717,13 +1748,15 @@ struct Hook {
         // and Masks. Keep native color/opacity and stereo visibility untouched.
         if (!LayoutNamed(memory, layout, "UpCommonBG"))
             return false;
-        auto list = memory.Read(layout + 8 + 0x14), count = memory.Read(layout + 8 + 0x18);
+        auto list = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+             count = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!list || !Pointer(*list) || !count || *count != 1)
             return false;
         auto all = memory.Read(*list);
         if (!all || !Named(memory, *all, "all"))
             return false;
-        auto groups = memory.Read(*all + 0x14), n = memory.Read(*all + 0x18);
+        auto groups = memory.Read(*all + PaneField::Children),
+             n = memory.Read(*all + PaneField::ChildCount);
         if (!groups || !Pointer(*groups, 8) || !n || *n != 2)
             return false;
         unsigned found = 0;
@@ -1752,7 +1785,7 @@ struct Hook {
         // instance owned by the currently open Gear page, never the pause BG.
         if (!GearMenu::enabled.load() || !Pointer(layout, 0x148))
             return false;
-        const auto page = memory.Read(0x656b0c);
+        const auto page = memory.Read(GuestAddress::GearPagePointer);
         return page && Pointer(*page, 0x198) && memory.Read(*page) == 0x63a270 &&
                memory.Read(GuestAddress::CurrentPagePointer) == page &&
                memory.Read(*page + 0x10) == layout;
@@ -1762,7 +1795,7 @@ struct Hook {
     bool PhotoBorder(Memory& memory, const std::vector<U32>& nodes, std::vector<Write>& writes) {
         for (const auto node : nodes)
             if (Named(memory, node, "frame_base_pane")) {
-                const auto geo = memory.Read(node + 0x28);
+                const auto geo = memory.Read(node + PaneField::Geometry);
                 if (!geo || !Pointer(*geo, 0x28))
                     continue;
                 const auto kind = memory.Read(*geo + 4);
@@ -1771,13 +1804,13 @@ struct Hook {
                 // Verified UpCollect gradient rectangle: [-104,-64,208,128].
                 // The picture is 200x120. Widen only the picture's 200 pixels;
                 // retain four screen-space pixels of border on every edge.
-                if (memory.Read(*geo + 0x14) != std::bit_cast<U32>(-104.f) ||
-                    memory.Read(*geo + 0x18) != std::bit_cast<U32>(-64.f) ||
-                    memory.Read(*geo + 0x20) != std::bit_cast<U32>(208.f) ||
-                    memory.Read(*geo + 0x24) != std::bit_cast<U32>(128.f))
+                if (memory.Read(*geo + RectField::X) != std::bit_cast<U32>(-104.f) ||
+                    memory.Read(*geo + RectField::Y) != std::bit_cast<U32>(-64.f) ||
+                    memory.Read(*geo + RectField::Width) != std::bit_cast<U32>(208.f) ||
+                    memory.Read(*geo + RectField::Height) != std::bit_cast<U32>(128.f))
                     continue;
-                if (!Stage(memory, writes, *geo + 0x14, std::bit_cast<U32>(-103.75f)) ||
-                    !Stage(memory, writes, *geo + 0x20, std::bit_cast<U32>(207.5f)))
+                if (!Stage(memory, writes, *geo + RectField::X, std::bit_cast<U32>(-103.75f)) ||
+                    !Stage(memory, writes, *geo + RectField::Width, std::bit_cast<U32>(207.5f)))
                     return false;
             }
         return true;
@@ -1809,7 +1842,7 @@ struct Hook {
         const U32 pane = VisiblePath(memory, parent, {name});
         if (!pane)
             return;
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
         if (!Pointer(geo, 0x38) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 6)
             return;
         InsetGeometry(memory, geo, width, height, cell);
@@ -1854,10 +1887,10 @@ struct Hook {
             const U32 pane = memory.Read(list + 4 * i).value_or(0);
             if (!Pointer(pane, 0x138))
                 continue;
-            const U32 embedded = memory.Read(pane + 0x20).value_or(0);
+            const U32 embedded = memory.Read(pane + PaneField::ChildLayout).value_or(0);
             if (detail && embedded && LayoutNamed(memory, embedded, "ItemIcon"))
                 InsetFileSprites(memory, embedded, false);
-            const U32 geo = memory.Read(pane + 0x28).value_or(0);
+            const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
             if (!Pointer(geo, 0x38) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 6)
                 continue;
             // Verified source sheets are 512x256 (file art), 512x512 (items),
@@ -1893,7 +1926,7 @@ struct Hook {
 
     template <class Memory>
     static void StageItemIconVerticalInset(Memory& memory, U32 pane, std::vector<Write>& writes) {
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
         if (!Pointer(geo, 0x38) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 6 ||
             memory.Read(geo + 0x2c) != 0 ||
             memory.Read(geo + 0x34) != std::bit_cast<U32>(42.f / 512) ||
@@ -1917,9 +1950,10 @@ struct Hook {
     template <class Memory>
     void InsetMessageItem(Memory& memory, U32 layout) {
         const U32 anchor = memory.Read(layout + 0x314).value_or(0);
-        if (!Named(memory, anchor, "itemIcon") || !(memory.Read(anchor + 0xd4).value_or(0) & 1))
+        if (!Named(memory, anchor, "itemIcon") ||
+            !(memory.Read(anchor + PaneField::Flags).value_or(0) & PaneField::Visible))
             return;
-        const U32 icon = memory.Read(anchor + 0x20).value_or(0);
+        const U32 icon = memory.Read(anchor + PaneField::ChildLayout).value_or(0);
         if (!LayoutNamed(memory, icon, "ItemIcon"))
             return;
         const U32 all = VisiblePath(memory, icon + 8, {"all"});
@@ -1955,7 +1989,7 @@ struct Hook {
             InsetCell(memory, group, items ? "item_panel_pane01" : "mask_panel_pane01", 256, 256,
                       {items ? 124 : 128, 0, items ? -124 : -126, 200});
             const U32 strip = VisiblePath(memory, all, {"right_item_set_l"});
-            const U32 embedded = strip ? memory.Read(strip + 0x20).value_or(0) : 0;
+            const U32 embedded = strip ? memory.Read(strip + PaneField::ChildLayout).value_or(0) : 0;
             if (LayoutNamed(memory, embedded, "ItemIconSet2"))
                 InsetSlotStrip(memory, embedded);
         } else if (LayoutNamed(memory, layout, "ItemIconSet2")) {
@@ -1967,7 +2001,7 @@ struct Hook {
             InsetCell(memory, box, "popup_win00_pane01", 512, 256, {452, 72, 0, 120});
             InsetCell(memory, box, "popup_win00_pane02", 512, 256, {452, 72, 20, 120});
             const U32 anchor = VisiblePath(memory, all, {"sche_base_anim", "sche_base_anim_base"});
-            const U32 base = anchor ? memory.Read(anchor + 0x20).value_or(0) : 0;
+            const U32 base = anchor ? memory.Read(anchor + PaneField::ChildLayout).value_or(0) : 0;
             if (LayoutNamed(memory, base, "ScheBaseBottom")) {
                 // These thin foreground strips end eight pixels into the card.
                 // At their inner join, linear filtering reaches the next atlas cell.
@@ -2040,9 +2074,10 @@ struct Hook {
             return;
         // The pane shares the effect group's origin. Its resolved basis already
         // includes the editor's placement and scale. Both nodes are alpha-culled.
-        const float alpha = number(all + 0x134) * values[2];
-        const std::array<U32, 6> addresses{pane + 0xe0, pane + 0xf0,   pane + 0xe4,
-                                           pane + 0xf4, group + 0x134, pane + 0x134};
+        const float alpha = number(all + PaneField::Alpha) * values[2];
+        const std::array<U32, 6> addresses{pane + PaneField::XX,     pane + PaneField::YX,
+                                           pane + PaneField::XY,     pane + PaneField::YY,
+                                           group + PaneField::Alpha, pane + PaneField::Alpha};
         const std::array<float, 6> resolved{number(addresses[0]) * values[0],
                                             number(addresses[1]) * values[0],
                                             number(addresses[2]) * values[1],

@@ -4,6 +4,7 @@
 #include "mm3d/notebook_prompt.h"
 #include "mm3d/hud_appearance.h"
 #include "mm3d/hud_adjustments.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MagicBorder {
 
@@ -75,7 +76,7 @@ struct Hook {
     U32 Root(Memory& memory, U32 layout, U32 sp) {
         scratch.frames.emplace_back();
         auto& frame = scratch.frames.back();
-        const U32 root = layout + 8;
+        const U32 root = layout + PaneField::RootOffset;
         const bool hud = LayoutNamed(memory, layout, "Hud2");
         if (hud || LayoutNamed(memory, layout, "TouchPanel"))
             SetPulseRate(memory, layout);
@@ -97,11 +98,11 @@ struct Hook {
         while (!pending.empty()) {
             const U32 n = pending.back();
             pending.pop_back();
-            if (!Pointer(n, 0x140) || visited.size() > 512 ||
+            if (!Pointer(n, PaneField::Size) || visited.size() > 512 ||
                 std::find(visited.begin(), visited.end(), n) != visited.end())
                 return root;
             visited.push_back(n);
-            auto flags = memory.Read(n + 0xd4), alpha = memory.Read(n + 0x134);
+            auto flags = memory.Read(n + PaneField::Flags), alpha = memory.Read(n + PaneField::Alpha);
             if (!flags || !alpha)
                 return root;
             if (!(*flags & 1) || std::bit_cast<float>(*alpha) <= 0)
@@ -142,13 +143,17 @@ struct Hook {
         };
         const U32 src = panes[1];
         const auto geom = memory.Read(src + 0x28);
-        if (!geom || !Pointer(*geom, 0x7c) || (memory.Read(*geom + 4).value_or(0) & 65535) != 6)
+        if (!geom || !Pointer(*geom, RectField::Size) ||
+            (memory.Read(*geom + 4).value_or(0) & 65535) != 6)
             return root;
         const U32 geometry = *geom;
-        const auto tx = f(src + 0xec), ty = f(src + 0xfc), sx = f(src + 0xe0), sy = f(src + 0xf4);
-        const auto x = f(geometry + 0x14), y = f(geometry + 0x18), w = f(geometry + 0x20);
+        const auto tx = f(src + PaneField::TranslateX), ty = f(src + PaneField::TranslateY),
+                   sx = f(src + PaneField::XX), sy = f(src + PaneField::YY);
+        const auto x = f(geometry + RectField::X), y = f(geometry + RectField::Y),
+                   w = f(geometry + RectField::Width);
         if (!tx || !ty || !sx || !sy || !x || !y || !w || *w <= 0 || *sx <= 0 || *sy <= 0 ||
-            f(geometry + 0x24) != 9.f || f(src + 0xe4) != 0.f || f(src + 0xf0) != 0.f)
+            f(geometry + RectField::Height) != 9.f || f(src + PaneField::XY) != 0.f ||
+            f(src + PaneField::YX) != 0.f)
             return root;
 
         // The center pane spans the full magic capacity, even during a drain.
@@ -159,7 +164,7 @@ struct Hook {
         const float right = *tx + *sx * (*x + *w) + gutter;
         const float top = *ty + *sy * (*y + 2.f) - gutter;
         const float height = *sy * 5.f + 2 * gutter;
-        const auto alpha = f(src + 0x134);
+        const auto alpha = f(src + PaneField::Alpha);
         if (!alpha || *alpha < 0 || *alpha > 1 || !(right > left) || !(height > 0))
             return root;
 
@@ -182,36 +187,36 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, root, 0x140))
+        if (!copy(0, root, PaneField::Size))
             return root;
-        put(0x14, base + 0x140);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
         unsigned children = 0;
         const auto add = [&](U32 node, float tag, float grow, float dx, float dy,
                              std::array<float, 3> color, float opacity) {
-            const U32 geo = node + 0x140;
-            if (!copy(node, src, 0x140) || !copy(geo, geometry, 0x7c))
+            const U32 geo = node + PaneField::Size;
+            if (!copy(node, src, PaneField::Size) || !copy(geo, geometry, RectField::Size))
                 return false;
-            put(0x140 + 4 * children++, base + node);
-            put(node + 0x28, base + geo);
-            put(node + 0x14, 0);
-            put(node + 0x18, 0);
-            put(node + 0x20, 0);
-            put(node + 0x24, 0xffff);
+            put(PaneField::Size + 4 * children++, base + node);
+            put(node + PaneField::Geometry, base + geo);
+            put(node + PaneField::Children, 0);
+            put(node + PaneField::ChildCount, 0);
+            put(node + PaneField::ChildLayout, 0);
+            put(node + PaneField::ChildGroup, 0xffff);
             put(geo + 0xc, (words[(geo + 0xc) / 4] & ~0x03000000u) | 0x01000000u);
             for (unsigned c = 0; c < 3; ++c)
-                number(node + 0x128 + 4 * c, color[c]);
-            number(node + 0x134, *alpha * opacity);
-            number(node + 0xe0, 1);
-            number(node + 0xf4, 1);
-            number(node + 0xec, left - grow + dx);
-            number(node + 0xfc, top - grow + dy);
-            number(geo + 0x14, 0);
-            number(geo + 0x18, 0);
-            number(geo + 0x20, right - left + 2 * grow);
-            number(geo + 0x24, height + 2 * grow);
+                number(node + PaneField::Red + 4 * c, color[c]);
+            number(node + PaneField::Alpha, *alpha * opacity);
+            number(node + PaneField::XX, 1);
+            number(node + PaneField::YY, 1);
+            number(node + PaneField::TranslateX, left - grow + dx);
+            number(node + PaneField::TranslateY, top - grow + dy);
+            number(geo + RectField::X, 0);
+            number(geo + RectField::Y, 0);
+            number(geo + RectField::Width, right - left + 2 * grow);
+            number(geo + RectField::Height, height + 2 * grow);
             number(geo + 0x28, tag);
             number(geo + 0x2c, 0);
             number(geo + 0x30, 1);
@@ -227,7 +232,7 @@ struct Hook {
             // back. Its resolved RGB reaches the frame pane before this draw.
             auto color = style.color;
             for (unsigned c = 0; c < color.size(); ++c) {
-                const auto native = f(src + 0x128 + 4 * c);
+                const auto native = f(src + PaneField::Red + 4 * c);
                 if (!native)
                     return root;
                 color[c] *= std::clamp(*native, 0.f, 1.f);
@@ -235,13 +240,13 @@ struct Hook {
             if (!add(0x200, HudAppearance::RingTag, rim, dx, dy, color, style.opacity))
                 return root;
         }
-        put(0x140 + 4 * children++, root);
+        put(PaneField::Size + 4 * children++, root);
         if (!add(0x400, HudAppearance::TrackTag, 0, 0, 0, {}, .7f))
             return root;
         if (shadow && !add(0x600, HudAppearance::ShadowTag, rim + style.shadow_softness,
                            dx + style.shadow_x, dy + style.shadow_y, {}, style.shadow_opacity))
             return root;
-        put(0x18, children);
+        put(PaneField::ChildCount, children);
         // Give the fill the same rounded clip as the track. Its original
         // position, animated width, tint, fade and texture remain game-owned.
         if (rim > 0 && style.roundness > 0)
@@ -249,11 +254,12 @@ struct Hook {
                 const U32 n = fills[i];
                 if (!n)
                     continue;
-                const auto g = memory.Read(n + 0x28);
-                if (!g || !Pointer(*g, 0x7c) || f(*g + 0x28) != (i ? 476.f : 472.f) / 512 ||
+                const auto g = memory.Read(n + PaneField::Geometry);
+                if (!g || !Pointer(*g, RectField::Size) || f(*g + 0x28) != (i ? 476.f : 472.f) / 512 ||
                     f(*g + 0x2c) != 0.f || f(*g + 0x34) != 8.f / 256)
                     continue;
-                const auto x = f(n + 0xec), y = f(n + 0xfc), sx = f(n + 0xe0), sy = f(n + 0xf4);
+                const auto x = f(n + PaneField::TranslateX), y = f(n + PaneField::TranslateY),
+                           sx = f(n + PaneField::XX), sy = f(n + PaneField::YY);
                 const auto px = f(*g + 0x14), py = f(*g + 0x18), w = f(*g + 0x20), h = f(*g + 0x24);
                 if (!x || !y || !sx || !sy || !px || !py || !w || !h || *sx <= 0 || *sy <= 0 ||
                     *w <= 0 || *h <= 0)
@@ -272,7 +278,7 @@ struct Hook {
                 }
             }
         for (auto pane : panes)
-            frame.writes.push_back({pane + 0x134, *memory.Read(pane + 0x134), 0});
+            frame.writes.push_back({pane + PaneField::Alpha, *memory.Read(pane + PaneField::Alpha), 0});
         for (U32 i = 0; i < words.size(); ++i)
             frame.writes.push_back({base + i * 4, *memory.Read(base + i * 4), words[i]});
         for (auto w : frame.writes)

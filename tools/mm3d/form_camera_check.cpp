@@ -691,7 +691,7 @@ static void ArrivalOrbitChecks() {
         std::array<U32,16> regs{};regs[0]=cam;regs[13]=stack;
         orbit.Entry(m,regs);
         if(witnessed_curl) {
-            m.words[player+0x11db8]=GoronCurled;
+            m.words[player+0x11db8]=MM3D::PlayerStateFlags3::GoronCurled;
             arrival.Observe(m,cam,31);arrival.Step(m,orbit);
             assert(orbit.radius==start && arrival.waiting_for_uncurl);
             m.words[player+0x11db8]=0;

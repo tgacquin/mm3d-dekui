@@ -27,12 +27,17 @@ class LayoutMigrationTests(unittest.TestCase):
         choices = {'classic_saving': True, 'classic_fairy_rewards': True, 'classic_koume_rewards': True, 'classic_bombers': True,
                    'disable_bomber_rumors': True, 'classic_bomber_locations': True, 'classic_anju_kafei': True, 'classic_boss_warps': True,
                    'classic_notebook_popups': True, 'classic_stray_fairies': True, 'classic_soaring': True,
-                   'classic_deku_palace': True, 'classic_goron_elder': True, 'classic_well': True, 'classic_spider_house': True,
+                   'classic_deku_palace': True, 'classic_deku_shrine': True, 'classic_goron_elder': True, 'classic_well': True, 'classic_spider_house': True,
                    'classic_tatl': True, 'classic_bank': True, 'project_restoration': {'goht': False, 'ice_arrows': True},
                    'boss_damage_multiplier': 3, 'limit_repeat_chest_rupees': True,
+                   'weaker_gilded_sword': True, 'weaker_great_fairy_sword': True,
+                   'harder_minigames_enabled': False,
                    'harder_deku_playground': True, 'harder_honey_darling': True, 'harder_koume_targets': True,
                    'harder_town_shooting_gallery': True, 'harder_swamp_shooting_gallery': True,
                    'harder_doggy_racetrack': True,
+                   'harder_romani_ranch': True,
+                   'harder_fisherman': True,
+                   'harder_beaver_race': True,
                    'harder_spirit_house': True, 'harder_treasure_chest_shop': True,
                    'harder_swordsman_school': True, 'quick_spin_uses_magic': True, 'magic_consumption_multiplier': 1.25,
                    'special_rupee_drop_rate': 3, 'reduce_curiosity_payouts': True, 'reduce_light_arrow_rewards': True,
@@ -45,6 +50,22 @@ class LayoutMigrationTests(unittest.TestCase):
                'widescreen': False, 'form_camera_distance_percent': {'goron': 73}}
         self.assertEqual(json.loads(migration.migrate(json.dumps(old).encode(), self.defaults)),
                          {**self.defaults, **choices})
+
+    def test_quick_spin_keeps_legacy_and_slider_preferences(self):
+        for key, value in [('quick_spin_uses_magic', True), ('quick_spin_magic_units', 0),
+                           ('quick_spin_magic_units', 3), ('quick_spin_magic_units', 8)]:
+            old = json.dumps({'version': 1, key: value}).encode()
+            for version in (0, 8, 9, 10):
+                updated = json.loads(migration.migrate(old, self.defaults, version))
+                self.assertEqual(updated[key], value)
+
+    def test_death_time_keeps_legacy_and_slider_preferences(self):
+        for key, value in [('advance_six_hours_on_death', True), ('hours_lost_on_death', 0),
+                           ('hours_lost_on_death', 4)]:
+            old = json.dumps({'version': 1, key: value}).encode()
+            for version in (0, 8, 9, 10):
+                updated = json.loads(migration.migrate(old, self.defaults, version))
+                self.assertEqual(updated[key], value)
 
     def test_experimental_odolwa_setting_is_dropped(self):
         for version in (0, 8, 9, 10):

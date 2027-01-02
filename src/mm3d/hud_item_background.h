@@ -4,6 +4,7 @@
 #include "mm3d/double_time.h"
 #include "mm3d/guest_addresses.h"
 #include "mm3d/hud_adjustments.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::HudItemBackground {
 
@@ -20,7 +21,7 @@ struct Hook {
     void DimEmpty(Memory& memory, NotebookPrompt::Hook::Frame& frame, U32 all, U32 group) {
         constexpr float disabled = 128.f / 255.f;
         const auto opacity = [&](U32 node) {
-            return std::bit_cast<float>(memory.Read(node + 0x134).value_or(0));
+            return std::bit_cast<float>(memory.Read(node + PaneField::Alpha).value_or(0));
         };
         const float parent = opacity(all), current = opacity(group);
         const float target = parent * disabled;
@@ -34,8 +35,8 @@ struct Hook {
         for (U32 pane : panes) {
             const float alpha = opacity(pane);
             if (alpha > 0.f && alpha <= 1.f)
-                frame.writes.push_back(
-                    {pane + 0x134, std::bit_cast<U32>(alpha), std::bit_cast<U32>(alpha * factor)});
+                frame.writes.push_back({pane + PaneField::Alpha, std::bit_cast<U32>(alpha),
+                                        std::bit_cast<U32>(alpha * factor)});
         }
     }
 
@@ -51,7 +52,7 @@ struct Hook {
             return content;
         U32 root = 0;
         if (LayoutNamed(memory, layout, "HudItemIconSet"))
-            root = layout + 8;
+            root = layout + PaneField::RootOffset;
         else if (LayoutNamed(memory, layout, "Hud2")) {
             const auto all = scratch.Child(memory, layout + 8, "all");
             const auto group = scratch.Child(memory, all, "item_button_g");
@@ -78,8 +79,8 @@ struct Hook {
         // glyph; use the opposite side of the native item/glyph depth separation.
         for (unsigned i = 0; i < groups.size(); ++i) {
             const U32 group = scratch.Child(memory, all, groups[i]);
-            const U32 list = memory.Read(group + 0x14).value_or(0);
-            if (memory.Read(group + 0x18) != 3 || !Pointer(list, 12))
+            const U32 list = memory.Read(group + PaneField::Children).value_or(0);
+            if (memory.Read(group + PaneField::ChildCount) != 3 || !Pointer(list, 12))
                 continue;
             const U32 item = memory.Read(list).value_or(0),
                       glyph = memory.Read(list + 4).value_or(0);
@@ -124,7 +125,7 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, content, 0x140))
+        if (!copy(0, content, PaneField::Size))
             return content;
         for (unsigned i = 0; i < 4; ++i) {
             const auto group = scratch.Child(memory, all, groups[i]);
@@ -136,8 +137,9 @@ struct Hook {
             if (std::find(owners.begin(), owners.end(), owner) != owners.end())
                 return content;
             owners[i] = owner;
-            const auto geometry = memory.Read(pane + 0x28), children = memory.Read(owner + 0x14);
-            if (!geometry || !children || !Pointer(*geometry, 0x7c) ||
+            const auto geometry = memory.Read(pane + PaneField::Geometry),
+                       children = memory.Read(owner + 0x14);
+            if (!geometry || !children || !Pointer(*geometry, RectField::Size) ||
                 (memory.Read(*geometry + 4).value_or(0) & 65535) != 6)
                 return content;
             const auto read = [&](U32 offset) -> std::optional<float> {
@@ -153,20 +155,20 @@ struct Hook {
                 return content;
             const U32 block = 0x180 + i * 0x400;
             for (unsigned half = 0; half < 2; ++half) {
-                const U32 node = block + 0x10 + half * 0x200, geo = node + 0x140;
-                if (!copy(node, pane, 0x140) || !copy(geo, *geometry, 0x7c))
+                const U32 node = block + 0x10 + half * 0x200, geo = node + PaneField::Size;
+                if (!copy(node, pane, PaneField::Size) || !copy(geo, *geometry, RectField::Size))
                     return content;
                 put(block + half * 4, base + node);
-                put(node + 0x28, base + geo);
-                put(node + 0x14, 0);
-                put(node + 0x18, 0);
-                put(node + 0x20, 0);
-                put(node + 0x24, 0xffff);
+                put(node + PaneField::Geometry, base + geo);
+                put(node + PaneField::Children, 0);
+                put(node + PaneField::ChildCount, 0);
+                put(node + PaneField::ChildLayout, 0);
+                put(node + PaneField::ChildGroup, 0xffff);
                 // Keep the original world matrix, tint, opacity and texture.
                 // Top: bottom edge -> middle. Bottom: middle -> bottom edge.
                 // Both halves meet exactly, with no stretch or changed bounds.
-                number(geo + 0x18, *y + half * *height * .5f);
-                number(geo + 0x24, *height * .5f);
+                number(geo + RectField::Y, *y + half * *height * .5f);
+                number(geo + RectField::Height, *height * .5f);
                 number(geo + 0x2c, *v + *dv * (half ? .5f : 1.f));
                 number(geo + 0x34, *dv * (half ? .5f : -.5f));
             }

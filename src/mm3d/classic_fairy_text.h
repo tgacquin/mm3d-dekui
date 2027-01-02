@@ -117,7 +117,8 @@ struct Text {
     }
 
     template <class Memory>
-    static std::optional<Row> ReadRow(Memory& memory, U32 start, U32 size, U32 count, U32 id) {
+    static std::optional<Row> ReadRow(Memory& memory, U32 start, U32 size, U32 count, U32 id,
+                                      bool allow_halfword = false) {
         U32 lo = 0, hi = count;
         while (lo < hi) {
             const U32 mid = (lo + hi) / 2, entry = start + 16 + mid * 20;
@@ -134,15 +135,15 @@ struct Text {
             }
             const auto off = memory.Read(entry + 12).value_or(0),
                        n = memory.Read(entry + 16).value_or(0);
-            if (off % 4 || off < 16 + 20 * count || off >= size || !n || n % 2 || n > 2048 ||
-                n > size - off)
+            if (off % (allow_halfword ? 2 : 4) || off < 16 + 20 * count || off >= size ||
+                !n || n % 2 || n > 2048 || n > size - off)
                 return {};
             std::string bytes;
-            for (U32 j = 0; j < n; j += 4) {
-                auto w = memory.Read(start + off + j);
+            for (U32 j = off & ~3u; j < off + n; j += 4) {
+                auto w = memory.Read(start + j);
                 if (!w)
                     return {};
-                for (U32 b = 0; b < 4 && j + b < n; ++b)
+                for (U32 b = std::max(j, off) - j; b < 4 && j + b < off + n; ++b)
                     bytes.push_back(char(*w >> (8 * b)));
             }
             return Row{entry, off, n, std::move(bytes)};

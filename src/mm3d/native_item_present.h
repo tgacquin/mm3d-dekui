@@ -3,6 +3,7 @@
 
 #include "mm3d/native_inventory.h"
 #include "mm3d/item_slide_interpolation.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NativeItemPresent {
 
@@ -140,10 +141,10 @@ struct Hook {
             if (found)
                 return false;
             found = true;
-            const auto visible = memory.Read(*child + 0xd4);
+            const auto visible = memory.Read(*child + PaneField::Flags);
             if (!visible)
                 return false;
-            writes.push_back({*child + 0xd4, *visible, *visible | 1u});
+            writes.push_back({*child + PaneField::Flags, *visible, *visible | 1u});
         }
         return found;
     }
@@ -159,14 +160,15 @@ struct Hook {
         const bool masks = LayoutNamed(memory, layout, "MenuMaskPresen");
         if (!(masks ? mask_enabled.load() : enabled.load()))
             return;
-        auto list = memory.Read(layout + 8 + 0x14), count = memory.Read(layout + 8 + 0x18);
+        auto list = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+             count = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(1) || !Pointer(*list, 4))
             return;
         auto all = memory.Read(*list);
         if (!all || !Named(memory, *all, "all"))
             return;
-        list = memory.Read(*all + 0x14);
-        count = memory.Read(*all + 0x18);
+        list = memory.Read(*all + PaneField::Children);
+        count = memory.Read(*all + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(4) || !Pointer(*list, 16))
             return;
         U32 prompt = 0;
@@ -180,7 +182,7 @@ struct Hook {
                 prompt = *child;
             }
         }
-        if (!prompt || !Pointer(prompt, 0x140))
+        if (!prompt || !Pointer(prompt, PaneField::Size))
             return;
         std::vector<Write> writes;
         for (U32 offset : {0x98u, 0x9cu, 0xd0u}) {
@@ -192,12 +194,13 @@ struct Hook {
                 return;
             writes.push_back({prompt + offset, *bits, std::bit_cast<U32>(1.f)});
         }
-        const auto flags = memory.Read(prompt + 0xd4), defaults = memory.Read(prompt + 0xd8);
+        const auto flags = memory.Read(prompt + PaneField::Flags),
+                   defaults = memory.Read(prompt + 0xd8);
         if (!flags || !defaults)
             return;
         // Scale X/Y and alpha dirty/default bits, as consumed by Widget::calc.
         constexpr U32 mask = 0x04001800;
-        writes.push_back({prompt + 0xd4, *flags, *flags | mask});
+        writes.push_back({prompt + PaneField::Flags, *flags, *flags | mask});
         writes.push_back({prompt + 0xd8, *defaults, *defaults | mask});
         // The native mask title waits until frame six. Enable it for both
         // calculation and drawing so it travels with the shared slide.
@@ -308,8 +311,9 @@ struct Hook {
         if (transitioning && part != Description) {
             pose.tx += transition_x;
             if (part != Background) {
-                auto wx = memory.Read(node + 0xec), wy = memory.Read(node + 0xfc),
-                     lx = memory.Read(node + 0x3c), ly = memory.Read(node + 0x40);
+                auto wx = memory.Read(node + PaneField::TranslateX),
+                     wy = memory.Read(node + PaneField::TranslateY), lx = memory.Read(node + 0x3c),
+                     ly = memory.Read(node + 0x40);
                 if (!wx || !wy || !lx || !ly)
                     return false;
                 const float dx = std::bit_cast<float>(*wx) - std::bit_cast<float>(*lx);
@@ -333,14 +337,15 @@ struct Hook {
                         : (layout == cursor || layout == touch) ? cursor_part
                                                                 : Panel,
                         writes, seen, int(cursor_slot));
-        auto list = memory.Read(layout + 8 + 0x14), count = memory.Read(layout + 8 + 0x18);
+        auto list = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+             count = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(1) || !Pointer(*list))
             return false;
         auto all = memory.Read(*list);
         if (!all || !Named(memory, *all, "all"))
             return false;
-        list = memory.Read(*all + 0x14);
-        count = memory.Read(*all + 0x18);
+        list = memory.Read(*all + PaneField::Children);
+        count = memory.Read(*all + PaneField::ChildCount);
         if (!list || count != std::optional<U32>(4) || !Pointer(*list, 16))
             return false;
         unsigned found = 0;
@@ -369,7 +374,8 @@ struct Hook {
                     return false;
                 continue;
             }
-            auto sub = memory.Read(*child + 0x14), n = memory.Read(*child + 0x18);
+            auto sub = memory.Read(*child + PaneField::Children),
+                 n = memory.Read(*child + PaneField::ChildCount);
             const unsigned part_count = mask_menu ? 2 : 3;
             if (!sub || n != std::optional<U32>(part_count) || !Pointer(*sub, 4 * part_count))
                 return false;
@@ -387,7 +393,8 @@ struct Hook {
                     return false;
                 parts |= 1u << part;
                 if (part == 2 && frame_horizontal) {
-                    auto list = memory.Read(*node + 0x14), count = memory.Read(*node + 0x18);
+                    auto list = memory.Read(*node + PaneField::Children),
+                         count = memory.Read(*node + PaneField::ChildCount);
                     if (!list || count != std::optional<U32>(5) || !Pointer(*list, 20))
                         return false;
                     constexpr std::array<const char*, 5> strip{"icon_event00_l", "icon_event01_l",
@@ -579,18 +586,18 @@ struct Hook {
         for (auto [q, buckets] : {std::pair{*src, &from}, std::pair{*dst, &to}})
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < (*buckets)[p].size(); ++i)
-                    if (!memory.Read(q + 4 + p * 0x80 + i * 4))
+                    if (!memory.Read(DrawQueue::Entry(q, p, i)))
                         return;
         for (auto [q, buckets] : {std::pair{*src, &from}, std::pair{*dst, &to}}) {
             U32 total = 0;
             for (unsigned p = 0; p < 16; ++p) {
                 auto& b = (*buckets)[p];
                 for (unsigned i = 0; i < b.size(); ++i)
-                    memory.Write(q + 4 + p * 0x80 + i * 4, b[i]);
-                memory.Write(q + 0x804 + p * 4, b.size());
+                    memory.Write(DrawQueue::Entry(q, p, i), b[i]);
+                memory.Write(DrawQueue::Count(q, p), b.size());
                 total += b.size();
             }
-            memory.Write(q + 0x844, total);
+            memory.Write(q + DrawQueue::Total, total);
         }
         routed.insert(routed.end(), selected.begin(), selected.end());
     }
@@ -602,7 +609,7 @@ struct Hook {
             memory.Read(owner + 0x28) != std::optional<U32>(panel) ||
             !PresentLayout(memory, panel) || !LayoutNamed(memory, layout, "MessageWindow"))
             return false;
-        auto id = memory.Read(layout + 0x3f4);
+        auto id = memory.Read(layout + MessageField::Id);
         // Item descriptions only; the NPC's instruction and conversation stay put.
         return id && *id >= 0x1700 && *id < 0x1800;
     }

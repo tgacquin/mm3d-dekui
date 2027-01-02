@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/interpolation_rate.h"
 #include "mm3d/name_keyboard.h"
 #include <array>
@@ -878,7 +879,7 @@ void Execute(unsigned site, Memory& memory, Registers& regs, FloatRegisters& fp,
     }
     case TitleActor: {
         const U32 actor = regs[4];
-        regs[2] = memory.Read32(actor + 0x140);
+        regs[2] = memory.Read32(actor + ActorField::Update);
         // The logo and its input handler update every menu frame. Other actors
         // run their scripts and skeletal animation on the authored clock.
         if (!title || regs[2] == 0x39f14c)

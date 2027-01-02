@@ -213,9 +213,9 @@ struct CloseCue {
             return;
         const U32 vt = memory.Read(current).value_or(0);
         using namespace MenuPageSwitch;
-        if (!((vt == ItemsVtable && memory.Read(0x656b10) == current) ||
-              (vt == MasksVtable && memory.Read(0x656b18) == current) ||
-              (vt == MapVtable && memory.Read(0x656b14) == current &&
+        if (!((vt == ItemsVtable && memory.Read(GuestAddress::ItemsPagePointer) == current) ||
+              (vt == MasksVtable && memory.Read(GuestAddress::MasksPagePointer) == current) ||
+              (vt == MapVtable && memory.Read(GuestAddress::MapPagePointer) == current &&
                Byte(memory, current + 0x78e) == 0)))
             return;
         // Gear already calls PlayEffect in its B handler, before requesting play.

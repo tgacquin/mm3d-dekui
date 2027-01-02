@@ -5,6 +5,7 @@
 #include "mm3d/classic_fairies.h"
 #include "mm3d/classic_koume.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/koume_targets.h"
 #include "mm3d/mask_inventory.h"
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::SimpleCheats {
 
@@ -186,6 +188,7 @@ inline std::atomic<bool> one_bomber{false};
 inline std::atomic<bool> one_town_hit{false};
 inline std::atomic<bool> one_koume_hit{false};
 inline std::atomic<bool> reveal_grave_chest{false};
+inline std::atomic<bool> always_deku_butler{false};
 inline std::atomic<int> result{0}; // 0 idle, 1 applied, -1 unsupported save, -2 no current temple.
 
 inline void Reset() {
@@ -199,6 +202,7 @@ inline void Reset() {
     one_town_hit = false;
     one_koume_hit = false;
     reveal_grave_chest = false;
+    always_deku_butler = false;
     result = 0;
 }
 
@@ -237,6 +241,42 @@ void Set(Memory& memory, U32 at, U32 value, unsigned bytes) {
     if (auto word = memory.Read(at & ~3u))
         memory.Write(at & ~3u, (*word & ~mask) | ((value << shift) & mask));
 }
+
+namespace DekuButler {
+constexpr U32 PC = 0x31e7d4, Word = 0xe5d90267, SVC = 0xfff981;
+constexpr U32 RaceSetup = 0x31e7ec;
+constexpr U32 SavePage = GuestAddress::ActiveSave + 0x1000;
+constexpr U32 ActorId = 0x117, RaceParams = 1;
+inline constexpr std::pair<U32, U32> Guards[]{
+    {0x31e560, 0xe92d4ff0}, {0x31e764, 0xe1d401bc}, {0x31e77c, 0x0a000005},
+    {PC, Word},             {0x31e7d8, 0xe3100020}, {0x31e7dc, 0x0a000047},
+    {0x31e7e0, 0xe5d902ad}, {0x31e7e4, 0xe3100002}, {0x31e7e8, 0x1a000044},
+    {RaceSetup, 0xe2872a02}, {0x31e8d0, SavePage},  {0x31e8e0, 0x4c4380},
+    {0x31e910, 0xeafc2f70},
+};
+
+template <class Memory>
+bool Matches(Memory& memory) {
+    for (const auto& [address, value] : Guards)
+        if (memory.Read32OrNullopt(address) != value)
+            return false;
+    return true;
+}
+
+template <class Memory, class Registers>
+void Handle(Memory& memory, Registers& regs) {
+    regs[0] = memory.Read8(regs[9] + 0x267); // ldrb r0, [r9, #0x267]
+    const U32 actor = regs[4], play = regs[7];
+    if (!always_deku_butler || regs[9] != SavePage || !actor || !play)
+        return;
+
+    // The race doors have already reset. Skip the princess-returned and race-finished
+    // checks for this instance only, leaving both flags and the reward logic intact.
+    if (memory.Read16(play + PlayField::SceneWord) == SceneId::DekuShrine &&
+        memory.Read16(actor) == ActorId && memory.Read16(actor + 0x1c) == RaceParams)
+        regs[15] = RaceSetup;
+}
+} // namespace DekuButler
 
 namespace RewardTests {
 constexpr U32 BoatPC = 0x52daf8, BoatWord = 0xe5940214, BoatSVC = 0xfff976;
@@ -406,10 +446,10 @@ bool InGame(Memory& memory) {
     auto context = memory.Read(GuestAddress::UiContextPointer);
     if (!context || *context < 0x100000 || *context > 0x3ffff000 || (*context & 3))
         return false;
-    auto game = memory.Read(*context + 0x16c);
+    auto game = memory.Read(*context + UiField::Game);
     if (!game || *game < 0x100000 || *game > 0x3ffff000 || (*game & 3))
         return false;
-    auto state = memory.Read(*game + 0x13c);
+    auto state = memory.Read(*game + PlayField::StateWord);
     auto health = Get(memory, GuestAddress::HealthCapacity, 2);
     return state && (*state & 65535) == 0x0402 && health && *health >= 16 && *health <= 320;
 }
@@ -431,8 +471,8 @@ std::optional<U32> CurrentDungeon(Memory& memory) {
         if (memory.Read(at) != word)
             return {};
     const auto context = memory.Read(GuestAddress::UiContextPointer),
-               game = memory.Read(*context + 0x16c);
-    const auto scene = Get(memory, *game + 0x148, 2);
+               game = memory.Read(*context + UiField::Game);
+    const auto scene = Get(memory, *game + PlayField::SceneWord, 2);
     if (!scene)
         return {};
     // The native dungeon index can remain cached outside a temple. Accept
@@ -482,14 +522,15 @@ void MoonJump(Memory& memory) {
     if (!buttons || (*buttons & 0x201) != 0x201)
         return; // L + A
     const auto context = memory.Read(GuestAddress::UiContextPointer),
-               game = memory.Read(*context + 0x16c);
-    const auto pause = Get(memory, *game + 0xaac, 2), player = memory.Read(*game + 0x20dc);
+               game = memory.Read(*context + UiField::Game);
+    const auto pause = Get(memory, *game + PlayField::PauseWord, 2),
+               player = memory.Read(*game + PlayField::Player);
     if (!pause || (*pause & 3) || !player || *player < 0x100000 || *player > 0x3ffe0000 ||
         (*player & 3))
         return;
-    const auto id = memory.Read(*player), flags = memory.Read(*player + 0x11db0),
+    const auto id = memory.Read(*player), flags = memory.Read(*player + LinkField::Flags1),
                speed = memory.Read(*player + 0x68);
-    if (!id || (*id & 0xffffff) != 0x020000 || !flags || (*flags & 0x30800081) || !speed ||
+    if (!id || (*id & ActorIdAndCategory) != PlayerActor || !flags || (*flags & 0x30800081) || !speed ||
         !std::isfinite(std::bit_cast<float>(*speed)) ||
         Get(memory, GuestAddress::Health, 2).value_or(0) == 0)
         return;

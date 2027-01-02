@@ -8,6 +8,7 @@
 #include "mm3d/file_name_outline.h"
 #include "mm3d/file_select_shading.h"
 #include "mm3d/hud_appearance.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NativeFileSelect {
 
@@ -171,7 +172,8 @@ struct Hook {
         if (!stone_anchors)
             return NoTarget;
         const float y =
-            CursorTop(memory, cursor).value_or(Coordinate(memory, cursor + 0xfc)) + CursorOffset();
+            CursorTop(memory, cursor).value_or(Coordinate(memory, cursor + PaneField::TranslateY)) +
+            CursorOffset();
         if (!std::isfinite(y))
             return NoTarget;
         unsigned nearest = 0;
@@ -183,15 +185,16 @@ struct Hook {
 
     template <class Memory>
     unsigned Highlight(Memory& memory, U32 group) {
-        if (!group || !(memory.Read(group + 0xd4).value_or(0) & 1) || entrance_pending)
+        if (!group || !(memory.Read(group + PaneField::Flags).value_or(0) & PaneField::Visible) ||
+            entrance_pending)
             return NoTarget;
-        auto list = memory.Read(group + 0x14);
-        if (!list || memory.Read(group + 0x18) != 4 || !Pointer(*list, 16))
+        auto list = memory.Read(group + PaneField::Children);
+        if (!list || memory.Read(group + PaneField::ChildCount) != 4 || !Pointer(*list, 16))
             return NoTarget;
         unsigned selected = NoTarget;
         for (unsigned i = 0; i < 4; ++i) {
             const U32 cursor = memory.Read(*list + 4 * i).value_or(0);
-            if (!cursor || !(memory.Read(cursor + 0xd4).value_or(0) & 1))
+            if (!cursor || !(memory.Read(cursor + PaneField::Flags).value_or(0) & PaneField::Visible))
                 continue;
             if (selected != NoTarget)
                 return NoTarget;
@@ -199,7 +202,9 @@ struct Hook {
                 return NoTarget;
             else if (Named(memory, cursor, CursorNames[1])) {
                 // switch_cursor_defomation moves this branch by 104 for Erase.
-                selected = Coordinate(memory, cursor + 0xec) - Coordinate(memory, group + 0xec) > 52
+                selected = Coordinate(memory, cursor + PaneField::TranslateX) -
+                                       Coordinate(memory, group + PaneField::TranslateX) >
+                                   52
                                ? Erase
                                : Copy;
             } else if (Named(memory, cursor, CursorNames[2]))
@@ -225,7 +230,7 @@ struct Hook {
             auto node = memory.Read(*widgets + 4 * i);
             if (!node || !Named(memory, *node, "null_plate_g"))
                 continue;
-            auto flags = memory.Read(*node + 0xd4);
+            auto flags = memory.Read(*node + PaneField::Flags);
             if (!flags)
                 return;
             cards_hidden = !(*flags & 1);
@@ -244,7 +249,7 @@ struct Hook {
                     found |= 1u << slot;
                     continue;
                 }
-                auto wx = memory.Read(*node + 0xec);
+                auto wx = memory.Read(*node + PaneField::TranslateX);
                 if (!wx)
                     return;
                 float x = std::bit_cast<float>(*wx);
@@ -254,7 +259,7 @@ struct Hook {
                 found |= 1u << slot;
             }
             if (Named(memory, *node, "start_g")) {
-                auto wx = memory.Read(*node + 0xec);
+                auto wx = memory.Read(*node + PaneField::TranslateX);
                 if (!wx)
                     return;
                 start_native_x = std::bit_cast<float>(*wx);
@@ -364,7 +369,7 @@ struct Hook {
     bool StoneAnchors(Memory& memory, U32 group) {
         route_status = "file plate anchors";
         stone_anchors = false;
-        auto flags = memory.Read(group + 0xd4);
+        auto flags = memory.Read(group + PaneField::Flags);
         if (!flags)
             return false;
         // out_for_option/in_for_option hide null_plate_g. Native calculation
@@ -372,14 +377,16 @@ struct Hook {
         // must not veto the visible summary, prompt and action-button layout.
         if (!(*flags & 1))
             return true;
-        auto count = memory.Read(group + 0x18), list = memory.Read(group + 0x14);
+        auto count = memory.Read(group + PaneField::ChildCount),
+             list = memory.Read(group + PaneField::Children);
         if (!count || *count != 3 || !list || !Pointer(*list, 12))
             return false;
         for (unsigned i = 0; i < 3; ++i) {
             auto child = memory.Read(*list + i * 4);
             if (!child)
                 return false;
-            auto layout = memory.Read(*child + 0x20), y = memory.Read(*child + 0xfc);
+            auto layout = memory.Read(*child + PaneField::ChildLayout),
+                 y = memory.Read(*child + PaneField::TranslateY);
             if (!layout || !LayoutNamed(memory, *layout, "FilePlate") || !y)
                 return false;
             stone_y[i] = std::bit_cast<float>(*y);
@@ -393,7 +400,7 @@ struct Hook {
     template <class Memory>
     bool Stones(Memory& memory, U32 group, std::vector<Write>& writes, std::vector<U32>& seen,
                 bool gather = false) {
-        auto flags = memory.Read(group + 0xd4);
+        auto flags = memory.Read(group + PaneField::Flags);
         if (!flags)
             return false;
         if (!(*flags & 1))
@@ -403,7 +410,7 @@ struct Hook {
                          [](float t) { return t > 0; }))
             return helper.Transform(memory, group, writes, seen, Mapping(Files));
         seen.push_back(group); // The shared native exit cover also fades the group itself.
-        auto list = memory.Read(group + 0x14);
+        auto list = memory.Read(group + PaneField::Children);
         if (!list)
             return false;
         for (unsigned i = 0; i < 3; ++i) {
@@ -418,10 +425,10 @@ struct Hook {
                 pose.tx += stone_slide[i];
             pose.tx -= name_exit[i];
             // FilePlate starts at (14,46) inside the 300x56 cursor frame.
-            Grow(pose, i, Coordinate(memory, *child + 0xec) + 146,
-                 Coordinate(memory, *child + 0xfc) + 24);
-            if (gather && (memory.Read(*child + 0xd4).value_or(0) & 1)) {
-                const U32 card = memory.Read(*child + 0x20).value_or(0);
+            Grow(pose, i, Coordinate(memory, *child + PaneField::TranslateX) + 146,
+                 Coordinate(memory, *child + PaneField::TranslateY) + 24);
+            if (gather && (memory.Read(*child + PaneField::Flags).value_or(0) & PaneField::Visible)) {
+                const U32 card = memory.Read(*child + PaneField::ChildLayout).value_or(0);
                 const U32 root = NativeInventory::VisiblePath(memory, card + 8, {"all"});
                 FileSelectShading::AddShadow(memory, root, pose, "bb_file_plate",
                                              shading.shadow_opacity, shadows);
@@ -434,7 +441,8 @@ struct Hook {
 
     template <class Memory>
     std::optional<float> CursorTop(Memory& memory, U32 group) {
-        auto list = memory.Read(group + 0x14), count = memory.Read(group + 0x18);
+        auto list = memory.Read(group + PaneField::Children),
+             count = memory.Read(group + PaneField::ChildCount);
         if (!list || !count || *count > 32 || !Pointer(*list, *count * 4))
             return {};
         for (unsigned i = 0; i < *count; ++i) {
@@ -449,12 +457,14 @@ struct Hook {
                 auto pane = memory.Read(*panes + j * 4);
                 if (!pane)
                     return {};
-                auto rect = memory.Read(*pane + 0x28);
+                auto rect = memory.Read(*pane + PaneField::Geometry);
                 if (!rect || !Pointer(*rect, 0x28))
                     return {};
                 std::array<float, 7> v{};
-                const std::array<U32, 7> at{*rect + 0x14, *rect + 0x18, *rect + 0x20, *rect + 0x24,
-                                            *pane + 0xf0, *pane + 0xf4, *pane + 0xfc};
+                const std::array<U32, 7> at{*rect + RectField::X,         *rect + RectField::Y,
+                                            *rect + RectField::Width,     *rect + RectField::Height,
+                                            *pane + PaneField::YX,        *pane + PaneField::YY,
+                                            *pane + PaneField::TranslateY};
                 for (unsigned k = 0; k < at.size(); ++k) {
                     auto word = memory.Read(at[k]);
                     if (!word)
@@ -478,7 +488,8 @@ struct Hook {
     bool Cursors(Memory& memory, U32 group, std::vector<Write>& writes, std::vector<U32>& seen,
                  bool hide_stone_cursor = false) {
         route_status = "cursor branches";
-        auto count = memory.Read(group + 0x18), list = memory.Read(group + 0x14);
+        auto count = memory.Read(group + PaneField::ChildCount),
+             list = memory.Read(group + PaneField::Children);
         if (!count || *count != 4 || !list || !Pointer(*list, 16))
             return false;
         unsigned found = 0;
@@ -494,8 +505,9 @@ struct Hook {
                 return false;
             found |= 1u << role;
             if (role == 0 || (role == 3 && (entrance_pending || hide_stone_cursor))) {
-                auto flags = memory.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                auto flags = memory.Read(*child + PaneField::Flags);
+                if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                            *flags & ~PaneField::Visible))
                     return false;
                 continue;
             }
@@ -505,7 +517,7 @@ struct Hook {
                 if (slot < 3) {
                     pose.tx -= name_exit[slot];
                     pose.ty += (slot * frame_spacing + CursorOffset()) * pose.yy;
-                    Grow(pose, slot, Coordinate(memory, *child + 0xec) + 160,
+                    Grow(pose, slot, Coordinate(memory, *child + PaneField::TranslateX) + 160,
                          stone_y[slot] + 24 - CursorOffset());
                 }
             } else if (role < 3) {
@@ -514,13 +526,15 @@ struct Hook {
                 const unsigned target =
                     role == 2
                         ? Start
-                        : (Coordinate(memory, *child + 0xec) - Coordinate(memory, group + 0xec) > 52
-                               ? Erase
-                               : Copy);
+                              : (Coordinate(memory, *child + PaneField::TranslateX) -
+                                             Coordinate(memory, group + PaneField::TranslateX) >
+                                         52
+                                     ? Erase
+                                     : Copy);
                 const auto center = Centers[target - Start];
                 const float cx = (role == 1 ? Centers[Copy - Start][0] : center[0]) +
-                                 Coordinate(memory, *child + 0xec);
-                Grow(pose, target, cx, center[1] + Coordinate(memory, *child + 0xfc));
+                                 Coordinate(memory, *child + PaneField::TranslateX);
+                Grow(pose, target, cx, center[1] + Coordinate(memory, *child + PaneField::TranslateY));
             }
             if (!helper.Transform(memory, *child, writes, seen, pose))
                 return false;
@@ -531,7 +545,8 @@ struct Hook {
     template <class Memory>
     bool ActionsWithFocus(Memory& memory, U32 group, const NativeInventory::Hook::Affine& pose,
                           std::vector<Write>& writes, std::vector<U32>& seen, bool gather) {
-        const auto count = memory.Read(group + 0x18), list = memory.Read(group + 0x14);
+        const auto count = memory.Read(group + PaneField::ChildCount),
+                   list = memory.Read(group + PaneField::Children);
         if (!count || !list || !*count || *count > 32 || !Pointer(*list, *count * 4))
             return helper.Transform(memory, group, writes, seen, pose);
         seen.push_back(group);
@@ -540,17 +555,20 @@ struct Hook {
             if (!child)
                 return false;
             if (Named(memory, *child, "btn_option_g")) {
-                const auto flags = memory.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                const auto flags = memory.Read(*child + PaneField::Flags);
+                if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                            *flags & ~PaneField::Visible))
                     return false;
                 continue;
             }
             auto mapping = pose;
             for (unsigned j = 0; j < Buttons.size(); ++j)
                 if (Named(memory, *child, Buttons[j])) {
-                    Grow(mapping, Start + j, Coordinate(memory, *child + 0xec) + Centers[j][0],
-                         Coordinate(memory, *child + 0xfc) + Centers[j][1]);
-                    if (gather && (memory.Read(group + 0xd4).value_or(0) & 1))
+                    Grow(mapping, Start + j,
+                         Coordinate(memory, *child + PaneField::TranslateX) + Centers[j][0],
+                         Coordinate(memory, *child + PaneField::TranslateY) + Centers[j][1]);
+                    if (gather &&
+                        (memory.Read(group + PaneField::Flags).value_or(0) & PaneField::Visible))
                         FileSelectShading::AddShadow(memory, *child, mapping, "bb_btn_",
                                                      shading.shadow_opacity, shadows);
                     break;
@@ -578,17 +596,19 @@ struct Hook {
         const U32 first = VisiblePath(memory, group, {"window_pane00"});
         const U32 last = VisiblePath(memory, group, {"window_pane08_g", "window_pane08"});
         const auto corner = [&](U32 node, bool far, float& x, float& y) {
-            const U32 rect = node ? memory.Read(node + 0x28).value_or(0) : 0;
+            const U32 rect = node ? memory.Read(node + PaneField::Geometry).value_or(0) : 0;
             if (!Pointer(rect, 0x28))
                 return false;
-            const float u =
-                Coordinate(memory, rect + 0x14) + (far ? Coordinate(memory, rect + 0x20) : 0);
-            const float v =
-                Coordinate(memory, rect + 0x18) + (far ? Coordinate(memory, rect + 0x24) : 0);
-            x = Coordinate(memory, node + 0xec) + Coordinate(memory, node + 0xe0) * u +
-                Coordinate(memory, node + 0xe4) * v;
-            y = Coordinate(memory, node + 0xfc) + Coordinate(memory, node + 0xf0) * u +
-                Coordinate(memory, node + 0xf4) * v;
+            const float u = Coordinate(memory, rect + RectField::X) +
+                            (far ? Coordinate(memory, rect + RectField::Width) : 0);
+            const float v = Coordinate(memory, rect + RectField::Y) +
+                            (far ? Coordinate(memory, rect + RectField::Height) : 0);
+            x = Coordinate(memory, node + PaneField::TranslateX) +
+                Coordinate(memory, node + PaneField::XX) * u +
+                Coordinate(memory, node + PaneField::XY) * v;
+            y = Coordinate(memory, node + PaneField::TranslateY) +
+                Coordinate(memory, node + PaneField::YX) * u +
+                Coordinate(memory, node + PaneField::YY) * v;
             return std::isfinite(x) && std::isfinite(y);
         };
         float x0, y0, x1, y1;
@@ -601,7 +621,8 @@ struct Hook {
     bool PlacePopup(Memory& memory, U32 all, NativeInventory::Hook::Affine placement,
                     bool name_save, float popup_alpha, std::vector<Write>& writes,
                     std::vector<U32>& seen, bool show_dimmer = false) {
-        const auto list = memory.Read(all + 0x14), count = memory.Read(all + 0x18);
+        const auto list = memory.Read(all + PaneField::Children),
+                   count = memory.Read(all + PaneField::ChildCount);
         if (!list || count != 13 || !Pointer(*list, 52))
             return false;
         const auto bounds =
@@ -612,8 +633,9 @@ struct Hook {
                 return false;
             if (Named(memory, *child, "black_screen_g")) {
                 if (name_save) {
-                    const auto flags = memory.Read(*child + 0xd4);
-                    if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                    const auto flags = memory.Read(*child + PaneField::Flags);
+                    if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                                *flags & ~PaneField::Visible))
                         return false;
                     continue;
                 }
@@ -622,8 +644,9 @@ struct Hook {
                 // Pause owns the full background, so retain its entrance opacity
                 // and reveal the native pane for the lifetime of this draw.
                 if (show_dimmer) {
-                    const auto flags = memory.Read(*child + 0xd4);
-                    if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags | 1u))
+                    const auto flags = memory.Read(*child + PaneField::Flags);
+                    if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                                *flags | PaneField::Visible))
                         return false;
                 }
 
@@ -639,8 +662,9 @@ struct Hook {
             if (name_save && (Named(memory, *child, "window_g") ||
                               Named(memory, *child, "activity_indicator"))) {
                 if (!bounds) {
-                    const auto flags = memory.Read(*child + 0xd4);
-                    if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                    const auto flags = memory.Read(*child + PaneField::Flags);
+                    if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                                *flags & ~PaneField::Visible))
                         return false;
                     continue;
                 }
@@ -649,9 +673,10 @@ struct Hook {
                     // PopupWindow.mfl's settled Erasing frame ends at (308,196)
                     // and its indicator is centered at (280,172). Track the
                     // animated Saving corner with that same native inset.
-                    pose.tx += pose.xx * (bounds->right - 28.f - Coordinate(memory, *child + 0xec));
-                    pose.ty +=
-                        pose.yy * (bounds->bottom - 24.f - Coordinate(memory, *child + 0xfc));
+                    pose.tx += pose.xx * (bounds->right - 28.f -
+                                          Coordinate(memory, *child + PaneField::TranslateX));
+                    pose.ty += pose.yy * (bounds->bottom - 24.f -
+                                          Coordinate(memory, *child + PaneField::TranslateY));
                 }
             }
             if (!helper.Transform(memory, *child, writes, seen, pose))
@@ -659,8 +684,8 @@ struct Hook {
         }
         if (name_save && popup_alpha < 1.f)
             for (U32 node : seen) {
-                const float alpha = Coordinate(memory, node + 0x134) * popup_alpha;
-                if (!helper.Stage(memory, writes, node + 0x134, std::bit_cast<U32>(alpha)))
+                const float alpha = Coordinate(memory, node + PaneField::Alpha) * popup_alpha;
+                if (!helper.Stage(memory, writes, node + PaneField::Alpha, std::bit_cast<U32>(alpha)))
                     return false;
             }
         return true;
@@ -680,8 +705,10 @@ struct Hook {
             name_exit[i] = travel * keyboard.StoneExit(i, entrance_ease.load());
         if (layout == summary && summary) {
             if (keyboard.saving && !keyboard.entering_detail) {
-                const auto flags = m.Read(layout + 8 + 0xd4);
-                return flags && helper.Stage(m, writes, layout + 8 + 0xd4, *flags & ~1u);
+                const auto flags = m.Read(layout + PaneField::RootOffset + PaneField::Flags);
+                return flags &&
+                       helper.Stage(m, writes, layout + PaneField::RootOffset + PaneField::Flags,
+                                    *flags & ~PaneField::Visible);
             }
             const auto pose = Mapping(Summary);
             if (gather) {
@@ -704,12 +731,15 @@ struct Hook {
         }
         if (layout == popup && popup) {
             if (screen == 5) {
-                auto flags = m.Read(layout + 8 + 0xd4);
-                return flags && helper.Stage(m, writes, layout + 8 + 0xd4, *flags & ~1u);
+                auto flags = m.Read(layout + PaneField::RootOffset + PaneField::Flags);
+                return flags &&
+                       helper.Stage(m, writes, layout + PaneField::RootOffset + PaneField::Flags,
+                                    *flags & ~PaneField::Visible);
             }
             if (screen != 3)
                 return false;
-            auto list = m.Read(layout + 8 + 0x14), count = m.Read(layout + 8 + 0x18);
+            auto list = m.Read(layout + PaneField::RootOffset + PaneField::Children),
+                 count = m.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
             if (!list || !Pointer(*list) || !count || *count != 1)
                 return false;
             auto all = m.Read(*list);
@@ -727,8 +757,10 @@ struct Hook {
                                            (m.Read(owner + 0x5bc).value_or(0) & 255) == 4;
                 if (!(state & 0xff00) || (state & 255) == 12 ||
                     (name_save && keyboard.popup_alpha == 0) || (!name_save && !worker_dialog)) {
-                    const auto flags = m.Read(layout + 8 + 0xd4);
-                    return flags && helper.Stage(m, writes, layout + 8 + 0xd4, *flags & ~1u);
+                    const auto flags = m.Read(layout + PaneField::RootOffset + PaneField::Flags);
+                    return flags &&
+                           helper.Stage(m, writes, layout + PaneField::RootOffset + PaneField::Flags,
+                                        *flags & ~PaneField::Visible);
                 }
             }
             return PlacePopup(m, *all, Mapping(Popup), name_save, keyboard.popup_alpha, writes,
@@ -736,14 +768,15 @@ struct Hook {
         }
         if (layout != panel || (screen != 3 && screen != 5))
             return false;
-        auto children = m.Read(layout + 8 + 0x14), count = m.Read(layout + 8 + 0x18);
+        auto children = m.Read(layout + PaneField::RootOffset + PaneField::Children),
+             count = m.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!children || !Pointer(*children) || !count || *count != 1)
             return false;
         auto all = m.Read(*children);
         if (!all || !Named(m, *all, "all"))
             return false;
-        children = m.Read(*all + 0x14);
-        count = m.Read(*all + 0x18);
+        children = m.Read(*all + PaneField::Children);
+        count = m.Read(*all + PaneField::ChildCount);
         if (!children || !Pointer(*children, 40) || !count || *count != 10)
             return false;
         if (keyboard.saving && !keyboard.entering_detail) {
@@ -753,8 +786,9 @@ struct Hook {
             backdrop_opacity = 1;
             stone_opacity = 0;
             prompt_opacity = keyboard.button_alpha;
-            const auto flags = m.Read(*all + 0xd4);
-            return flags && helper.Stage(m, writes, *all + 0xd4, *flags & ~1u);
+            const auto flags = m.Read(*all + PaneField::Flags);
+            return flags &&
+                   helper.Stage(m, writes, *all + PaneField::Flags, *flags & ~PaneField::Visible);
         }
 
         constexpr std::array<const char*, 10> names{
@@ -795,12 +829,13 @@ struct Hook {
             if (role == 1 && screen == 3) {
                 // out_menu_fileselect_ani / out_name_check_ani animate this
                 // local cover, not the drawable manager's full-screen quad.
-                auto flags = m.Read(*child + 0xd4);
+                auto flags = m.Read(*child + PaneField::Flags);
                 if (!flags)
                     return false;
                 if (*flags & 1u) {
                     float cover = 0.f;
-                    for (U32 offset : {0x128u, 0x12cu, 0x130u, 0x134u}) {
+                    for (U32 offset :
+                         {PaneField::Red, PaneField::Green, PaneField::Blue, PaneField::Alpha}) {
                         auto bits = m.Read(*child + offset);
                         if (!bits)
                             return false;
@@ -817,23 +852,26 @@ struct Hook {
             // owns Saving, even while the old name prompt is animating out.
             if ((keyboard.saving && role == 2) ||
                 (keyboard_transition && role == 3 && file_prompt_alpha == 0.f)) {
-                const auto flags = m.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(m, writes, *child + 0xd4, *flags & ~1u))
+                const auto flags = m.Read(*child + PaneField::Flags);
+                if (!flags ||
+                    !helper.Stage(m, writes, *child + PaneField::Flags, *flags & ~PaneField::Visible))
                     return false;
                 continue;
             }
             if (screen == 3 && keyboard.entering_detail && role == 8) {
                 // Keep the browsing list offscreen while the summary and Start buttons arrive.
-                const auto flags = m.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(m, writes, *child + 0xd4, *flags & ~1u))
+                const auto flags = m.Read(*child + PaneField::Flags);
+                if (!flags ||
+                    !helper.Stage(m, writes, *child + PaneField::Flags, *flags & ~PaneField::Visible))
                     return false;
                 continue;
             }
             const bool moved =
                 role == 0 || role == 3 || role == 4 || role == 5 || role == 6 || role == 8;
             if (moved != (screen == 3)) {
-                auto flags = m.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(m, writes, *child + 0xd4, *flags & ~1u))
+                auto flags = m.Read(*child + PaneField::Flags);
+                if (!flags ||
+                    !helper.Stage(m, writes, *child + PaneField::Flags, *flags & ~PaneField::Visible))
                     return false;
             } else if (screen == 3) {
                 if (role == 0) {
@@ -885,9 +923,10 @@ struct Hook {
                 if (cover == 1.f && !file_prompt)
                     continue;
                 const U32 node = seen[i];
-                for (U32 offset : {0x128u, 0x12cu, 0x130u, 0x134u}) {
+                for (U32 offset :
+                     {PaneField::Red, PaneField::Green, PaneField::Blue, PaneField::Alpha}) {
                     const float multiplier =
-                        file_prompt && offset == 0x134u ? cover * file_prompt_alpha : cover;
+                        file_prompt && offset == PaneField::Alpha ? cover * file_prompt_alpha : cover;
                     if (multiplier == 1.f)
                         continue;
                     auto bits = m.Read(node + offset);
@@ -1001,7 +1040,7 @@ struct Hook {
                 }
         route_status = "popup queue";
         if (popup) {
-            if (to[15].size() + (priority == 15 ? added : 0) >= 32)
+            if (to[DrawQueue::LastPriority].size() + (priority == 15 ? added : 0) >= 32)
                 return;
             for (const auto& bucket : to)
                 if (std::find(bucket.begin(), bucket.end(), popup) != bucket.end())
@@ -1031,17 +1070,17 @@ struct Hook {
             }
         }
         if (returning_panel &&
-            to[15].size() + (popup ? 1 : 0) + (priority == 15 ? added : 0) < 32) {
+            to[DrawQueue::LastPriority].size() + (popup ? 1 : 0) + (priority == 15 ? added : 0) < 32) {
             const U32 sky = file_owner ? memory.Read(owner + 0x28).value_or(0) : last_exit_sky;
             if (LayoutNamed(memory, sky, "UpFileSelectBg")) {
                 const U32 all = VisiblePath(memory, sky + 8, {"all"});
-                const U32 list = all ? memory.Read(all + 0x14).value_or(0) : 0;
-                if (list && memory.Read(all + 0x18) == 2u) {
+                const U32 list = all ? memory.Read(all + PaneField::Children).value_or(0) : 0;
+                if (list && memory.Read(all + PaneField::ChildCount) == 2u) {
                     U32 group = memory.Read(list).value_or(0),
                         art = memory.Read(list + 4).value_or(0);
                     if (Named(memory, art, "black_screen"))
                         std::swap(group, art);
-                    const U32 children = memory.Read(group + 0x14).value_or(0);
+                    const U32 children = memory.Read(group + PaneField::Children).value_or(0);
                     const U32 pane = children ? memory.Read(children).value_or(0) : 0;
                     if (Named(memory, group, "black_screen") &&
                         Named(memory, pane, "black_screen_pane") &&
@@ -1050,9 +1089,10 @@ struct Hook {
                         exit_pane = pane;
                         sky_art = art;
                         exit_sky = last_exit_sky = sky;
-                        if (memory.Read(group + 0xd4).value_or(0) & 1u)
+                        if (memory.Read(group + PaneField::Flags).value_or(0) & 1u)
                             exit_cover = std::max(
-                                exit_cover, std::clamp(Coordinate(memory, pane + 0x134), 0.f, 1.f));
+                                exit_cover,
+                                std::clamp(Coordinate(memory, pane + PaneField::Alpha), 0.f, 1.f));
                     }
                 }
             }
@@ -1081,11 +1121,11 @@ struct Hook {
                 std::erase(bucket, summary);
         }
         if (exit_sky && waiting_to_start)
-            to[15].push_back(exit_sky);
+            to[DrawQueue::LastPriority].push_back(exit_sky);
         if (popup)
-            to[15].push_back(popup);
+            to[DrawQueue::LastPriority].push_back(popup);
         if (exit_sky && !waiting_to_start)
-            to[15].push_back(exit_sky);
+            to[DrawQueue::LastPriority].push_back(exit_sky);
         std::vector<Write> queue_writes;
         const auto stage_queue = [&](U32 queue, const NativeInventory::Hook::Buckets& buckets) {
             U32 total = 0;
@@ -1093,13 +1133,12 @@ struct Hook {
                 const auto& bucket = buckets[p];
                 total += U32(bucket.size());
                 for (unsigned i = 0; i < bucket.size(); ++i)
-                    if (!helper.Stage(memory, queue_writes, queue + 4 + p * 0x80 + i * 4,
-                                      bucket[i]))
+                    if (!helper.Stage(memory, queue_writes, DrawQueue::Entry(queue, p, i), bucket[i]))
                         return false;
-                if (!helper.Stage(memory, queue_writes, queue + 0x804 + p * 4, U32(bucket.size())))
+                if (!helper.Stage(memory, queue_writes, DrawQueue::Count(queue, p), U32(bucket.size())))
                     return false;
             }
-            return helper.Stage(memory, queue_writes, queue + 0x844, total);
+            return helper.Stage(memory, queue_writes, queue + DrawQueue::Total, total);
         };
         if (!stage_queue(*top, to) || (summary && !stage_queue(*detail, up)))
             return;
@@ -1197,9 +1236,10 @@ struct Hook {
             const U32 window = VisiblePath(memory, all, {"window_g"});
             const auto bounds = WindowBounds(memory, window);
             if (!bounds) {
-                const U32 root = layout + 8;
-                const auto flags = memory.Read(root + 0xd4);
-                if (!flags || !helper.Stage(memory, writes, root + 0xd4, *flags & ~1u))
+                const U32 root = layout + PaneField::RootOffset;
+                const auto flags = memory.Read(root + PaneField::Flags);
+                if (!flags || !helper.Stage(memory, writes, root + PaneField::Flags,
+                                            *flags & ~PaneField::Visible))
                     return;
             } else {
                 const bool saving = (memory.Read(layout + 0x174).value_or(0) & 255) == 11;
@@ -1215,14 +1255,15 @@ struct Hook {
         }
         if (active && exit_sky && layout == exit_sky && (pass == 0 || pass == 3)) {
             auto& writes = frames.back();
-            const auto flags = memory.Read(exit_group + 0xd4).value_or(0);
+            const auto flags = memory.Read(exit_group + PaneField::Flags).value_or(0);
             if (pass == 0) {
-                helper.Stage(memory, writes, exit_group + 0xd4, flags & ~1u);
+                helper.Stage(memory, writes, exit_group + PaneField::Flags, flags & ~1u);
             } else {
-                helper.Stage(memory, writes, sky_art + 0xd4,
-                             memory.Read(sky_art + 0xd4).value_or(0) & ~1u);
-                helper.Stage(memory, writes, exit_group + 0xd4, flags | 1u);
-                helper.Stage(memory, writes, exit_pane + 0x134, std::bit_cast<U32>(exit_cover));
+                helper.Stage(memory, writes, sky_art + PaneField::Flags,
+                             memory.Read(sky_art + PaneField::Flags).value_or(0) & ~1u);
+                helper.Stage(memory, writes, exit_group + PaneField::Flags, flags | 1u);
+                helper.Stage(memory, writes, exit_pane + PaneField::Alpha,
+                             std::bit_cast<U32>(exit_cover));
             }
             for (const auto& w : writes)
                 memory.Write(w.address, w.after);
@@ -1254,8 +1295,8 @@ struct Hook {
                 return helper.Stage(memory, writes, addr, std::bit_cast<U32>(v));
             };
             bool ok = rect && right &&
-                      helper.Stage(memory, writes, right + 0xd4,
-                                   memory.Read(right + 0xd4).value_or(0) & ~1u);
+                      helper.Stage(memory, writes, right + PaneField::Flags,
+                                   memory.Read(right + PaneField::Flags).value_or(0) & ~1u);
             if (ok) {
                 // RGB is free on a black shadow. Send its horizontal and vertical
                 // feather as fractions of this pane, including in native batches.
@@ -1270,19 +1311,20 @@ struct Hook {
                     std::scoped_lock lock(keyboard_style_mutex);
                     rgb = keyboard_shadow_color;
                 }
-                for (auto [off, v] : std::array<std::pair<U32, float>, 9>{{{0xe0, 1},
-                                                                           {0xe4, 0},
-                                                                           {0xec, pane.x},
-                                                                           {0xf0, 0},
-                                                                           {0xf4, 1},
-                                                                           {0xfc, pane.y},
-                                                                           {0x128, rgb[0]},
-                                                                           {0x12c, rgb[1]},
-                                                                           {0x130, rgb[2]}}})
+                for (auto [off, v] :
+                     std::array<std::pair<U32, float>, 9>{{{PaneField::XX, 1},
+                                                           {PaneField::XY, 0},
+                                                           {PaneField::TranslateX, pane.x},
+                                                           {PaneField::YX, 0},
+                                                           {PaneField::YY, 1},
+                                                           {PaneField::TranslateY, pane.y},
+                                                           {PaneField::Red, rgb[0]},
+                                                           {PaneField::Green, rgb[1]},
+                                                           {PaneField::Blue, rgb[2]}}})
                     ok &= set(left + off, v);
-                ok &= set(left + 0x134, pane.alpha * (pane.tag == FileSelectShading::ShadowTag
-                                                          ? stone_opacity
-                                                          : backdrop_opacity));
+                ok &= set(left + PaneField::Alpha,
+                          pane.alpha * (pane.tag == FileSelectShading::ShadowTag ? stone_opacity
+                                                                                 : backdrop_opacity));
                 for (auto [off, v] : std::array<std::pair<U32, float>, 8>{{{0x14, 0},
                                                                            {0x18, 0},
                                                                            {0x20, pane.width},
@@ -1295,8 +1337,9 @@ struct Hook {
             }
             if (!ok) {
                 writes.clear();
-                helper.Stage(memory, writes, layout + 8 + 0xd4,
-                             memory.Read(layout + 8 + 0xd4).value_or(0) & ~1u);
+                helper.Stage(
+                    memory, writes, layout + PaneField::RootOffset + PaneField::Flags,
+                    memory.Read(layout + PaneField::RootOffset + PaneField::Flags).value_or(0) & ~1u);
             }
             for (const auto& w : writes)
                 memory.Write(w.address, w.after);
@@ -1314,10 +1357,10 @@ struct Hook {
                 return;
             const float brightness = 1.f - panel_darkness[side].load();
             for (U32 node : nodes) {
-                if (!memory.Read(node + 0x28).value_or(0))
+                if (!memory.Read(node + PaneField::Geometry).value_or(0))
                     continue;
                 for (unsigned c = 0; c < 4; ++c) {
-                    const U32 addr = node + 0x128 + c * 4;
+                    const U32 addr = node + PaneField::Red + c * 4;
                     const float color =
                         Coordinate(memory, addr) * (c == 3 ? backdrop_opacity : brightness);
                     if (!std::isfinite(color) ||
@@ -1430,7 +1473,7 @@ struct Hook {
         // adjacent cell. At large scales even nearest sampling crosses it.
         const U32 pane =
             VisiblePath(memory, card + 8, {"all", "icon_g", "icon_twin_g", "icon_twin_pane00"});
-        const U32 geo = pane ? memory.Read(pane + 0x28).value_or(0) : 0;
+        const U32 geo = pane ? memory.Read(pane + PaneField::Geometry).value_or(0) : 0;
         if (!Pointer(geo, 0x38) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
             return;
         constexpr std::array authored{154.25f / 512, 196.25f / 256, 14.f / 512, 14.f / 256};

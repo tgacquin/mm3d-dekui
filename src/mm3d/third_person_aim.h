@@ -10,71 +10,15 @@
 #include "mm3d/camera_response.h"
 #include "mm3d/first_person_aim.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
+#include "mm3d/third_person_aim_hooks.h"
 
 namespace MM3D::ThirdPersonAim {
 
-using U32 = std::uint32_t;
 inline std::atomic<bool> enabled{false};
 inline std::atomic<bool> disable_lock_on{true};
 
-constexpr U32 MovePC = 0x23c4c8, TargetPC = 0x204d84, RecenterPC = 0x22b3cc;
-constexpr U32 MoveSVC = 0xfffb78, TargetSVC = 0xfffb79, RecenterSVC = 0xfffb7a;
-constexpr U32 MountedAimReturn = 0x226154;
-constexpr U32 MountedGyroPC = 0x21c7f8, MountedGyroSVC = 0xfffb7d, FinishAim = 0x21ca94;
-constexpr U32 LockedBranch = 0x204e2c, ParallelBranch = 0x204d98;
 constexpr int PitchLimit = 14400;
-
-constexpr U32 ServiceFor(U32 pc) {
-    switch (pc) {
-    case MountedGyroPC:
-        return MountedGyroSVC;
-    case MovePC:
-        return MoveSVC;
-    case TargetPC:
-        return TargetSVC;
-    case RecenterPC:
-        return RecenterSVC;
-    default:
-        return 0;
-    }
-}
-
-// Validate the saved registers used by MountedAimInput and the jump past
-// the game's absolute gyro calculation to the shared pose update.
-template <class Read>
-bool MountedGyroMatches(Read read) {
-    return read(0x226150) == 0xebffd915u && read(MountedAimReturn) == 0xe1d41cb2u &&
-           read(0x21c5ac) == 0xe92d4fffu && read(0x21c5b4) == 0xed2d8b04u &&
-           read(0x21c5b8) == 0xe24dd014u && read(0x21c680) == 0x0a00005cu &&
-           read(MountedGyroPC) == 0xe59609bcu && read(0x21c7fc) == 0xe3100001u &&
-           read(FinishAim) == 0xe2840801u && read(FinishAim + 4) == 0xe2800c1du;
-}
-
-// Both a new lock and an existing lock pass this branch before the game
-// chooses a camera. Verify it independently so other builds keep manual aim.
-template <class Read>
-bool TargetMatches(Read read) {
-    return read(0x204c90) == 0xe5840dfcu && read(0x204d78) == 0xe5950db8u &&
-           read(TargetPC) == 0xea000028u && read(LockedBranch) == 0xe5950db0u &&
-           read(LockedBranch + 4) == 0xe3c00803u && read(ParallelBranch) == 0xe5950db0u &&
-           read(ParallelBranch + 4) == 0xe3100802u && read(0x204dc8) == 0xe5940dfcu;
-}
-
-// Only intercept the no-target branch of the parallel movement helper. Verify
-// the sites together, including the saved LR layout and the native pose call.
-template <class Read>
-bool Matches(Read read) {
-    return read(0x23a794) == 0xe3811020u && read(0x23a798) == 0xe5801db4u &&
-           read(0x23a90c) == 0xebffc239u && read(0x22b3c8) == 0xe8bd41f0u &&
-           read(RecenterPC) == 0xea002cd2u && read(0x207138) == 0xe1d713f4u &&
-           read(0x20713c) == 0xe3a02e7du && read(0x23c420) == 0xe92d47f0u &&
-           read(0x23c438) == 0xe24dd008u && read(0x23c480) == 0x0a000010u &&
-           read(MovePC) == 0xe6ff0075u && read(0x23c4cc) == 0xebffb3f5u &&
-           read(0x23c57c) == 0xe3a01001u && read(0x23c580) == 0xe1a00004u &&
-           read(0x23c584) == 0xebfffafau && read(0x23c588) == 0xe320f000u &&
-           read(0x23c590) == 0xea000014u && read(0x23c5e8) == 0xe3a00000u &&
-           read(0x23c5ec) == 0xe28dd008u && read(0x23c5f4) == 0xe8bd87f0u;
-}
 
 enum class AimState {
     None,
@@ -86,70 +30,81 @@ enum class AimState {
     ThrowingFins,
     ReturningFins
 };
-// Values in the high byte of the player's form word.
-constexpr U32 ZoraForm = 2, DekuForm = 3, HumanForm = 4;
-constexpr U32 Riding = 0x800000;
-enum class AimUse { Controls, Reticle, Target };
-constexpr U32 HeldActor = 0x8e4;
+
+enum class AimUse { Controls, Reticle, Target, FinInput };
+
+constexpr U32 TargetButton = 0x200; // Logical L after shoulder remapping.
+
 constexpr U32 RaiseFins = 0x23dcfc, HoldFins = 0x240c24, ThrowFins = 0x241020;
 constexpr U32 FinsInFlight = 0x231410, CatchFins = 0x23dc24;
 
 template <class Memory>
 AimState EligibleAction(Memory& memory, U32 game, U32 player, AimUse use = AimUse::Controls) {
     constexpr U32 KoumeCruiseActive = 0x200000;
-    const U32 camera = game + 0x408;
-    if (!game || !player || (memory.Read(game + 0x13c).value_or(0) & 0xffff) != 0x402 ||
-        memory.Read(game + 0x20dc) != player || (memory.Read(game + 0xa78).value_or(~0u) >> 16) ||
-        memory.Read(camera + 0xa0) != game || memory.Read(camera + 0xa4) != player)
+    const U32 camera = game + PlayField::MainCamera;
+    if (!game || !player ||
+        (memory.Read(game + PlayField::StateWord).value_or(0) & 0xffff) != GameplayState ||
+        memory.Read(game + PlayField::Player) != player ||
+        (memory.Read(game + PlayField::CameraIndices).value_or(~0u) >> 16) ||
+        memory.Read(camera + CamField::Game) != game ||
+        memory.Read(camera + CamField::Player) != player)
         return AimState::None;
 
-    const U32 player_flags = memory.Read(player + 0x11db0).value_or(0);
-    const U32 item_word = memory.Read(player + 0x1f8).value_or(0);
-    const U32 item_slot = (item_word >> 16) & 255, item_action = item_word >> 24;
-    const bool mounted = (player_flags & Riding) != 0;
-    if ((memory.Read(player).value_or(0) & 0xffffff) != 0x020000 ||
+    const U32 player_flags = memory.Read(player + LinkField::Flags1).value_or(0);
+    const U32 item_word = memory.Read(player + LinkField::ItemActionWord).value_or(0);
+    const U32 item_slot = (item_word >> LinkField::SlotShift) & 255,
+              item_action = item_word >> LinkField::ActionShift;
+    const bool mounted = (player_flags & PlayerStateFlags1::Riding) != 0;
+    if ((memory.Read(player).value_or(0) & ActorIdAndCategory) != PlayerActor ||
         (mounted && use == AimUse::Controls))
         return AimState::None;
-    const U32 form = memory.Read(player + 0x1fc).value_or(0) >> 24;
-    const auto scene = memory.Read(game + 0x148);
+    const U32 form = memory.Read(player + LinkField::ItemAndForm).value_or(0) >> LinkField::FormShift;
+    const auto scene = memory.Read(game + PlayField::SceneWord);
     if (!scene)
         return AimState::None;
     switch (*scene & 0xffff) {
-    case 0x11: // Honey & Darling
+    case SceneId::HoneyAndDarling:
         // En_Fu sets this bit after the platform rises (0x425f24) and clears
         // it on both result paths. Only the third day is Target Shooting.
-        if (mounted || memory.Read(GuestAddress::ActiveSave + 0x14) != 3u ||
+        if (mounted || memory.Read(GuestAddress::Day) != 3u ||
             !(memory.Read(GuestAddress::WeekEventFlags + 8).value_or(0) & 1))
             return AimState::None;
-        if (form == HumanForm && item_slot <= 4 && item_action == 9)
+        if (form == LinkForm::Human && item_slot <= 4 && item_action == ItemAction::Bow)
             return AimState::Bow; // The shop can assign the bow to B.
-        if (form == DekuForm && item_slot == 0 && item_action == 0x12)
+        if (form == LinkForm::Deku && item_slot == 0 && item_action == ItemAction::Bubble)
             return AimState::Bubble;
         return AimState::None;
-    case 0x20: // Town Shooting Gallery
-    case 0x24: // Swamp Shooting Gallery
+    case SceneId::TownShootingGallery:
+    case SceneId::SwampShootingGallery:
         return AimState::None;
     case 0:
     case 0x45:
-        if (memory.Read(GuestAddress::ActiveSave + 0x2c).value_or(~0u) & KoumeCruiseActive)
+        if (memory.Read(GuestAddress::EventFlags).value_or(~0u) & KoumeCruiseActive)
             return AimState::None;
         break;
     }
 
     // Outside the shop, only Epona's bow can use B here.
-    if (form == HumanForm && item_slot <= 4 && (mounted || item_slot != 0) &&
-        item_action >= 9 && item_action <= 12)
+    if (form == LinkForm::Human && item_slot <= 4 && (mounted || item_slot != 0) &&
+        item_action >= ItemAction::Bow && item_action <= ItemAction::LightArrow)
         return AimState::Bow;
     if (mounted)
         return AimState::None;
-    if (form == HumanForm && item_slot >= 1 && item_slot <= 4 && item_action == 13)
+    if (form == LinkForm::Human && item_slot >= 1 && item_slot <= 4 &&
+        item_action == ItemAction::Hookshot)
         return AimState::Hookshot;
-    if (item_slot == 0 && form == DekuForm && item_action == 0x12)
+    if (item_slot == 0 && form == LinkForm::Deku && item_action == ItemAction::Bubble)
         return AimState::Bubble;
-    if (item_slot == 0 && form == ZoraForm && item_action == 8) {
+    if (item_slot == 0 && form == LinkForm::Zora && item_action == ItemAction::Fins) {
+        // The camera can still report parallel aim on the frame L goes up.
+        // Only the input hook needs to see that frame to lower readied fins.
+        if (use != AimUse::FinInput &&
+            !(memory.Read(GuestAddress::HeldButtons).value_or(0) & TargetButton))
+            return AimState::None;
+
         // Fins have no held projectile. Check the upper-body action so ordinary
         // Zora attacks and the returning fins never take over the camera.
-        switch (memory.Read(player + 0x11e20).value_or(0)) {
+        switch (memory.Read(player + LinkField::UpperBodyAction).value_or(0)) {
         case RaiseFins:
             return AimState::RaisingFins;
         case HoldFins:
@@ -168,11 +123,14 @@ AimState EligibleAction(Memory& memory, U32 game, U32 player, AimUse use = AimUs
 // Fin input can begin before the camera switches to parallel mode.
 template <class Memory>
 AimState Current(Memory& memory, U32 game, U32 player, AimUse use = AimUse::Controls) {
-    if (!game || !player || (memory.Read(game + 0x560).value_or(0) & 0xffff) != 4 ||
-        memory.Read(player + 0xdfc) != 0u)
+    if (!game || !player ||
+        (memory.Read(game + PlayField::MainCamera + CamField::ModeWord).value_or(0) & 0xffff) !=
+            CamMode::ParallelAim ||
+        memory.Read(player + LinkField::FocusActor) != 0u)
         return AimState::None;
-    const U32 flags = memory.Read(player + 0x11db0).value_or(0);
-    if (!(flags & 0x20000) && !(use == AimUse::Reticle && (flags & Riding)))
+    const U32 flags = memory.Read(player + LinkField::Flags1).value_or(0);
+    if (!(flags & PlayerStateFlags1::Parallel) &&
+        !(use == AimUse::Reticle && (flags & PlayerStateFlags1::Riding)))
         return AimState::None;
     const auto action = EligibleAction(memory, game, player, use);
     return action == AimState::ReturningFins ? AimState::None : action;
@@ -188,10 +146,10 @@ bool Active(Memory& memory, U32 game, U32 player) {
 template <class Memory, class Registers>
 bool MountedAimInput(Memory& memory, const Registers& regs) {
     // 0x21c5ac saves r0-r11 and LR, then d8-d9 and 20 bytes of locals.
-    constexpr U32 first_person = 0x100000;
     const U32 sp = regs[13], player = regs[4];
     if (!enabled || !sp || !player || memory.Read(sp + 84) != MountedAimReturn ||
-        (memory.Read(player + 0x11db0).value_or(0) & (Riding | first_person)) != Riding)
+        (memory.Read(player + LinkField::Flags1).value_or(0) &
+         (PlayerStateFlags1::Riding | PlayerStateFlags1::FirstPerson)) != PlayerStateFlags1::Riding)
         return false;
     return Current(memory, memory.Read(sp + 36).value_or(0), player, AimUse::Reticle) == AimState::Bow;
 }
@@ -307,14 +265,13 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
 
     // Use the game's ranged stance checks (0x206e38..0x206e68). Equipping
     // an item alone must not take over melee, dialogue or scripted targeting.
-    constexpr U32 targeting = 0x8000, friendly = 0x10000, parallel = 0x20000;
-    constexpr U32 ranged = 0x8 | 0x1000000, talking = 0x2000000;
-    const U32 flags = memory.Read(player + 0x11db0).value_or(0);
-    if (!(flags & targeting) || !(flags & ranged) || (flags & talking) ||
-        !(memory.Read(player + 0x11e2c).value_or(0) & 0xffff) ||
+    const U32 flags = memory.Read(player + LinkField::Flags1).value_or(0);
+    if (!(flags & PlayerStateFlags1::Targeting) || !(flags & PlayerStateFlags1::RangedStance) ||
+        (flags & PlayerStateFlags1::Talking) ||
+        !(memory.Read(player + LinkField::DrawTimerWord).value_or(0) & 0xffff) ||
         memory.Read(player + 0x11dbc) != 0u)
         return;
-    const bool mounted = (flags & Riding) != 0;
+    const bool mounted = (flags & PlayerStateFlags1::Riding) != 0;
     // The mounted bow handler at 0x226130 requires the bow stance (0x2366a8).
     if (mounted && !(flags & 8))
         return;
@@ -322,7 +279,7 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
     if (aim == AimState::None || aim == AimState::ReturningFins || aim == AimState::ThrowingFins)
         return;
 
-    const U32 target = memory.Read(player + 0xdfc).value_or(0);
+    const U32 target = memory.Read(player + LinkField::FocusActor).value_or(0);
     if (target < 0x08000000 || target >= 0x3fe00000 || (target & 3) || target == player)
         return;
     // Use the same focus point that native aiming reads at 0x23a6f0.
@@ -332,9 +289,11 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
         };
         return coordinate(target) - coordinate(player);
     };
-    const float x = delta(0x3c), y = delta(0x40), z = delta(0x44);
+    const float x = delta(LinkField::FocusPosition);
+    const float y = delta(LinkField::FocusPosition + 4);
+    const float z = delta(LinkField::FocusPosition + 8);
     const float distance = std::hypot(x, z);
-    const auto body = memory.Read(player + 0xc0);
+    const auto body = memory.Read(player + LinkField::BodyRotation);
     if (!body || !std::isfinite(distance) || !std::isfinite(y) ||
         (distance < .001f && std::abs(y) < .001f))
         return;
@@ -351,20 +310,21 @@ void HandoffTarget(Memory& memory, Registers& regs, Motion& motion, std::int64_t
         const auto rotation = MountedRotation(heading, std::int16_t(yaw - heading), pitch,
                                               0x5550, 6500, 3500);
         motion = {};
-        memory.Write(player + 0x48, rotation);
+        memory.Write(player + LinkField::FocusRotation, rotation);
     } else {
-        const auto travel = memory.Read(player + 0x11e34);
+        const auto travel = memory.Read(player + LinkField::TravelRotation);
         if (!travel)
             return;
         const U32 rotation = (yaw << 16) | std::uint16_t(pitch);
         motion = {};
         motion.initial = {game, player, rotation, aim, now_us};
-        memory.Write(player + 0xc0, (*body & 0xffff) | (yaw << 16));
-        memory.Write(player + 0x48, rotation);
-        memory.Write(player + 0x11e34, (*travel & 0xffff) | (yaw << 16));
+        memory.Write(player + LinkField::BodyRotation, (*body & 0xffff) | (yaw << 16));
+        memory.Write(player + LinkField::FocusRotation, rotation);
+        memory.Write(player + LinkField::TravelRotation, (*travel & 0xffff) | (yaw << 16));
     }
-    memory.Write(player + 0xdfc, 0);
-    memory.Write(player + 0x11db0, (flags & ~friendly) | parallel);
+    memory.Write(player + LinkField::FocusActor, 0);
+    memory.Write(player + LinkField::Flags1,
+                 (flags & ~PlayerStateFlags1::Friendly) | PlayerStateFlags1::Parallel);
     regs[15] = ParallelBranch; // Native no-target path clears the switch-target latch.
 }
 
@@ -379,7 +339,8 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
         const U32 player = regs[4];
         if (!MountedAimInput(memory, regs) || regs[6] != player + 0x12000)
             return;
-        const auto focus = memory.Read(player + 0x48), body = memory.Read(player + 0xc0);
+        const auto focus = memory.Read(player + LinkField::FocusRotation),
+                   body = memory.Read(player + LinkField::BodyRotation);
         if (!focus || !body || regs[5] > 32767 || regs[8] > 32767 || regs[9] > 32767)
             return;
         const auto previous = motion.player == player && motion.aim == AimState::None
@@ -393,7 +354,8 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
             const U32 heading = *body >> 16;
             const int yaw = std::int16_t((*focus >> 16) - heading) + delta.yaw;
             const int pitch = std::int16_t(*focus) + delta.pitch;
-            memory.Write(player + 0x48, MountedRotation(heading, yaw, pitch, regs[5], regs[9], regs[8]));
+            memory.Write(player + LinkField::FocusRotation,
+                         MountedRotation(heading, yaw, pitch, regs[5], regs[9], regs[8]));
         }
         regs[15] = FinishAim;
         return;
@@ -406,9 +368,9 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
         // Forward walk calls the normal look-ahead routine *after* aiming.
         // Keep the aim pitch that the native pose call just applied. Other
         // callers and other actions still tail-call the original routine.
-        regs[15] = (regs[14] == 0x23a910 && enabled.load() && Active(memory, regs[1], regs[0]))
+        regs[15] = (regs[14] == AfterAimPose && enabled.load() && Active(memory, regs[1], regs[0]))
                        ? regs[14]
-                       : 0x23671c;
+                       : NativeLookAhead;
         return;
     }
     regs[0] = regs[5] & 0xffff; // displaced UXTH, for every vanilla path
@@ -421,35 +383,37 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
     // on the guest stack. Two callers put the arguments in reverse order.
     constexpr U32 start_moving = 0x2038b4;
     constexpr U32 forward_walk = 0x23a89c;
+    constexpr U32 saved_return = 44, first_argument = 48, second_argument = 52;
     const U32 player = regs[4], game = regs[10], stack_pointer = regs[13];
-    if (regs[9] != player + 0x11e00)
+    if (regs[9] != player + LinkField::ActionBlock)
         return;
     const AimState aim = Current(memory, game, player);
     const auto& initial = previous.initial;
     const bool entering = initial.Matches(game, player, now_us);
-    if (entering && aim == AimState::None && memory.Read(player + 0xdfc) == 0u &&
-        (memory.Read(player + 0x11db0).value_or(0) & 0x20000))
+    if (entering && aim == AimState::None && memory.Read(player + LinkField::FocusActor) == 0u &&
+        (memory.Read(player + LinkField::Flags1).value_or(0) & PlayerStateFlags1::Parallel))
         motion.initial = initial;
     if (aim == AimState::None)
         return;
-    const U32 caller = memory.Read(stack_pointer + 44).value_or(0);
+    const U32 caller = memory.Read(stack_pointer + saved_return).value_or(0);
     const bool reversed_arguments = caller == 0x23648c || caller == 0x23e874;
     if (!reversed_arguments && caller != start_moving && caller != 0x23c208 && caller != 0x230978 &&
         caller != forward_walk)
         return;
-    if (regs[6] != stack_pointer + (reversed_arguments ? 48 : 52) ||
-        regs[7] != stack_pointer + (reversed_arguments ? 52 : 48))
+    if (regs[6] != stack_pointer + (reversed_arguments ? first_argument : second_argument) ||
+        regs[7] != stack_pointer + (reversed_arguments ? second_argument : first_argument))
         return;
 
-    const auto facing_flags = memory.Read(player + 0x11db4);
+    const auto facing_flags = memory.Read(player + LinkField::Flags2);
     if (!facing_flags)
         return;
     const auto speed_bits = memory.Read(regs[6]), heading_word = memory.Read(regs[7]);
-    const auto body_rotation = memory.Read(player + 0xc0),
-               focus_rotation = memory.Read(player + 0x48),
-               travel_rotation = memory.Read(player + 0x11e34);
-    const auto stick_x_bits = memory.Read(game + 0x80), stick_y_bits = memory.Read(game + 0x84),
-               inversion_flags = memory.Read(0x7786fc);
+    const auto body_rotation = memory.Read(player + LinkField::BodyRotation),
+               focus_rotation = memory.Read(player + LinkField::FocusRotation),
+               travel_rotation = memory.Read(player + LinkField::TravelRotation);
+    const auto stick_x_bits = memory.Read(game + PlayField::StickX),
+               stick_y_bits = memory.Read(game + PlayField::StickY),
+               inversion_flags = memory.Read(GuestAddress::AimInversion);
     if (!speed_bits || !heading_word || !body_rotation || !focus_rotation || !travel_rotation ||
         !stick_x_bits || !stick_y_bits || !inversion_flags)
         return;
@@ -464,7 +428,7 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
     // Free-camera mode 61 truncates the filtered C-stick and multiplies
     // by 12 for yaw and 6 for pitch before the signed velocity smoother.
     const auto axis = [](float input) { return int(std::clamp(input, -60.f, 60.f)); };
-    const U32 held = memory.Read(player + HeldActor).value_or(0);
+    const U32 held = memory.Read(player + LinkField::HeldActor).value_or(0);
     const bool continue_motion = previous.player == player && previous.held == held &&
                                  (previous.aim == aim || (previous.aim == AimState::RaisingFins &&
                                                           aim == AimState::HoldingFins));
@@ -512,13 +476,14 @@ void Handle(Memory& memory, Registers& regs, U32 svc, Motion& motion, std::int64
     // late facing update at 0x207138 steers the body toward travel by up
     // to 2000 angle units even when the right stick is centered.
     if (caller == forward_walk)
-        memory.Write(player + 0x11db4, *facing_flags & ~0x20u);
-    memory.Write(player + 0xc0, (*body_rotation & 0xffff) | (yaw << 16));
-    memory.Write(player + 0x48, std::uint16_t(pitch) | (yaw << 16));
-    memory.Write(player + 0x11e34, travel_yaw | (yaw << 16));
+        memory.Write(player + LinkField::Flags2,
+                     *facing_flags & ~PlayerStateFlags2::FaceTravelDirection);
+    memory.Write(player + LinkField::BodyRotation, (*body_rotation & 0xffff) | (yaw << 16));
+    memory.Write(player + LinkField::FocusRotation, std::uint16_t(pitch) | (yaw << 16));
+    memory.Write(player + LinkField::TravelRotation, travel_yaw | (yaw << 16));
     memory.Write(regs[7], (*heading_word & 0xffff0000) | desired_heading);
     // Let the native pose call return its usual zero for strafe/idle.
     // This keeps the locked-on gait without braking mid-circle.
-    regs[15] = 0x23c57c;
+    regs[15] = ResumeMovement;
 }
 } // namespace MM3D::ThirdPersonAim

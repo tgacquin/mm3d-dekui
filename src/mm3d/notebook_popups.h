@@ -5,7 +5,9 @@
 #include <atomic>
 #include <cstdint>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/region.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookPopups {
 
@@ -21,6 +23,13 @@ constexpr bool NeedsRumorDetails(std::uint16_t flags) {
     constexpr std::uint16_t RumorDetailsAvailable = 0x02;
     return (flags & RumorListed) && !(flags & RumorDetailsAvailable);
 }
+
+// Notice IDs 1 through 29 describe introductions. The schedule stores
+// 28 people separately from the 122 event rows. Resolve the saved flag
+// against those tables before deciding whether this is a repeat.
+constexpr std::uint32_t LastIntroduction = 29;
+constexpr std::uint32_t PersonCount = 28, PersonStride = 76;
+constexpr std::uint32_t EventCount = 122, EventStride = 92, FailureFlagOffset = 76;
 
 constexpr std::uint32_t NoticeMessages = 0x689270, NoticeFlags = 0x6894d4;
 
@@ -45,12 +54,12 @@ template <class Memory, class Registers>
 void Observe(Memory& memory, Registers& regs, std::int64_t now) {
     regs[0] &= 3; // displaced AND
     last = {};
-    if (!regs[0] || regs[4] < 40)
+    if (!regs[0] || regs[4] < PlayField::Input)
         return;
-    const Word play = regs[4] - 40, box = memory.Read32OrNullopt(Window).value_or(0);
-    if (!box || memory.Read32OrNullopt(box + 0x444) != play)
+    const Word play = regs[4] - PlayField::Input, box = memory.Read32OrNullopt(Window).value_or(0);
+    if (!box || memory.Read32OrNullopt(box + MessageField::Game) != play)
         return;
-    last = {play, box, memory.Read32(box + 0x3f4), now};
+    last = {play, box, memory.Read32(box + MessageField::Id), now};
 }
 
 // Only jump between functions with the same saved registers and d8 frame.
@@ -74,7 +83,7 @@ bool Supported(Memory& memory) {
 
 // MM3D checks the cycle flag first, then looks up the permanent person record
 // at 1d2960. Schedule rows are not in event ID order. Leave unknown rows to MM3D.
-constexpr Word Schedule = 0x72f060, People = GuestAddress::NotebookPeople,
+constexpr Word Schedule = GuestAddress::NotebookSchedule, People = GuestAddress::NotebookPeople,
                Events = GuestAddress::NotebookEvents;
 
 // MM3D checks both representations of completion in the saved event (1d28b4).
@@ -89,12 +98,11 @@ constexpr bool EventCompleted(Word state) {
 // when we skip a notification.
 template <class Memory>
 bool CanReportFailure(Memory& memory, Word flag) {
-    constexpr Word count = 122, stride = 92;
     const Word rows = memory.Read32OrNullopt(Schedule + 0xc).value_or(0);
-    if (!flag || !rows || (rows & 3) || rows > 0xffffffffu - count * stride)
+    if (!flag || !rows || (rows & 3) || rows > 0xffffffffu - EventCount * EventStride)
         return false;
-    for (Word i = 0; i < count; ++i) {
-        const auto row = memory.Read32OrNullopt(rows + stride * i + 76);
+    for (Word i = 0; i < EventCount; ++i) {
+        const auto row = memory.Read32OrNullopt(rows + EventStride * i + FailureFlagOffset);
         if (!row)
             return false;
         if ((*row & 0xffff) == flag) {
@@ -110,13 +118,13 @@ bool CanNotify(Memory& memory, Word event, Word flag, Word message) {
     if (IsFailure(message))
         return CanReportFailure(memory, flag);
     constexpr Word PersonRecorded = 0x01;
-    if (event > 29) // Quest updates have their own notification rules.
+    if (event > LastIntroduction) // Quest updates have their own notification rules.
         return true;
     const Word rows = memory.Read32OrNullopt(Schedule + 0x10).value_or(0);
-    if (!rows || (rows & 3) || rows > 0xffffffffu - 28 * 76)
+    if (!rows || (rows & 3) || rows > 0xffffffffu - PersonCount * PersonStride)
         return false;
-    for (Word i = 0; i < 28; ++i) {
-        const auto row = memory.Read32OrNullopt(rows + 76 * i);
+    for (Word i = 0; i < PersonCount; ++i) {
+        const auto row = memory.Read32OrNullopt(rows + PersonStride * i);
         if (!row)
             return false;
         if ((*row >> 16) == flag)
@@ -128,12 +136,14 @@ bool CanNotify(Memory& memory, Word event, Word flag, Word message) {
 template <class Memory, class Registers, class Table>
 bool Eligible(Memory& memory, const Registers& regs, Press press, std::int64_t now,
               const Table& messages) {
+    constexpr Word AdvanceButtons = 3; // A or B
     if (regs[6] != 1 || (regs[0] != 7 && regs[0] != 8 && regs[0] != 12))
         return false;
     const Word box = regs[4], play = press.play, line = press.line;
     if (!play || press.box != box || !line || line >= 0xffff || now < press.when ||
-        now - press.when > 2000 || memory.Read32(box + 0x444) != play ||
-        memory.Read32(box + 0x3f4) != line || !(memory.Read8(play + 0x34) & 3) ||
+        now - press.when > 2000 || memory.Read32(box + MessageField::Game) != play ||
+        memory.Read32(box + MessageField::Id) != line ||
+        !(memory.Read8(play + PlayField::PressedButtons) & AdvanceButtons) ||
         memory.Read32(box + 0x42c) || memory.Read8(box + 0x439) ||
         memory.Read32(box + 0x3f8) != 0xffffffffu || memory.Read32(box + 0x3fc) != 0xffffffffu)
         return false;
@@ -147,16 +157,21 @@ bool Eligible(Memory& memory, const Registers& regs, Press press, std::int64_t n
     if (lr < 0x100004 || lr > 0x620000 || (lr & 3))
         return false;
     const Word call = memory.Read32OrNullopt(lr - 4).value_or(0);
-    const auto branch = [lr](Word addr) {
-        return 0xeb000000u | (((addr - lr - 4) >> 2) & 0xffffff);
-    };
-    if (call != branch(0x1ef228) && call != branch(0x1d1a18))
+    // LR points just past the call. ARM branches measure from the
+    // instruction address plus eight, so the displacement starts at LR + 4.
+    constexpr Word CloseTextbox = 0x1ef228, CloseWrapper = 0x1d1a18;
+    const auto branch = [lr](Word addr) { return 0xeb000000u | (((addr - lr - 4) >> 2) & 0xffffff); };
+    if (call != branch(CloseTextbox) && call != branch(CloseWrapper))
         return false;
-    if (memory.Read8(play + 0x83ed) != 1 || !(memory.Read32(GuestAddress::QuestFlags) & owned))
+    const Word context = play + PlayField::MessageContext;
+    if (memory.Read8(context + NoticeQueue::Count) != 1 ||
+        !(memory.Read32(GuestAddress::QuestFlags) & owned))
         return false;
-    const Word owner = memory.Read16(play + 0x8402), event = memory.Read16(play + 0x83ee);
-    if ((owner != 0xffff && owner != line) || event >= std::size(messages) || event == 47 ||
-        !messages[event] || memory.Read16(NoticeMessages + event * 2) != messages[event])
+    const Word owner = memory.Read16(context + NoticeQueue::OwnerMessage),
+               event = memory.Read16(context + NoticeQueue::Events);
+    if ((owner != 0xffff && owner != line) || event >= std::size(messages) ||
+        event == NoticeQueue::NotebookReceipt || !messages[event] ||
+        memory.Read16(NoticeMessages + event * 2) != messages[event])
         return false;
     const Word flag = memory.Read16(NoticeFlags + event * 2);
     return (flag & 255) && !(memory.Read8(GuestAddress::WeekEventFlags + (flag >> 8)) & flag) &&
@@ -180,9 +195,7 @@ namespace EventProcessor {
 constexpr U Entry = 0x1d2714, CheckPending = 0x1d2c88, StartTextbox = 0x21bafc;
 constexpr U SavedPlay = 0x50, SavedR4 = 0x54, SavedReturn = 0x74, Notebook = 0x08;
 constexpr U LastNativeNotice = 0x40; // Signed index, negative when the native queue is empty.
-constexpr U MessageContext = 0x8020, WindowPlay = 0x444, WindowPhase = 0x3dc;
-constexpr U CloseReturnA = NpcClose::Dispatch + 4, CloseReturnB = 0x1d7e6c,
-            NextReturn = 0x1cd040;
+constexpr U CloseReturnA = NpcClose::Dispatch + 4, CloseReturnB = 0x1d7e6c, NextReturn = 0x1cd040;
 
 // These actors process events directly and resume gameplay with no dialogue.
 struct ActorCall {
@@ -260,7 +273,7 @@ Destination ActorWindow(Memory& memory, U caller, U frame, U game, U id) {
     const U box = memory.Read32(NpcClose::Window);
     if (!box)
         return {};
-    const U phase = memory.Read32OrNullopt(box + WindowPhase).value_or(~0u);
+    const U phase = memory.Read32OrNullopt(box + MessageField::Phase).value_or(~0u);
     // The frog closes its own dialogue immediately. The sea snake handler
     // reaches Record only after MM3D matches the item receipt. In both cases
     // let the existing close hooks show the notice after the original text.
@@ -437,9 +450,9 @@ struct Display {
     bool OnScreen(Memory& memory) const {
         if (!enabled || !id || !box || !play || memory.Read(NpcClose::Window) != box)
             return false;
-        const auto phase = memory.Read(box + 0x3dc).value_or(0);
-        return phase && Matches(box, memory.Read(box + 0x444).value_or(0),
-                                memory.Read(box + 0x3f4).value_or(0), phase);
+        const auto phase = memory.Read(box + MessageField::Phase).value_or(0);
+        return phase && Matches(box, memory.Read(box + MessageField::Game).value_or(0),
+                                memory.Read(box + MessageField::Id).value_or(0), phase);
     }
 
     bool Matches(U window, U game, U message, U phase) const {
@@ -474,9 +487,9 @@ void Movement(Memory& memory, U& pad, Axis& x, Axis& y, T now) {
         return;
     const U box = U(token >> 32), id = U(token);
     if (!box || !id || memory.Read32OrNullopt(NpcClose::Window) != box ||
-        memory.Read32OrNullopt(box + 0x3f4) != id)
+        memory.Read32OrNullopt(box + MessageField::Id) != id)
         return;
-    const auto phase = memory.Read32OrNullopt(box + 0x3dc).value_or(0);
+    const auto phase = memory.Read32OrNullopt(box + MessageField::Phase).value_or(0);
     if (!phase || phase > 16)
         return;
     x = y = 0;
@@ -587,16 +600,16 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
         // the receipt to the NPC record. A duplicate NPC skips the native
         // owner store. Keep its receipt so MM3D waits for that textbox to close.
         const U context = regs[0], event = regs[1], receipt = regs[2];
-        if (!regs[3] || !(regs[4] & owned) || !event || event > 29 || !receipt || receipt > 0xff ||
-            !context || memory.Read16(context + 0x3e2) != 0xffff)
+        if (!regs[3] || !(regs[4] & owned) || !event || event > LastIntroduction || !receipt ||
+            receipt > 0xff || !context || memory.Read16(context + NoticeQueue::OwnerMessage) != 0xffff)
             return;
-        const U count = memory.Read8(context + 0x3cd);
-        if (!count || count > 10)
+        const U count = memory.Read8(context + NoticeQueue::Count);
+        if (!count || count > NoticeQueue::Capacity)
             return;
         for (U i = 0; i < count; ++i) {
-            const U pending = memory.Read16(context + 0x3ce + 2 * i);
-            if (pending > 29 && pending < std::size(notices) && notices[pending]) {
-                memory.Write16(context + 0x3e2, receipt);
+            const U pending = memory.Read16(context + NoticeQueue::Events + 2 * i);
+            if (pending > LastIntroduction && pending < std::size(notices) && notices[pending]) {
+                memory.Write16(context + NoticeQueue::OwnerMessage, receipt);
                 break;
             }
         }
@@ -610,7 +623,7 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
         const auto press = NpcClose::last;
         NpcClose::last = {};
         if (!q.count && !q.current && NpcClose::Eligible(memory, regs, press, now, notices)) {
-            regs[0] = memory.Read32(regs[4] + 0x444);
+            regs[0] = memory.Read32(regs[4] + MessageField::Game);
             regs[5] = NpcClose::Early;
             regs[15] = NpcClose::Dispatch;
         } else
@@ -622,7 +635,7 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
         // Never wait for a future event.
         const U message_box = regs[4];
         if (regs[0] || q.count != 1 || q.next || q.current || q.box != message_box ||
-            q.play != memory.Read32(message_box + 0x444)) {
+            q.play != memory.Read32(message_box + MessageField::Game)) {
             regs[0] = memory.Read32(message_box + 0x314);
             regs[15] = NpcClose::AfterLoad;
             return;
@@ -649,31 +662,32 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
 
     // Rumors reuse the current conversation instead of opening a new box.
     if (site == Rumor) {
+        constexpr U PendingRumor = 0x974, RumorEvent = 1, Greeting = 8, RumorMessage = 12;
         const U actor = regs[7], game = regs[9];
         regs[0] = game; // displaced mov
         if (!actor || !game || regs[4] != actor + 0xb00 || !memory.Read8(actor + 0xb9b))
             return;
-        const U record = memory.Read32(actor + 0x974),
+        const U record = memory.Read32(actor + PendingRumor),
                 message_box = memory.Read32(GuestAddress::MessageWindowPointer);
-        if (!record || !message_box || memory.Read32(message_box + 0x444) != game)
+        if (!record || !message_box || memory.Read32(message_box + MessageField::Game) != game)
             return;
-        const U id = memory.Read32(record + 12),
-                current_message = memory.Read16(message_box + 0x3f4);
+        const U id = memory.Read32(record + RumorMessage),
+                current_message = memory.Read16(message_box + MessageField::Id);
         if (!IsRumor(id))
             return;
         if (q.current == id && q.play == game && q.box == message_box && current_message == id) {
             // 30a190 already recorded this rumor. Consume the actor's pending
             // presentation as 30a050 does, then let the Bomber finish normally.
-            memory.Write32(actor + 0x974, 0);
+            memory.Write32(actor + PendingRumor, 0);
             Reset();
             return;
         }
-        if (q.count || !current_message || current_message != memory.Read16(record + 8) ||
+        if (q.count || !current_message || current_message != memory.Read16(record + Greeting) ||
             !(memory.Read32(GuestAddress::QuestFlags) & owned))
             return;
         // The skipped notebook animation normally calls 1c1158 at 5b17fc.
-        const U event = memory.Read8(record + 1);
-        if (event >= 122)
+        const U event = memory.Read8(record + RumorEvent);
+        if (event >= EventCount)
             return;
         const auto flags = memory.Read16(GuestAddress::NotebookEvents + 2 * event);
         if (NeedsRumorDetails(flags)) {
@@ -700,18 +714,17 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
         const U id = regs[0], frame = regs[13];
         if (!(regs[1] & owned) || id >= std::size(notices) || !notices[id])
             return;
-        const U game = regs[8] - MessageContext;
+        const U game = regs[8] - PlayField::MessageContext;
         const U caller = memory.Read32(frame + SavedReturn);
-        const bool dialogue =
-            caller == CloseReturnA || caller == CloseReturnB || caller == NextReturn;
+        const bool dialogue = caller == CloseReturnA || caller == CloseReturnB || caller == NextReturn;
         // Only the dialogue handlers save the message window in r4. Actors
         // usually save themselves there, even when the last textbox is gone.
         if (!dialogue && q.count && q.standalone_frame != frame)
             return;
         const auto [message_box, open_now] = dialogue
-            ? Destination{memory.Read32(frame + SavedR4), false}
-            : ActorWindow(memory, caller, frame, game, id);
-        if (!message_box || memory.Read32OrNullopt(message_box + WindowPlay) != game ||
+                                                 ? Destination{memory.Read32(frame + SavedR4), false}
+                                                 : ActorWindow(memory, caller, frame, game, id);
+        if (!message_box || memory.Read32OrNullopt(message_box + MessageField::Game) != game ||
             memory.Read16(regs[5] + 2 * id) != notices[id] ||
             !NpcClose::CanNotify(memory, id, memory.Read16(NoticeFlags + 2 * id), notices[id]))
             return;
@@ -763,13 +776,13 @@ void Handle(Memory& memory, Registers& regs, U site, T now) {
         return;
     }
     const bool direct = site == NextMessage, closing = site == CloseA || site == CloseB;
-    const U message_box = regs[4], game = memory.Read32(message_box + 0x444);
+    const U message_box = regs[4], game = memory.Read32(message_box + MessageField::Game);
     if (direct)
         regs[0] = 0;
 
     if (!game || (!direct && !closing && regs[0] != 0))
         return;
-    const U current_message = memory.Read16(message_box + 0x3f4);
+    const U current_message = memory.Read16(message_box + MessageField::Id);
     if (!q.count || q.play != game || q.box != message_box)
         return;
     if (closing && q.current && q.current != current_message) {

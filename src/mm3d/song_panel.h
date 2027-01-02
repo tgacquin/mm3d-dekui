@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/notebook_prompt.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::SongPanel {
 
@@ -15,8 +16,9 @@ struct Hook {
         const auto all = scratch.Child(memory, layout + 8, "all");
         const auto staff = scratch.Child(memory, all, "four_line_staff_g");
         const auto pane = scratch.Child(memory, staff, "four_line_staff_pane02");
-        const auto geo = memory.Read(pane + 0x28);
-        if (!pane || !geo || !Pointer(*geo, 0x7c) || memory.Read(*geo + 4).value_or(0) % 65536 != 6)
+        const auto geo = memory.Read(pane + PaneField::Geometry);
+        if (!pane || !geo || !Pointer(*geo, RectField::Size) ||
+            memory.Read(*geo + 4).value_or(0) % 65536 != 6)
             return 0;
         // Retail right cap: 44x86, with a plain strip at its far right.
         for (auto [off, v] : {std::pair{0x20u, 44.f}, std::pair{0x24u, 86.f}})
@@ -45,7 +47,7 @@ struct Hook {
         for (float c : color)
             if (!std::isfinite(c) || c < 0 || c > 1)
                 return content;
-        const U32 geo = *memory.Read(source + 0x28);
+        const U32 geo = *memory.Read(source + PaneField::Geometry);
         std::array<float, 4> uv{};
         for (unsigned i = 0; i < 4; ++i) {
             auto v = memory.Read(geo + 0x28 + i * 4);
@@ -76,14 +78,14 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, layout + 8, 0x140))
+        if (!copy(0, layout + PaneField::RootOffset, PaneField::Size))
             return content;
-        put(0x14, base + 0x140);
-        put(0x18, 4);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
-        put(0x140, content);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, 4);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
+        put(PaneField::Size, content);
         // Three full-height strips, with no top/bottom border or corners.
         // Mirror the right edge for the left;
         // use only the last 12 pixels, excluding all staff/clef artwork.
@@ -94,24 +96,24 @@ struct Hook {
         const float uw[]{-8 * pixel_u, 4 * pixel_u, 8 * pixel_u};
         for (unsigned col = 0; col < 3; ++col) {
             const unsigned i = col;
-            const U32 n = 0x200 + i * 0x200, g = n + 0x140;
-            if (!copy(n, source, 0x140) || !copy(g, geo, 0x7c))
+            const U32 n = 0x200 + i * 0x200, g = n + PaneField::Size;
+            if (!copy(n, source, PaneField::Size) || !copy(g, geo, RectField::Size))
                 return content;
             put(0x144 + i * 4, base + n);
-            put(n + 0x14, 0);
-            put(n + 0x18, 0);
-            put(n + 0x20, 0);
-            put(n + 0x24, 0xffff);
-            put(n + 0x28, base + g);
-            put(n + 0xd4, 15);
+            put(n + PaneField::Children, 0);
+            put(n + PaneField::ChildCount, 0);
+            put(n + PaneField::ChildLayout, 0);
+            put(n + PaneField::ChildGroup, 0xffff);
+            put(n + PaneField::Geometry, base + g);
+            put(n + PaneField::Flags, 15);
             put(n + 0xdc, words[(n + 0xdc) / 4] & ~0xff00u);
             for (unsigned j = 0; j < 8; ++j)
-                f(n + 0xe0 + j * 4, (j == 0 || j == 5) ? 1.f : 0.f);
+                f(n + PaneField::XX + j * 4, (j == 0 || j == 5) ? 1.f : 0.f);
             for (unsigned j = 0; j < 6; ++j)
-                f(n + 0x110 + j * 4, (j == 0 || j == 4) ? 1.f : 0.f);
+                f(n + PaneField::UvTransform + j * 4, (j == 0 || j == 4) ? 1.f : 0.f);
             for (unsigned j = 0; j < 3; ++j)
-                f(n + 0x128 + j * 4, 1);
-            f(n + 0x134, opacity);
+                f(n + PaneField::Red + j * 4, 1);
+            f(n + PaneField::Alpha, opacity);
             f(g + 0x14, xs[col]);
             f(g + 0x18, y);
             f(g + 0x20, xs[col + 1] - xs[col]);
@@ -124,17 +126,17 @@ struct Hook {
         if (darkness > 0) {
             // Black backing behind the textured panel: darkens the visible
             // world through its transparent fill without tinting the border.
-            constexpr U32 n = 0x800, g = n + 0x140;
-            for (U32 j = 0; j < 0x140; j += 4)
+            constexpr U32 n = 0x800, g = n + PaneField::Size;
+            for (U32 j = 0; j < PaneField::Size; j += 4)
                 put(n + j, words[(0x200 + j) / 4]);
-            for (U32 j = 0; j < 0x7c; j += 4)
+            for (U32 j = 0; j < RectField::Size; j += 4)
                 put(g + j, words[(0x340 + j) / 4]);
-            put(0x18, 5);
+            put(PaneField::ChildCount, 5);
             put(0x150, base + n);
-            put(n + 0x28, base + g);
+            put(n + PaneField::Geometry, base + g);
             for (unsigned c = 0; c < 3; ++c)
-                f(n + 0x128 + c * 4, 0);
-            f(n + 0x134, opacity * darkness);
+                f(n + PaneField::Red + c * 4, 0);
+            f(n + PaneField::Alpha, opacity * darkness);
             put(g + 0xc, 0x100);
             put(g + 0x10, 0);
             put(g + 0x38, 0);
@@ -148,20 +150,20 @@ struct Hook {
         if (color_opacity > 0) {
             // Native children draw back-to-front. Insert after content so this
             // overlays the panel fill, beneath song stones/text and inside edges.
-            constexpr U32 n = 0xa00, g = n + 0x140;
-            for (U32 j = 0; j < 0x140; j += 4)
+            constexpr U32 n = 0xa00, g = n + PaneField::Size;
+            for (U32 j = 0; j < PaneField::Size; j += 4)
                 put(n + j, words[(0x200 + j) / 4]);
-            for (U32 j = 0; j < 0x7c; j += 4)
+            for (U32 j = 0; j < RectField::Size; j += 4)
                 put(g + j, words[(0x340 + j) / 4]);
             const U32 count = words[0x18 / 4];
             for (U32 i = count; i > 1; --i)
-                put(0x140 + i * 4, words[(0x140 + (i - 1) * 4) / 4]);
+                put(PaneField::Size + i * 4, words[(PaneField::Size + (i - 1) * 4) / 4]);
             put(0x144, base + n);
-            put(0x18, count + 1);
-            put(n + 0x28, base + g);
+            put(PaneField::ChildCount, count + 1);
+            put(n + PaneField::Geometry, base + g);
             for (unsigned c = 0; c < 3; ++c)
-                f(n + 0x128 + c * 4, color[c]);
-            f(n + 0x134, opacity * color_opacity);
+                f(n + PaneField::Red + c * 4, color[c]);
+            f(n + PaneField::Alpha, opacity * color_opacity);
             put(g + 0xc, 0x100);
             put(g + 0x10, 0);
             put(g + 0x38, 0);

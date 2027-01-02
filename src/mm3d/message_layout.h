@@ -3,6 +3,7 @@
 
 #include "mm3d/message_interpolation.h"
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MessageLayout {
 
@@ -27,17 +28,17 @@ std::vector<Panel> ReadBranches(Memory& memory, U32 layout, const std::vector<U3
         return std::isfinite(f) ? std::optional<float>{f} : std::nullopt;
     };
     const auto visit = [&](auto&& self, U32 node, unsigned depth) -> bool {
-        if (!Pointer(node, 0x140) || depth > 32 || seen.size() >= max_nodes ||
+        if (!Pointer(node, PaneField::Size) || depth > 32 || seen.size() >= max_nodes ||
             std::find(seen.begin(), seen.end(), node) != seen.end())
             return false;
         seen.push_back(node);
-        const auto flags = memory.Read(node + 0xd4);
-        const auto alpha = number(node + 0x134);
+        const auto flags = memory.Read(node + PaneField::Flags);
+        const auto alpha = number(node + PaneField::Alpha);
         if (!flags || !alpha)
             return false;
         if (!(*flags & 1) || *alpha <= 0)
             return true;
-        const auto geometry = memory.Read(node + 0x28);
+        const auto geometry = memory.Read(node + PaneField::Geometry);
         if (!geometry)
             return false;
         if (*geometry) {
@@ -51,7 +52,7 @@ std::vector<Panel> ReadBranches(Memory& memory, U32 layout, const std::vector<U3
                 p.source = {layout, node, *geometry, tag};
                 std::array<float, 5> box{};
                 for (unsigned i = 0; i < 5; ++i) {
-                    auto v = number(*geometry + 0x14 + 4 * i);
+                    auto v = number(*geometry + RectField::X + 4 * i);
                     if (!v)
                         return false;
                     box[i] = *v;
@@ -63,7 +64,7 @@ std::vector<Panel> ReadBranches(Memory& memory, U32 layout, const std::vector<U3
                 for (unsigned r = 0; r < 3; ++r) {
                     std::array<float, 4> row{};
                     for (unsigned c = 0; c < 4; ++c) {
-                        auto v = number(node + 0xe0 + 16 * r + 4 * c);
+                        auto v = number(node + PaneField::XX + 16 * r + 4 * c);
                         if (!v)
                             return false;
                         row[c] = *v;
@@ -81,7 +82,7 @@ std::vector<Panel> ReadBranches(Memory& memory, U32 layout, const std::vector<U3
                 for (unsigned r = 0; r < 2; ++r) {
                     std::array<float, 3> row{};
                     for (unsigned c = 0; c < 3; ++c) {
-                        auto v = number(node + 0x110 + 12 * r + 4 * c);
+                        auto v = number(node + PaneField::UvTransform + 12 * r + 4 * c);
                         if (!v)
                             return false;
                         row[c] = *v;
@@ -102,7 +103,8 @@ std::vector<Panel> ReadBranches(Memory& memory, U32 layout, const std::vector<U3
                 panels.push_back(p);
             }
         }
-        const auto embedded = memory.Read(node + 0x20), group = memory.Read(node + 0x24);
+        const auto embedded = memory.Read(node + PaneField::ChildLayout),
+                   group = memory.Read(node + 0x24);
         if (!embedded || !group)
             return false;
         if (*embedded)
@@ -120,7 +122,8 @@ std::vector<Panel> ReadBranches(Memory& memory, U32 layout, const std::vector<U3
             return target &&
                    (!*target || (Pointer(*target, 0x144) && self(self, *target + 4, depth + 1)));
         }
-        const auto count = memory.Read(node + 0x18), list = memory.Read(node + 0x14);
+        const auto count = memory.Read(node + PaneField::ChildCount),
+                   list = memory.Read(node + PaneField::Children);
         if (!count || *count > 64 || !list || (*count && !Pointer(*list, *count * 4)))
             return false;
         for (unsigned i = 0; i < *count; ++i) {
@@ -149,13 +152,18 @@ std::shared_ptr<const DialogueReveal::Page> ReadPage(Memory& memory, U32 layout)
     const auto state = memory.Read(engine + 0x50), fast = memory.Read(engine + 0x58);
     if (!state || (*state & 0xffff00ff) != 1 || !fast || (*fast & 255))
         return {};
-    const auto geo = memory.Read(layout + 0x364), index = memory.Read(layout + 0x404);
-    if (!geo || !Pointer(*geo, 0x30c) || !index || (memory.Read(*geo + 4).value_or(0) & 65535) != 3)
+    const auto geo = memory.Read(layout + MessageField::TextGeometry),
+               index = memory.Read(layout + MessageField::PageIndex);
+    if (!geo || !Pointer(*geo, TextField::Size) || !index ||
+        (memory.Read(*geo + 4).value_or(0) & 65535) != 3)
         return {};
-    const auto records = memory.Read(*geo + 0x2fc), total = memory.Read(*geo + 0x300);
-    const auto visible = memory.Read(*geo + 0x308), time = memory.Read(engine + 0x18);
+    const auto records = memory.Read(*geo + TextField::Glyphs),
+               total = memory.Read(*geo + TextField::GlyphCount);
+    const auto visible = memory.Read(*geo + TextField::VisibleGlyphs),
+               time = memory.Read(engine + 0x18);
     if (!records || !total || *total > 512 || !visible || *visible > *total ||
-        !Pointer(*records, *total * 60) || !time || memory.Read(engine + 0x28) != visible)
+        !Pointer(*records, *total * TextField::GlyphBytes) || !time ||
+        memory.Read(engine + 0x28) != visible)
         return {};
     const float clock = std::bit_cast<float>(*time) * 30.f;
     if (!std::isfinite(clock) || clock < 0)
@@ -170,7 +178,7 @@ std::shared_ptr<const DialogueReveal::Page> ReadPage(Memory& memory, U32 layout)
     for (unsigned i = 0; i < *visible; ++i) {
         DialogueReveal::Cell cell{};
         for (unsigned j = 0; j < cell.size(); ++j) {
-            const auto word = memory.Read(*records + 60 * i + 40 + 4 * j);
+            const auto word = memory.Read(*records + TextField::GlyphBytes * i + 40 + 4 * j);
             if (!word)
                 return {};
             cell[j] = std::bit_cast<float>(*word);
@@ -209,7 +217,7 @@ std::vector<Panel> Read(Memory& memory, U32 layout, bool indicators = true,
     U32 plate = all ? child(all, "plate") : 0;
     if (!plate)
         plate = finder.Find(memory, layout + 8, "plate", searched, used);
-    const auto message = memory.Read(layout + 0x3f4);
+    const auto message = memory.Read(layout + MessageField::Id);
     if (!plate || !message)
         return {};
     bool valid = false;
@@ -227,7 +235,8 @@ std::vector<Panel> Read(Memory& memory, U32 layout, bool indicators = true,
         // The native up/down handlers place the arrow directly on the row
         // selected by MessageWindow+0x430. Start a new pose history at that row.
         const bool choice = std::string_view{name} == "branchArrow";
-        const auto row = choice ? memory.Read(layout + 0x430) : std::optional<U32>{0};
+        const auto row =
+            choice ? memory.Read(layout + MessageField::SelectedRow) : std::optional<U32>{0};
         if (!row)
             continue;
         for (auto p : ReadBranches(memory, layout, {icon}, *message)) {

@@ -3,6 +3,7 @@
 #include "mm3d/native_snapshot.h"
 #include "mm3d/classic_fairies.h"
 #include "mm3d/classic_deku_palace.h"
+#include "mm3d/classic_deku_shrine.h"
 #include "mm3d/classic_goron_elder.h"
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_soaring.h"
@@ -201,6 +202,10 @@ void StartSession(std::uint64_t title, const std::string& directory) {
     ClassicBomberLocations::enabled = false;
     ClassicStrayFairies::enabled = false;
     ClassicDekuPalace::enabled = false;
+    ClassicDekuShrine::enabled = false;
+    ClassicDekuShrine::compatible = false;
+    ClassicDekuShrine::requested =
+        Region::Supported(title) && settings.value("classic_deku_shrine").toBool();
     ClassicGoronElder::enabled = false;
     ClassicDekuPalace::requested =
         Region::Supported(title) && settings.value("classic_deku_palace").toBool();

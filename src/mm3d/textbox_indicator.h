@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/region.h"
 #include <algorithm>
 #include <array>
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::TextboxIndicator {
 
@@ -136,20 +138,22 @@ struct State {
             now - last > 200000 || !Get().spring ||
             memory.Read(GuestAddress::MessageWindowPointer) != window ||
             memory.Read(window + 0x310) != face || memory.Read(face + 8) != node ||
-            memory.Read(window + 0x444) != play ||
-            (memory.Read(play + 0x148).value_or(~0u) & 65535) != scene)
+            memory.Read(window + MessageField::Game) != play ||
+            (memory.Read(play + PlayField::SceneWord).value_or(~0u) & 65535) != scene)
             return;
-        const auto parent_flags = memory.Read(node + 0xd4), flags = memory.Read(face + 0xd4),
-                   opacity = memory.Read(face + 0x134);
+        const auto parent_flags = memory.Read(node + PaneField::Flags),
+                   flags = memory.Read(face + PaneField::Flags),
+                   opacity = memory.Read(face + PaneField::Alpha);
         if (!parent_flags || !flags || !opacity)
             return;
         if (retained) {
-            edits.SetWord(memory, node + 0xd4, *parent_flags, *parent_flags | 1u);
-            edits.SetWord(memory, face + 0xd4, *flags, *flags | 1u);
+            edits.SetWord(memory, node + PaneField::Flags, *parent_flags, *parent_flags | 1u);
+            edits.SetWord(memory, face + PaneField::Flags, *flags, *flags | 1u);
         }
         const float native = std::bit_cast<float>(*opacity);
         if (std::isfinite(native))
-            edits.SetWord(memory, face + 0x134, *opacity, std::bit_cast<U32>(native * alpha));
+            edits.SetWord(memory, face + PaneField::Alpha, *opacity,
+                          std::bit_cast<U32>(native * alpha));
     }
 
     template <class Memory>
@@ -164,10 +168,11 @@ struct State {
         if (!s.spring) {
             *this = {};
         } else if (memory.Read(GuestAddress::MessageWindowPointer) == window) {
-            const U32 game = memory.Read(window + 0x444).value_or(0);
-            const auto room = game ? memory.Read(game + 0x148) : std::optional<U32>{};
-            const U32 phase = memory.Read(window + 0x3dc).value_or(0);
-            const auto id = memory.Read(window + 0x3f4), index = memory.Read(window + 0x404);
+            const U32 game = memory.Read(window + MessageField::Game).value_or(0);
+            const auto room = game ? memory.Read(game + PlayField::SceneWord) : std::optional<U32>{};
+            const U32 phase = memory.Read(window + MessageField::Phase).value_or(0);
+            const auto id = memory.Read(window + MessageField::Id),
+                       index = memory.Read(window + MessageField::PageIndex);
             // Both pairs start keyWait on the native waitIcon. The second pair
             // lets the dialogue script decide when to continue.
             const bool waiting_phase = phase == 4 || phase == 5 || phase == 7 || phase == 8;
@@ -177,8 +182,8 @@ struct State {
             // An accepted advance may also start the native dismissal track.
             // Its parent continues to control the lifetime and opacity of the box.
             const bool dismissing = phase >= 13 && phase <= 16;
-            const bool clicked =
-                dismissing && armed && game && (memory.Read(game + 0x34).value_or(0) & 3);
+            const bool clicked = dismissing && armed && game &&
+                                 (memory.Read(game + PlayField::PressedButtons).value_or(0) & 3);
             const bool closing_tail =
                 dismissing && (clicked || (press >= 0 && now < press + duration + Fade));
             if (!artwork || memory.Read(window + 0x310) != artwork ||

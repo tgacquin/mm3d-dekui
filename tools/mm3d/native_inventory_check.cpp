@@ -2230,6 +2230,26 @@ void BannerChecks(){
         assert(*m.Read(p+0x134)==before.at(p+0x134));
     }
     hook.End(m);assert(m.words==before);
+    for (bool wide : {false, true}) {
+        for (float darkness : {0.f, .4f, 1.f}) {
+            MM3D::HudAdjustments::Options options;
+            options.banner_darkness = darkness;
+            MM3D::HudAdjustments::Apply(options);
+            hook.Begin(m, layout, wide);
+            for (unsigned i = 0; i < panes.size(); ++i) {
+                for (U32 offset : {0x128u, 0x12cu, 0x130u}) {
+                    const auto channel = panes[i] + offset;
+                    const float original = std::bit_cast<float>(before.at(channel));
+                    assert(std::bit_cast<float>(*m.Read(channel)) == original * (1.f - darkness));
+                    if (darkness == 0.f)
+                        assert(*m.Read(channel) == before.at(channel));
+                }
+                assert(*m.Read(panes[i]+0x134) == before.at(panes[i]+0x134));
+            }
+            hook.End(m);
+            assert(m.words == before);
+        }
+    }
     // Test each control independently, including the two endpoints and widescreen.
     B::Apply({});
     for (bool wide : {false, true}) for (float height : {.5f, .7f, 1.f})
@@ -2251,11 +2271,11 @@ void BannerChecks(){
             assert(m.words == before);
         }
     B::Apply(o);
-    MM3D::HudAdjustments::Options hud;hud.banner_darkness=.5f;hud.player.banner_y=24;MM3D::HudAdjustments::Apply(hud);
+    MM3D::HudAdjustments::Options hud;hud.banner_darkness=.68f;hud.player.banner_y=24;MM3D::HudAdjustments::Apply(hud);
     hook.Begin(m,layout,false);
     for(unsigned i=0;i<panes.size();++i) {
         const auto pane=panes[i];
-        assert(std::abs(std::bit_cast<float>(*m.Read(pane+0x128))-(i?.48f:.24f))<.0001f);
+        assert(std::abs(std::bit_cast<float>(*m.Read(pane+0x128))-.24f)<.0001f);
         assert(*m.Read(pane+0x134)==before.at(pane+0x134));
         const float offset=i?0.f:24.f;
         assert(std::abs(std::bit_cast<float>(*m.Read(pane+0xfc))-((i?120.f:66.f)*(1.f-1.5f)+offset))<.0001f);
@@ -7029,7 +7049,7 @@ void NotebookIntroductionChecks() {
     m.words[notebook + E::LastNativeNotice] = 0xffff;
     m.words[frame + E::SavedPlay] = play;
     m.words[C::Window] = box;
-    m.words[box + E::WindowPhase] = 7;
+    m.words[box + MM3D::MessageField::Phase] = 7;
     m.words[box + 0x3f4] = 0x2b5e;
     const auto processor = r;
     assert(record(lottery, lotteryFlag) == 0 && N::q.ids[0] == lotteryNotice);
@@ -7047,7 +7067,7 @@ void NotebookIntroductionChecks() {
     m.words[lotteryCall] = 0xebfaba41;
     m.words[lotteryCall + 4] = 0xe1a00004;
     assert(record(lottery, lotteryFlag) == N::owned && !N::q.count); // busy
-    m.words[box + E::WindowPhase] = 0;
+    m.words[box + MM3D::MessageField::Phase] = 0;
     m.words[notebook + E::LastNativeNotice] = 0;
     assert(record(lottery, lotteryFlag) == N::owned && !N::q.count); // native notice pending
     m.words[notebook + E::LastNativeNotice] = 0xffff;
@@ -7104,7 +7124,7 @@ void NotebookIntroductionChecks() {
     const auto afterDialogue = [&](U32 caller, U32 id, U32 flag, U32 line, U32 notice) {
         r = processor;
         m.words[frame + E::SavedReturn] = caller;
-        m.words[box + E::WindowPhase] = 7;
+        m.words[box + MM3D::MessageField::Phase] = 7;
         m.words[box + 0x3f4] = line;
         assert(record(id, flag) == 0);
         N::Handle(m, r, N::FinishEvents, 300);
@@ -7135,7 +7155,7 @@ void NotebookIntroductionChecks() {
     m.words[C::Schedule + 0xc] = jumpingEvents;
     m.words[jumpingEvents + 100 * 92 + 76] = 0x8120;
     m.words[rows + 26 * 76] = 0x7c020000;
-    m.words[box + E::WindowPhase] = 0;
+    m.words[box + MM3D::MessageField::Phase] = 0;
     m.words[box + 0x3f4] = 0;
     m.words[E::FishermanDispatch] = 0xeaf5e071;
     for (const U32 caller : E::ActorInitReturns) {
@@ -7858,22 +7878,25 @@ int main(int argc,char** argv) {
         m.words[pane+0x134]=std::bit_cast<U32>(.375f);
     }
     background_darkness=.5f;
+    inventory_background_y_offset=-8.25f;
     const auto bg_original=m.words;
     hook.Pass(m,manager,4);assert(hook.routed_background==bg);
     assert(m.words[bottom_bg+0x844]==0&&m.words[top_bg+0x844]==3);
     assert(m.words[top_bg+4+15*0x80]==bg&&m.words[top_bg+4+0x80]==screenshot);
     hook.Pass(m,manager,5);hook.Pass(m,manager,0);
     const auto bg_and_grid=m.words;
-    hook.Begin(m,bg);assert(f(left+0xec)==12&&f(left+0xfc)==30);
-    assert(f(right+0xec)==132&&f(right+0xfc)==30&&f(right+0xe0)==.75f);
+    hook.Begin(m,bg);assert(f(left+0xec)==12&&f(left+0xfc)==21.75f);
+    assert(f(right+0xec)==132&&f(right+0xfc)==21.75f&&f(right+0xe0)==.75f);
     for (auto pane : {left,right}) {
         for (U32 off : {0x128u,0x12cu,0x130u}) assert(f(pane+off)==.375f);
         assert(f(pane+0x134)==.375f);
     }
     hook.End(m);assert(m.words==bg_and_grid);
-    hook.Begin(m,bg);assert(f(left+0xec)==12&&f(left+0xfc)==30-240*.75f);
+    hook.Begin(m,bg);assert(f(left+0xec)==12&&f(left+0xfc)==21.75f-240*.75f);
     assert(f(left+0x128)==.375f && f(right+0x128)==.375f);
     hook.End(m);assert(m.words==bg_and_grid);
+    assert(background_pose.y.load()==30.f);
+    inventory_background_y_offset=0.f;
     background_darkness=0.f;
     // Closing Items can recycle its panel address for Map. Even with that
     // address submitted again, the shared brown backdrop must remain native.
@@ -8071,7 +8094,19 @@ int main(int argc,char** argv) {
     auto mgr=mm.Alloc(0x30),bot=mm.Alloc(0x848),up=mm.Alloc(0x848);
     mm.words[mgr+28]=bot;mm.words[mgr+20]=up;mm.Queue(bot,mi);
     mm.words[bot+4+6*0x80]=mc;mm.words[bot+0x804+6*4]=1;mm.words[bot+0x844]++;
+    auto mask_bg=mm.Layout("CommonBottomBg"), mask_edge=mm.Brown(mask_bg);
+    mm.words[mp+4]=mask_bg;
+    auto mask_bottom=mm.Alloc(0x848),mask_top=mm.Alloc(0x848);
+    mm.words[mgr+24]=mask_bottom;mm.words[mgr+8]=mask_top;
+    mm.Queue(mask_bottom,{mask_bg});mm.Queue(mask_top,{});
     mh.Capture(mm,mp);assert(mh.panel==ml&&mh.icons[23]==mi.back());
+    background_enabled=true;
+    inventory_background_y_offset=-8.25f;
+    mh.Pass(mm,mgr,4);
+    assert(mh.routed_background==mask_bg);
+    mh.Pass(mm,mgr,0);mh.Begin(mm,mask_bg);
+    assert(std::bit_cast<float>(mm.words[mask_edge+0xfc])==background_pose.y.load()-8.25f);
+    mh.End(mm);
     x=10;y=20;scale=.5f;mh.Pass(mm,mgr,5);
     assert(status==2&&routed_icons==24&&mm.words[up+0x844]==26&&mm.words[bot+0x844]==1);
     auto mask_routed=mm.words;mh.Begin(mm,ml);
@@ -8085,6 +8120,7 @@ int main(int argc,char** argv) {
         mh.Begin(mm,layout);assert(std::abs(std::bit_cast<float>(mm.words[layout+8+0xec])-84.2f)<.001f);
         mh.End(mm);assert(mm.words==mask_routed);
     }
+    inventory_background_y_offset=0.f;
     // A missing 24th icon rejects capture rather than leaving a partial page.
     mm.words[mp+0xd0+23*4]=0;mh.Capture(mm,mp);assert(!mh.panel);
 
@@ -8115,13 +8151,14 @@ int main(int argc,char** argv) {
     gh.CaptureGear(gm,gp);assert(gh.gear&&gh.panel==gl&&gh.background==gbg);
     const auto gear_original=gm.words;
     MM3D::GearMenu::enabled=false;gh.Pass(gm,gmanager,4);gh.Pass(gm,gmanager,5);assert(gm.words==gear_original);
+    inventory_background_y_offset=6.5f;
     MM3D::GearMenu::enabled=true;gh.Pass(gm,gmanager,4);gh.Pass(gm,gmanager,5);
     assert(gh.routed_background==gbg&&gm.words[g3+0x844]==2&&gm.words[g4+0x844]==0);
     assert(gm.words[g0+0x844]==0&&gm.words[g1+0x844]==26&&gh.background_pass==1);
     auto before_bg=gm.words;gh.Pass(gm,gmanager,1);
     for(unsigned draw=0;draw<26;++draw) {
         gh.Begin(gm,gbg);
-        assert(std::bit_cast<float>(gm.words[gright+0xfc])==background_pose.y.load()-(draw%2?240*background_pose.scale.load():0.f));
+        assert(std::bit_cast<float>(gm.words[gright+0xfc])==background_pose.y.load()+6.5f-(draw%2?240*background_pose.scale.load():0.f));
         if(draw>=24)assert(std::bit_cast<float>(gm.words[gright+0xec])==background_pose.x.load());
         if(draw<24)assert(gm.words[gright+0x128]==0);
         gh.End(gm);assert(gm.words==before_bg);
@@ -8134,6 +8171,7 @@ int main(int argc,char** argv) {
         assert(std::abs(gh.frame_background.x-(std::clamp(background_pose.x.load(),-400.f,400.f)-600))<.001f);
         gh=saved_hook;gm.words=before_bg;
     }
+    inventory_background_y_offset=0.f;
     gh.pass=5; // Inspect the already-routed bottom emission without submitting twice.
     auto gear_routed=gm.words;gh.Begin(gm,gl);assert(gm.words[gb[1]+0xd4]==14);
     gh.End(gm);assert(gm.words==gear_routed);

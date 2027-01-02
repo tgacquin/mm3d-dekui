@@ -36,6 +36,7 @@ inline constexpr Option ClassicOptions[] = {
     {&Settings::classic_boss_warps, false},
     {&Settings::classic_stray_fairies, true},
     {&Settings::classic_deku_palace, false},
+    {&Settings::classic_deku_shrine, false},
     {&Settings::classic_well, false},
     {&Settings::classic_goron_elder, true},
     {&Settings::classic_anju_kafei, false},
@@ -60,8 +61,7 @@ inline void Apply(Settings& settings, Style style, Availability support) {
         settings.*option.setting = Enabled(option, style, support);
 }
 
-// Only four Project Restoration settings belong to the QOL tab. Applying
-// the entire Project preset would also clear the player's Classic choices.
+// Reset only QOL settings. Preserve preferences hidden by Classic overrides.
 inline void ResetQol(Settings& settings) {
     namespace PR = ProjectRestoration;
     const Settings defaults{};
@@ -70,6 +70,8 @@ inline void ResetQol(Settings& settings) {
     settings.fast_target_recenter = defaults.fast_target_recenter;
     settings.disable_low_health_beep = defaults.disable_low_health_beep;
     settings.disable_tatl_reminders = defaults.disable_tatl_reminders;
+    if (!settings.classic_saving)
+        settings.restoration_save_prompt = defaults.restoration_save_prompt;
     if (!settings.disable_bomber_rumors)
         settings.disable_bomber_approach = defaults.disable_bomber_approach;
     for (auto feature : {PR::Elegy, PR::Soaring, PR::Notebook, PR::Hints})

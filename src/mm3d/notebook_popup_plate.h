@@ -7,6 +7,7 @@
 #include "mm3d/message_layout.h"
 #include "mm3d/notebook_popup_paper.h"
 #include "mm3d/notebook_popups.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookPopups {
 
@@ -73,9 +74,9 @@ template <class Memory, class Edits>
 void CapturePlate(Memory& guest, Edits& edits, U window, T now, std::uint64_t frame,
                   unsigned epoch) {
     if (!displayed.id || displayed.box != window ||
-        !displayed.Matches(window, guest.Read(window + 0x444).value_or(0),
-                           guest.Read(window + 0x3f4).value_or(0),
-                           guest.Read(window + 0x3dc).value_or(0)))
+        !displayed.Matches(window, guest.Read(window + MessageField::Game).value_or(0),
+                           guest.Read(window + MessageField::Id).value_or(0),
+                           guest.Read(window + MessageField::Phase).value_or(0)))
         return;
     if (q.current == displayed.id)
         ObserveWindow(now);
@@ -85,7 +86,7 @@ void CapturePlate(Memory& guest, Edits& edits, U window, T now, std::uint64_t fr
     const auto& pane = bg.front();
     NeutralizePlateAlpha(guest, edits, pane.source[2]);
     const U node = pane.source[1];
-    for (U addr = node + 0x128; addr < node + 0x134; addr += 4) {
+    for (U addr = node + PaneField::Red; addr < node + PaneField::Alpha; addr += 4) {
         if (auto was = guest.Read(addr)) {
             edits.push_back({addr, *was, 0x3f800000});
             guest.Write(addr, 0x3f800000);

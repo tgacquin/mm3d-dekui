@@ -19,6 +19,7 @@
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "common/hash.h"
 #include "mm3d/control_swap.h"
+#include "mm3d/classic_deku_shrine.h"
 #include "mm3d/trace.h"
 #include "mm3d/diagnostics.h"
 #include "mm3d/camera_midpoint.h"
@@ -1181,11 +1182,24 @@ void PicaCore::DrawArrays(bool is_indexed) {
         vs_setup.uniforms_dirty = true;
     };
     if (snap_mask) set_snap(0);
+    MM3D::ClassicDekuShrine::FlameCrop flames;
+    const auto& textures = regs.internal.texturing;
+    const bool crop_flames = is_indexed && regs.internal.pipeline.num_vertices == 96 &&
+                             textures.texture0.width == 32 && textures.texture0.height == 64 &&
+                             textures.main_config.texture0_enable && textures.main_config.texture1_enable &&
+                             textures.main_config.texture2_enable && MM3D::ClassicDekuShrine::enabled &&
+                             flames.Begin(vs_setup.uniforms.f);
+    if (crop_flames)
+        vs_setup.uniforms_dirty = true;
     // Keep the original index source available after CPU vertex processing.
     indexed_draw = is_indexed;
     SCOPE_EXIT({
         indexed_draw = false;
         if (snap_mask) set_snap(1);
+        if (crop_flames) {
+            flames.End(vs_setup.uniforms.f);
+            vs_setup.uniforms_dirty = true;
+        }
     });
     boss_title_draw = ReadBossTitleDraw();
     const bool cpu_interpolation = !boss_title_draw.card && MM3D::CameraMidpoint::ReplayEnabled() &&

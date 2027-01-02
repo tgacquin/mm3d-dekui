@@ -2,7 +2,9 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/menu_memory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MenuBackdrop {
 
@@ -123,8 +125,8 @@ struct Hook {
         if (!Pointer(ctx, 20))
             return 0;
         auto ui = memory.Read(ctx + 4);
-        auto g = ui && Pointer(*ui, 0x170) ? memory.Read(*ui + 0x16c) : std::nullopt;
-        return g && Pointer(*g, 0x11030) && Byte(memory, *g + 0x13d) == 4 ? *g : 0;
+        auto g = ui && Pointer(*ui, 0x170) ? memory.Read(*ui + UiField::Game) : std::nullopt;
+        return g && Pointer(*g, 0x11030) && Byte(memory, *g + PlayField::StateHighByte) == 4 ? *g : 0;
     }
 
     // Both direct openings and last-page recall set the real destination here
@@ -255,9 +257,10 @@ struct Hook {
 
     template <class Memory>
     static bool Page(Memory& memory, U32 p) {
-        return Pointer(p, 0x794) && ((memory.Read(0x656b0c) == p && memory.Read(p) == GearVtable) ||
-                                     (memory.Read(0x656b14) == p && memory.Read(p) == MapVtable &&
-                                      Byte(memory, p + 0x78e) == 0));
+        return Pointer(p, 0x794) &&
+               ((memory.Read(GuestAddress::GearPagePointer) == p && memory.Read(p) == GearVtable) ||
+                (memory.Read(GuestAddress::MapPagePointer) == p && memory.Read(p) == MapVtable &&
+                 Byte(memory, p + 0x78e) == 0));
     }
 
     template <class Memory>
@@ -308,14 +311,15 @@ struct Hook {
         p.layout = *l;
         p.textures = memory.Read(g + 0x11018).value_or(0);
         // Exact native tree: all -> left/right eye -> captured-scene picture.
-        auto list = memory.Read(*l + 8 + 0x14);
-        if (!list || !Pointer(*list) || memory.Read(*l + 8 + 0x18) != 1)
+        auto list = memory.Read(*l + PaneField::RootOffset + PaneField::Children);
+        if (!list || !Pointer(*list) ||
+            memory.Read(*l + PaneField::RootOffset + PaneField::ChildCount) != 1)
             return {};
         auto all = memory.Read(*list);
         if (!all || !NativeInventory::Named(memory, *all, "all"))
             return {};
-        auto groups = memory.Read(*all + 0x14);
-        if (!groups || !Pointer(*groups, 8) || memory.Read(*all + 0x18) != 2)
+        auto groups = memory.Read(*all + PaneField::Children);
+        if (!groups || !Pointer(*groups, 8) || memory.Read(*all + PaneField::ChildCount) != 2)
             return {};
         for (unsigned i = 0; i < 2; ++i) {
             auto group = memory.Read(*groups + i * 4);
@@ -328,8 +332,8 @@ struct Hook {
                 eye = 1;
             else
                 return {};
-            auto children = memory.Read(*group + 0x14);
-            if (!children || !Pointer(*children) || memory.Read(*group + 0x18) != 1)
+            auto children = memory.Read(*group + PaneField::Children);
+            if (!children || !Pointer(*children) || memory.Read(*group + PaneField::ChildCount) != 1)
                 return {};
             auto pane = memory.Read(*children);
             if (!pane || !NativeInventory::Named(memory, *pane,
@@ -379,9 +383,9 @@ struct Hook {
     template <class Memory>
     void Release(Memory& memory) {
         if (owner && Game(memory, owner) == game && memory.Read(owner + 8) == page) {
-            auto flags = memory.Read(game + 0xaac);
+            auto flags = memory.Read(game + PlayField::PauseWord);
             if (flags && (*flags & 0xffff) == 3)
-                memory.Write(game + 0xaac, *flags & ~2u);
+                memory.Write(game + PlayField::PauseWord, *flags & ~2u);
         }
         owner = game = page = 0;
     }
@@ -429,7 +433,7 @@ struct Hook {
             !HasRetainedCapture() && owner == ScreenContext && game == regs[7] && page == regs[4] &&
             regs[0] == game + 0x11010 && memory.Read(ScreenContext + 8) == page &&
             memory.Read(page) == GearVtable && Game(memory, ScreenContext) == game &&
-            (memory.Read(game + 0xaac).value_or(0) & 0xffff) == 3 && Active(memory);
+            (memory.Read(game + PlayField::PauseWord).value_or(0) & 0xffff) == 3 && Active(memory);
         if (retain) {
             std::array<U32, 7> snapshot{};
             bool valid = true;
@@ -562,9 +566,8 @@ struct Hook {
         Release(memory);
         regs[4] = regs[0]; // original MOV r4,r0, after native PUSH saved the caller's LR
         const U32 g = Game(memory, regs[1]);
-        if (g && regs[1] == ScreenContext && Enabled() &&
-            memory.Read(ScreenContext + 8) == regs[0] && memory.Read(0x656b14) == regs[0] &&
-            memory.Read(regs[0]) == MapVtable &&
+        if (g && regs[1] == ScreenContext && Enabled() && memory.Read(ScreenContext + 8) == regs[0] &&
+            memory.Read(GuestAddress::MapPagePointer) == regs[0] && memory.Read(regs[0]) == MapVtable &&
             (memory.Read(regs[0] + 0x78c).value_or(0) & 0xffff00) == 0x100) {
             // The first gameplay draw still has the overworld page's map
             // origin and old HUD alpha. This can also follow a tab handoff.
@@ -605,8 +608,8 @@ struct Hook {
         for (unsigned i = entries[0].size(); i > 0; --i)
             memory.Write(*queue + 4 + i * 4, entries[0][i - 1]);
         memory.Write(*queue + 4, picture->layout);
-        memory.Write(*queue + 0x804, U32(entries[0].size() + 1));
-        memory.Write(*queue + 0x844, *memory.Read(*queue + 0x844) + 1);
+        memory.Write(DrawQueue::Count(*queue, 0), U32(entries[0].size() + 1));
+        memory.Write(*queue + DrawQueue::Total, *memory.Read(*queue + DrawQueue::Total) + 1);
     }
 };
 }

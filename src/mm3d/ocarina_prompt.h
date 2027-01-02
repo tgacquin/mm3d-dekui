@@ -7,6 +7,7 @@
 #include "mm3d/file_name_outline.h"
 #include "mm3d/ocarina_vignette.h"
 #include "mm3d/ocarina_input.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::OcarinaPrompt {
 
@@ -111,7 +112,7 @@ struct Hook {
             if (!w)
                 continue;
             if (Named(memory, *w, "btn_quit_g") || Named(memory, *w, "btn_music_g")) {
-                auto a = memory.Read(*w + 0x134), flags = memory.Read(*w + 0xd4);
+                auto a = memory.Read(*w + PaneField::Alpha), flags = memory.Read(*w + PaneField::Flags);
                 if (!a || !flags)
                     return false;
                 const float alpha = std::bit_cast<float>(*a);
@@ -120,7 +121,7 @@ struct Hook {
                 native_alpha = std::min(native_alpha, (*flags & 1) ? alpha : 0.f);
                 ++buttons;
             }
-            auto geo = memory.Read(*w + 0x28);
+            auto geo = memory.Read(*w + PaneField::Geometry);
             if (!geo || !Pointer(*geo, 0x14))
                 continue;
             auto kind = memory.Read(*geo + 4);
@@ -187,12 +188,13 @@ struct Hook {
         if (!candidate)
             return;
         status = 1;
-        if (!Templates(memory, candidate) || to[15].size() >= 32)
+        if (!Templates(memory, candidate) || to[DrawQueue::LastPriority].size() >= 32)
             return;
         if (list) {
             const auto all = scratch.Child(memory, list + 8, "all"),
                        music = scratch.Child(memory, all, "btn_music_g");
-            const auto alpha = memory.Read(music + 0x134), flags = memory.Read(music + 0xd4);
+            const auto alpha = memory.Read(music + PaneField::Alpha),
+                       flags = memory.Read(music + PaneField::Flags);
             if (!alpha || !flags)
                 return;
             const float a = std::bit_cast<float>(*alpha);
@@ -221,8 +223,9 @@ struct Hook {
         for (const auto& bucket : to)
             if (std::find(bucket.begin(), bucket.end(), candidate) != bucket.end())
                 return;
-        const U32 at = *top + 4 + 15 * 0x80 + U32(to[15].size()) * 4;
-        auto total = memory.Read(*top + 0x844);
+        const U32 at =
+            DrawQueue::Entry(*top, DrawQueue::LastPriority, U32(to[DrawQueue::LastPriority].size()));
+        auto total = memory.Read(*top + DrawQueue::Total);
         if (!total || !memory.Read(at))
             return;
         panel = candidate;
@@ -231,8 +234,9 @@ struct Hook {
             displayed_alpha = 0;
         }
         memory.Write(at, panel);
-        memory.Write(*top + 0x804 + 15 * 4, U32(to[15].size() + 1));
-        memory.Write(*top + 0x844, *total + 1);
+        memory.Write(DrawQueue::Count(*top, DrawQueue::LastPriority),
+                     U32(to[DrawQueue::LastPriority].size() + 1));
+        memory.Write(*top + DrawQueue::Total, *total + 1);
         status = 2;
     }
 
@@ -248,16 +252,16 @@ struct Hook {
         const bool flat = single && !single->label.empty();
         if (single && !flat && !single->arrow_texture)
             return root;
-        auto flags = memory.Read(root + 0xd4);
+        auto flags = memory.Read(root + PaneField::Flags);
         if (!flags)
             return root;
         if (!map_mode && !single && !pair) {
-            frame.writes.push_back({root + 0xd4, *flags, *flags & ~1u});
-            memory.Write(root + 0xd4, *flags & ~1u);
+            frame.writes.push_back({root + PaneField::Flags, *flags, *flags & ~PaneField::Visible});
+            memory.Write(root + PaneField::Flags, *flags & ~PaneField::Visible);
         }
         const bool instrument = !map_mode && !single && !pair;
         const U32 corner_texture = instrument ? Parts(memory, 6) : 0;
-        constexpr U32 CornerNode = 0x2400, CornerGeo = CornerNode + 0x140, MaxSize = 0x25c0;
+        constexpr U32 CornerNode = 0x2400, CornerGeo = CornerNode + PaneField::Size, MaxSize = 0x25c0;
         const bool backdrop = pair && pair->backdrop_opacity > 0.f;
         const U32 Size = (corner_texture || backdrop) ? MaxSize : CornerNode;
         if (sp < 0x104000 || (sp & 7))
@@ -295,10 +299,10 @@ struct Hook {
         for (U32 at = base - Size; at < sp; at += 4)
             if (!memory.Read(at))
                 return root;
-        auto ig = memory.Read(icon + 0x28), tg = memory.Read(text + 0x28);
+        auto ig = memory.Read(icon + PaneField::Geometry), tg = memory.Read(text + PaneField::Geometry);
         if (!ig || !tg)
             return root;
-        auto font = memory.Read(*tg + 0x28);
+        auto font = memory.Read(*tg + TextField::Font);
         if (!font || !Pointer(*font, 0x14))
             return root;
         const std::array<std::string_view, 2> labels =
@@ -355,28 +359,28 @@ struct Hook {
             return true;
         };
         const auto node = [&](U32 at, U32 geo, float px, float py, float factor) {
-            put(at + 0x14, 0);
-            put(at + 0x18, 0);
-            put(at + 0x20, 0);
-            put(at + 0x24, 0xffff);
-            put(at + 0x28, geo);
-            put(at + 0xd4, 15);
+            put(at + PaneField::Children, 0);
+            put(at + PaneField::ChildCount, 0);
+            put(at + PaneField::ChildLayout, 0);
+            put(at + PaneField::ChildGroup, 0xffff);
+            put(at + PaneField::Geometry, geo);
+            put(at + PaneField::Flags, 15);
             put(at + 0xdc, words[(at + 0xdc) / 4] & ~0xff00u);
             for (unsigned i = 0; i < 8; ++i)
-                number(at + 0xe0 + 4 * i, (i == 0 || i == 5) ? factor : 0);
-            number(at + 0xec, px);
-            number(at + 0xfc, py);
+                number(at + PaneField::XX + 4 * i, (i == 0 || i == 5) ? factor : 0);
+            number(at + PaneField::TranslateX, px);
+            number(at + PaneField::TranslateY, py);
             for (unsigned i = 0; i < 6; ++i)
-                number(at + 0x110 + 4 * i, (i == 0 || i == 4) ? 1 : 0);
+                number(at + PaneField::UvTransform + 4 * i, (i == 0 || i == 4) ? 1 : 0);
             for (unsigned i = 0; i < 3; ++i)
-                number(at + 0x128 + 4 * i, 1);
-            number(at + 0x134, alpha);
+                number(at + PaneField::Red + 4 * i, 1);
+            number(at + PaneField::Alpha, alpha);
         };
-        if (!copy(0, root, 0x140))
+        if (!copy(0, root, PaneField::Size))
             return root;
         node(0, 0, 0, 0, 1);
-        put(0x14, base + 0x140);
-        put(0x18, single ? (flat ? 5 : 7) : (map_mode || pair) ? 9 : 8);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, single ? (flat ? 5 : 7) : (map_mode || pair) ? 9 : 8);
         if (single)
             put(flat ? 0x150 : 0x158, root);
         else if (map_mode || pair)
@@ -390,50 +394,54 @@ struct Hook {
         const bool icon_on_right = !single || flat;
         if (backdrop) {
             // The last child draws behind both the wrapped photo and the two prompt rows.
-            if (!copy(CornerNode, icon, 0x140) || !copy(CornerGeo, *ig, 0x7c))
+            if (!copy(CornerNode, icon, PaneField::Size) || !copy(CornerGeo, *ig, RectField::Size))
                 return root;
             put(0x164, base + CornerNode);
-            put(0x18, 10);
+            put(PaneField::ChildCount, 10);
             const float half_width = wide ? 240.f * 16.f / 9.f / 2.f : 200.f;
             node(CornerNode, base + CornerGeo, 200.f - half_width, 0, 1);
             for (unsigned c = 0; c < 3; ++c)
-                number(CornerNode + 0x128 + 4 * c, 0);
-            number(CornerNode + 0x134, alpha * pair->backdrop_opacity);
+                number(CornerNode + PaneField::Red + 4 * c, 0);
+            number(CornerNode + PaneField::Alpha, alpha * pair->backdrop_opacity);
             put(CornerGeo + 0xc, 0x100);
             put(CornerGeo + 0x10, 0);
             put(CornerGeo + 0x38, 0);
             for (U32 at : {0x14u, 0x18u, 0x1cu})
                 number(CornerGeo + at, 0);
-            number(CornerGeo + 0x20, 2 * half_width);
-            number(CornerGeo + 0x24, 240);
+            number(CornerGeo + RectField::Width, 2 * half_width);
+            number(CornerGeo + RectField::Height, 240);
             for (unsigned c = 0; c < 16; ++c)
                 number(CornerGeo + 0x3c + 4 * c, 1);
         }
         if (corner_texture) {
-            if (!copy(CornerNode, icon, 0x140) || !copy(CornerGeo, *ig, 0x7c))
+            if (!copy(CornerNode, icon, PaneField::Size) || !copy(CornerGeo, *ig, RectField::Size))
                 return root;
             // Native traversal is back-to-front. The last child sits under both rows.
             put(0x160, base + CornerNode);
-            put(0x18, 9);
+            put(PaneField::ChildCount, 9);
             const float screen_right = wide ? 200.f + 240.f * 16 / 9 / 2 : 400.f;
             node(CornerNode, base + CornerGeo, screen_right - OcarinaVignette::Width,
                  240 - OcarinaVignette::Height, 1);
             put(CornerGeo + 4, (words[(CornerGeo + 4) / 4] & 0xffff0000u) | 6);
-            OcarinaVignette::SetGeometry(CornerGeo, corner_texture, OcarinaVignette::UV, put,
-                                         number);
+            OcarinaVignette::SetGeometry(CornerGeo, corner_texture, OcarinaVignette::UV, put, number);
         }
+        // Each row owns a foreground icon, text and glyph records. The
+        // shadow copies live after both rows so we can transform them
+        // together without changing the game's front-to-back draw order.
         for (unsigned row = 0; row < (single ? 1u : 2u); ++row) {
-            const U32 offset = 0x180 + row * 0xa00, igoff = offset + 0x140, txt = offset + 0x1c0,
-                      tgoff = offset + 0x300, records = offset + 0x610;
-            if (!copy(offset, icon, 0x140) || !copy(igoff, *ig, 0x7c) || !copy(txt, text, 0x140) ||
-                !copy(tgoff, *tg, 0x30c))
+            const U32 offset = 0x180 + row * 0xa00, icon_geometry = offset + PaneField::Size,
+                      text_pane = offset + 0x1c0, text_geometry = offset + 0x300,
+                      records = offset + 0x610;
+            if (!copy(offset, icon, PaneField::Size) || !copy(icon_geometry, *ig, RectField::Size) ||
+                !copy(text_pane, text, PaneField::Size) || !copy(text_geometry, *tg, TextField::Size))
                 return root;
-            const U32 shadow = 0x1600 + row * 0x500, shadow_geo = shadow + 0x140;
-            const U32 icon_shadow = 0x2000 + row * 0x1c0, icon_shadow_geo = icon_shadow + 0x140;
+            const U32 shadow = 0x1600 + row * 0x500, shadow_geo = shadow + PaneField::Size;
+            const U32 icon_shadow = 0x2000 + row * 0x1c0,
+                      icon_shadow_geo = icon_shadow + PaneField::Size;
             // Native emission uses front-first ordering for these equal-depth
             // panes. Foregrounds must precede their shadow copies.
-            put(0x140 + row * 16, base + offset);
-            put(0x144 + row * 16, base + txt);
+            put(PaneField::Size + row * 16, base + offset);
+            put(0x144 + row * 16, base + text_pane);
             put(0x148 + row * 16, base + icon_shadow);
             put(0x14c + row * 16, base + shadow);
             const float cy = 228 + dy -
@@ -448,86 +456,86 @@ struct Hook {
                                  : single && !flat ? left + (36 - width * font_scale) * .5f * s
                                                    : left + (icon_width + 4) * s;
             const float text_y = single && !flat ? cy + 14 * s : cy - 6 * s;
-            node(offset, base + igoff, icon_x, cy - 8 * is * s, s * is);
-            put(igoff + 4, (words[(igoff + 4) / 4] & 0xffff0000u) | 6);
-            put(igoff + 0xc, 0x00010101);
-            put(igoff + 0x10, texture);
+            node(offset, base + icon_geometry, icon_x, cy - 8 * is * s, s * is);
+            put(icon_geometry + 4, (words[(icon_geometry + 4) / 4] & 0xffff0000u) | 6);
+            put(icon_geometry + 0xc, 0x00010101);
+            put(icon_geometry + 0x10, texture);
             for (U32 at : {0x14u, 0x18u, 0x1cu})
-                number(igoff + at, 0);
-            number(igoff + 0x20, 16);
-            number(igoff + 0x24, 16);
+                number(icon_geometry + at, 0);
+            number(icon_geometry + RectField::Width, 16);
+            number(icon_geometry + RectField::Height, 16);
             // Localized parts.ctxb: START208,0,16x16; B128,0,16x16.
-            number(igoff + 0x28, float(pair       ? pair->buttons[row]
-                                       : single   ? (flat              ? single->button_u
-                                                     : single->reverse ? 176
-                                                                       : 192)
-                                       : row      ? 128
-                                       : map_mode ? 96
-                                                  : 208) /
-                                     256);
-            number(igoff + 0x2c, single && flat                ? float(single->button_v) / 128
-                                 : map_mode && !single && !row ? 16.f / 128.f
-                                                               : 0.f);
-            number(igoff + 0x30, 16.f / 256);
-            number(igoff + 0x34, 16.f / 128);
-            put(igoff + 0x38, 0);
+            number(icon_geometry + RectField::U, float(pair       ? pair->buttons[row]
+                                                       : single   ? (flat              ? single->button_u
+                                                                     : single->reverse ? 176
+                                                                                       : 192)
+                                                       : row      ? 128
+                                                       : map_mode ? 96
+                                                                  : 208) /
+                                                     256);
+            number(icon_geometry + RectField::V, single && flat ? float(single->button_v) / 128
+                                                 : map_mode && !single && !row ? 16.f / 128.f
+                                                                               : 0.f);
+            number(icon_geometry + RectField::UWidth, 16.f / 256);
+            number(icon_geometry + RectField::VHeight, 16.f / 128);
+            put(icon_geometry + 0x38, 0);
             for (unsigned i = 0; i < 16; ++i)
-                number(igoff + 0x3c + 4 * i, 1);
-            node(txt, base + tgoff, text_x, text_y, s * font_scale);
-            number(tgoff + 0x34, 0);
-            number(tgoff + 0x38, 0);
-            put(tgoff + 0x118, words[(tgoff + 0x118) / 4] & ~0xff00u);
-            put(tgoff + 0x2fc, base + records);
-            for (U32 at : {0x300u, 0x304u, 0x308u})
-                put(tgoff + at, glyphs[row].size());
+                number(icon_geometry + 0x3c + 4 * i, 1);
+            node(text_pane, base + text_geometry, text_x, text_y, s * font_scale);
+            number(text_geometry + 0x34, 0);
+            number(text_geometry + 0x38, 0);
+            put(text_geometry + 0x118, words[(text_geometry + 0x118) / 4] & ~0xff00u);
+            put(text_geometry + TextField::Glyphs, base + records);
+            for (U32 at : {TextField::GlyphCount, TextField::MiddleCount, TextField::VisibleGlyphs})
+                put(text_geometry + at, glyphs[row].size());
             for (unsigned i = 0; i < glyphs[row].size(); ++i)
                 for (unsigned j = 0; j < 15; ++j)
-                    put(records + i * 60 + j * 4, glyphs[row][i].words[j]);
+                    put(records + i * TextField::GlyphBytes + j * 4, glyphs[row][i].words[j]);
             // Draw the same native glyphs in black behind the white label.
             // One native pixel down/right; offset and opacity follow the group.
-            for (U32 i = 0; i < 0x140; i += 4)
-                put(shadow + i, words[(txt + i) / 4]);
-            for (U32 i = 0; i < 0x30c; i += 4)
-                put(shadow_geo + i, words[(tgoff + i) / 4]);
+            for (U32 i = 0; i < PaneField::Size; i += 4)
+                put(shadow + i, words[(text_pane + i) / 4]);
+            for (U32 i = 0; i < TextField::Size; i += 4)
+                put(shadow_geo + i, words[(text_geometry + i) / 4]);
             node(shadow, base + shadow_geo, text_x + s, text_y + s, s * font_scale);
             for (U32 i = 0; i < 3; ++i)
-                number(shadow + 0x128 + 4 * i, 0);
-            number(shadow + 0x134, alpha * .8f);
+                number(shadow + PaneField::Red + 4 * i, 0);
+            number(shadow + PaneField::Alpha, alpha * .8f);
             if (outlined_label)
-                put(shadow + 0xd4, 0);
-            for (U32 i = 0; i < 0x140; i += 4)
+                put(shadow + PaneField::Flags, 0);
+            for (U32 i = 0; i < PaneField::Size; i += 4)
                 put(icon_shadow + i, words[(offset + i) / 4]);
-            for (U32 i = 0; i < 0x7c; i += 4)
-                put(icon_shadow_geo + i, words[(igoff + i) / 4]);
+            for (U32 i = 0; i < RectField::Size; i += 4)
+                put(icon_shadow_geo + i, words[(icon_geometry + i) / 4]);
             node(icon_shadow, base + icon_shadow_geo, icon_x + s * is, cy - 7 * is * s, s * is);
             for (U32 i = 0; i < 3; ++i)
-                number(icon_shadow + 0x128 + 4 * i, 0);
-            number(icon_shadow + 0x134, alpha * .8f);
+                number(icon_shadow + PaneField::Red + 4 * i, 0);
+            number(icon_shadow + PaneField::Alpha, alpha * .8f);
         }
         if (single && !flat) {
             // menu_common_parts00 (resource8): native right arrow432,104,16x24,
             // used by UpHintMenu and CursorEventCharSeal. Keep its aspect ratio.
-            constexpr U32 arrow = 0xb80, geo = arrow + 0x140, shadow = 0xd40,
-                          shadow_geo = shadow + 0x140;
-            for (U32 i = 0; i < 0x140; i += 4)
+            constexpr U32 arrow = 0xb80, geo = arrow + PaneField::Size, shadow = 0xd40,
+                          shadow_geo = shadow + PaneField::Size;
+            for (U32 i = 0; i < PaneField::Size; i += 4)
                 put(arrow + i, words[(0x180 + i) / 4]);
-            for (U32 i = 0; i < 0x7c; i += 4)
+            for (U32 i = 0; i < RectField::Size; i += 4)
                 put(geo + i, words[(0x2c0 + i) / 4]);
             node(arrow, base + geo, left + 20 * s, 228 + dy - 30 * s, s);
             put(geo + 0x10, single->arrow_texture);
-            number(geo + 0x24, 24);
+            number(geo + RectField::Height, 24);
             number(geo + 0x28, 432.f / 512);
             number(geo + 0x2c, (single->reverse ? 80.f : 104.f) / 128);
             number(geo + 0x30, 16.f / 512);
             number(geo + 0x34, 24.f / 128);
-            for (U32 i = 0; i < 0x140; i += 4)
+            for (U32 i = 0; i < PaneField::Size; i += 4)
                 put(shadow + i, words[(arrow + i) / 4]);
-            for (U32 i = 0; i < 0x7c; i += 4)
+            for (U32 i = 0; i < RectField::Size; i += 4)
                 put(shadow_geo + i, words[(geo + i) / 4]);
             node(shadow, base + shadow_geo, left + 21 * s, 228 + dy - 29 * s, s);
             for (U32 i = 0; i < 3; ++i)
-                number(shadow + 0x128 + 4 * i, 0);
-            number(shadow + 0x134, alpha * .8f);
+                number(shadow + PaneField::Red + 4 * i, 0);
+            number(shadow + PaneField::Alpha, alpha * .8f);
             put(0x150, base + arrow);
             put(0x154, base + shadow);
             // Local adjustments are centered on each element, then carried by
@@ -546,17 +554,20 @@ struct Hook {
                     const auto get = [&](U32 field) {
                         return std::bit_cast<float>(words[(at + field) / 4]);
                     };
-                    number(at + 0xec,
-                           centers_x[i] + (get(0xec) - centers_x[i]) * p.scale + p.x * s);
-                    number(at + 0xfc,
-                           centers_y[i] + (get(0xfc) - centers_y[i]) * p.scale + p.y * s);
-                    number(at + 0xe0, get(0xe0) * p.scale);
-                    number(at + 0xf4, get(0xf4) * p.scale);
+                    number(at + PaneField::TranslateX,
+                           centers_x[i] + (get(PaneField::TranslateX) - centers_x[i]) * p.scale +
+                               p.x * s);
+                    number(at + PaneField::TranslateY,
+                           centers_y[i] + (get(PaneField::TranslateY) - centers_y[i]) * p.scale +
+                               p.y * s);
+                    number(at + PaneField::XX, get(PaneField::XX) * p.scale);
+                    number(at + PaneField::YY, get(PaneField::YY) * p.scale);
                     if (single->reverse) {
                         const float w = (i == 2 ? width * font_scale : 16.f) * s * p.scale;
                         // Mirror the arrangement, never the artwork or text.
                         const float shadow_shift = at == nodes[i][1] ? 2 * s * p.scale : 0;
-                        number(at + 0xec, 400 - get(0xec) - w + shadow_shift);
+                        number(at + PaneField::TranslateX,
+                               400 - get(PaneField::TranslateX) - w + shadow_shift);
                     }
                 }
             }
@@ -571,20 +582,23 @@ struct Hook {
             const auto get = [&](U32 at) { return std::bit_cast<float>(words[at / 4]); };
             for (unsigned row = 0; row < (single ? 1u : 2u); ++row) {
                 const U32 icon_at = 0x180 + row * 0xa00;
-                const float cx = get(icon_at + 0xec) + 8 * get(icon_at + 0xe0);
-                const float cy = get(icon_at + 0xfc) + 8 * get(icon_at + 0xf4);
+                const float cx =
+                    get(icon_at + PaneField::TranslateX) + 8 * get(icon_at + PaneField::XX);
+                const float cy =
+                    get(icon_at + PaneField::TranslateY) + 8 * get(icon_at + PaneField::YY);
                 for (const U32 at :
                      {icon_at, icon_at + 0x1c0, 0x2000 + row * 0x1c0, 0x1600 + row * 0x500}) {
                     const bool icon_pane = at == icon_at || at == 0x2000 + row * 0x1c0;
                     const float factor = icon_pane ? group.icon_scale : 1.f;
-                    const float px =
-                        icon_pane ? cx + (get(at + 0xec) - cx) * factor : get(at + 0xec);
-                    const float py =
-                        icon_pane ? cy + (get(at + 0xfc) - cy) * factor : get(at + 0xfc);
-                    number(at + 0xec, anchor_x + (px - anchor_x) * group.scale + group.x);
-                    number(at + 0xfc, 228 + (py - 228) * group.scale + group.y);
-                    number(at + 0xe0, get(at + 0xe0) * group.scale * factor);
-                    number(at + 0xf4, get(at + 0xf4) * group.scale * factor);
+                    const float px = icon_pane ? cx + (get(at + PaneField::TranslateX) - cx) * factor
+                                               : get(at + PaneField::TranslateX);
+                    const float py = icon_pane ? cy + (get(at + PaneField::TranslateY) - cy) * factor
+                                               : get(at + PaneField::TranslateY);
+                    number(at + PaneField::TranslateX,
+                           anchor_x + (px - anchor_x) * group.scale + group.x);
+                    number(at + PaneField::TranslateY, 228 + (py - 228) * group.scale + group.y);
+                    number(at + PaneField::XX, get(at + PaneField::XX) * group.scale * factor);
+                    number(at + PaneField::YY, get(at + PaneField::YY) * group.scale * factor);
                 }
             }
         }
@@ -597,10 +611,12 @@ struct Hook {
                     const auto get = [&](U32 off) {
                         return std::bit_cast<float>(words[(at + off) / 4]);
                     };
-                    number(at + 0xec, right + (get(0xec) - right) * p.scale + p.x);
-                    number(at + 0xfc, cy + (get(0xfc) - cy) * p.scale + p.y);
-                    number(at + 0xe0, get(0xe0) * p.scale);
-                    number(at + 0xf4, get(0xf4) * p.scale);
+                    number(at + PaneField::TranslateX,
+                           right + (get(PaneField::TranslateX) - right) * p.scale + p.x);
+                    number(at + PaneField::TranslateY,
+                           cy + (get(PaneField::TranslateY) - cy) * p.scale + p.y);
+                    number(at + PaneField::XX, get(PaneField::XX) * p.scale);
+                    number(at + PaneField::YY, get(PaneField::YY) * p.scale);
                 }
             }
         }
@@ -609,11 +625,10 @@ struct Hook {
             // scaling and shadows, to the keyboard foreground compositor.
             NameKeyboard::PromptBounds bounds{1e6f, 1e6f, -1e6f, -1e6f};
             const auto include = [&](U32 node, float x, float y, float w, float h) {
-                const auto get = [&](U32 at) {
-                    return std::bit_cast<float>(words[(node + at) / 4]);
-                };
-                const float sx = get(0xe0), sy = get(0xf4), px = get(0xec) + x * sx,
-                            py = get(0xfc) + y * sy;
+                const auto get = [&](U32 at) { return std::bit_cast<float>(words[(node + at) / 4]); };
+                const float sx = get(PaneField::XX), sy = get(PaneField::YY),
+                            px = get(PaneField::TranslateX) + x * sx,
+                            py = get(PaneField::TranslateY) + y * sy;
                 bounds.left = std::min(bounds.left, px);
                 bounds.top = std::min(bounds.top, py);
                 bounds.right = std::max(bounds.right, px + w * sx);
@@ -631,7 +646,7 @@ struct Hook {
             *pair->bounds = bounds;
         }
         if (pair && pair->fractional)
-            frame.prompt_panes.assign(words.begin() + 0x140 / 4, words.begin() + 0x160 / 4);
+            frame.prompt_panes.assign(words.begin() + PaneField::Size / 4, words.begin() + 0x160 / 4);
         for (U32 i = 0; i < Size / 4; ++i)
             frame.writes.push_back({base + i * 4, *memory.Read(base + i * 4), words[i]});
         for (auto w : frame.writes)

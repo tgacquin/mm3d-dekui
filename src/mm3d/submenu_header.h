@@ -5,6 +5,7 @@
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/fast_time.h"
 #include <mutex>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::SubmenuHeader {
 
@@ -155,7 +156,7 @@ struct ClockMotion {
                              : phase * tau);
         if (angle == 0)
             return;
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
         if (!Pointer(geo, 0x38) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
             return;
         // In the 24x24 cells the sun's rays meet at (12,13). The visible
@@ -173,10 +174,14 @@ struct ClockMotion {
         if (!(du > 0.f && dv > 0.f))
             return;
         // Use the drawn UV span, including the half-texel inset for linear filtering.
-        const float x = read(geo + 0x14) + read(geo + 0x20) * (art_u - read(geo + 0x28)) / du;
-        const float y = read(geo + 0x18) + read(geo + 0x24) * (art_v - read(geo + 0x2c)) / dv;
-        const float cx = read(pane + 0xec) + read(pane + 0xe0) * x + read(pane + 0xe4) * y;
-        const float cy = read(pane + 0xfc) + read(pane + 0xf0) * x + read(pane + 0xf4) * y;
+        const float x =
+            read(geo + RectField::X) + read(geo + RectField::Width) * (art_u - read(geo + 0x28)) / du;
+        const float y =
+            read(geo + RectField::Y) + read(geo + RectField::Height) * (art_v - read(geo + 0x2c)) / dv;
+        const float cx = read(pane + PaneField::TranslateX) + read(pane + PaneField::XX) * x +
+                         read(pane + PaneField::XY) * y;
+        const float cy = read(pane + PaneField::TranslateY) + read(pane + PaneField::YX) * x +
+                         read(pane + PaneField::YY) * y;
         const float c = std::cos(angle), s = std::sin(angle);
         std::vector<U32> seen;
         std::vector<NativeInventory::Hook::Write> writes;
@@ -196,22 +201,22 @@ std::optional<float> PlateBottom(Memory& memory, NativeInventory::U32 layout) {
     using namespace NativeInventory;
     const U32 all = VisiblePath(memory, layout + 8, {"all"});
     const U32 pane = VisiblePath(memory, all, {"menu_title_base"});
-    if (!pane || !memory.Read(pane + 0x134).value_or(0))
+    if (!pane || !memory.Read(pane + PaneField::Alpha).value_or(0))
         return {};
-    const U32 geo = memory.Read(pane + 0x28).value_or(0);
+    const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
     if (!Pointer(geo, 0x28))
         return {};
     const auto read = [&](U32 at) {
         return std::bit_cast<float>(memory.Read(at).value_or(0x7fc00000));
     };
-    float y = read(pane + 0xfc), height = read(geo + 0x24);
+    float y = read(pane + PaneField::TranslateY), height = read(geo + RectField::Height);
     if (active.load()) {
         std::scoped_lock lock(settings_mutex);
-        y += read(all + 0xf4) * (desired.y - installed.y);
+        y += read(all + PaneField::YY) * (desired.y - installed.y);
         if (desired.height != installed.height)
             height = desired.height;
     }
-    const float bottom = y + read(pane + 0xf4) * (read(geo + 0x18) + height);
+    const float bottom = y + read(pane + PaneField::YY) * (read(geo + RectField::Y) + height);
     return std::isfinite(bottom) ? std::optional<float>(bottom) : std::nullopt;
 }
 
@@ -253,7 +258,7 @@ void DrawBarShadow(Memory& memory, NativeInventory::Hook& hook) {
         hook.frames.empty() || hook.frames.back().empty() || !hook.CurrentPanel(memory))
         return;
     const U32 attach = VisiblePath(memory, hook.panel + 8, {"all", "right_item_set_l"});
-    const U32 strip = attach ? memory.Read(attach + 0x20).value_or(0) : 0;
+    const U32 strip = attach ? memory.Read(attach + PaneField::ChildLayout).value_or(0) : 0;
     if (!LayoutNamed(memory, strip, "ItemIconSet2"))
         return;
     const U32 group = VisiblePath(memory, strip + 8, {"all"});
@@ -273,15 +278,15 @@ void DrawBarShadow(Memory& memory, NativeInventory::Hook& hook) {
 
     // Native traversal draws the last child first. Preserve the relative order
     // of every button, icon and label, even if the strip has extra children.
-    const U32 list = memory.Read(group + 0x14).value_or(0);
-    const U32 count = memory.Read(group + 0x18).value_or(0);
+    const U32 list = memory.Read(group + PaneField::Children).value_or(0);
+    const U32 count = memory.Read(group + PaneField::ChildCount).value_or(0);
     if (count < 3 || count > 64 || !Pointer(list, count * 4))
         return;
     U32 pane = 0;
     std::vector<U32> order;
     for (U32 i = 0; i < count; ++i) {
         const U32 child = memory.Read(list + 4 * i).value_or(0);
-        if (!Pointer(child, 0x140))
+        if (!Pointer(child, PaneField::Size))
             return;
         if (Named(memory, child, "shadow_pane01"))
             pane = child;
@@ -291,28 +296,29 @@ void DrawBarShadow(Memory& memory, NativeInventory::Hook& hook) {
     if (!pane || order.size() + 3 != count)
         return;
     order.insert(order.end(), {pane, left, right});
-    const U32 geo = memory.Read(pane + 0x28).value_or(0);
-    if (!Pointer(geo, 0x7c) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 6)
+    const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
+    if (!Pointer(geo, RectField::Size) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 6)
         return;
 
     std::vector<Hook::Write> writes;
     for (U32 i = 0; i < count; ++i)
         if (!hook.Stage(memory, writes, list + i * 4, order[i]))
             return;
-    if (!hook.Stage(memory, writes, pane + 0xd4, memory.Read(pane + 0xd4).value_or(0) | 1))
+    if (!hook.Stage(memory, writes, pane + PaneField::Flags,
+                    memory.Read(pane + PaneField::Flags).value_or(0) | 1))
         return;
     const auto set = [&](U32 at, float v) {
         return hook.Stage(memory, writes, at, std::bit_cast<U32>(v));
     };
     // Rotate the native horizontal alpha ramp down the strip.
     const float height = rect.bottom - rect.top;
-    if (!set(geo + 0x14, 0) || !set(geo + 0x18, 0) ||
-        !set(geo + 0x20, 1) || !set(geo + 0x24, 1) ||
-        !set(geo + 0x28, shadow->u) || !set(geo + 0x30, shadow->span) ||
-        !set(pane + 0xe0, 0) || !set(pane + 0xe4, rect.left - rect.right) ||
-        !set(pane + 0xec, rect.right) || !set(pane + 0xf0, height) ||
-        !set(pane + 0xf4, 0) || !set(pane + 0xfc, rect.top) ||
-        !set(pane + 0x134, shadow->alpha))
+    if (!set(geo + RectField::X, 0) || !set(geo + RectField::Y, 0) || !set(geo + RectField::Width, 1) ||
+        !set(geo + RectField::Height, 1) || !set(geo + 0x28, shadow->u) ||
+        !set(geo + 0x30, shadow->span) || !set(pane + PaneField::XX, 0) ||
+        !set(pane + PaneField::XY, rect.left - rect.right) ||
+        !set(pane + PaneField::TranslateX, rect.right) || !set(pane + PaneField::YX, height) ||
+        !set(pane + PaneField::YY, 0) || !set(pane + PaneField::TranslateY, rect.top) ||
+        !set(pane + PaneField::Alpha, shadow->alpha))
         return;
     for (const auto& w : writes)
         memory.Write(w.address, w.after);
@@ -341,9 +347,9 @@ void Draw(Memory& memory, NativeInventory::Hook& hook, NativeInventory::U32 layo
     const auto scalar = [&](U32 at) {
         return std::bit_cast<float>(memory.Read(at).value_or(0x7fc00000u));
     };
-    const float px = scalar(all + 0xec), py = scalar(all + 0xfc);
-    const float xx = scalar(all + 0xe0), xy = scalar(all + 0xe4), yx = scalar(all + 0xf0),
-                yy = scalar(all + 0xf4);
+    const float px = scalar(all + PaneField::TranslateX), py = scalar(all + PaneField::TranslateY);
+    const float xx = scalar(all + PaneField::XX), xy = scalar(all + PaneField::XY),
+                yx = scalar(all + PaneField::YX), yy = scalar(all + PaneField::YY);
     std::vector<Hook::Write> writes;
     std::vector<U32> seen;
     const auto group = [&](U32 node, float ratio, float dx, float dy) {
@@ -361,7 +367,7 @@ void Draw(Memory& memory, NativeInventory::Hook& hook, NativeInventory::U32 layo
         const bool plate = Named(memory, node, "menu_title_base"),
                    shadow = Named(memory, node, "ber_shadow");
         if (plate || shadow) {
-            const U32 geo = memory.Read(node + 0x28).value_or(0);
+            const U32 geo = memory.Read(node + PaneField::Geometry).value_or(0);
             if (!Pointer(geo, 0x28)) {
                 valid = false;
                 return;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/song_list.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::SongReset {
 
@@ -65,8 +66,8 @@ struct Hook {
                                                                    {"lost_item_base_bow", Items}}};
         U32 main_node = helper.Child(memory, all, "item_set_pos_g");
         float main_native = 0, main_native_y = 0;
-        if (auto a = memory.Read(main_node + 0xec), b = memory.Read(main_node + 0x3c),
-            c = memory.Read(main_node + 0xfc), d = memory.Read(main_node + 0x40);
+        if (auto a = memory.Read(main_node + PaneField::TranslateX), b = memory.Read(main_node + 0x3c),
+            c = memory.Read(main_node + PaneField::TranslateY), d = memory.Read(main_node + 0x40);
             a && b && c && d) {
             main_native = std::bit_cast<float>(*a) - std::bit_cast<float>(*b);
             main_native_y = std::bit_cast<float>(*c) - std::bit_cast<float>(*d);
@@ -76,8 +77,8 @@ struct Hook {
             if (!node)
                 return false;
             float native = 0, native_y = 0;
-            if (auto a = memory.Read(node + 0xec), b = memory.Read(node + 0x3c),
-                c = memory.Read(node + 0xfc), d = memory.Read(node + 0x40);
+            if (auto a = memory.Read(node + PaneField::TranslateX), b = memory.Read(node + 0x3c),
+                c = memory.Read(node + PaneField::TranslateY), d = memory.Read(node + 0x40);
                 a && b && c && d) {
                 native = std::bit_cast<float>(*a) - std::bit_cast<float>(*b);
                 native_y = std::bit_cast<float>(*c) - std::bit_cast<float>(*d);
@@ -178,7 +179,8 @@ struct Hook {
             return;
         }
         std::vector<Write> preview;
-        if (!Prepare(memory, preview) || to[15].size() >= 32 || (background && bt[0].size() > 30)) {
+        if (!Prepare(memory, preview) || to[DrawQueue::LastPriority].size() >= 32 ||
+            (background && bt[0].size() > 30)) {
             panel = 0;
             return;
         }
@@ -187,7 +189,7 @@ struct Hook {
                 panel = 0;
                 return;
             }
-        to[15].push_back(panel);
+        to[DrawQueue::LastPriority].push_back(panel);
         for (auto& bucket : from)
             std::erase(bucket, panel);
         if (background) {
@@ -202,7 +204,7 @@ struct Hook {
         for (auto [q, buckets] : queues)
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < (*buckets)[p].size(); ++i)
-                    if (!memory.Read(q + 4 + p * 0x80 + i * 4)) {
+                    if (!memory.Read(DrawQueue::Entry(q, p, i))) {
                         panel = 0;
                         return;
                     }
@@ -211,11 +213,11 @@ struct Hook {
             for (unsigned p = 0; p < 16; ++p) {
                 auto& bucket = (*buckets)[p];
                 for (unsigned i = 0; i < bucket.size(); ++i)
-                    memory.Write(q + 4 + p * 0x80 + i * 4, bucket[i]);
-                memory.Write(q + 0x804 + p * 4, bucket.size());
+                    memory.Write(DrawQueue::Entry(q, p, i), bucket[i]);
+                memory.Write(DrawQueue::Count(q, p), bucket.size());
                 total += bucket.size();
             }
-            memory.Write(q + 0x844, total);
+            memory.Write(q + DrawQueue::Total, total);
         }
         routed = true;
     }

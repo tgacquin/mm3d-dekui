@@ -118,10 +118,10 @@ static void CheckFinAim() {
                   {player+0x1f8,0x08000401},{player+0x1fc,0x0208044d},{player+0xdfc,0},
                   {player+0x11db0,0x1100000},{action,Aim::RaiseFins}});
         for (auto [at,word] : FinCode) w[at]=word;
-        auto nativeRelease=[&] {
-            f.Pad(B,B);
-            f.Pad(0,0,B);
-            assert(!w[State+8] && w[State+16]==B && !f.hook.fins.player);
+        auto nativeRelease=[&](U32 target=L) {
+            f.Pad(B|target,B|target);
+            f.Pad(target,0,B);
+            assert(w[State+8]==target && !w[State+12] && w[State+16]==B && !f.hook.fins.player);
         };
         Aim::enabled=false;
         nativeRelease();
@@ -140,10 +140,14 @@ static void CheckFinAim() {
             w[game+0x560]=4;
             w[player+0x11db0]=0x1028000;
         } else w[action]=Aim::RaiseFins;
-        f.Pad(B,B);
-        assert(w[State+8]==B && w[State+12]==B);
+        nativeRelease(0); // B alone, even if the camera still reports parallel aim
+        f.Pad(B|L,B|L);
+        f.Pad(B,0,L);
         f.Pad(0,0,B);
-        assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
+        assert(!w[State+8] && w[State+16]==B && !f.hook.fins.player);
+        f.Pad(B|L,B|L);
+        f.Pad(0,0,B|L);
+        assert(!w[State+8] && w[State+16]==(B|L) && !f.hook.fins.player);
         std::array<U32,16> regs{};
         regs[4]=player;
         regs[2]=w[player+0x11db0];
@@ -151,28 +155,33 @@ static void CheckFinAim() {
         w[regs[8]+0x9cc]=State;
         regs[15]=FinTargetPC+4;
         f.hook.fins.TargetInput(f.m,regs);
+        assert(regs[0]==State && regs[15]==FinTargetPC+4);
+        f.Pad(B|L,B|L);
+        f.Pad(L,0,B);
+        assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
+        f.hook.fins.TargetInput(f.m,regs);
         if (clicks) assert(regs[0]==State && regs[15]==FinTargetPC+4);
         else assert(!regs[0] && regs[15]==0x204bd8);
         w[game+0x560]=4;
         w[player+0x11db0]=0x1028000;
         w[action]=Aim::HoldFins;
         for (int i=0;i<30;++i) {
-            f.Pad();
+            f.Pad(L);
             assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
         }
-        f.Pad(button,button);
+        f.Pad(L|button,button);
         assert(w[State+8]==L && !w[State+12] && w[State+16]==B);
         w[action]=Aim::ThrowFins;
-        f.Pad(button);
-        assert(w[State+8]==L && !w[State+12] && !w[State+16]);
+        f.Pad(button,0,L);
+        assert(!w[State+8] && !w[State+12] && w[State+16]==L && !f.hook.fins.player);
         w[action]=Aim::FinsInFlight;
         f.Pad(0,0,button);
         assert(!w[State+8] && !w[State+16] && !f.hook.fins.player);
         regs[15]=FinTargetPC+4;
         f.hook.fins.TargetInput(f.m,regs);
         assert(regs[0]==State && regs[15]==FinTargetPC+4);
-        // Synthetic targeting alone cannot rearm. A real L hold through
-        // both fins returning should allow repeated throws without a B tap.
+        // Pressing L again after a release cannot rearm a committed shot.
+        // Holding L through the catch allows repeated throws without a B tap.
         auto checkCatch = [&](U32 expected, U32 caller = CatchReadyCall+4) {
             regs[0]=0x68d59c;
             w[regs[0]+0x258]=0;
@@ -239,12 +248,12 @@ static void CheckFinAim() {
             f.Pad(0,0,reader.Map(physical,false,swapped));
             w[action]=Aim::HoldFins;
             lowerFins();
-            // Starting with B alone remains supported. A later target hold
-            // takes control and can be released even with no new fire input.
-            f.Pad(0,0,B);
+            // Pressing target after the native throw cannot reclaim it.
+            nativeRelease(0);
             f.Pad(target,target);
+            assert(w[State+8]==target && w[State+12]==target && !f.hook.fins.player);
             f.Pad(0,0,target);
-            lowerFins();
+            assert(!w[State+8] && w[State+16]==target && !f.hook.fins.player);
         }
         f.Pad(L,0,B);
         throwFins();
@@ -263,16 +272,17 @@ static void CheckFinAim() {
         assert(!f.hook.fins.player);
         w[player+0xdfc]=0;
         w[action]=Aim::HoldFins;
-        f.Pad(0,0,B);
+        f.Pad(L,0,B);
         w[player+0xdfc]=player+0x20000;
-        f.Pad(L,L);
-        assert(w[State+8]==(B|L) && w[State+12]==L && !w[State+16]);
+        f.Pad(L);
+        assert(w[State+8]==(B|L) && !w[State+12] && !w[State+16]);
         // The native lock pointer can persist until after this input sample.
         f.Pad(0,0,L);
         lowerFins();
         w[player+0xdfc]=0;
         w[action]=Aim::HoldFins;
-        f.Pad(0,0,B);
+        f.Pad(L,0,B);
+        assert(f.hook.fins.player==player);
         w[0x72f5c8]=1;
         f.Pad();
         assert(!w[State+8] && !f.hook.fins.player);

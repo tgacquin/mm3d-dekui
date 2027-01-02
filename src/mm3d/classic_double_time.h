@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/region.h"
 #include <array>
 #include <atomic>
@@ -12,6 +13,7 @@
 #include "mm3d/classic_localized_text.h"
 #include "mm3d/translation.h"
 #include "mm3d/european_dialogue.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ClassicDoubleTime {
 
@@ -203,9 +205,10 @@ struct Hook {
     // the pending next message and is normally -1 during a choice prompt.
     template <class Memory>
     bool Owns(Memory& memory, U32 w) const {
-        return target && w == window && memory.Read(w + 0x444) == play &&
-               memory.Read(w + 0x3f4) == 0x1b8a && memory.Read(play + 0x13c) &&
-               (*memory.Read(play + 0x13c) & 65535) == 0x402;
+        return target && w == window && memory.Read(w + MessageField::Game) == play &&
+               memory.Read(w + MessageField::Id) == 0x1b8a &&
+               memory.Read(play + PlayField::StateWord) &&
+               (*memory.Read(play + PlayField::StateWord) & 65535) == GameplayState;
     }
 
     template <class Memory>
@@ -224,10 +227,11 @@ struct Hook {
             Reset();
             if (!enabled)
                 return;
-            auto p = memory.Read(regs[4] + 0x444), day = memory.Read(Common + 0x14),
+            auto p = memory.Read(regs[4] + MessageField::Game), day = memory.Read(GuestAddress::Day),
                  time = memory.Read(Common + 0x20);
-            if (!p || !day || !time || *day < 1 || *day > 3 || !memory.Read(*p + 0x13c) ||
-                (*memory.Read(*p + 0x13c) & 65535) != 0x402)
+            if (!p || !day || !time || *day < 1 || *day > 3 ||
+                !memory.Read(*p + PlayField::StateWord) ||
+                (*memory.Read(*p + PlayField::StateWord) & 65535) != GameplayState)
                 return;
             auto next = Next(*day, *time & 65535);
             if (!next) {
@@ -258,7 +262,7 @@ struct Hook {
                 return;
             // Reuse native inverted-song Yes/No cleanup, but never its speed
             // writes. The following Yes hook redirects into the time jump.
-            if (memory.Read(window + 0x430) != 0) {
+            if (memory.Read(window + MessageField::SelectedRow) != 0) {
                 Reset();
                 regs[15] = 0x604560;
             } else

@@ -4,13 +4,17 @@
 #include "mm3d/song_list.h"
 #include "mm3d/hud_adjustments.h"
 #include "mm3d/native_startup.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::Banners {
 
 using namespace NativeInventory;
 
+inline constexpr float DefaultBrightness = .6f;
+
 struct Banner {
-    float height = 1, y = 0, text_scale = 1, text_x = 40, text_y = 0, brightness = 1;
+    float height = 1, y = 0, text_scale = 1, text_x = 40, text_y = 0;
+    float brightness = DefaultBrightness;
 };
 
 struct Options {
@@ -65,7 +69,7 @@ struct Hook {
         U32 telop = 0;
         for (unsigned i = 0; i < 4; ++i) {
             auto address = memory.Read(manager + 8 + 4 * i);
-            if (!address || !Pointer(*address, 0x848) ||
+            if (!address || !Pointer(*address, DrawQueue::Size) ||
                 !helper.helper.ReadQueue(memory, *address, queues[i]))
                 return;
             addresses[i] = *address;
@@ -110,17 +114,17 @@ struct Hook {
         for (unsigned i = 0; i < 4; ++i)
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned n = 0; n < queues[i][p].size(); ++n)
-                    if (!memory.Read(addresses[i] + 4 + p * 0x80 + n * 4))
+                    if (!memory.Read(DrawQueue::Entry(addresses[i], p, n)))
                         return;
         for (unsigned i = 0; i < 4; ++i) {
             U32 total = 0;
             for (unsigned p = 0; p < 16; ++p) {
                 for (unsigned n = 0; n < queues[i][p].size(); ++n)
-                    memory.Write(addresses[i] + 4 + p * 0x80 + n * 4, queues[i][p][n]);
-                memory.Write(addresses[i] + 0x804 + p * 4, U32(queues[i][p].size()));
+                    memory.Write(DrawQueue::Entry(addresses[i], p, n), queues[i][p][n]);
+                memory.Write(DrawQueue::Count(addresses[i], p), U32(queues[i][p].size()));
                 total += queues[i][p].size();
             }
-            memory.Write(addresses[i] + 0x844, total);
+            memory.Write(addresses[i] + DrawQueue::Total, total);
         }
     }
 
@@ -136,6 +140,7 @@ struct Hook {
         const float visibility =
             NativeStartup::TopVisibility(memory, NativeStartup::CoverColors::BlackOrWhite);
         std::vector<Write> writes;
+        const float darkness = HudAdjustments::banner_darkness.load();
         constexpr const char* text_names[]{"e_map_telop_text_anim", "e_time_telop_text_anim"};
         constexpr const char* pane_names[]{"mapTelop_pane00", "timeTelop_pane00"};
         constexpr const char* anim_names[]{"mapTelop_anim", "timeTelop_anim"};
@@ -166,8 +171,9 @@ struct Hook {
                     memory, pane, writes, seen,
                     {sx, 0, 0, p.height, 200 * (1 - sx), anchor_y * (1 - p.height) + y}))
                 return;
+            const float brightness = HudAdjustments::BannerBrightness(darkness, p.brightness);
             // Multiply RGB only. Keep the native gradient and animated opacity.
-            for (U32 offset : {0x128u, 0x12cu, 0x130u}) {
+            for (U32 offset : {PaneField::Red, PaneField::Green, PaneField::Blue}) {
                 auto bits = memory.Read(pane + offset);
                 if (!bits)
                     return;
@@ -176,8 +182,7 @@ struct Hook {
                     return;
                 if (!helper.helper.Stage(
                         memory, writes, pane + offset,
-                        std::bit_cast<U32>(c * p.brightness *
-                                           (i == 0 ? HudAdjustments::BannerBrightness() : 1.f))))
+                        std::bit_cast<U32>(c * brightness)))
                     return;
             }
             seen.clear();
@@ -191,8 +196,10 @@ struct Hook {
                 const auto position = [&](U32 at) {
                     return std::bit_cast<float>(memory.Read(at).value_or(~0u));
                 };
-                tx += p.text_scale * (position(text + 0xec) - position(letters + 0xec));
-                ty += p.text_scale * (position(text + 0xfc) - position(letters + 0xfc));
+                tx += p.text_scale * (position(text + PaneField::TranslateX) -
+                                      position(letters + PaneField::TranslateX));
+                ty += p.text_scale * (position(text + PaneField::TranslateY) -
+                                      position(letters + PaneField::TranslateY));
             }
             if (!helper.helper.Transform(memory, letters, writes, seen,
                                          {p.text_scale, 0, 0, p.text_scale, tx, ty}))
@@ -200,12 +207,13 @@ struct Hook {
             if (i == 0 && visibility < 1.f) {
                 seen.push_back(pane);
                 for (U32 node : seen) {
-                    const auto alpha = memory.Read(node + 0x134);
+                    const auto alpha = memory.Read(node + PaneField::Alpha);
                     if (!alpha)
                         return;
                     const float faded = std::bit_cast<float>(*alpha) * visibility;
-                    if (!std::isfinite(faded) || !helper.helper.Stage(memory, writes, node + 0x134,
-                                                                      std::bit_cast<U32>(faded)))
+                    if (!std::isfinite(faded) ||
+                        !helper.helper.Stage(memory, writes, node + PaneField::Alpha,
+                                             std::bit_cast<U32>(faded)))
                         return;
                 }
             }

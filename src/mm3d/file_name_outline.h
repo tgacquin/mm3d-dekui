@@ -4,6 +4,7 @@
 #include "mm3d/hd_font.h"
 #include "mm3d/region.h"
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::FileNameOutline {
 
@@ -49,7 +50,7 @@ bool PrepareGlyph(Memory& memory, std::array<U32, 15>& glyph) {
 template <class Memory>
 void Apply(Memory& memory, U32 label, const char* face_name, NativeInventory::Hook& helper,
            std::vector<NativeInventory::Hook::Write>& restore) {
-    if (!label || !(memory.Read(label + 0xd4).value_or(0) & 1))
+    if (!label || !(memory.Read(label + PaneField::Flags).value_or(0) & PaneField::Visible))
         return;
     std::vector<NativeInventory::Hook::Write> edits;
     std::vector<U32> nodes;
@@ -60,8 +61,8 @@ void Apply(Memory& memory, U32 label, const char* face_name, NativeInventory::Ho
     std::array<U32, 4> panes{};
     U32 face = 0;
     for (U32 node : nodes) {
-        const U32 geo = memory.Read(node + 0x28).value_or(0);
-        if (!Pointer(geo, 0x30c) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 3)
+        const U32 geo = memory.Read(node + PaneField::Geometry).value_or(0);
+        if (!Pointer(geo, TextField::Size) || (memory.Read(geo + 4).value_or(0) & 0xffff) != 3)
             continue;
         if (Named(memory, node, face_name))
             face = node;
@@ -72,10 +73,11 @@ void Apply(Memory& memory, U32 label, const char* face_name, NativeInventory::Ho
     if (!face || std::ranges::find(panes, 0u) != panes.end())
         return;
     const U32 face_geo = *memory.Read(face + 0x28);
-    const U32 count = memory.Read(face_geo + 0x300).value_or(0);
-    const U32 glyphs = memory.Read(face_geo + 0x2fc).value_or(0);
-    const auto visible = memory.Read(face_geo + 0x308);
-    if (!count || count > 64 || !visible || !*visible || !Pointer(glyphs, count * 60))
+    const U32 count = memory.Read(face_geo + TextField::GlyphCount).value_or(0);
+    const U32 glyphs = memory.Read(face_geo + TextField::Glyphs).value_or(0);
+    const auto visible = memory.Read(face_geo + TextField::VisibleGlyphs);
+    if (!count || count > 64 || !visible || !*visible ||
+        !Pointer(glyphs, count * TextField::GlyphBytes))
         return;
     const auto put = [&](U32 at, U32 value) {
         const auto old = memory.Read(at);
@@ -84,7 +86,7 @@ void Apply(Memory& memory, U32 label, const char* face_name, NativeInventory::Ho
         return old.has_value();
     };
     for (U32 i = 0; i < count; ++i) {
-        const U32 address = glyphs + i * 60;
+        const U32 address = glyphs + i * TextField::GlyphBytes;
         std::array<U32, 15> glyph{};
         for (unsigned j = 0; j < glyph.size(); ++j) {
             auto value = memory.Read(address + 4 * j);
@@ -99,8 +101,8 @@ void Apply(Memory& memory, U32 label, const char* face_name, NativeInventory::Ho
                 return;
     }
     for (U32 node : panes) {
-        auto flags = memory.Read(node + 0xd4);
-        if (!flags || !put(node + 0xd4, *flags & ~1u))
+        auto flags = memory.Read(node + PaneField::Flags);
+        if (!flags || !put(node + PaneField::Flags, *flags & ~PaneField::Visible))
             return;
     }
 

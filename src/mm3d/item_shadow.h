@@ -3,6 +3,7 @@
 
 #include "mm3d/hud_appearance.h"
 #include "mm3d/notebook_prompt.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ItemShadow {
 
@@ -69,7 +70,7 @@ struct Hook {
         const auto counter = [&](const char* row_name, const char* icon_name,
                                  const char* pane_name) -> U32 {
             const U32 row = VisiblePath(memory, group, {row_name});
-            if (!row || !(std::bit_cast<float>(memory.Read(row + 0x134).value_or(0)) > 0))
+            if (!row || !(std::bit_cast<float>(memory.Read(row + PaneField::Alpha).value_or(0)) > 0))
                 return 0;
             return VisiblePath(memory, row, {icon_name, pane_name});
         };
@@ -86,7 +87,7 @@ struct Hook {
         if (carrot.enabled && carrot.opacity > 0) {
             const U32 row = VisiblePath(memory, group, {"carrot_status"});
             VisibleChildren(memory, row, [&](U32 slot) {
-                const U32 child = memory.Read(slot + 0x20).value_or(0);
+                const U32 child = memory.Read(slot + PaneField::ChildLayout).value_or(0);
                 if (!LayoutNamed(memory, child, "Carrot") || pane_count + 2 > MaxPanes)
                     return;
                 const U32 all = VisiblePath(memory, child + 8, {"all"});
@@ -117,13 +118,13 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, layout + 8, 0x140))
+        if (!copy(0, layout + PaneField::RootOffset, PaneField::Size))
             return content;
-        put(0x14, base + 0x140);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
-        put(0x140, content);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
+        put(PaneField::Size, content);
         const auto f = [&](U32 off) { return std::bit_cast<float>(words[off / 4]); };
         unsigned children = 1;
         for (unsigned i = 0; i < pane_count; ++i) {
@@ -131,35 +132,40 @@ struct Hook {
             const U32 pane = panes[i];
             if (!pane)
                 continue;
-            const U32 source = memory.Read(pane + 0x28).value_or(0);
-            if (!Pointer(source, 0x7c) || (memory.Read(source + 4).value_or(0) & 65535) != 6)
+            const U32 source = memory.Read(pane + PaneField::Geometry).value_or(0);
+            if (!Pointer(source, RectField::Size) || (memory.Read(source + 4).value_or(0) & 65535) != 6)
                 continue;
-            const U32 n = SlotSize * children, g = n + 0x140;
-            if (!copy(n, pane, 0x140) || !copy(g, source, 0x7c))
+            const U32 n = SlotSize * children, g = n + PaneField::Size;
+            if (!copy(n, pane, PaneField::Size) || !copy(g, source, RectField::Size))
                 continue;
-            const float alpha = f(n + 0x134) * (carrot_face ? carrot.opacity : style.strength);
+            const float alpha =
+                f(n + PaneField::Alpha) * (carrot_face ? carrot.opacity : style.strength);
             const float w = f(g + 0x20), h = f(g + 0x24);
             if (!(alpha > 0 && alpha <= 1 && w > 0 && h > 0) ||
                 (!carrot_face && !MatchesCell(static_cast<Icon>(i), f(g + 0x30), f(g + 0x34))))
                 continue;
-            put(0x140 + 4 * children++, base + n);
-            put(n + 0x28, base + g);
-            put(n + 0x14, 0);
-            put(n + 0x18, 0);
-            put(n + 0x20, 0);
-            put(n + 0x24, 0xffff);
+            put(PaneField::Size + 4 * children++, base + n);
+            put(n + PaneField::Geometry, base + g);
+            put(n + PaneField::Children, 0);
+            put(n + PaneField::ChildCount, 0);
+            put(n + PaneField::ChildLayout, 0);
+            put(n + PaneField::ChildGroup, 0xffff);
             for (unsigned c = 0; c < 3; ++c)
-                set(n + 0x128 + 4 * c, 0);
-            set(n + 0x134, alpha);
+                set(n + PaneField::Red + 4 * c, 0);
+            set(n + PaneField::Alpha, alpha);
             if (carrot_face) {
                 // Resolved sprite geometry already includes the HUD scale and boost animation.
                 // SariaUI displaces the silhouette in screen pixels after that transform.
-                set(n + 0xec, f(n + 0xec) + carrot.x);
-                set(n + 0xfc, f(n + 0xfc) + carrot.y);
+                set(n + PaneField::TranslateX, f(n + PaneField::TranslateX) + carrot.x);
+                set(n + PaneField::TranslateY, f(n + PaneField::TranslateY) + carrot.y);
                 continue;
             }
-            set(n + 0xec, f(n + 0xec) + f(n + 0xe0) * style.x + f(n + 0xe4) * style.y);
-            set(n + 0xfc, f(n + 0xfc) + f(n + 0xf0) * style.x + f(n + 0xf4) * style.y);
+            set(n + PaneField::TranslateX, f(n + PaneField::TranslateX) +
+                                               f(n + PaneField::XX) * style.x +
+                                               f(n + PaneField::XY) * style.y);
+            set(n + PaneField::TranslateY, f(n + PaneField::TranslateY) +
+                                               f(n + PaneField::YX) * style.x +
+                                               f(n + PaneField::YY) * style.y);
             // The tag distinguishes the silhouettes even when both quads share a draw call.
             set(g + 0x14, f(g + 0x14) - w * .5f);
             set(g + 0x18, f(g + 0x18) - h * .5f);
@@ -169,7 +175,7 @@ struct Hook {
         }
         if (children == 1)
             return content;
-        put(0x18, children);
+        put(PaneField::ChildCount, children);
         auto& frame = scratch.frames.back();
         for (U32 at = base - size; at < base; at += 4)
             if (!memory.Read(at))

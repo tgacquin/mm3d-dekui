@@ -12,11 +12,13 @@
 #include <optional>
 #include <utility>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::CameraLive {
 
 using U32 = std::uint32_t;
-constexpr U32 CameraPointer = 0x00656b5c;
+constexpr U32 CameraPointer = GuestAddress::ViewPointer;
 
 struct Snapshot {
     bool valid{}, active{};
@@ -100,8 +102,7 @@ struct ProjectionHandoff {
     }
 };
 
-// Restoration's Play camera array: main at408, four198-byte cameras,
-// active index atA7A, Camera::state at156 (DEMO0/FREE0 scripted cameras).
+// DEMO0 and FREE0 select scripted projections. Check the active slot and owner first.
 template <class Memory>
 bool ScriptedCamera(Memory& memory, U32 projection, ProjectionHandoff* handoff,
                     std::uint64_t tick) {
@@ -111,21 +112,23 @@ bool ScriptedCamera(Memory& memory, U32 projection, ProjectionHandoff* handoff,
     };
     if (!context || !pointer(*context, 0x170))
         return false;
-    auto game = memory.Read(*context + 0x16c);
+    auto game = memory.Read(*context + UiField::Game);
     if (!game || !pointer(*game, 0xa7c))
         return false;
-    auto type = memory.Read(*game + 0x13c), indices = memory.Read(*game + 0xa78);
+    auto type = memory.Read(*game + PlayField::StateWord),
+         indices = memory.Read(*game + PlayField::CameraIndices);
     if (!type || ((*type >> 8) & 255) != 4 || !indices)
         return false;
     const unsigned index = *indices >> 16;
     if (index > 3)
         return false;
-    const U32 camera = *game + 0x408 + index * 0x198;
-    auto owner = memory.Read(camera + 0xa0), state = memory.Read(camera + 0x154);
+    const U32 camera = PlayField::CameraAt(*game, index);
+    auto owner = memory.Read(camera + CamField::Game),
+         state = memory.Read(camera + CamField::SettingWord);
     if (owner != game || !state)
         return false;
     const unsigned setting = *state >> 16;
-    const bool scripted = setting == 9 || setting == 10;
+    const bool scripted = setting == CamSetting::Demo || setting == CamSetting::Scripted;
     if (handoff && handoff->Inherits(memory, *game, projection, index, scripted, tick))
         return false;
     return scripted;

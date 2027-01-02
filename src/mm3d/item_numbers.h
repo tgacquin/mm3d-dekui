@@ -4,6 +4,7 @@
 #include "mm3d/counter_font.h"
 #include "mm3d/double_time.h"
 #include "mm3d/hd_font.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ItemNumbers {
 
@@ -27,11 +28,11 @@ struct Hook {
     Digit Find(Memory& memory, U32 parent, const char* rank, const char* name) {
         const U32 group = VisiblePath(memory, parent, {rank}),
                   pane = VisiblePath(memory, group, {name});
-        if (!pane || memory.Read(group + 0x18) != 1 ||
-            !(std::bit_cast<float>(memory.Read(pane + 0x134).value_or(0)) > 0))
+        if (!pane || memory.Read(group + PaneField::ChildCount) != 1 ||
+            !(std::bit_cast<float>(memory.Read(pane + PaneField::Alpha).value_or(0)) > 0))
             return {};
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
-        if (!Pointer(geo, 0x7c) || (memory.Read(geo + 4).value_or(0) & 65535) != 6 ||
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
+        if (!Pointer(geo, RectField::Size) || (memory.Read(geo + 4).value_or(0) & 65535) != 6 ||
             memory.Read(geo + 0x30) != std::bit_cast<U32>(11.f / 128) ||
             memory.Read(geo + 0x34) != std::bit_cast<U32>(12.f / 128))
             return {};
@@ -47,7 +48,7 @@ struct Hook {
         const bool items = LayoutNamed(memory, layout, "MenuItem"),
                    masks = LayoutNamed(memory, layout, "MenuMask");
         const bool inventory = items || masks;
-        U32 root = layout + 8;
+        U32 root = layout + PaneField::RootOffset;
         if (gear)
             root = VisiblePath(memory, root, {"all", "left_base_g"});
         else if (inventory)
@@ -93,7 +94,7 @@ struct Hook {
                 const float shift = pair && d.pane == tens.pane ? 9 - advance * pose.scale : 0;
                 const float dx = pose.x + 11 * (1 - pose.scale) + shift;
                 const float dy = pose.y + 12 * (1 - pose.scale);
-                for (U32 row : {0xe0u, 0xf0u}) {
+                for (U32 row : {PaneField::XX, PaneField::YX}) {
                     const float x = read(d.pane + row), y = read(d.pane + row + 4);
                     number(d.pane + row, x * pose.scale);
                     number(d.pane + row + 4, y * pose.scale);
@@ -109,7 +110,7 @@ struct Hook {
             unsigned visited = 0;
             const auto walk = [&](auto&& self, U32 node, unsigned depth) -> void {
                 if (!node || depth > 24 || ++visited > 512 ||
-                    !(memory.Read(node + 0xd4).value_or(0) & 1))
+                    !(memory.Read(node + PaneField::Flags).value_or(0) & PaneField::Visible))
                     return;
                 if (Named(memory, node, "icon_number")) {
                     counter(node);

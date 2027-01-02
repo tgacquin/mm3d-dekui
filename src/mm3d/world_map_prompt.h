@@ -3,6 +3,7 @@
 
 #include "mm3d/guest_addresses.h"
 #include "mm3d/items_map_prompt.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::WorldMapPrompt {
 
@@ -84,7 +85,8 @@ struct Hook {
         unsigned found = 0;
         for (auto n : nodes)
             if (Named(memory, n, "disp_text_detail") || Named(memory, n, "disp_text_whole")) {
-                auto xb = memory.Read(n + 0xec), yb = memory.Read(n + 0xfc);
+                auto xb = memory.Read(n + PaneField::TranslateX),
+                     yb = memory.Read(n + PaneField::TranslateY);
                 if (!xb || !yb)
                     return;
                 const float x = std::bit_cast<float>(*xb), y = std::bit_cast<float>(*yb);
@@ -108,15 +110,15 @@ struct Hook {
                     s = native_select.scale.load();
         if (dx == 0 && dy == 0 && s == 1)
             return;
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
-        if (!Pointer(geo, 0x7c) || !std::isfinite(dx) || !std::isfinite(dy) ||
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
+        if (!Pointer(geo, RectField::Size) || !std::isfinite(dx) || !std::isfinite(dy) ||
             !(std::isfinite(s) && s > 0))
             return;
         // This artwork's origin (5,219) is in its geometry, not its parent matrix.
         const auto number = [&](U32 at) {
             return std::bit_cast<float>(memory.Read(at).value_or(0));
         };
-        const float gx = number(geo + 0x14), gy = number(geo + 0x18);
+        const float gx = number(geo + RectField::X), gy = number(geo + RectField::Y);
         const auto anchor = [&](U32 row) {
             return number(pane + row + 12) + gx * number(pane + row) + gy * number(pane + row + 4);
         };
@@ -124,7 +126,8 @@ struct Hook {
         std::vector<U32> seen;
         if (!map.helper.Transform(
                 memory, pane, writes, seen,
-                {s, 0, 0, s, dx + (1 - s) * anchor(0xe0), dy + (1 - s) * anchor(0xf0)}))
+                                  {s, 0, 0, s, dx + (1 - s) * anchor(PaneField::XX),
+                                   dy + (1 - s) * anchor(PaneField::YX)}))
             return;
         for (auto w : writes)
             memory.Write(w.address, w.after);
@@ -161,8 +164,8 @@ struct Hook {
                                                       0,
                                                       0,
                                                       p.scale,
-                                                      p.x + (1.f - p.scale) * center(0xe0),
-                                                      p.y + (1.f - p.scale) * center(0xf0)};
+                                                      p.x + (1.f - p.scale) * center(PaneField::XX),
+                                                      p.y + (1.f - p.scale) * center(PaneField::YX)};
         std::vector<NativeInventory::Hook::Write> writes;
         std::vector<U32> seen;
         if (!map.helper.Transform(memory, base, writes, seen, transform) ||
@@ -246,7 +249,7 @@ struct Hook {
                     prompt.scratch.Child(memory, dungeon ? map.backgrounds[1] + 8 : layout + 8,
                                          dungeon ? "backGround" : "all");
                 auto fade = dungeon ? prompt.scratch.Child(memory, all, "map_base") : all;
-                auto alpha = fade ? memory.Read(fade + 0x134) : std::optional<U32>{};
+                auto alpha = fade ? memory.Read(fade + PaneField::Alpha) : std::optional<U32>{};
                 if (alpha && prompt.icon && prompt.text && prompt.texture) {
                     const float a = std::bit_cast<float>(*alpha);
                     if (std::isfinite(a) && a >= 0 && a <= 1) {
@@ -291,7 +294,8 @@ struct Hook {
                 if (LayoutNamed(memory, message, "MessageWindow"))
                     source.Templates(memory, map.helper, message, label);
             }
-            const float alpha = std::bit_cast<float>(memory.Read(select_pane + 0x134).value_or(0));
+            const float alpha =
+                std::bit_cast<float>(memory.Read(select_pane + PaneField::Alpha).value_or(0));
             if (prompt.text && prompt.texture && alpha > 0 && alpha <= 1) {
                 prompt.panel = layout;
                 prompt.pass = 3;

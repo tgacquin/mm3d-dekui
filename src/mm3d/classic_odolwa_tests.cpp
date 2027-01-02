@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <bit>
 #include <tuple>
 #include <cstdlib>
 #include <fstream>
@@ -6,6 +7,8 @@
 #include <iterator>
 #include "mm3d/classic_odolwa.h"
 #include "mm3d/project_restoration_patch.h"
+#include "mm3d/odolwa_arena.h"
+#include "mm3d/scene_resources.h"
 
 namespace {
 using namespace MM3D::ClassicOdolwa;
@@ -284,17 +287,70 @@ Bytes Read(const char* path) {
     return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
+// Optional local check against the original z2_miturin_bs_0_info.zsi.
+void ValidateArena(const char* path) {
+    namespace Arena = MM3D::OdolwaArena;
+    namespace R = MM3D::ResourceBytes;
+    auto original = Read(path);
+    auto patched = original;
+    Check(Arena::Prepare(patched), "known Odolwa room");
+    Check(!Arena::Prepare(patched), "never shorten the list twice");
+    constexpr std::size_t size = 621536;
+    Check(MM3D::SceneResources::Unpack(original, size) && MM3D::SceneResources::Unpack(patched, size),
+          "unpack both Odolwa rooms");
+    auto raw = original;
+    Check(Arena::Prepare(raw) && raw == patched, "raw and compressed edits agree");
+    constexpr std::size_t command = 0x40;
+    Check(original[command] == 1 && original[command + 1] == 30, "original actor list");
+    const auto actors = 16 + R::Read(original, command + 4);
+    Check(actors + 30 * 16 == size, "actor list ends at the room boundary");
+    for (unsigned i = 0; i < 30; ++i) {
+        const auto entry = actors + i * 16;
+        const bool flower = R::Read(original, entry, 2) == 0x11b;
+        Check(flower == (i >= 25), "only the last five actors are Deku Flowers");
+        if (flower) {
+            const auto x = R::Read(original, entry + 2, 2);
+            const auto y = R::Read(original, entry + 4, 2);
+            const auto z = R::Read(original, entry + 6, 2);
+            Check((x == 0 && y == 0 && z == 0) == (i == 25), "first flower alone is at the origin");
+        }
+    }
+    original[command + 1] = 26;
+    Check(original == patched, "only the actor count changes after decompression");
+}
+
 void ValidateImages(const char* title, const char* source, const char* patched) {
     const auto region = std::strtoull(title, nullptr, 16);
     Check(MM3D::Region::Supported(region), "unsupported title");
     auto code = Read(patched);
     const auto original = Read(source);
     Check(!Matches(original), "reject unpatched base game");
-    for (U32 disabled : {0u, (1u << PR::Count) - 1, ((1u << PR::Count) - 1) ^ (1u << PR::Odolwa)}) {
+    constexpr U32 odolwa = 1u << PR::Odolwa, all = (1u << PR::Count) - 1;
+    constexpr U32 stun = 0x7cf5a4 - PR::Base;
+    constexpr U32 spin_hp = 0x572bd4 - PR::Base, spin_roll = 0x572be4 - PR::Base;
+    for (U32 disabled : {odolwa, all, all ^ odolwa, 0u}) {
         auto session = code;
         Check(PR::Snapshot(region, original, disabled).Apply(session), "regional patch");
-        Check(Matches(session) == !(disabled & (1u << PR::Odolwa)), "independent boss setting");
+        const bool enabled = !(disabled & odolwa);
+        Check(MM3D::ResourceBytes::Read(session, stun) == (enabled ? 0x13a0003cu : 0x13a00069u),
+              "only restored Odolwa uses the two-second Deku Nut stun");
+        Check(MM3D::ResourceBytes::Read(session, spin_hp) == (enabled ? 0xe3500008u : 0xe3500005u) &&
+              MM3D::ResourceBytes::Read(session, spin_hp + 4) == 0x2a00000au,
+              "skip spin at or above 8 HP when restored and 5 HP in MM3D");
+        Check(MM3D::ResourceBytes::Read(session, spin_roll) == (enabled ? 0xe35005fdu : 0xe350043fu) &&
+              MM3D::ResourceBytes::Read(session, spin_roll + 4) == 0xaa000006u &&
+              MM3D::ResourceBytes::Read(session, spin_roll + 12) == 0xe3a02002u,
+              "roll below the cutoff selects the native sword spin");
+        Check(Matches(session) == enabled, "independent boss setting");
     }
+    for (U32 offset : {stun, spin_hp, spin_roll}) {
+        auto unknown = code;
+        unknown[offset] ^= 1;
+        const auto before = unknown;
+        Check(!PR::Snapshot(region, original, 0).Apply(unknown) && unknown == before,
+              "unexpected Odolwa instruction rejects the patch before any edits");
+    }
+    Check(PR::Snapshot(region, original, 0).Apply(code) && Matches(code), "verified default session");
     unsigned services = 0;
     for (const auto& b : Blocks) {
         code[b.start - PR::Base] ^= 1;
@@ -323,11 +379,41 @@ void ValidateImages(const char* title, const char* source, const char* patched) 
 
 int main(int argc, char** argv) {
     Check(!Matches({}), "reject empty code");
+    unsigned stun_edits = 0, spin_edits = 0;
+    for (const auto& edit : PR::Edits) {
+        if (edit.address == 0x572be4) {
+            ++spin_edits;
+            // ARM immediate operands rotate an 8-bit value right by an even number of bits.
+            const auto cutoff = [](U32 word) {
+                Check((word & 0xfffff000) == 0xe3500000, "spin cutoff is CMP r0, #imm");
+                return std::bit_cast<float>(std::rotr(word & 255u, 2 * ((word >> 8) & 15)));
+            };
+            Check(cutoff(edit.expected) == .5f && cutoff(edit.replacement) == .75f,
+                  "restore the N64 spin probability");
+            Check(edit.Applies(0) && edit.Applies(1u << PR::Goht) && !edit.Applies(1u << PR::Odolwa),
+                  "only the Odolwa option controls the spin probability");
+        }
+        if (edit.address != 0x7cf5a4)
+            continue;
+        ++stun_edits;
+        Check(edit.expected == 0x13a00069 && edit.replacement == (0x13a00000 | Ticks(40)),
+              "preserve the conditional timer load and convert 40 N64 ticks");
+        Check(edit.Applies(0) && edit.Applies(1u << PR::Goht) && !edit.Applies(1u << PR::Odolwa),
+              "only the Odolwa option controls the stun timer");
+    }
+    Check(stun_edits == 1 && spin_edits == 1, "one stun edit and one spin edit");
     Decisions();
     Timing();
     Collision();
-    if (argc == 4)
+    for (std::size_t size : {0u, 437874u, 621536u}) {
+        Bytes unknown(size, 0xab);
+        const auto before = unknown;
+        Check(!MM3D::OdolwaArena::Prepare(unknown) && unknown == before, "unknown room unchanged");
+    }
+    if (argc >= 4)
         ValidateImages(argv[1], argv[2], argv[3]);
+    if (argc == 5)
+        ValidateArena(argv[4]);
     std::cout << "Classic Odolwa checks passed\n";
     return 0;
 }

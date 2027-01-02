@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ItemPreview {
 
@@ -88,8 +89,9 @@ struct Hook {
     bool Description(Memory& memory, U32 layout) const {
         if (!page || !owner || !NativeInventory::LayoutNamed(memory, layout, "MessageWindow"))
             return false;
-        const auto context = memory.Read(owner + 0x16c),
-                   window_context = memory.Read(layout + 0x444), id = memory.Read(layout + 0x3f4);
+        const auto context = memory.Read(owner + UiField::Game),
+                   window_context = memory.Read(layout + MessageField::Game),
+                   id = memory.Read(layout + MessageField::Id);
         if (!context || !*context || !window_context || *window_context != *context || !id)
             return false;
         // Item selection uses message 0x1700 + item ID; other dialogue stays independent.

@@ -24,7 +24,20 @@ constexpr U32 PromptSVC = 0xfff949, QueueSVC = 0xfff94a;
 // through En_Elf. The player prepares the transition for item 0x5a, and
 // Obj_Moon_Stone checks the same "seen" bit both on pickup and while waiting.
 constexpr U32 GearTransition = 0x21cc90, GearPickup = 0x4e5dcc, GearWait = 0x4e5de8;
+constexpr U32 SecretShrineLoss = 0x1639, RomaniTaken = 0x354d;
+constexpr U32 ButlerReminder = 0x414780;
+constexpr U32 SetHintCue = 0xe5c02dce, SetHintMessage = 0xe1c10cbc;
 constexpr U32 Guards[][2]{
+    // After a failed race, skip the same block as a previously seen reminder.
+    {ButlerReminder, 0x1a00000a}, {0x41479c, 0xe1c01cbc}, {0x4147b0, 0xe59500dc},
+    {0x414854, 0xfffff5c5}, {0x41485c, 0x0a3b},
+    // Wrong instrument after the Song of Healing. Each actor writes the cue,
+    // requests -0x1BB1 and clears its own pending flag. Preserve that last step.
+    {0x358460, SetHintCue}, {0x358468, SetHintMessage}, {0x35846c, 0xe5c47d58}, // Darmani
+    {0x35cad8, SetHintCue}, {0x35cae0, SetHintMessage}, {0x35cae4, 0xe5c49a80}, // Pamela's father
+    {0x36b2f0, SetHintCue}, {0x36b2fc, SetHintMessage}, {0x36b300, 0xe5c42a50}, // Kamaro
+    {0x3ad1dc, SetHintCue}, {0x3ad1e8, SetHintMessage}, {0x3ad1ec, 0xe5c42ce8}, // Mikau
+    {0x358684, 0xe44f}, {0x35cd44, 0xe44f}, {0x36b3b4, 0xe44f}, {0x3ad314, 0xe44f},
     {0x47b014, 0xe92d4ff0}, {PromptPC, 0xe1d61cbc},       {0x47b07c, 0xe3510000},
     {QueuePC, 0xe59004f4},  {0x47b0c4, 0x11c60cbc},       {FairyPC, 0x059f0468},
     {0x47b280, 0xe59f0308}, {AlarmVariant, 0x359f02dc}, {0x47b2c0, 0x3a000032},
@@ -48,6 +61,12 @@ bool CodeMatches(Memory& code) {
 }
 
 constexpr U32 Instruction(U32 pc, U32 word) {
+    if (pc == ButlerReminder && word == 0x1a00000a)
+        return 0xea00000a; // b 0x4147b0, before the normal race update
+    if (word == SetHintCue && (pc == 0x358460 || pc == 0x35cad8 || pc == 0x36b2f0 || pc == 0x3ad1dc))
+        return 0xe320f000; // nop
+    if (word == SetHintMessage && (pc == 0x358468 || pc == 0x35cae0 || pc == 0x36b2fc || pc == 0x3ad1e8))
+        return 0xe320f000;
     if (pc == PromptPC && word == 0xe1d61cbc)
         return 0xef000000 | PromptSVC;
     if (pc == QueuePC && word == 0xe59004f4)
@@ -85,7 +104,8 @@ void Handle(Memory& memory, Registers& regs, U32 svc) {
     } else if (svc == QueueSVC) {
         const U32 address = regs[0] + 0x4f4;
         regs[0] = memory.Read32(address);
-        if (ExtraHint(regs[0])) {
+        // Both loss events update their flags when queuing, before Tatl reads the ID.
+        if (ExtraHint(regs[0]) || regs[0] == SecretShrineLoss || regs[0] == RomaniTaken) {
             memory.Write32(address, 0);
             regs[0] = 0;
         }

@@ -41,6 +41,7 @@ struct Options {
     std::array<NativeInventory::ButtonPose, 3> buttons{};
     bool background_enabled = true;
     float background_darkness = 0.f;
+    float background_y_offset = 0.f;
     NativeInventory::ButtonPose background{};
     float shadow_width = 1.f, shadow_opacity = 1.f;
 };
@@ -97,6 +98,7 @@ inline void Apply(const Options& o) {
     NativeInventory::background_darkness.store(o.background_darkness);
     NativeInventory::background_pose.x.store(o.background.x);
     NativeInventory::background_pose.y.store(o.background.y);
+    NativeInventory::inventory_background_y_offset.store(o.background_y_offset);
     NativeInventory::background_pose.scale.store(o.background.scale);
     for (unsigned i = 0; i < o.buttons.size(); ++i) {
         NativeInventory::buttons[i].x.store(o.buttons[i].x);

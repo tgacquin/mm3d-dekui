@@ -12,7 +12,8 @@ namespace MM3D::DeathPenalties {
 using U32 = std::uint32_t;
 inline std::atomic<bool> lose_rupees{false};
 inline std::atomic<bool> world_ends{false};
-inline std::atomic<bool> advance_six_hours{false};
+constexpr int MaxHoursLost = 6;
+inline std::atomic<int> hours_lost{0};
 constexpr U32 FirstSVC = 0xfffc80;
 constexpr U32 DeathPC = 0x206344, DeathWord = 0xe1c01abc;
 constexpr U32 ContinuePC = 0x16fa18, ContinueWord = 0xeb00841f;
@@ -125,14 +126,21 @@ struct ClockDestination {
     bool dusk;
 };
 
-inline std::optional<ClockDestination> SixHoursLater(U32 day, U32 time) {
-    if (day < 1 || day > 3 || time > 0xffff)
+inline std::optional<ClockDestination> HoursLater(U32 day, U32 time, int hours) {
+    if (day < 1 || day > 3 || time > 0xffff || hours < 1 || hours > MaxHoursLost)
         return {};
-    // Midnight wraps the 16-bit time, but the cycle day advances at 06:00.
-    const U32 since_dawn = (time + 0xc000) & 0xffff;
-    const bool dawn = since_dawn + 0x4000 >= 0x10000;
-    return ClockDestination{day + U32(dawn), (time + 0x4000) & 0xffff, dawn, day == 3 && dawn,
-                            time >= 0x8000 && time < 0xc000};
+
+    // Whole hours can fall between clock ticks. Round the jump up so a
+    // one-hour penalty from 05:00 reaches dawn instead of stopping a tick short.
+    constexpr U32 TicksPerDay = 0x10000;
+    constexpr U32 Dawn = 0x4000, Dusk = 0xc000;
+    const U32 elapsed = (U32(hours) * TicksPerDay + 23) / 24;
+    const U32 arrival = time + elapsed;
+    // At most six hours can pass, so a jump across midnight cannot also
+    // reach dawn. Only crossing 06:00 advances the cycle day.
+    const bool dawn = time < Dawn && arrival >= Dawn;
+    const bool dusk = time < Dusk && arrival >= Dusk;
+    return ClockDestination{day + U32(dawn), arrival % TicksPerDay, dawn, day == 3 && dawn, dusk};
 }
 
 inline U32 DestinationTime(const ClockDestination& target) {
@@ -224,19 +232,19 @@ void Death(Memory& memory, Registers& regs, bool remove_rupees) {
 }
 
 template <class Memory, class Registers>
-void Continue(Memory& memory, Registers& regs, bool end_world, bool advance_time = false,
+void Continue(Memory& memory, Registers& regs, bool end_world, int hours = 0,
               RespawnSound* sound = nullptr) {
     if (sound)
         *sound = {};
     const U32 ctx = regs[0];
     auto scene = Half(memory, ctx + 0x148);
     auto health = Half(memory, Health);
-    if ((end_world || advance_time) && PlayContext(memory, ctx) && regs[9] == ctx &&
+    if ((end_world || hours > 0) && PlayContext(memory, ctx) && regs[9] == ctx &&
         regs[6] == ctx + GameOverOffset && Half(memory, regs[6]) == 3 && scene && *scene <= 0x74 &&
         !OnMoon(*scene) && health && *health == 0) {
-        if (!end_world && advance_time) {
+        if (!end_world) {
             const auto day = memory.Read(Day), time = Half(memory, Time);
-            const auto target = day && time ? SixHoursLater(*day, *time) : std::nullopt;
+            const auto target = day && time ? HoursLater(*day, *time, hours) : std::nullopt;
             if (target && target->crash)
                 end_world = true;
             else if (target && AdvanceClock(memory, *target) && sound)

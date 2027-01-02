@@ -204,10 +204,18 @@ inline constexpr Pattern Patterns[]{
        {268374015, 0, 0, 0xffffffff, 0},
        {268374015, 0, 0, 0xffffffff, 0},
        {268374015, 0, 0, 0xffffffff, 0}}}},
+    // Romani Ranch UFO. The same image is sampled twice, once through a rotating UV matrix.
+    {6, 3, {}, {}, {},
+     {{{249564739, 0, 65537, 0xff000000, 1},
+       {268374015, 0, 0, 0xffffffff, 0},
+       {268374015, 0, 0, 0xffffffff, 0},
+       {268374015, 0, 0, 0xffffffff, 0},
+       {268374015, 0, 0, 0xffffffff, 0},
+       {268374015, 0, 0, 0xffffffff, 0}}}},
 };
 
 inline constexpr unsigned PoundRim = 10, PoundInner = 11, ScarecrowBackdrop = 12,
-                          ScarecrowVeil = 14;
+                          ScarecrowVeil = 14, RanchUfo = 16;
 
 inline bool Scarecrow(unsigned kind) {
     return kind >= ScarecrowBackdrop && kind <= 15;
@@ -255,6 +263,10 @@ inline unsigned Rows(unsigned kind) {
     return 2 * std::popcount(Patterns[kind].mask);
 }
 
+inline bool RotatingLight(unsigned kind) {
+    return MirrorLight(kind) || kind == RanchUfo;
+}
+
 inline bool MirrorRotation(const Values& uv, unsigned row) {
     const auto& a = uv[row];
     const auto& b = uv[row + 1];
@@ -296,16 +308,24 @@ inline bool MirrorUV(unsigned kind, const Values& uv) {
     return uv[4] == std::array<float, 4>{2, 0, 0, 0} && uv[5] == std::array<float, 4>{0, 2, 0, 0};
 }
 
-inline std::optional<Values> MirrorUVHalf(unsigned kind, const Values& a, const Values& b) {
-    if (!MirrorUV(kind, a) || !MirrorUV(kind, b))
+inline bool LightUV(unsigned kind, const Values& uv) {
+    if (kind == RanchUfo)
+        return MirrorRotation(uv, 0) && uv[2] == std::array<float, 4>{2, 0, 0, 0} &&
+               uv[3] == std::array<float, 4>{0, 2, 0, 0};
+    return MirrorUV(kind, uv);
+}
+
+inline std::optional<Values> LightUVHalf(unsigned kind, const Values& a, const Values& b) {
+    if (!LightUV(kind, a) || !LightUV(kind, b))
         return {};
     Values out = b;
     const unsigned row = kind == 6 ? 4 : 0;
     const double old_angle = std::atan2(a[row + 1][0], a[row][0]);
     const double angle = std::atan2(b[row + 1][0], b[row][0]);
     const double delta = std::remainder(angle - old_angle, 2 * 3.141592653589793);
-    // The captured animation advances 0.75 degrees per native frame.
-    if (std::abs(delta) > .00001 && std::abs(delta - 3.141592653589793 / 240) > .0001)
+    // The UFO advances 2 degrees per native frame, the mirror shield 0.75.
+    const double step_angle = 3.141592653589793 / (kind == RanchUfo ? 90 : 240);
+    if (std::abs(delta) > .00001 && std::abs(delta - step_angle) > .0001)
         return {};
     const auto rotation = [&](unsigned r, double theta) {
         const float c = 2 * std::cos(theta), s = 2 * std::sin(theta);
@@ -313,6 +333,8 @@ inline std::optional<Values> MirrorUVHalf(unsigned kind, const Values& a, const 
         out[r + 1] = {s, c, 0, 1.f - .5f * (s + c)};
     };
     rotation(row, angle - delta * .5);
+    if (kind == RanchUfo)
+        return out;
     if (kind != 6)
         rotation(2, -(angle - delta * .5));
     else
@@ -363,8 +385,8 @@ inline std::optional<unsigned> Identify(unsigned vertices, unsigned mask, const 
                 matched_material[stage][3] = p.material[stage][3];
         if (matched_material != p.material)
             continue;
-        if (MirrorLight(k)) {
-            if (MirrorUV(k, uv))
+        if (RotatingLight(k)) {
+            if (LightUV(k, uv))
                 return k;
             continue;
         }
@@ -400,14 +422,14 @@ inline std::optional<Sample> Midpoint(unsigned kind, const Sample& old, const Sa
                     return {};
                 half.colors[stage][c] = (a + b) * .5f;
             }
-    const auto mirror =
-        MirrorLight(kind) ? MirrorUVHalf(kind, old.uv, now.uv) : std::optional<Values>{};
-    if (MirrorLight(kind) && !mirror)
-        return {};
-    if (mirror)
-        half.uv = *mirror;
+    if (RotatingLight(kind)) {
+        const auto uv = LightUVHalf(kind, old.uv, now.uv);
+        if (!uv)
+            return {};
+        half.uv = *uv;
+    }
     bool moving = true, stationary = true;
-    for (unsigned r = 0; r < (MirrorLight(kind) ? 0 : Rows(kind)); ++r) {
+    for (unsigned r = 0; r < (RotatingLight(kind) ? 0 : Rows(kind)); ++r) {
         for (unsigned c = 0; c < 4; ++c)
             if (!std::isfinite(old.uv[r][c]) || !std::isfinite(now.uv[r][c]) ||
                 (c < 3 && (std::abs(old.uv[r][c] - (c == r % 2 ? p.basis[r] : 0.f)) > 1e-5 ||
@@ -434,7 +456,9 @@ inline std::optional<Sample> Midpoint(unsigned kind, const Sample& old, const Sa
     double distance = 0;
     for (unsigned r = 0; r < 3; ++r)
         distance += std::pow(now.model[r][3] - old.model[r][3], 2);
-    if (distance > 32 * 32)
+    // The arrival cutscene sweeps the UFO up to 189 units in one update.
+    const double max_step = kind == RanchUfo ? 208 : 32;
+    if (distance > max_step * max_step)
         return {};
     // Reject scale resets, flips and unrelated instances, in both directions.
     for (const auto& relative :

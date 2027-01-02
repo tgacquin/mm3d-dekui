@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/song_list.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::DoubleTime {
 
@@ -44,7 +45,7 @@ struct Hook {
     // Follow the same embedded-layout/group references as the native tree walk.
     template <class Memory>
     U32 EmbeddedRoot(Memory& memory, U32 node) {
-        auto embedded = memory.Read(node + 0x20), group = memory.Read(node + 0x24);
+        auto embedded = memory.Read(node + PaneField::ChildLayout), group = memory.Read(node + 0x24);
         if (!embedded || !group)
             return 0;
         if (*embedded)
@@ -196,7 +197,7 @@ struct Hook {
             }
         }
         std::vector<Write> preview;
-        if (!Prepare(memory, preview) || to[15].size() >= 32 ||
+        if (!Prepare(memory, preview) || to[DrawQueue::LastPriority].size() >= 32 ||
             (background && bt[0].size() >= 32)) {
             panel = 0;
             return;
@@ -206,7 +207,7 @@ struct Hook {
                 panel = 0;
                 return;
             }
-        to[15].push_back(panel);
+        to[DrawQueue::LastPriority].push_back(panel);
         for (auto& bucket : from)
             std::erase(bucket, panel);
         if (background) {
@@ -219,7 +220,7 @@ struct Hook {
         for (auto [q, buckets] : queues)
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < (*buckets)[p].size(); ++i)
-                    if (!memory.Read(q + 4 + p * 0x80 + i * 4)) {
+                    if (!memory.Read(DrawQueue::Entry(q, p, i))) {
                         panel = 0;
                         return;
                     }
@@ -229,11 +230,11 @@ struct Hook {
             for (unsigned p = 0; p < 16; ++p) {
                 auto& bucket = (*buckets)[p];
                 for (unsigned i = 0; i < bucket.size(); ++i)
-                    memory.Write(q + 4 + p * 0x80 + i * 4, bucket[i]);
-                memory.Write(q + 0x804 + p * 4, bucket.size());
+                    memory.Write(DrawQueue::Entry(q, p, i), bucket[i]);
+                memory.Write(DrawQueue::Count(q, p), bucket.size());
                 total += bucket.size();
             }
-            memory.Write(q + 0x844, total);
+            memory.Write(q + DrawQueue::Total, total);
         }
     }
 
@@ -274,7 +275,7 @@ struct Hook {
             return root;
         U32 plate = 0;
         for (U32 node : nodes) {
-            auto geometry = memory.Read(node + 0x28);
+            auto geometry = memory.Read(node + PaneField::Geometry);
             if (!geometry)
                 continue;
             auto type = memory.Read(*geometry + 4);

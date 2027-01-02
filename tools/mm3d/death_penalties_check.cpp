@@ -56,7 +56,7 @@ void ClockChecks() {
     // Every representable time on all three days. Midnight wraps the clock;
     // only a departure between midnight and 06:00 crosses the next dawn.
     for (U32 day = 1; day <= 3; ++day) for (U32 time = 0; time <= 0xffff; ++time) {
-        const auto target = SixHoursLater(day, time);
+        const auto target = HoursLater(day, time, 6);
         assert(target);
         assert(target->time == (time + 16384) % 65536);
         assert(target->day == day + (time < 16384));
@@ -64,8 +64,8 @@ void ClockChecks() {
         assert(target->crash == (day == 3 && time < 16384));
         assert(target->dusk == (time >= 32768 && time < 49152));
     }
-    for (U32 day : {0u, 4u, 0xffffffffu}) assert(!SixHoursLater(day, 0x8000));
-    assert(!SixHoursLater(1, 0x10000));
+    for (U32 day : {0u, 4u, 0xffffffffu}) assert(!HoursLater(day, 0x8000, 6));
+    assert(!HoursLater(1, 0x10000, 6));
     // Integration checks at midnight, dawn, noon, dusk, and either side of
     // the cutoff. Compare all memory/registers to catch unrelated writes.
     for (U32 day : {1u, 2u, 3u})
@@ -97,7 +97,7 @@ void ClockChecks() {
             }
             expected_r[14] = crash ? ContinueReturn : ContinuePC + 4;
             expected_r[15] = crash ? NativeMoonCrash : NativeRespawn;
-            Continue(m, r, end, enabled);
+            Continue(m, r, end, enabled ? 6 : 0);
             assert(m.words == expected.words && r == expected_r);
             // Native ordinary respawn restores health and advances game-over
             // state before another Continue could be reached.
@@ -105,16 +105,50 @@ void ClockChecks() {
             m.words[Ctx + GameOverOffset] = 0xfeed0004;
             const auto after = m.words;
             r = ContinueRegisters();
-            Continue(m, r, end, enabled);
+            Continue(m, r, end, enabled ? 6 : 0);
             assert(m.words == after && r[15] == NativeRespawn);
         }
+    // For each setting, respawn just before, at and after each boundary.
+    // The clock wraps at midnight, but only dawn resets daily events.
+    for (int hours = 1; hours <= 6; ++hours) {
+        for (int boundary : {6, 18, 24}) {
+            const int start = (boundary - hours) * 65536 / 24;
+            const U32 finish = boundary * 65536 / 24;
+            for (int offset : {-1, 0, 1}) {
+                for (U32 day : {1u, 2u, 3u}) {
+                    auto m = Clock(day, (start + offset) & 0xffff);
+                    auto r = ContinueRegisters();
+                    RespawnSound sound;
+                    Continue(m, r, false, hours, &sound);
+                    const bool dawn = boundary == 6 && offset >= 0;
+                    // A six-hour jump ending just before midnight starts
+                    // just before 18:00, so it also crosses dusk.
+                    const bool dusk = (boundary == 18 && offset >= 0) ||
+                                      (hours == 6 && boundary == 24 && offset < 0);
+                    if (day == 3 && dawn) {
+                        assert(r[15] == NativeMoonCrash && sound.marker == NoTimeOverride);
+                        assert(m.words[Day] == day);
+                        continue;
+                    }
+                    assert(r[15] == NativeRespawn && m.words[Day] == day + dawn);
+                    assert(m.words[TotalDay] == 12u + dawn);
+                    const bool skip_marker = offset == 0 && (dawn || dusk);
+                    const U32 next = (finish + offset + skip_marker) & 0xffff;
+                    assert(Half(m, Time) == next && Half(m, ScheduleTime) == next);
+                    assert(Half(m, PreviousTime) == next);
+                    assert(m.words[Night] == (next < 0x4000 || next >= 0xc000));
+                    assert(sound.marker == (dawn ? DawnSound : dusk ? DuskSound : NoTimeOverride));
+                }
+            }
+        }
+    }
     // Daily event notification is conditional; the unrelated flag bits survive.
     for (bool a : {false, true}) for (bool b : {false, true}) {
         auto m = Clock(1, 0x1000);
         m.words[DayFlagA & ~3u] = 0x1234ef56 | (a ? 0x1000 : 0);
         m.words[DayFlagB & ~3u] = 0x9876fd54 | (b ? 0x0200 : 0);
         auto r = ContinueRegisters();
-        Continue(m, r, false, true);
+        Continue(m, r, false, 6);
         assert(m.words[DayEvent] == (a || b ? 0x27bu : 0x12345678u));
         assert(m.words[DayFlagA & ~3u] == 0x1234ef56);
         assert(m.words[DayFlagB & ~3u] == 0x9876fd54);
@@ -127,7 +161,7 @@ void ClockChecks() {
         m.words.erase(at);
         const auto before = m.words;
         auto r = ContinueRegisters();
-        Continue(m, r, false, true);
+        Continue(m, r, false, 6);
         assert(m.words == before && r[15] == NativeRespawn);
     }
     for (int invalid = 0; invalid < 11; ++invalid) {
@@ -145,7 +179,7 @@ void ClockChecks() {
         if (invalid == 9) m.words[Ctx + GameOverOffset] = 0; // pit/void, no death
         if (invalid == 10) m.words[Ctx + 0x148] = 0x75;
         const auto before = m.words;
-        Continue(m, r, false, true);
+        Continue(m, r, false, 6);
         assert(m.words == before && r[15] == NativeRespawn);
     }
     for (U32 scene : {0x0bu, 0x2au, 0x3fu, 0x47u, 0x66u, 0x67u}) {
@@ -153,7 +187,7 @@ void ClockChecks() {
         m.words[Ctx + 0x148] = scene;
         const auto before = m.words;
         auto r = ContinueRegisters();
-        Continue(m, r, true, true);
+        Continue(m, r, true, 6);
         assert(m.words == before && r[15] == NativeRespawn);
     }
 }
@@ -162,7 +196,7 @@ void ClockChecks() {
 void RespawnSoundChecks() {
     for (U32 time=0;time<=0xffff;++time) {
         auto m=Clock(1,time);auto r=ContinueRegisters();RespawnSound sound;
-        Continue(m,r,false,true,&sound);
+        Continue(m,r,false,6,&sound);
         const U32 destination=time==0?0x4001:time==0x8000?0xc001:(time+0x4000)&0xffff;
         assert(Half(m,Time)==destination);
         assert(Half(m,TimeOverride)==NoTimeOverride);
@@ -203,7 +237,7 @@ void RespawnSoundChecks() {
     }
     for(int invalid=0;invalid<5;++invalid) {
         auto m=Clock(1,0x1000);auto r=ContinueRegisters();RespawnSound sound;
-        Continue(m,r,false,true,&sound);
+        Continue(m,r,false,6,&sound);
         r=Registers();r[0]=TimeOverride-0xa0;
         if(invalid==0)m.words[Day]=3;
         if(invalid==1)StoreHalf(m,Time,0x6000);
@@ -216,10 +250,10 @@ void RespawnSoundChecks() {
     // Disabled, invalid, Moon and moon-crash continuations cancel stale calls.
     for(int mode=0;mode<5;++mode) {
         auto m=Clock(mode==3?3:1,0x1000);auto r=ContinueRegisters();RespawnSound sound;
-        sound.Arm(*SixHoursLater(1,0x1000));
+        sound.Arm(*HoursLater(1,0x1000,6));
         if(mode==1)m.words[Day]=0;
         if(mode==2)m.words[Ctx+0x148]=0x0b;
-        Continue(m,r,mode==4,mode!=0,&sound);
+        Continue(m,r,mode==4,mode != 0 ? 6 : 0,&sound);
         assert(sound.marker==NoTimeOverride);
     }
 }

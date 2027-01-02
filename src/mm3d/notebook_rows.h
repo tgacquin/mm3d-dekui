@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookRows {
 
@@ -247,12 +248,12 @@ struct Hook {
         }
         const auto geometry = [&](const char* name) {
             const auto pane = Tree::Child(memory, plate, name);
-            return pane ? memory.Read(pane + 0x28).value_or(0) : 0u;
+            return pane ? memory.Read(pane + PaneField::Geometry).value_or(0) : 0u;
         };
         const U32 left = geometry("category_plate_pane00"),
                   middle = geometry("category_plate_pane01");
         const auto matches = [&](U32 g, float x, float width, float u, float uw) {
-            return Pointer(g, 0x7c) && (memory.Read(g + 4).value_or(0) & 0xffff) == 6 &&
+            return Pointer(g, RectField::Size) && (memory.Read(g + 4).value_or(0) & 0xffff) == 6 &&
                    memory.Read(g + 0x14) == std::bit_cast<U32>(x) &&
                    memory.Read(g + 0x20) == std::bit_cast<U32>(width) &&
                    memory.Read(g + 0x28) == std::bit_cast<U32>(u) &&
@@ -361,7 +362,7 @@ struct Hook {
         };
         if (phase == BindPhase::Binding) {
             auto anchor = memory.Read(bind_owner + 0x138 + 7 * 4).value_or(0);
-            extra_layout = memory.Read(anchor + 0x20).value_or(0);
+            extra_layout = memory.Read(anchor + PaneField::ChildLayout).value_or(0);
             for (unsigned i = 0; extra_layout && i < 9; ++i) {
                 if (memory.Read(bind_owner + 0x7c + i * 4) != extra_layout)
                     continue;
@@ -384,7 +385,8 @@ struct Hook {
             auto& basis = binding_exit ? exit_basis : art_basis;
             art.Capture(memory, extra_layout);
             unsigned i = 0;
-            for (auto off : {0xecu, 0xfcu, 0xe0u, 0xf4u})
+            for (auto off :
+                 {PaneField::TranslateX, PaneField::TranslateY, PaneField::XX, PaneField::YY})
                 basis[i++] = std::bit_cast<float>(memory.Read(extra_layout + 8 + off).value_or(0));
             if (!(basis[2] > 0 && basis[3] > 0))
                 art.words.clear();
@@ -417,50 +419,52 @@ struct Hook {
         // The previous entry uses only draw scratch. Its position is one pitch
         // above the visible window, in the space uncovered by the rising banner.
         if (exit_reference) {
-            const U32 child = memory.Read(exit_reference + 0x20).value_or(0);
+            const U32 child = memory.Read(exit_reference + PaneField::ChildLayout).value_or(0);
             if (Pointer(child, 0x148)) {
                 const auto value = [&](U32 offset) {
                     return std::bit_cast<float>(memory.Read(child + 8 + offset).value_or(0));
                 };
-                const float scale_x = value(0xe0) / exit_basis[2],
-                            scale_y = value(0xf4) / exit_basis[3];
+                const float scale_x = value(PaneField::XX) / exit_basis[2],
+                            scale_y = value(PaneField::YY) / exit_basis[3];
                 content = exit_art.Draw(
                     memory, frame, content, stack_pointer,
-                    value(0xec) - scale_x * exit_basis[0] + exit_slide * list_scale,
-                    value(0xfc) - scale_y * exit_basis[1] + exit_pitch * list_scale, scale_x,
-                    scale_y, value(0x134), false, nullptr,
-                    EventCell{std::bit_cast<float>(memory.Read(exit_reference + 0xfc).value_or(0)) +
+                    value(PaneField::TranslateX) - scale_x * exit_basis[0] + exit_slide * list_scale,
+                    value(PaneField::TranslateY) - scale_y * exit_basis[1] + exit_pitch * list_scale,
+                    scale_x, scale_y, value(PaneField::Alpha), false, nullptr,
+                    EventCell{std::bit_cast<float>(
+                                  memory.Read(exit_reference + PaneField::TranslateY).value_or(0)) +
                                   exit_pitch * list_scale,
                               std::abs(extra_pitch * list_scale)});
             }
         }
         if (!show_tenth_row || !reference || extra_art.words.empty())
             return content;
-        auto child = memory.Read(reference + 0x20).value_or(0);
+        auto child = memory.Read(reference + PaneField::ChildLayout).value_or(0);
         if (!Pointer(child, 0x148))
             return content;
         const auto value = [&](U32 offset) {
             return std::bit_cast<float>(memory.Read(child + 8 + offset).value_or(0));
         };
-        const float scale_x = value(0xe0) / art_basis[2], scale_y = value(0xf4) / art_basis[3];
+        const float scale_x = value(PaneField::XX) / art_basis[2],
+                    scale_y = value(PaneField::YY) / art_basis[3];
         const bool last_color =
             !hide_event_colors && !extra_first &&
             (memory.Read(observed_owner + 0x70).value_or(0) >> 24) == anchors.size() + 1;
         const bool fade = last_color && fade_last_event_color;
         U32 sheet = 0;
         const float pitch = extra_pitch * list_scale;
-        const EventCell cell{std::bit_cast<float>(memory.Read(reference + 0xfc).value_or(0)) +
-                                 pitch,
-                             std::abs(pitch)};
+        const EventCell cell{
+            std::bit_cast<float>(memory.Read(reference + PaneField::TranslateY).value_or(0)) + pitch,
+            std::abs(pitch)};
         const float visibility = scroll.offset && scroll.window.layout == layout
                                      ? scroll.Visibility(extra_first ? 0 : scroll.window.count - 1)
                                      : 1.f;
         const U32 root = extra_art.Draw(
             memory, frame, content, frame.sp ? content : stack_pointer,
-            value(0xec) - scale_x * art_basis[0] + extra_slide * list_scale,
-            value(0xfc) - scale_y * art_basis[1] + pitch, scale_x, scale_y, value(0x134),
-            last_color && !fade && extend_last_event_color, fade ? &sheet : nullptr, cell,
-            visibility,
+            value(PaneField::TranslateX) - scale_x * art_basis[0] + extra_slide * list_scale,
+            value(PaneField::TranslateY) - scale_y * art_basis[1] + pitch, scale_x, scale_y,
+            value(PaneField::Alpha), last_color && !fade && extend_last_event_color,
+            fade ? &sheet : nullptr, cell, visibility,
             !extra_first && !scroll.HasLeavingBelow(scroll.window.first + scroll.window.count - 1));
         return sheet ? DrawFade(memory, frame, root, stack_pointer, sheet) : root;
     }
@@ -480,16 +484,17 @@ struct Hook {
         float last_position = std::numeric_limits<float>::lowest();
         for (unsigned i = 0; i < anchors.size(); ++i) {
             const U32 slot = expanded ? anchors[i] : memory.Read(owner + 0x138 + 4 * i).value_or(0);
-            if (!Pointer(slot, 0x140))
+            if (!Pointer(slot, PaneField::Size))
                 continue;
-            const U32 plate = memory.Read(slot + 0x20).value_or(0);
+            const U32 plate = memory.Read(slot + PaneField::ChildLayout).value_or(0);
             if (!plate)
                 continue;
             ++bound;
-            if (visible_window && !(memory.Read(slot + 0xd4).value_or(0) & 1))
+            if (visible_window &&
+                !(memory.Read(slot + PaneField::Flags).value_or(0) & PaneField::Visible))
                 continue;
             const float pos = expanded ? float(positions[i])
-                                       : std::bit_cast<float>(memory.Read(slot + 0xfc).value_or(0));
+                         : std::bit_cast<float>(memory.Read(slot + PaneField::TranslateY).value_or(0));
             if (pos > last_position) {
                 last_position = pos;
                 last = plate;
@@ -517,8 +522,9 @@ struct Hook {
                 << " selection=" << ((*state >> 8) & 255);
         for (unsigned i = 0; i < 9; ++i) {
             out << " | " << i << ":" << std::hex << anchors[i];
-            for (U32 offset :
-                 {0x20u, 0x84u, 0xd4u, 0xecu, 0xf4u, 0xfcu, 0x128u, 0x12cu, 0x130u, 0x134u}) {
+            for (U32 offset : {PaneField::ChildLayout, 0x84, PaneField::Flags, PaneField::TranslateX,
+                               PaneField::YY, PaneField::TranslateY, PaneField::Red, PaneField::Green,
+                               PaneField::Blue, PaneField::Alpha}) {
                 auto value = memory.Read(anchors[i] + offset);
                 out << ",";
                 if (value)
@@ -526,11 +532,11 @@ struct Hook {
                 else
                     out << "?";
             }
-            auto child = memory.Read(anchors[i] + 0x20);
+            auto child = memory.Read(anchors[i] + PaneField::ChildLayout);
             if (child && *child) {
                 auto id = memory.Read(*child + 0x178);
                 out << ",id=" << (id ? *id : 0xffffffff);
-                auto flags = memory.Read(*child + 8 + 0xd4);
+                auto flags = memory.Read(*child + PaneField::RootOffset + PaneField::Flags);
                 out << ",childflags=" << (flags ? *flags : 0xffffffff);
             }
             out << ",position=" << std::dec << positions[i];
@@ -541,7 +547,8 @@ struct Hook {
                     const U32 node = pending.back();
                     pending.pop_back();
                     out << " node=" << std::hex << node;
-                    for (U32 off : {0x84u, 0xd4u, 0xecu, 0x128u, 0x12cu, 0x130u, 0x134u}) {
+                    for (U32 off : {0x84, PaneField::Flags, PaneField::TranslateX, PaneField::Red,
+                                    PaneField::Green, PaneField::Blue, PaneField::Alpha}) {
                         auto v = memory.Read(node + off);
                         out << ",";
                         if (v)
@@ -549,7 +556,8 @@ struct Hook {
                         else
                             out << "?";
                     }
-                    auto list = memory.Read(node + 0x14), count = memory.Read(node + 0x18);
+                    auto list = memory.Read(node + PaneField::Children),
+                         count = memory.Read(node + PaneField::ChildCount);
                     if (list && count && *count <= 32)
                         for (unsigned j = 0; j < *count; ++j) {
                             auto next = memory.Read(*list + 4 * j);
@@ -649,7 +657,7 @@ struct Hook {
         constexpr std::array<unsigned, 9> order{7, 5, 3, 1, 0, 2, 4, 6, 8};
         for (unsigned i = 0; i < 9; ++i) {
             auto p = memory.Read(owner + 0x138 + 4 * order[i]);
-            if (!p || !Pointer(*p, 0x140))
+            if (!p || !Pointer(*p, PaneField::Size))
                 return;
             anchors[i] = *p;
         }
@@ -735,14 +743,14 @@ struct Hook {
             if (!first_plate || !spare_plate)
                 return;
             const auto alpha = memory.Read(first_plate + 0xd0),
-                       plate_flags = memory.Read(spare_plate + 0xd4),
+                       plate_flags = memory.Read(spare_plate + PaneField::Flags),
                        default_flags = memory.Read(spare_plate + 0xd8);
             if (!alpha || *alpha > std::bit_cast<U32>(1.f) || !plate_flags || !default_flags)
                 return;
             updating_events = *alpha != std::bit_cast<U32>(1.f);
             constexpr U32 dirty = 1u << 26;
             memory.Write(spare_plate + 0xd0, *alpha);
-            memory.Write(spare_plate + 0xd4, *plate_flags | dirty);
+            memory.Write(spare_plate + PaneField::Flags, *plate_flags | dirty);
             memory.Write(spare_plate + 0xd8, (*default_flags & ~dirty) |
                                                  (*alpha == std::bit_cast<U32>(1.f) ? dirty : 0));
             return;
@@ -785,7 +793,8 @@ struct Hook {
         if (current != layout && !drawing_cursor) {
             // Attached QuestPlate layouts are submitted separately too. Their
             // computed opacity can be regenerated after the parent draw ends.
-            auto child = memory.Read(anchors[0] + 0x20), alpha = memory.Read(anchors[0] + 0x134);
+            auto child = memory.Read(anchors[0] + PaneField::ChildLayout),
+                 alpha = memory.Read(anchors[0] + PaneField::Alpha);
             if (!updating_events && child && *child == current && alpha && *alpha == 0 &&
                 LayoutNamed(memory, current, "QuestPlate")) {
                 std::vector<U32> visited;
@@ -793,8 +802,8 @@ struct Hook {
                 if (!helper.Transform(memory, current + 8, identity, visited, {1, 0, 0, 1, 0, 0}))
                     return false;
                 for (auto node : visited)
-                    if (auto saved = row_alpha.find(node + 0x134); saved != row_alpha.end())
-                        if (!helper.Stage(memory, writes, node + 0x134,
+                    if (auto saved = row_alpha.find(node + PaneField::Alpha); saved != row_alpha.end())
+                        if (!helper.Stage(memory, writes, node + PaneField::Alpha,
                                           std::bit_cast<U32>(saved->second)))
                             return false;
             }
@@ -803,11 +812,13 @@ struct Hook {
 
         // Attachment visibility cannot override a hidden animated parent group.
         if (!drawing_cursor) {
-            auto children = memory.Read(layout + 8 + 0x14), count = memory.Read(layout + 8 + 0x18);
+            auto children = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+                 count = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
             if (children && count && *count == 1 && Pointer(*children)) {
                 auto all = memory.Read(*children);
                 if (all && Named(memory, *all, "all")) {
-                    auto list = memory.Read(*all + 0x14), n = memory.Read(*all + 0x18);
+                    auto list = memory.Read(*all + PaneField::Children),
+                         n = memory.Read(*all + PaneField::ChildCount);
                     if (list && n && *n == 13 && Pointer(*list, 52)) {
                         for (unsigned j = 0; j < *n; ++j) {
                             auto node = memory.Read(*list + j * 4);
@@ -817,20 +828,22 @@ struct Hook {
                                 Named(memory, *node, "null_plate08") ||
                                 Named(memory, *node, "null_plate05") ||
                                 Named(memory, *node, "null_plate06")) {
-                                auto flags = memory.Read(*node + 0xd4);
+                                auto flags = memory.Read(*node + PaneField::Flags);
                                 if (!flags)
                                     return false;
-                                if (!helper.Stage(memory, writes, *node + 0xd4, *flags | 1u))
+                                if (!helper.Stage(memory, writes, *node + PaneField::Flags,
+                                                  *flags | PaneField::Visible))
                                     return false;
                                 // The bound anchors are null_pointer leaves,
                                 // underneath these null_plate groups. Native
                                 // rendering rejects a zero-alpha group before
                                 // ever reaching the repaired anchor/subtree.
                                 if (!updating_events && Named(memory, *node, "null_plate07")) {
-                                    auto alpha = memory.Read(*node + 0x134),
-                                         parent = memory.Read(*all + 0x134);
+                                    auto alpha = memory.Read(*node + PaneField::Alpha),
+                                         parent = memory.Read(*all + PaneField::Alpha);
                                     if (alpha && parent && *alpha == 0 &&
-                                        !helper.Stage(memory, writes, *node + 0x134, *parent))
+                                        !helper.Stage(memory, writes, *node + PaneField::Alpha,
+                                                      *parent))
                                         return false;
                                 }
                             }
@@ -848,7 +861,8 @@ struct Hook {
         // Fixed local origin matches the first native list position (Y=51).
         // Keep the layout's own parent transform, rather than following an
         // animated center row.
-        auto root_y = memory.Read(layout + 8 + 0xfc), root_basis = memory.Read(layout + 8 + 0xf4);
+        auto root_y = memory.Read(layout + PaneField::RootOffset + PaneField::TranslateY),
+             root_basis = memory.Read(layout + PaneField::RootOffset + PaneField::YY);
         if (!root_y || !root_basis)
             return false;
         const float origin =
@@ -858,7 +872,7 @@ struct Hook {
             return false;
         std::vector<unsigned> ordered_slots;
         for (unsigned i = 0; i < 9; ++i) {
-            auto child = memory.Read(anchors[i] + 0x20);
+            auto child = memory.Read(anchors[i] + PaneField::ChildLayout);
             if (!child)
                 return false;
             if (*child)
@@ -872,7 +886,7 @@ struct Hook {
         const bool has_extra_row =
             allow_tenth_row && !extra_art.words.empty() && ordered_slots.size() == 9;
         if (!has_extra_row && !full_nine && extra_art.words.empty() && ordered_slots.size() > 8) {
-            auto first_child = memory.Read(anchors[ordered_slots.front()] + 0x20);
+            auto first_child = memory.Read(anchors[ordered_slots.front()] + PaneField::ChildLayout);
             const bool first_is_event =
                 first_child && LayoutNamed(memory, *first_child, "QuestPlate");
             // A short list can already be the final loaded window while its
@@ -899,10 +913,11 @@ struct Hook {
         // Preserve the working entrance. For exit, derive the native clock
         // from the seven complete linear tracks, then stagger by visible rank.
         // Spare slots have no exit X track and physical slots rotate on scroll.
-        auto root_x = memory.Read(layout + 8 + 0xec), root_x_basis = memory.Read(layout + 8 + 0xe0);
+        auto root_x = memory.Read(layout + PaneField::RootOffset + PaneField::TranslateX),
+             root_x_basis = memory.Read(layout + PaneField::RootOffset + PaneField::XX);
         if (!root_x || !root_x_basis)
             return false;
-        auto buffer_alpha = memory.Read(anchors[0] + 0x134);
+        auto buffer_alpha = memory.Read(anchors[0] + PaneField::Alpha);
         const bool buffer_hidden =
             !updating_events && buffer_alpha && std::bit_cast<float>(*buffer_alpha) == 0.f;
         const float resting_x =
@@ -921,7 +936,7 @@ struct Hook {
             // Native out_up_questlist_anim: 30fps, start frames2..8,
             // three-frame linear travel212->600, last finishes at frame11.
             for (unsigned i = 1; i <= 7; ++i) {
-                auto x = memory.Read(anchors[i] + 0xec);
+                auto x = memory.Read(anchors[i] + PaneField::TranslateX);
                 if (!x)
                     return false;
                 const float progress = (std::bit_cast<float>(*x) - resting_x) / slide_distance;
@@ -943,7 +958,7 @@ struct Hook {
                                        (full_nine || has_extra_row);
         const unsigned animated_rows = visible_rows + unsigned(show_previous_row);
         const auto horizontal_offset = [&](unsigned i) -> std::optional<float> {
-            auto x = memory.Read(anchors[i] + 0xec);
+            auto x = memory.Read(anchors[i] + PaneField::TranslateX);
             if (!x)
                 return {};
             if (short_list && !transition) {
@@ -970,7 +985,7 @@ struct Hook {
                 if (positions[8] < positions[0])
                     source = i == 8 ? 0 : 8;
             }
-            auto phase = memory.Read(anchors[source] + 0xec);
+            auto phase = memory.Read(anchors[source] + PaneField::TranslateX);
             if (!phase)
                 return {};
             const float dx =
@@ -982,7 +997,7 @@ struct Hook {
         if (drawing_cursor) {
             for (auto i : ordered_slots)
                 if (positions[i] == selected) {
-                    auto old = memory.Read(current + 8 + 0xfc);
+                    auto old = memory.Read(current + PaneField::RootOffset + PaneField::TranslateY);
                     if (!old)
                         return false;
                     auto dx = horizontal_offset(i);
@@ -1031,8 +1046,9 @@ struct Hook {
                 writes.insert(writes.end(), scrollbar_writes.begin(), scrollbar_writes.end());
         }
         for (unsigned i = 0; i < 9; ++i) {
-            auto child = memory.Read(anchors[i] + 0x20), flags = memory.Read(anchors[i] + 0xd4);
-            auto old = memory.Read(anchors[i] + 0xfc);
+            auto child = memory.Read(anchors[i] + PaneField::ChildLayout),
+                 flags = memory.Read(anchors[i] + PaneField::Flags);
+            auto old = memory.Read(anchors[i] + PaneField::TranslateY);
             if (!child || !flags || !old)
                 return false;
             if (!*child)
@@ -1048,7 +1064,7 @@ struct Hook {
                 // Retain each descendant's last visible opacity (including
                 // intentionally transparent children), scoped to this draw.
                 for (auto j = visited_start; j < seen.size(); ++j) {
-                    const U32 at = seen[j] + 0x134;
+                    const U32 at = seen[j] + PaneField::Alpha;
                     auto bits = memory.Read(at);
                     if (!bits)
                         continue;
@@ -1063,7 +1079,7 @@ struct Hook {
                     }
                 }
             }
-            if (!helper.Stage(memory, writes, anchors[i] + 0xd4,
+            if (!helper.Stage(memory, writes, anchors[i] + PaneField::Flags,
                               int(i) == hidden_slot ? *flags & ~1u : *flags | 1u))
                 return false;
         }

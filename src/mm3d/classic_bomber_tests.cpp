@@ -1176,11 +1176,18 @@ void CheckTatl() {
         r[0] = queue - 0x4f4;
         memory.Write32(queue, id);
         Tatl::Handle(memory, r, Tatl::QueueSVC);
-        Check(r[0] == (skip ? 0 : id) && memory.Read32(queue) == r[0], "queued dialogue");
+        const bool skip_queue = skip || id == 0x1639 || id == 0x354d;
+        Check(r[0] == (skip_queue ? 0 : id) && memory.Read32(queue) == r[0], "queued dialogue");
     }
     for (const auto& [pc, word] : Tatl::Guards) {
         const auto out = Tatl::Instruction(pc, word);
-        if (pc == Tatl::GearTransition || pc == Tatl::GearWait)
+        if (pc == 0x414780)
+            Check(out == 0xea00000a && pc + 8 + 4 * (out & 0xffffff) == 0x4147b0,
+                  "skip the Butler hint and resume the race update");
+        else if (pc == 0x358460 || pc == 0x358468 || pc == 0x35cad8 || pc == 0x35cae0 ||
+                 pc == 0x36b2f0 || pc == 0x36b2fc || pc == 0x3ad1dc || pc == 0x3ad1e8)
+            Check(out == 0xe320f000, "skip only the wrong-instrument cue and message writes");
+        else if (pc == Tatl::GearTransition || pc == Tatl::GearWait)
             Check(out == 0xe3a00020, "skip gear transition and cutscene queue");
         else if (pc == Tatl::AlarmVariant)
             Check((out & 0xfffff000) == 0x359f0000 && pc + 8 + (out & 0xfff) == 0x47b590,

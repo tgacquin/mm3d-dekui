@@ -12,6 +12,10 @@ namespace MM3D::MagicConsumption {
 using U32 = std::uint32_t;
 inline std::atomic<float> multiplier{1.f};
 
+// One unit is half a charged spin. The global multiplier applies when the game requests magic.
+constexpr int ChargedSpinUnits = 2;
+constexpr int MaxQuickSpinUnits = 4 * ChargedSpinUnits;
+
 constexpr int Quarters(float value) {
     return int(std::clamp(value, 1.f, 2.f) * 4.f + .5f);
 }

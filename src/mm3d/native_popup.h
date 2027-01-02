@@ -3,6 +3,7 @@
 
 #include "mm3d/menu_sound.h"
 #include "mm3d/prompt_text.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::PopupWindow {
 
@@ -127,18 +128,18 @@ void Queue(Memory& memory, U32 manager, U32 screen, U32 layout) {
         return;
     // Last priority on the top screen.
     const U32 queue = memory.Read(manager + 20).value_or(0);
-    if (!NativeInventory::Pointer(queue, 0x848))
+    if (!NativeInventory::Pointer(queue, DrawQueue::Size))
         return;
-    const U32 count = memory.Read(queue + 0x840).value_or(32);
-    const U32 total = memory.Read(queue + 0x844).value_or(512);
+    const U32 count = memory.Read(DrawQueue::Count(queue, DrawQueue::LastPriority)).value_or(32);
+    const U32 total = memory.Read(queue + DrawQueue::Total).value_or(512);
     if (count >= 32 || total >= 512)
         return;
-    const U32 bucket = queue + 4 + 15 * 0x80;
+    const U32 bucket = DrawQueue::Entry(queue, DrawQueue::LastPriority, 0);
     for (U32 i = 0; i < count; ++i)
         if (memory.Read(bucket + 4 * i) == layout)
             return;
     memory.Write(bucket + 4 * count, layout);
-    memory.Write(queue + 0x840, count + 1);
-    memory.Write(queue + 0x844, total + 1);
+    memory.Write(DrawQueue::Count(queue, DrawQueue::LastPriority), count + 1);
+    memory.Write(queue + DrawQueue::Total, total + 1);
 }
 } // namespace MM3D::PopupWindow

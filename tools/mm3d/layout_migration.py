@@ -16,17 +16,22 @@ PRESERVE = frozenset("""
     stick_click_controls single_screen_text
     damage_multiplier boss_damage_multiplier limit_repeat_chest_rupees special_rupee_drop_rate reduce_curiosity_payouts
     reduce_light_arrow_rewards
+    harder_minigames_enabled
     harder_deku_playground harder_honey_darling harder_koume_targets harder_town_shooting_gallery harder_swamp_shooting_gallery
     harder_spirit_house
     harder_swordsman_school
     harder_doggy_racetrack
     harder_treasure_chest_shop
+    harder_romani_ranch
+    harder_fisherman
+    harder_beaver_race
     red_potion_hearts blue_potion_hearts bottled_fairy_hearts temple_fairy_hearts weaker_enhanced_defense
-    magic_consumption_multiplier quick_spin_uses_magic
+    magic_consumption_multiplier quick_spin_uses_magic quick_spin_magic_units
+    weaker_gilded_sword weaker_great_fairy_sword
     heart_drop_rate rupee_drop_rate magic_drop_rate ammo_drop_rate
     disable_heart_drops disable_rupee_drops disable_fairy_drops disable_magic_drops disable_ammo_pickups
-    lose_rupees_on_death advance_six_hours_on_death world_ends_on_death fast_time
-    double_prices price_multiplier disable_bomber_approach disable_bomber_rumors sword_activate_owls classic_double_time classic_fairy_rewards classic_koume_rewards classic_bank classic_bombers classic_bomber_locations classic_stone_mask classic_stray_fairies classic_anju_kafei classic_boss_warps classic_soaring classic_tatl classic_deku_palace classic_goron_elder project_restoration classic_well classic_spider_house classic_notebook_popups classic_saving
+    lose_rupees_on_death advance_six_hours_on_death hours_lost_on_death world_ends_on_death fast_time
+    double_prices price_multiplier disable_bomber_approach disable_bomber_rumors sword_activate_owls classic_double_time classic_fairy_rewards classic_koume_rewards classic_bank classic_bombers classic_bomber_locations classic_stone_mask classic_stray_fairies classic_anju_kafei classic_boss_warps classic_soaring classic_tatl classic_deku_palace classic_deku_shrine classic_goron_elder project_restoration classic_well classic_spider_house classic_notebook_popups classic_saving
 """.split())
 
 

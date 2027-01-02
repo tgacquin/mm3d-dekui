@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include "mm3d/camera_midpoint.h"
 
 namespace MM3D::FireEffectInterpolation {
 
@@ -160,6 +161,106 @@ inline std::optional<Values> Midpoint(unsigned kind, const Values& a, const Valu
     return out;
 }
 
+// The shrine crop keeps the center of each layer fixed. Only the two noise
+// layers scroll. Their four offsets follow the same 120-frame animation.
+namespace ShrineWall {
+using CameraMidpoint::Matrix;
+constexpr Tev Material{{
+    {55837524u, 2236416u, 65545u, 4278203391u, 0u},
+    {54460655u, 2228224u, 65545u, 4278203391u, 131072u},
+    {250547775u, 0u, 65536u, 4278190080u, 0u},
+    {268374015u, 0u, 0u, 4294967295u, 0u},
+    {268374015u, 0u, 0u, 4294967295u, 0u},
+    {268374015u, 0u, 0u, 4294967295u, 0u},
+}};
+constexpr float Step = 1.f / 120.f;
+
+inline Values AtPhase(float phase) {
+    return {{{7.5f, 0, 0, 8.25f}, {0, 1, 0, 0},
+             {3.125f, 0, 0, 3.4375f - phase}, {0, 1, 0, -2 * phase},
+             {-1.5625f, 0, 0, -1.71875f - phase}, {0, 1, 0, -5 * phase}}};
+}
+
+struct Sample {
+    float phase;
+    double height;
+};
+
+struct Half {
+    Values uv;
+    double height_ratio;
+};
+
+class History {
+    // Adjacent walls share textures and can rise or retract independently.
+    // Recover the stationary base in world space to survive camera and draw order changes.
+    using Origin = std::array<int, 3>;
+    struct Entry {
+        std::uint64_t frame;
+        Sample value;
+        std::optional<Half> half;
+    };
+    std::map<Origin, Entry> walls;
+
+public:
+    void Reset() { walls.clear(); }
+
+    std::optional<Half> Apply(std::uint64_t frame, const Values& uv, const Matrix& camera,
+                              const Matrix& model) {
+        const float phase = -.5f * uv[3][3];
+        if (!(phase >= 0 && phase <= 1))
+            return {};
+        const auto expected = AtPhase(phase);
+        for (unsigned r = 0; r < uv.size(); ++r)
+            for (unsigned c = 0; c < 4; ++c)
+                if (!(std::abs(uv[r][c] - expected[r][c]) < 1e-5f))
+                    return {};
+
+        const auto world = CameraMidpoint::Multiply(camera, model);
+        const double height = world[1][1];
+        if (!(height >= .00999 && height <= .10001))
+            return {};
+        Origin origin{};
+        for (unsigned i = 0; i < 3; ++i) {
+            const double x = world[i][3];
+            if (!(std::abs(x) < 32768 && std::abs(x - std::round(x)) < .05))
+                return {};
+            origin[i] = static_cast<int>(std::round(x));
+        }
+
+        std::erase_if(walls, [frame](const auto& item) {
+            return item.second.frame > frame || frame - item.second.frame > 1;
+        });
+        auto it = walls.find(origin);
+        if (it == walls.end()) {
+            if (walls.size() < 14)
+                walls.emplace(origin, Entry{frame, {phase, height}, {}});
+            return {};
+        }
+        auto& e = it->second;
+        const auto previous = e.value;
+        if (e.frame == frame) {
+            if (phase != previous.phase || std::abs(height - previous.height) > 1e-5) {
+                walls.erase(it);
+                return {};
+            }
+            return e.half;
+        }
+        e = {frame, {phase, height}, {}};
+        float step = phase - previous.phase;
+        step -= std::round(step);
+        if ((std::abs(step - Step) > 1e-5f && std::abs(step) > 1e-5f) ||
+            std::abs(height - previous.height) > .012)
+            return {};
+        float halfway = previous.phase + step * .5f;
+        if (halfway >= 1)
+            halfway -= 1;
+        e.half = Half{AtPhase(halfway), (height + previous.height) / (2 * height)};
+        return e.half;
+    }
+};
+} // namespace ShrineWall
+
 class History {
     struct Entry {
         std::uint64_t frame;
@@ -171,7 +272,10 @@ class History {
     std::map<Key, Entry> entries;
 
 public:
+    ShrineWall::History shrine_walls;
+
     void Reset() {
+        shrine_walls.Reset();
         entries.clear();
     }
 

@@ -1,8 +1,8 @@
 # Magic consumption multiplier
 
 **Difficulty → Magic → Magic consumption multiplier** applies immediately.
-The slider runs from 1.00× to 2.00× in 0.25× steps. Reset difficulty returns
-it to 1.00×. Older profiles above 2.00× load at 2.00×.
+The slider runs from 1.00× to 2.00× in 0.25× steps. Selecting **Default**
+under **Difficulty → Preset** resets it to 1.00×. Older profiles above 2.00× load at 2.00×.
 
 The meter holds whole units. At 1.25×, two consecutive paid spins cost
 two units and then three. Only a successful payment advances the fraction.
@@ -35,7 +35,18 @@ Scale positive costs for request modes 0, 4 and 7 at the request, and use
 the same calculation for the earlier eligibility checks. Modes 0 and 4
 reserve the amount used by the HUD and payment routine. Mode 7 spends it
 immediately. Preserve the reserved amount if the slider changes mid-draw.
-Keep the quick-spin option's zero-cost path and regular-spin fallback.
+
+## Quick spin magic cost
+
+The slider stores 0–8 base units in `quick_spin_magic_units`. Off keeps the
+free quick spin. Each step adds half a charged spin (1 unit). A legacy
+`quick_spin_uses_magic` value of true maps to 2 units (1×), false to Off.
+
+`Difficulty::SpinParameters` sets the high byte of the sword effect only
+for a quick spin. The normal request applies the global multiplier once.
+For example, a 4× quick spin at 2× global consumption costs 16 units.
+Insufficient magic leaves the regular spin. Charged spins and sword beams
+keep their own costs.
 
 For example, at 2× with 8–15 magic, the original Light Arrow check still
 selects a Light Arrow. A later 16-unit request fails, but the arrow is

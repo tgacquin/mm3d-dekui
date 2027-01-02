@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include "mm3d/fast_time.h"
+#include "mm3d/guest_layout.h"
 
 namespace MM3D::BottleHealing {
 
@@ -133,7 +134,7 @@ void Apply(Memory& memory, Registers& regs, unsigned hook, int red_potion_hearts
             regs[0] = Amount(bottled_fairy_hearts);
     } else if (hook == PlayerFairyHook) {
         if (Play(memory, regs[5]) && Actor(memory, regs[4], 0) && regs[11] == HealingBase &&
-            regs[7] == regs[4] + 0x11e00)
+            regs[7] == regs[4] + LinkField::ActionBlock)
             regs[0] = Amount(bottled_fairy_hearts);
     }
 }

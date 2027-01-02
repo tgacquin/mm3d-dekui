@@ -16,6 +16,7 @@
 #ifdef ENABLE_MM3D_PRESENTATION
 #include "mm3d/classic_anju_dialogue.h"
 #include "mm3d/classic_deku_palace.h"
+#include "mm3d/classic_deku_shrine.h"
 #include "mm3d/classic_goron_elder.h"
 #include "mm3d/classic_bombers.h"
 #include "mm3d/classic_bomber_scene.h"
@@ -34,6 +35,7 @@
 #include "mm3d/classic_stray_fairies.h"
 #include "mm3d/translation.h"
 #include "mm3d/notebook_popup_dialogue.h"
+#include "mm3d/odolwa_arena.h"
 #include "mm3d/poe_preview.h"
 #endif
 
@@ -148,6 +150,22 @@ void LayeredFS::Load() {
                 return {};
             return {&file, std::move(bytes)};
         };
+        if ((usa || europe || japan) && MM3D::ClassicDekuShrine::compatible) {
+            namespace Shrine = MM3D::ClassicDekuShrine;
+            auto room = load(Shrine::Room);
+            if (Shrine::Prepare(room.bytes, load(Shrine::WallArchive).bytes)) {
+                pending.push_back(std::move(room));
+                commit();
+                Shrine::enabled = true;
+            }
+        }
+        if ((usa || europe || japan) && MM3D::OdolwaArena::Enabled()) {
+            auto room = load(MM3D::OdolwaArena::Room);
+            if (MM3D::OdolwaArena::Prepare(room.bytes)) {
+                pending.push_back(std::move(room));
+                commit();
+            }
+        }
         if ((usa || europe || japan) &&
             (MM3D::ClassicBombers::NeedsDialogue() || MM3D::ClassicBomberLocations::requested ||
              MM3D::NotebookPopups::requested ||

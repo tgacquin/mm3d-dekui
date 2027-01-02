@@ -1,13 +1,13 @@
-#ifdef ENABLE_MM3D_PRESENTATION
-#include "mm3d/region.h"
-#include "mm3d/interpolation_performance.h"
-#include "mm3d/rumble_observer.h"
-#endif
 // Copyright 2016-2026 Citra Emulator Project / Azahar Emulator Project
 // Licensed under GPLv2 or any later version
 // Refer to the license.txt file included.
 
 #ifdef ENABLE_MM3D_PRESENTATION
+#include "mm3d/guest_layout.h"
+#include "mm3d/region.h"
+#include "mm3d/interpolation_performance.h"
+#include "mm3d/rumble_observer.h"
+
 #include "mm3d/classic_double_time.h"
 #include "mm3d/classic_fairy_save.h"
 #include "mm3d/classic_koume_text.h"
@@ -36,6 +36,8 @@
 #include "mm3d/camera_midpoint.h"
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
 #include <cstdlib>
+#include <fstream>
+#include "mm3d/beaver_timing.h"
 #include "common/file_util.h"
 #include "mm3d/hold_up_preview.h"
 #include "mm3d/ocarina_preview.h"
@@ -56,10 +58,16 @@
 #include "mm3d/swamp_shooting_gallery.h"
 #include "mm3d/spirit_house.h"
 #include "mm3d/treasure_chest_shop.h"
+#include "mm3d/romani_ranch.h"
+#include "mm3d/beaver_race.h"
+#include "mm3d/beaver_race_text.h"
+#include "mm3d/fisherman.h"
+#include "mm3d/fisherman_text.h"
 #include "mm3d/swordsman_school.h"
 #include "mm3d/classic_tatl.h"
 #include "mm3d/classic_spider_house.h"
 #include "mm3d/classic_boss_warps.h"
+#include "mm3d/classic_deku_shrine.h"
 #include "mm3d/classic_octoroks.h"
 #include "mm3d/difficulty.h"
 #include "mm3d/actor_draw_distance.h"
@@ -358,7 +366,10 @@ public:
     MM3D::ClassicKoume::Hook classic_koume_hook;
     MM3D::ClassicKoume::Text classic_koume_text;
     MM3D::DefenseText::Hook defense_text;
+    MM3D::Fisherman::Jump fisherman_jump;
     MM3D::DoggyRacetrack::Hook dog_race;
+    MM3D::BeaverRace::Hook beaver_race;
+    MM3D::BeaverRaceText::Hook beaver_race_text;
     MM3D::DoggyRacetrackText::Hook dog_race_text;
     MM3D::SongReset::Hook song_reset_hook;
     MM3D::HudButtons::Hook hud_buttons_hook;
@@ -367,6 +378,14 @@ public:
     MM3D::NativeItemPresent::Hook item_present_hook;
     MM3D::NativeStartup::Hook startup_hook;
 #if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+    MM3D::BeaverRace::Timing::Run beaver_timing;
+    std::ofstream beaver_report = [] {
+        const char* sd = std::getenv("DEKUI_BEAVER_TIMING_SD");
+        if (sd && *sd && sd == FileUtil::GetUserPath(FileUtil::UserPath::SDMCDir))
+            return std::ofstream(FileUtil::GetUserPath(FileUtil::UserPath::UserDir) +
+                                 "beaver-races.txt", std::ios::app);
+        return std::ofstream{};
+    }();
     MM3D::HoldUpPreview::Hook hold_up_preview;
     bool ocarina_preview = [] {
         const char* sd = std::getenv("DEKUI_OCARINA_PREVIEW_SD");
@@ -390,13 +409,13 @@ public:
     u32 owl_trace_actor=0,owl_trace_play=0,owl_trace_ticks=0;
     void TraceOwlState(const char* stage) {
         if(!owl_trace_actor||!owl_trace_play)return;
-        const u32 player=memory.Read32OrNullopt(owl_trace_play+0x20dc).value_or(0);
+        const u32 player=memory.Read32OrNullopt(owl_trace_play + MM3D::PlayField::Player).value_or(0);
         const auto read=[&](u32 at){return memory.Read32OrNullopt(at).value_or(0xffffffff);};
         LOG_INFO(Core_ARM11,"Owl activation trace: stage={} tick={} owl={:08x} play={:08x} player={:08x} owl_state={:08x} owl_action={:08x} actor_flags={:08x} player_action={:08x} talk_actor={:08x} talk_state={:08x} player_flags={:08x}/{:08x} cs={:08x}/{:08x}/{:08x} message={:08x}",
             stage,owl_trace_ticks,owl_trace_actor,owl_trace_play,player,
             read(owl_trace_actor+0x264),read(owl_trace_actor+0x268),read(owl_trace_actor+4),
             player?read(player+0x92c):0,player?read(player+0x930):0,player?read(player+0x950):0,
-            player?read(player+0x11db0):0,player?read(player+0x11db4):0,
+            player?read(player + MM3D::LinkField::Flags1):0,player?read(player + MM3D::LinkField::Flags2):0,
             read(0x687c14),read(0x687c18),read(0x687c20),read(owl_trace_play+0x825c));
     }
 
@@ -548,6 +567,12 @@ public:
                 MM3D::ClassicTatl::CodeMatches(code))
                 return MM3D::ClassicTatl::Instruction(vaddr, *instruction);
         }
+        if (instruction && MM3D::ClassicDekuShrine::Instruction(vaddr, *instruction) != *instruction &&
+            MM3D::ClassicDekuShrine::enabled) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id))
+                return MM3D::ClassicDekuShrine::Instruction(vaddr, *instruction);
+        }
         if (instruction && MM3D::ClassicBossWarps::IsLoad(vaddr, *instruction)) {
             const auto process = parent.system.Kernel().GetCurrentProcess();
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
@@ -613,6 +638,49 @@ public:
             if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
                 MM3D::TreasureChestShop::CodeMatches(code))
                 return MM3D::TreasureChestShop::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::RomaniRanch::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::RomaniRanch::CodeMatches(code, vaddr))
+                return MM3D::RomaniRanch::Instruction(vaddr, *instruction);
+        }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (instruction && beaver_report.is_open() &&
+            MM3D::BeaverRace::Timing::Instruction(vaddr, *instruction) != *instruction) {
+            struct Code {
+                Memory::MemorySystem& memory;
+                auto Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::BeaverRace::Timing::Matches(code, vaddr))
+                return MM3D::BeaverRace::Timing::Instruction(vaddr, *instruction);
+        }
+#endif
+        if (instruction && MM3D::BeaverRace::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::BeaverRace::CodeMatches(code, vaddr))
+                return MM3D::BeaverRace::Instruction(vaddr, *instruction);
+        }
+        if (instruction && MM3D::Fisherman::Instruction(vaddr, *instruction) != *instruction) {
+            struct CodeMemory {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+            } code{memory};
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                MM3D::Fisherman::CodeMatches(code, vaddr))
+                return MM3D::Fisherman::Instruction(vaddr, *instruction);
         }
         if (instruction && MM3D::ClassicBomberGlide::Instruction(vaddr, *instruction) != *instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
@@ -782,6 +850,13 @@ public:
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
             if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id)&&MM3D::MenuClose::CodeMatches(code))
                 return MM3D::MenuClose::Instruction(vaddr,*instruction);
+        }
+        namespace Butler = MM3D::SimpleCheats::DekuButler;
+        if (vaddr == Butler::PC && instruction == Butler::Word) {
+            const auto process = parent.system.Kernel().GetCurrentProcess();
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id) &&
+                Butler::Matches(memory))
+                return 0xef000000 | Butler::SVC;
         }
         namespace Rewards = MM3D::SimpleCheats::RewardTests;
         if ((vaddr == Rewards::BoatPC && instruction == Rewards::BoatWord) ||
@@ -1458,7 +1533,7 @@ public:
                 MM3D::DeathPenalties::Death(guest,parent.jit->Regs(),MM3D::DeathPenalties::lose_rupees.load());
             else if(swi==MM3D::DeathPenalties::FirstSVC+1)
                 MM3D::DeathPenalties::Continue(guest,parent.jit->Regs(),MM3D::DeathPenalties::world_ends.load(),
-                    MM3D::DeathPenalties::advance_six_hours.load(),&death_respawn_sound);
+                    MM3D::DeathPenalties::hours_lost.load(),&death_respawn_sound);
             else
                 death_respawn_sound.SceneInit(guest,parent.jit->Regs());
             return;
@@ -1492,6 +1567,12 @@ public:
             MM3D::ClassicTatl::Handle(memory, parent.jit->Regs(), swi);
             return;
         }
+        if (swi >= MM3D::ClassicDekuShrine::FirstSVC &&
+            swi < MM3D::ClassicDekuShrine::FirstSVC + MM3D::ClassicDekuShrine::Count) {
+            MM3D::ClassicDekuShrine::Handle(memory, parent.jit->Regs(), parent.jit->ExtRegs(),
+                                          swi - MM3D::ClassicDekuShrine::FirstSVC);
+            return;
+        }
         if (swi == MM3D::ClassicBossWarps::SVC) {
             MM3D::ClassicBossWarps::Handle(memory, parent.jit->Regs());
             return;
@@ -1523,6 +1604,80 @@ public:
         }
         if (swi == MM3D::TreasureChestShop::SVC) {
             MM3D::TreasureChestShop::Handle(parent.jit->Regs());
+            return;
+        }
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+        if (swi == MM3D::BeaverRace::Timing::FinishSVC ||
+            swi == MM3D::BeaverRace::Timing::TimeoutSVC) {
+            auto& regs = parent.jit->Regs();
+            const bool won = (regs[0] & 1) != 0;
+            regs[0] = memory.Read16(regs[5] + 232); // displaced LDRH
+            beaver_timing.Record(beaver_report, memory.Read32(MM3D::BeaverRace::Limit),
+                                 memory.Read32(MM3D::BeaverRace::Remaining), swi, won);
+            return;
+        }
+#endif
+        if (swi == MM3D::BeaverRace::TimerSVC) {
+            auto& regs = parent.jit->Regs();
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            const auto standard = regs[1];
+#endif
+            beaver_race.StartRace(regs, memory.Read16(MM3D::BeaverRace::RingCount));
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            if (beaver_report.is_open())
+                beaver_timing.Begin(beaver_report, beaver_race.rings, standard, beaver_race.initial != 0);
+#endif
+            return;
+        }
+        if (swi == MM3D::BeaverRace::RingSVC) {
+            struct Guest {
+                Memory::MemorySystem& memory;
+                std::optional<u32> Read(u32 at) { return memory.Read32OrNullopt(at); }
+                void Write(u32 at, u32 value) { memory.Write32(at, value); }
+            } guest{memory};
+#if !defined(ENABLE_MM3D_GAME_FOLDER) && !defined(__ANDROID__)
+            if (beaver_timing.target &&
+                guest.Read(MM3D::BeaverRace::Entrance) == MM3D::BeaverRace::RaceStart &&
+                (guest.Read(MM3D::BeaverRace::State).value_or(0) & 255) == 4)
+                beaver_timing.Record(beaver_report, memory.Read32(MM3D::BeaverRace::Limit),
+                                     memory.Read32(MM3D::BeaverRace::Remaining));
+#endif
+            beaver_race.PassRing(guest, parent.jit->Regs());
+            return;
+        }
+        if (swi == MM3D::Fisherman::ScoreSVC) {
+            MM3D::Fisherman::HandleScore(parent.jit->Regs());
+            return;
+        }
+        if (swi == MM3D::Fisherman::AirSVC) {
+            fisherman_jump.Update(parent.jit->Regs(),
+                [&](u32 at) { return memory.Read32OrNullopt(at); }, MM3D::Fisherman::Roll);
+            return;
+        }
+        if (swi == MM3D::Fisherman::TimerSVC) {
+            fisherman_jump = {};
+            parent.jit->Regs()[1] = MM3D::Fisherman::enabled.load() ? 60 : 120;
+            return;
+        }
+        if (swi == MM3D::Fisherman::LandingSVC) {
+            MM3D::Fisherman::HandleLanding(parent.jit->Regs(),
+                [&](u32 at) { return memory.Read32OrNullopt(at); }, MM3D::Fisherman::Roll);
+            return;
+        }
+        if (swi == MM3D::RomaniRanch::MarkerSVC) {
+            auto& regs = parent.jit->Regs();
+            const bool hard = MM3D::RomaniRanch::enabled.load();
+            const u32 params = hard ? memory.Read32OrNullopt(regs[4] + 0x1c).value_or(0) : 0;
+            regs[15] = MM3D::RomaniRanch::MarkerTarget(regs[15], params, hard);
+            return;
+        }
+        if (swi == MM3D::RomaniRanch::RateSVC) {
+            parent.jit->ExtRegs()[1] = MM3D::RomaniRanch::ProgressRate(MM3D::RomaniRanch::enabled.load());
+            return;
+        }
+        if (swi == MM3D::RomaniRanch::DeadlineSVC) {
+            auto& regs = parent.jit->Regs();
+            regs[0] = MM3D::RomaniRanch::ArrivalDeadline(regs[1], MM3D::RomaniRanch::enabled.load());
             return;
         }
         if (swi >= MM3D::HoneyDarling::FirstSVC &&
@@ -1641,10 +1796,15 @@ public:
                               MM3D::MagicConsumption::multiplier.load(), infinite);
             return;
         }
+        if (swi >= MM3D::SwordDamage::FirstSVC &&
+            swi < MM3D::SwordDamage::FirstSVC + MM3D::SwordDamage::Sites.size()) {
+            MM3D::SwordDamage::Handle(memory, parent.jit->Regs(), swi - MM3D::SwordDamage::FirstSVC);
+            return;
+        }
         if (swi == MM3D::Difficulty::QuickSpinSVC) {
             auto& regs = parent.jit->Regs();
             regs[0] = MM3D::Difficulty::SpinParameters(
-                regs[0], regs[7], regs[6] != 0, MM3D::Difficulty::quick_spin_uses_magic.load());
+                regs[0], regs[7], regs[6] != 0, MM3D::Difficulty::quick_spin_magic_units.load());
             return;
         }
         if(swi==MM3D::Difficulty::DefenseSVC) {
@@ -1816,6 +1976,10 @@ public:
             const u32 a=r[1],b=r[2],d=a-b;
             const u32 flags=(d&0x80000000u)|(d==0?0x40000000u:0)|(a>=b?0x20000000u:0)|(((a^b)&(a^d)&0x80000000u)>>3);
             parent.jit->SetCpsr((parent.jit->Cpsr()&0x0fffffffu)|flags);return;
+        }
+        if (swi == MM3D::SimpleCheats::DekuButler::SVC) {
+            MM3D::SimpleCheats::DekuButler::Handle(memory, parent.jit->Regs());
+            return;
         }
         if (swi == MM3D::SimpleCheats::RewardTests::BoatSVC ||
             swi == MM3D::SimpleCheats::RewardTests::ChestSVC) {
@@ -2015,6 +2179,12 @@ public:
                                              ? MM3D::FanText::mounted.load()
                                              : MM3D::FanText::Off;
             classic_koume_text.Message(guest, r[0], r[1], classic_save_hook.rewards, reward_language);
+            if (MM3D::BeaverRaceText::IsRule(r[1])) {
+                const auto fan = MM3D::Translation::Owns(guest, r[0])
+                                     ? MM3D::FanText::mounted.load()
+                                     : MM3D::FanText::Off;
+                beaver_race_text.Message(guest, r[0], MM3D::BeaverRace::enabled.load(), fan);
+            }
             if (r[1] == MM3D::DoggyRacetrackText::Sign || r[1] == MM3D::DoggyRacetrackText::Rules) {
                 const auto fan = MM3D::Translation::Owns(guest, r[0])
                                      ? MM3D::FanText::mounted.load()
@@ -2029,8 +2199,14 @@ public:
             classic_double_time_hook.Message(guest,r[0],r[1]);
             MM3D::ClassicSaving::ObserveMessage(r[1]);
             r[1] = MM3D::ClassicBombers::LookupId(guest, r[0], r[1]);
+            // Price selection recognizes exact original/translated message bytes.
+            // Restore the score before selection, then edit the selected variant.
+            if (r[1] == MM3D::FishermanText::Rules)
+                MM3D::FishermanText::Message(guest, r[0], r[1], false);
             MM3D::SingleScreenText::Apply(guest,r[0],r[1]);
             if(MM3D::Prices::CodeMatches(guest))MM3D::Prices::Message(guest,r[0],r[1],MM3D::Prices::multiplier.load());
+            if (r[1] == MM3D::FishermanText::Rules || r[1] == MM3D::FishermanText::Note)
+                MM3D::FishermanText::Message(guest, r[0], r[1], MM3D::Fisherman::enabled.load());
             r[3]=memory.Read32(r[0]+4); // original LDR r3,[r0,#4]
             return;
         }
@@ -2658,7 +2834,8 @@ public:
                 const bool move_map=MM3D::Minimap::enabled.load() && !MM3D::PhotoCapture::TakingPhoto(map_memory);
                 minimap_hook.Begin(map_memory,screen,move_map,game,
                     MM3D::MenuBackdrop::Hook::HideGameplayMap(map_memory,game) ||
-                    menu_backdrop.HideResumingMap(map_memory,game,screen));
+                    menu_backdrop.HideResumingMap(map_memory,game,screen) ||
+                    MM3D::ClassicDekuShrine::HideGameplayMap(map_memory, game));
             } else {
                 const float cover=minimap_hook.notice_opacity>0.f && minimap_hook.notice_opacity<1.f ?
                     MM3D::NativeStartup::TopVisibility(map_memory) : 1.f;
@@ -2703,7 +2880,7 @@ public:
             } guest{memory};
             auto& regs = parent.jit->Regs();
             if (swi == MM3D::AimReticle::ReleaseSVC) {
-                regs[1] = memory.Read32(regs[4] + MM3D::ThirdPersonAim::HeldActor); // displaced LDR
+                regs[1] = memory.Read32(regs[4] + MM3D::LinkField::HeldActor); // displaced LDR
                 if (player_hud_hook.aim_sight.projectile) {
                     const auto game = MM3D::PlayerHud::CurrentGameplay(guest);
                     player_hud_hook.aim_sight.Release(guest, game, regs[4], regs[1],
@@ -2796,7 +2973,7 @@ public:
             if (regs[15] == site.look_at)
                 MM3D::DekuAimFade::Publish(tick, MM3D::LinkPoseCapture::interpolation_generation.load(),
                                            DekuFade(guest, regs));
-            if(capture && gameplay_orbit_return.free_view && (*gameplay_orbit_return.owner)[0]==regs[4] && regs[15]==site.look_at) {
+            if (capture && gameplay_orbit_return.free_view && (*gameplay_orbit_return.owner)[ViewIndex::Camera] == regs[4] && regs[15] == site.look_at) {
                 const auto [cam,player,form,scene]=*gameplay_orbit_return.owner;
                 Vec eye,at;
                 if(ReadVec(guest,regs[1],eye) && ReadVec(guest,regs[2],at)) {
@@ -2830,19 +3007,19 @@ public:
                         MM3D::FormCamera::EntryRecoveryOrbit::DestinationSource::GameplayOrbit)
                     form_camera.release_target = true; // Native verified the player's lock is released.
                 form_camera.Entry(guest,regs,native_entry_orbit);
-                const auto deku_lens_before=guest.Read(regs[0]+0x110).value_or(0);
+                const auto deku_lens_before=guest.Read(regs[0] + MM3D::CamField::Fov).value_or(0);
                 deku_free_camera.Step(guest,regs[0]);
                 if(MM3D::FormCamera::diagnostics.load()) {
-                    const auto actor=guest.Read(regs[0]+0xa4).value_or(0);
+                    const auto actor=guest.Read(regs[0] + MM3D::CamField::Player).value_or(0);
                     LOG_INFO(Core_ARM11,"Deku free camera: armed={} recovering={} flags3={:08x} ground={:08x} lens_before={} lens_after={}",
                         deku_free_camera.armed,deku_free_camera.recovering,
-                        actor?guest.Read(actor+0x11db8).value_or(0):0,
-                        actor?guest.Read(actor+0x94).value_or(0):0,
+                        actor?guest.Read(actor + MM3D::LinkField::Flags3).value_or(0):0,
+                        actor?guest.Read(actor + MM3D::LinkField::GroundFlags).value_or(0):0,
                         std::bit_cast<float>(deku_lens_before),
-                        std::bit_cast<float>(guest.Read(regs[0]+0x110).value_or(0)));
+                        std::bit_cast<float>(guest.Read(regs[0] + MM3D::CamField::Fov).value_or(0)));
                 }
                 const bool return_lens_before=scripted_view_return.pending||scripted_view_return.active;
-                const auto return_lens_bits=return_lens_before?guest.Read(regs[0]+0x110).value_or(0):0;
+                const auto return_lens_bits=return_lens_before?guest.Read(regs[0] + MM3D::CamField::Fov).value_or(0):0;
                 if(scripted_view_return.Step(guest,regs[0],entry_recovery_orbit,pullback_return_aim)) {
                     form_camera.saved=false;
                     arrival_orbit={};
@@ -2851,22 +3028,22 @@ public:
                 if(return_lens_before&&MM3D::FormCamera::diagnostics.load())
                     LOG_INFO(Core_ARM11,"Scripted view return lens: cam={:08x} active={} before={} after={}",
                         regs[0],scripted_view_return.active,std::bit_cast<float>(return_lens_bits),
-                        std::bit_cast<float>(guest.Read(regs[0]+0x110).value_or(0)));
+                        std::bit_cast<float>(guest.Read(regs[0] + MM3D::CamField::Fov).value_or(0)));
                 const bool arrival_before=arrival_lens.active;
-                const auto arrival_bits=guest.Read(regs[0]+0x110).value_or(0);
+                const auto arrival_bits=guest.Read(regs[0] + MM3D::CamField::Fov).value_or(0);
                 const auto expected_bits=arrival_lens.last_bits;
                 if(scripted_view_return.active&&scripted_view_return.camera==regs[0])arrival_lens={};
                 else arrival_lens.Step(guest,regs[0]);
                 if((arrival_before||arrival_lens.active)&&MM3D::FormCamera::diagnostics.load())
                     LOG_INFO(Core_ARM11,"Arrival lens step: active={} setting={} normal={} before={} expected={} after={} rate={}",
-                        arrival_lens.active,guest.Read(regs[0]+0x154).value_or(0)>>16,
-                        MM3D::FormCamera::NormalFov(guest,guest.Read(regs[0]+0x154).value_or(0)>>16).value_or(-1.f),
+                        arrival_lens.active,guest.Read(regs[0] + MM3D::CamField::SettingWord).value_or(0)>>16,
+                        MM3D::FormCamera::NormalFov(guest,guest.Read(regs[0] + MM3D::CamField::SettingWord).value_or(0)>>16).value_or(-1.f),
                         std::bit_cast<float>(arrival_bits),std::bit_cast<float>(expected_bits),
-                        std::bit_cast<float>(guest.Read(regs[0]+0x110).value_or(0)),
+                        std::bit_cast<float>(guest.Read(regs[0] + MM3D::CamField::Fov).value_or(0)),
                         std::bit_cast<float>(guest.Read(regs[0]+0xe8).value_or(0)));
                 if(MM3D::FormCamera::diagnostics.load())
                     LOG_INFO(Core_ARM11,"Form camera entry: cam={:08x} phase={:08x} target={:08x} radius={} saved={} native_entry_orbit={}",
-                        regs[4],guest.Read(regs[4]+0x170).value_or(0),guest.Read(regs[4]+0xbc).value_or(0),
+                        regs[4],guest.Read(regs[4] + MM3D::CamField::FlagsAndPhase).value_or(0),guest.Read(regs[4] + MM3D::CamField::Target).value_or(0),
                         form_camera.radius,form_camera.saved,native_entry_orbit);
             }
             else if(swi==MM3D::FormCamera::RadiusSVC) {
@@ -2885,13 +3062,13 @@ public:
                 form_camera.LockMode(guest,regs);
                 if(MM3D::FormCamera::diagnostics.load()) {
                     const auto target=form_camera.Target(guest,cam,true);
-                    const u32 player=target?(*target)[0]:0;
+                    const u32 player = target ? (*target)[MM3D::FormCamera::PlayerIndex::Actor] : 0;
                     LOG_INFO(Core_ARM11,"Form camera lock request: cam={:08x} requested={} mode={} native_lock_allowed={} camera_flags={:08x} camera_target={:08x} player_flags={:08x} player_target={:08x}",
-                        cam,requested,guest.Read(cam+0x158).value_or(0)&65535,
+                        cam,requested,guest.Read(cam + MM3D::CamField::ModeWord).value_or(0)&65535,
                         regs[15]==regs[14]&&regs[0]==0,
-                        guest.Read(cam+0x170).value_or(0),guest.Read(cam+0xbc).value_or(0),
-                        player?guest.Read(player+0x11db0).value_or(0):0,
-                        player?guest.Read(player+0xdfc).value_or(0):0);
+                        guest.Read(cam + MM3D::CamField::FlagsAndPhase).value_or(0),guest.Read(cam + MM3D::CamField::Target).value_or(0),
+                        player?guest.Read(player + MM3D::LinkField::Flags1).value_or(0):0,
+                        player?guest.Read(player + MM3D::LinkField::FocusActor).value_or(0):0);
                 }
             }
             return;
@@ -2903,7 +3080,7 @@ public:
             const auto cam=parent.jit->Regs()[4];
             const float before_s0=std::bit_cast<float>(parent.jit->ExtRegs()[0]);
             const float before_s1=std::bit_cast<float>(parent.jit->ExtRegs()[1]);
-            const auto mode=guest.Read(cam+0x158),native=guest.Read(cam+0xf0);
+            const auto mode=guest.Read(cam + MM3D::CamField::ModeWord),native=guest.Read(cam + MM3D::CamField::Radius);
             form_camera.Distance(guest,cam,parent.jit->ExtRegs());
             entry_recovery_orbit.ReturnDistance(cam,parent.jit->ExtRegs());
             if(!(scripted_view_return.talk&&scripted_view_return.pending&&scripted_view_return.camera==cam))
@@ -2927,7 +3104,7 @@ public:
             struct CameraMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} guest{memory};
             const auto cam=parent.jit->Regs()[0];
             const auto requested=parent.jit->Regs()[1];
-            const auto mode_before=guest.Read(cam+0x158);
+            const auto mode_before=guest.Read(cam + MM3D::CamField::ModeWord);
             const auto effective=form_camera.RequestedMode(guest,cam,requested);
             parent.jit->Regs()[1]=effective;
             const bool arrival_before=arrival_lens.active;
@@ -2937,15 +3114,15 @@ public:
             form_camera.ChangeMode(guest,cam,effective);
             deku_free_camera.Observe(guest,cam,mode_before.value_or(~0u)&65535,effective);
             if(MM3D::FormCamera::diagnostics.load()) {
-                const auto player=guest.Read(cam+0xa4).value_or(0);
+                const auto player=guest.Read(cam + MM3D::CamField::Player).value_or(0);
                 LOG_INFO(Core_ARM11,"Arrival lens mode: before={} active={} setting={} normal={} native={} ground={:08x} requested={}",
-                    arrival_before,arrival_lens.active,guest.Read(cam+0x154).value_or(0)>>16,
-                    MM3D::FormCamera::NormalFov(guest,guest.Read(cam+0x154).value_or(0)>>16).value_or(-1.f),
-                    std::bit_cast<float>(guest.Read(cam+0x110).value_or(0)),
-                    player?guest.Read(player+0x94).value_or(0):0,effective);
+                    arrival_before,arrival_lens.active,guest.Read(cam + MM3D::CamField::SettingWord).value_or(0)>>16,
+                    MM3D::FormCamera::NormalFov(guest,guest.Read(cam + MM3D::CamField::SettingWord).value_or(0)>>16).value_or(-1.f),
+                    std::bit_cast<float>(guest.Read(cam + MM3D::CamField::Fov).value_or(0)),
+                    player?guest.Read(player + MM3D::LinkField::GroundFlags).value_or(0):0,effective);
                 ++form_trace_count;
                 // Restoration checks pad_state.c_stick.{x,y}_raw_last when choosing free camera.
-                const auto game=guest.Read(cam+0xa0).value_or(0);
+                const auto game=guest.Read(cam + MM3D::CamField::Game).value_or(0);
                 const auto stick=[&](u32 offset) {
                     return std::bit_cast<float>(game?guest.Read(game+offset).value_or(0x7fc00000u):0x7fc00000u);
                 };
@@ -2970,15 +3147,15 @@ public:
                 const auto ctx=memory.Read32(0x72f5c0);
                 std::optional<u32> game,player,form;
                 if(ctx) game=memory.Read32(ctx+0x16c);
-                if(game) player=memory.Read32(*game+0x20dc);
-                if(player) form=memory.Read32(*player+0x1fc);
-                const bool form_match=form&&(MM3D::FormCamera::SupportedForm(*form>>24)||(*form>>24)==3);
+                if(game) player=memory.Read32(*game + MM3D::PlayField::Player);
+                if(player) form=memory.Read32(*player + MM3D::LinkField::ItemAndForm);
+                const bool form_match=form&&(MM3D::FormCamera::SupportedForm(*form >> MM3D::LinkField::FormShift)||(*form >> MM3D::LinkField::FormShift) == MM3D::LinkForm::Deku);
                 if(form_match&&memory.Read32(MM3D::CameraLive::CameraPointer)==projection) {
-                    const auto indices=game?memory.Read32(*game+0xa78):std::optional<u32>{};
+                    const auto indices=game?memory.Read32(*game + MM3D::PlayField::CameraIndices):std::optional<u32>{};
                     const unsigned index=indices?(*indices>>16):99;
-                    const auto camera=(game&&index<4)?(*game+0x408+index*0x198):0;
-                    const auto mode=camera?memory.Read32(camera+0x158):std::optional<u32>{};
-                    const auto radius=camera?memory.Read32(camera+0xf0):std::optional<u32>{};
+                    const auto camera=(game&&index<4)?(MM3D::PlayField::CameraAt(*game, index)):0;
+                    const auto mode=camera?memory.Read32(camera + MM3D::CamField::ModeWord):std::optional<u32>{};
+                    const auto radius=camera?memory.Read32(camera + MM3D::CamField::Radius):std::optional<u32>{};
                     const u32 mode_value=mode?(u32(*mode)&65535):999u;
                     const float native_value=std::bit_cast<float>(native),output_value=std::bit_cast<float>(output),
                         radius_value=radius?std::bit_cast<float>(*radius):0.f;
@@ -2993,11 +3170,11 @@ public:
                             return std::bit_cast<float>(guest.Read(address).value_or(0));
                         };
                         LOG_INFO(Core_ARM11,"Form camera projection: form={} mode={} native_fov={} configured={} output_fov={} radius={} projection={:08x} eye=({},{},{}) at=({},{},{}) target={:08x} flags={:08x} camera={:08x} index={} setting={} player_pos=({},{},{}) aim_offset=({},{},{}) aim_recovery={} waiting_for_ground={}",
-                            *form>>24,mode_value,native_value,configured,output_value,radius_value,projection,
+                            *form >> MM3D::LinkField::FormShift,mode_value,native_value,configured,output_value,radius_value,projection,
                             std::bit_cast<float>(pose[0]),std::bit_cast<float>(pose[1]),std::bit_cast<float>(pose[2]),
                             std::bit_cast<float>(pose[3]),std::bit_cast<float>(pose[4]),std::bit_cast<float>(pose[5]),
-                            camera?guest.Read(camera+0xbc).value_or(0):0,camera?guest.Read(camera+0x170).value_or(0):0,
-                            camera,index,camera?guest.Read(camera+0x154).value_or(0)>>16:0,
+                            camera?guest.Read(camera + MM3D::CamField::Target).value_or(0):0,camera?guest.Read(camera + MM3D::CamField::FlagsAndPhase).value_or(0):0,
+                            camera,index,camera?guest.Read(camera + MM3D::CamField::SettingWord).value_or(0)>>16:0,
                             coordinate(*player+0x24),coordinate(*player+0x28),coordinate(*player+0x2c),
                             camera?coordinate(camera+0xf8):0.f,camera?coordinate(camera+0xfc):0.f,
                             camera?coordinate(camera+0x100):0.f,pullback_return_aim.pulled_back,

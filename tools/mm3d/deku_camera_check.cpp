@@ -353,7 +353,7 @@ static void FreeCameraChecks() {
         };
         if (target_first) {
             m.words[actor+0x11db0] = 0x28000;
-            request(F::ParallelMode);
+            request(MM3D::CamMode::Parallel);
             m.words[actor+0x11db0] = 0;
             request(0);
         }
@@ -368,7 +368,7 @@ static void FreeCameraChecks() {
                 request(airborne ? 1 : 0);
                 continue;
             }
-            request(F::FreeCameraMode);
+            request(MM3D::CamMode::Free);
             m.words[cam+0xf0] = std::bit_cast<U32>(radius);
             const auto before = m.words;
             deku.Step(m,cam);
@@ -390,12 +390,12 @@ static void FreeCameraChecks() {
         Memory m = base;
         F::DekuFreeCamera deku;
         m.words[cam+0x154] = 1u << 16;
-        m.words[cam+0x158] = F::ParallelMode;
+        m.words[cam+0x158] = MM3D::CamMode::Parallel;
         m.words[cam+0x170] = 0x10008;
         m.words[actor+0x11db0] = 0x40000;
         m.words[actor+0x11db8] = 0x200000;
-        deku.Observe(m,cam,F::ParallelMode,F::FreeCameraMode);
-        m.words[cam+0x158] = F::FreeCameraMode;
+        deku.Observe(m,cam,MM3D::CamMode::Parallel,MM3D::CamMode::Free);
+        m.words[cam+0x158] = MM3D::CamMode::Free;
         m.words[cam+0x170] = reacquired ? 8 : 0;
         std::array<U32,64> fp{};
         fp[0] = std::bit_cast<U32>(227.49765f);

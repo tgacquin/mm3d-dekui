@@ -4,6 +4,7 @@
 #include "mm3d/guest_addresses.h"
 #include "mm3d/items_map_prompt.h"
 #include "mm3d/pictograph_entrance.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ShowPictograph {
 
@@ -114,9 +115,10 @@ struct Shutter {
             return;
         // The checking clip ends at local (0,-52), scale 1. Resolve that
         // point through the live parent, including the HD width adjustment.
-        const float dest_x = number(all + 0xec) - 52 * number(all + 0xe4);
-        const float dest_y = number(all + 0xfc) - 52 * number(all + 0xf4) + current.y;
-        const float parent_alpha = number(all + 0x134);
+        const float dest_x = number(all + PaneField::TranslateX) - 52 * number(all + PaneField::XY);
+        const float dest_y =
+            number(all + PaneField::TranslateY) - 52 * number(all + PaneField::YY) + current.y;
+        const float parent_alpha = number(all + PaneField::Alpha);
         if (!std::isfinite(parent_alpha))
             return;
         std::vector<NativeInventory::Hook::Write> writes;
@@ -125,7 +127,7 @@ struct Shutter {
             if (!node)
                 return;
             // Invisible eye branches may have no calculated matrix yet.
-            if (!(memory.Read(node + 0xd4).value_or(0) & 1))
+            if (!(memory.Read(node + PaneField::Flags).value_or(0) & PaneField::Visible))
                 continue;
             const float scale = number(node + 0x98);
             if (!(scale > 0) || !std::isfinite(scale))
@@ -133,14 +135,14 @@ struct Shutter {
             const float k = 1 / scale;
             std::vector<U32> nodes;
             if (!inv.Transform(memory, node, writes, nodes,
-                               {k, 0, 0, k, dest_x - k * number(node + 0xec),
-                                dest_y - k * number(node + 0xfc)}))
+                               {k, 0, 0, k, dest_x - k * number(node + PaneField::TranslateX),
+                                dest_y - k * number(node + PaneField::TranslateY)}))
                 return;
             for (U32 p : nodes) {
                 const float alpha =
                     parent_alpha * current.alpha * (p == node ? 1.f : number(p + 0xd0));
                 if (!std::isfinite(alpha) ||
-                    !inv.Stage(memory, writes, p + 0x134, std::bit_cast<U32>(alpha)))
+                    !inv.Stage(memory, writes, p + PaneField::Alpha, std::bit_cast<U32>(alpha)))
                     return;
             }
         }
@@ -230,7 +232,7 @@ struct Hook : Timing {
             !helper.ReadQueue(memory, top, to))
             return;
         auto pos = std::find(from[0].begin(), from[0].end(), page);
-        if (pos == from[0].end() || to[15].size() >= 32)
+        if (pos == from[0].end() || to[DrawQueue::LastPriority].size() >= 32)
             return;
         unsigned matches = 0;
         for (const auto& bucket : from)
@@ -259,18 +261,21 @@ struct Hook : Timing {
         }
         if (!prompt.icon || !prompt.text || !prompt.texture)
             return;
-        const U32 dst = top + 4 + 15 * 0x80 + 4 * U32(to[15].size());
-        const auto top_total = memory.Read(top + 0x844), bottom_total = memory.Read(bottom + 0x844);
+        const U32 dst =
+            DrawQueue::Entry(top, DrawQueue::LastPriority, U32(to[DrawQueue::LastPriority].size()));
+        const auto top_total = memory.Read(top + DrawQueue::Total),
+                   bottom_total = memory.Read(bottom + DrawQueue::Total);
         if (!memory.Read(dst) || !top_total || !bottom_total)
             return;
         const unsigned index = unsigned(pos - from[0].begin());
         for (unsigned i = index + 1; i < from[0].size(); ++i)
             memory.Write(bottom + 4 + (i - 1) * 4, from[0][i]);
-        memory.Write(bottom + 0x804, U32(from[0].size() - 1));
-        memory.Write(bottom + 0x844, *bottom_total - 1);
+        memory.Write(DrawQueue::Count(bottom, 0), U32(from[0].size() - 1));
+        memory.Write(bottom + DrawQueue::Total, *bottom_total - 1);
         memory.Write(dst, page);
-        memory.Write(top + 0x804 + 15 * 4, U32(to[15].size() + 1));
-        memory.Write(top + 0x844, *top_total + 1);
+        memory.Write(DrawQueue::Count(top, DrawQueue::LastPriority),
+                     U32(to[DrawQueue::LastPriority].size() + 1));
+        memory.Write(top + DrawQueue::Total, *top_total + 1);
         panel = page;
         if (previous != page || now < opened) {
             opened = now;
@@ -280,7 +285,8 @@ struct Hook : Timing {
 
         // Phase zero precedes the native texture assignment. Keep only the
         // populated photo hidden until its native or HD presentation is known.
-        const bool populated = (memory.Read(photo + 0xd4).value_or(0) & 1) != 0;
+        const bool populated =
+            (memory.Read(photo + PaneField::Flags).value_or(0) & PaneField::Visible) != 0;
         photo_pending = populated && ((memory.Read(owner + 0x48).value_or(0) & 255) == 0 ||
                                       PhotoCapture::loading_layout.load() == page);
         if (!photo_pending && !picture_opened)
@@ -309,7 +315,8 @@ struct Hook : Timing {
     template <class Memory>
     bool HideInstruction(Memory& memory, U32 layout) const {
         return panel && layout == memory.Read(GuestAddress::MessageWindowPointer).value_or(0) &&
-               memory.Read(layout + 0x3f4) == 0xff && LayoutNamed(memory, layout, "MessageWindow");
+               memory.Read(layout + MessageField::Id) == 0xff &&
+               LayoutNamed(memory, layout, "MessageWindow");
     }
 
     template <class Memory>
@@ -319,8 +326,9 @@ struct Hook : Timing {
             return;
         std::vector<Write> writes;
         for (U32 node : native_controls) {
-            auto flags = memory.Read(node + 0xd4);
-            if (!flags || !helper.Stage(memory, writes, node + 0xd4, *flags & ~1u))
+            auto flags = memory.Read(node + PaneField::Flags);
+            if (!flags ||
+                !helper.Stage(memory, writes, node + PaneField::Flags, *flags & ~PaneField::Visible))
                 return;
         }
         const float s = poses[Photo].scale.load();
@@ -350,8 +358,8 @@ struct Hook : Timing {
         for (std::size_t i = 0; i < nodes.size(); ++i) {
             const U32 node = nodes[i];
             const float fade = i >= empty_nodes && photo_pending ? 0.f : progress;
-            const auto alpha = memory.Read(node + 0x134);
-            if (!alpha || !helper.Stage(memory, writes, node + 0x134,
+            const auto alpha = memory.Read(node + PaneField::Alpha);
+            if (!alpha || !helper.Stage(memory, writes, node + PaneField::Alpha,
                                         std::bit_cast<U32>(std::bit_cast<float>(*alpha) * fade)))
                 return;
         }
@@ -370,7 +378,7 @@ struct Hook : Timing {
         p.panel = panel;
         p.pass = 3;
         p.native_alpha =
-            std::bit_cast<float>(memory.Read(all + 0x134).value_or(0)) * prompt_progress;
+            std::bit_cast<float>(memory.Read(all + PaneField::Alpha).value_or(0)) * prompt_progress;
         std::array<ButtonPose, 2> rows{};
         for (unsigned i = 0; i < 2; ++i)
             rows[i] = {poses[i + 1].x.load(), poses[i + 1].y.load(), poses[i + 1].scale.load()};

@@ -6,6 +6,7 @@
 #include <string_view>
 #include "mm3d/native_inventory.h"
 #include "mm3d/notebook_font.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookPrompt {
 
@@ -38,7 +39,7 @@ constexpr std::array<std::pair<U32, U32>, 12> AvailabilityCode{
      {0x1c6470, 0xe12fff1e},
      {0x18f12c, 0xe59f0000},
      {0x18f130, 0xe12fff1e},
-     {0x18f134, 0x72f060}}};
+     {0x18f134, GuestAddress::NotebookSchedule}}};
 
 template <class Memory>
 bool AvailabilityCodeMatches(Memory& memory) {
@@ -91,7 +92,7 @@ std::optional<bool> DetailsAvailable(Memory& memory, U32 owner, bool* transition
     if (!event)
         return {};
     auto flags = byte(GuestAddress::NotebookEvents + *event * 2);
-    auto details = byte(0x72f060 + 0x18 + *event * 8);
+    auto details = byte(GuestAddress::NotebookSchedule + 0x18 + *event * 8);
     if (!flags || !details)
         return {};
     return *details != 0 && (*flags & 0x80) == 0;
@@ -157,41 +158,41 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, root, 0x140) || !copy(Node, plate, 0x140))
+        if (!copy(0, root, PaneField::Size) || !copy(Node, plate, PaneField::Size))
             return root;
-        auto geometry = memory.Read(plate + 0x28);
-        if (!geometry || !copy(Geo, *geometry, 0x7c))
+        auto geometry = memory.Read(plate + PaneField::Geometry);
+        if (!geometry || !copy(Geo, *geometry, RectField::Size))
             return root;
-        put(0x14, base + 0x140);
-        put(0x18, 2);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, 2);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
         // Native traversal visits children from last to first.
-        put(0x140, above_content ? base + Node : root);
+        put(PaneField::Size, above_content ? base + Node : root);
         put(0x144, above_content ? root : base + Node);
-        put(Node + 0x14, 0);
-        put(Node + 0x18, 0);
-        put(Node + 0x20, 0);
-        put(Node + 0x24, 0xffff);
-        put(Node + 0x28, base + Geo);
-        put(Node + 0xd4, 15);
+        put(Node + PaneField::Children, 0);
+        put(Node + PaneField::ChildCount, 0);
+        put(Node + PaneField::ChildLayout, 0);
+        put(Node + PaneField::ChildGroup, 0xffff);
+        put(Node + PaneField::Geometry, base + Geo);
+        put(Node + PaneField::Flags, 15);
         put(Node + 0xdc, words[(Node + 0xdc) / 4] & ~0xff00u);
         for (unsigned i = 0; i < 8; ++i)
-            number(Node + 0xe0 + i * 4, (i == 0 || i == 5) ? 1.f : 0.f);
+            number(Node + PaneField::XX + i * 4, (i == 0 || i == 5) ? 1.f : 0.f);
         for (unsigned i = 0; i < 3; ++i)
-            number(Node + 0x128 + i * 4, 0);
-        number(Node + 0x134, std::clamp(alpha, 0.f, 1.f));
+            number(Node + PaneField::Red + i * 4, 0);
+        number(Node + PaneField::Alpha, std::clamp(alpha, 0.f, 1.f));
         // Keep the type-6 sprite/vtable, but remove its optional texture.
         // The native emitter then selects its untextured color shader.
         put(Geo + 0x10, 0);
         put(Geo + 0xc, 0x00000100);
         put(Geo + 0x38, 0);
-        number(Geo + 0x14, left);
-        number(Geo + 0x18, top);
+        number(Geo + RectField::X, left);
+        number(Geo + RectField::Y, top);
         number(Geo + 0x1c, 0);
-        number(Geo + 0x20, width);
-        number(Geo + 0x24, height);
+        number(Geo + RectField::Width, width);
+        number(Geo + RectField::Height, height);
         for (unsigned c = 0; c < 16; ++c)
             number(Geo + 0x3c + c * 4, 1.f);
         for (U32 i = 0; i < words.size(); ++i)
@@ -226,7 +227,8 @@ struct Hook {
 
     template <class Memory>
     static U32 Child(Memory& memory, U32 node, const char* name) {
-        auto list = memory.Read(node + 0x14), count = memory.Read(node + 0x18);
+        auto list = memory.Read(node + PaneField::Children),
+             count = memory.Read(node + PaneField::ChildCount);
         if (!list || !count || *count > 32 || !Pointer(*list, *count * 4))
             return 0;
         for (unsigned i = 0; i < *count; ++i) {
@@ -247,7 +249,7 @@ struct Hook {
         const auto all = Child(memory, *layout + 8, "all");
         if (!all)
             return {};
-        auto bits = memory.Read(all + 0x134);
+        auto bits = memory.Read(all + PaneField::Alpha);
         if (!bits)
             return {};
         const float alpha = std::bit_cast<float>(*bits);
@@ -306,8 +308,8 @@ struct Hook {
             !Named(memory, *anchor, "disp_a_icon_n") || memory.Read(*prompt + 0x180) != anchor)
             return layout + 8;
         U32 all = Child(memory, *prompt + 8, "all"), pict = all ? Child(memory, all, "pict") : 0;
-        auto geometry = pict ? memory.Read(pict + 0x28) : std::optional<U32>{};
-        if (!geometry || !Pointer(*geometry, 0x7c) || !Named(memory, pict, "pict"))
+        auto geometry = pict ? memory.Read(pict + PaneField::Geometry) : std::optional<U32>{};
+        if (!geometry || !Pointer(*geometry, RectField::Size) || !Named(memory, pict, "pict"))
             return layout + 8;
         auto type = memory.Read(*geometry + 4), texture = memory.Read(*geometry + 0x10);
         if (!type || (*type & 65535) != 6 || !texture)
@@ -329,10 +331,10 @@ struct Hook {
         std::vector<NotebookFont::Glyph> back_glyphs(back_label.size());
         float text_height = 0, detail_width = 0, map_width = 0, page_width = 0, back_width = 0;
         for (auto candidate : nodes) {
-            auto geo = memory.Read(candidate + 0x28);
-            if (!geo || !Pointer(*geo, 0x30c))
+            auto geo = memory.Read(candidate + PaneField::Geometry);
+            if (!geo || !Pointer(*geo, TextField::Size))
                 continue;
-            auto kind = memory.Read(*geo + 4), font = memory.Read(*geo + 0x28);
+            auto kind = memory.Read(*geo + 4), font = memory.Read(*geo + TextField::Font);
             if (!kind || (*kind & 65535) != 3 || !font || !Pointer(*font, 0x14))
                 continue;
             float pen = 0;
@@ -402,33 +404,34 @@ struct Hook {
             put(geo + 0x118, (words[(geo + 0x118) / 4] & ~0xff00u) | 0x100u);
         };
         auto node = [&](U32 offset, U32 geo, float tx, float ty) {
-            put(offset + 0x14, 0);
-            put(offset + 0x18, 0);
-            put(offset + 0x20, 0);
-            put(offset + 0x24, 0xffff);
-            put(offset + 0x28, geo);
-            put(offset + 0xd4, 15);
+            put(offset + PaneField::Children, 0);
+            put(offset + PaneField::ChildCount, 0);
+            put(offset + PaneField::ChildLayout, 0);
+            put(offset + PaneField::ChildGroup, 0xffff);
+            put(offset + PaneField::Geometry, geo);
+            put(offset + PaneField::Flags, 15);
             // DD is the traversal group marker; DF is the computed native
             // drawing depth. Preserve DF and the world Z row from the source.
             put(offset + 0xdc, words[(offset + 0xdc) / 4] & ~0xff00u);
             for (U32 i = 0; i < 8; ++i)
-                number(offset + 0xe0 + i * 4, (i == 0 || i == 5) ? scale : 0.f);
-            number(offset + 0xec, tx);
-            number(offset + 0xfc, ty);
+                number(offset + PaneField::XX + i * 4, (i == 0 || i == 5) ? scale : 0.f);
+            number(offset + PaneField::TranslateX, tx);
+            number(offset + PaneField::TranslateY, ty);
             for (U32 i = 0; i < 6; ++i)
-                number(offset + 0x110 + i * 4, (i == 0 || i == 4) ? 1.f : 0.f);
+                number(offset + PaneField::UvTransform + i * 4, (i == 0 || i == 4) ? 1.f : 0.f);
             for (U32 i = 0; i < 4; ++i)
-                number(offset + 0x128 + i * 4, i == 3 ? alpha : alpha * brightness);
+                number(offset + PaneField::Red + i * 4, i == 3 ? alpha : alpha * brightness);
         };
 
-        constexpr U32 Children = 0x140, Icon = 0x180, IconGeometry = 0x2c0, Text = 0x340,
+        constexpr U32 Children = PaneField::Size, Icon = 0x180, IconGeometry = 0x2c0, Text = 0x340,
                       TextGeometry = 0x480;
-        if (!copy(0, layout + 8, 0x140) || !copy(Icon, pict, 0x140) ||
-            !copy(IconGeometry, *geometry, 0x7c) || !copy(Text, text_node, 0x140) ||
-            !copy(TextGeometry, text_geometry, 0x30c))
+        if (!copy(0, layout + PaneField::RootOffset, PaneField::Size) ||
+            !copy(Icon, pict, PaneField::Size) || !copy(IconGeometry, *geometry, RectField::Size) ||
+            !copy(Text, text_node, PaneField::Size) ||
+            !copy(TextGeometry, text_geometry, TextField::Size))
             return layout + 8;
         node(0, 0, 0, 0);
-        put(0x14, scratch + Children);
+        put(PaneField::Children, scratch + Children);
         unsigned child_count = 0;
         const auto child = [&](U32 offset) { put(Children + 4 * child_count++, scratch + offset); };
         if (show_a) {
@@ -450,52 +453,53 @@ struct Hook {
         };
         node(Icon, scratch + IconGeometry, icon_x(x, scale),
              228.f + (y - 20.f - 8.f * icons) * scale);
-        number(Icon + 0xe0, scale * icons);
-        number(Icon + 0xf4, scale * icons);
+        number(Icon + PaneField::XX, scale * icons);
+        number(Icon + PaneField::YY, scale * icons);
         put(IconGeometry + 0xc, 0x00010101);
-        number(IconGeometry + 0x14, 0);
-        number(IconGeometry + 0x18, 0);
+        number(IconGeometry + RectField::X, 0);
+        number(IconGeometry + RectField::Y, 0);
         number(IconGeometry + 0x1c, 0);
-        number(IconGeometry + 0x20, 16);
-        number(IconGeometry + 0x24, 16);
-        number(IconGeometry + 0x28, 112.f / 256);
-        number(IconGeometry + 0x2c, 0);
-        number(IconGeometry + 0x30, 1.f / 16);
-        number(IconGeometry + 0x34, 1.f / 8);
+        number(IconGeometry + RectField::Width, 16);
+        number(IconGeometry + RectField::Height, 16);
+        number(IconGeometry + RectField::U, 112.f / 256);
+        number(IconGeometry + RectField::V, 0);
+        number(IconGeometry + RectField::UWidth, 1.f / 16);
+        number(IconGeometry + RectField::VHeight, 1.f / 8);
         put(IconGeometry + 0x38, 0);
         for (U32 c = 0; c < 16; ++c)
             number(IconGeometry + 0x3c + c * 4, 1.f);
         node(Text, scratch + TextGeometry, text_x(detail_width, x, scale),
              228.f + (y - 26.f) * scale);
-        number(Text + 0xe0, scale * font_scale);
-        number(Text + 0xf4, scale * font_scale);
+        number(Text + PaneField::XX, scale * font_scale);
+        number(Text + PaneField::YY, scale * font_scale);
         // Native text renderer consumes these glyph records directly. Uniform
         // white (color index -1), existing font texture, no message ID changes.
         textbox_shadow(TextGeometry);
-        put(TextGeometry + 0x2fc, scratch + Glyphs);
-        for (U32 off : {0x300u, 0x304u, 0x308u})
+        put(TextGeometry + TextField::Glyphs, scratch + Glyphs);
+        for (U32 off : {TextField::GlyphCount, TextField::MiddleCount, TextField::VisibleGlyphs})
             put(TextGeometry + off, detail_label.size());
         for (unsigned i = 0; i < detail_label.size(); ++i)
             for (unsigned j = 0; j < 15; ++j)
-                put(Glyphs + i * 60 + j * 4, glyphs[i].words[j]);
+                put(Glyphs + i * TextField::GlyphBytes + j * 4, glyphs[i].words[j]);
         if (show_map) {
             constexpr U32 MapText = 0xb20, MapGeo = 0xc60;
             constexpr U32 MapIcon = 0x11a0, MapIconGeo = 0x12e0;
             const float left = mx, cy = 228.f + (my - 20.f) * ms;
             const auto text = [&](U32 at, U32 geo, U32 records, const auto& gs, float tx, float ty,
                                   float fs) {
-                if (!copy(at, text_node, 0x140) || !copy(geo, text_geometry, 0x30c))
+                if (!copy(at, text_node, PaneField::Size) || !copy(geo, text_geometry, TextField::Size))
                     return false;
                 node(at, scratch + geo, tx, ty);
-                number(at + 0xe0, ms * fs);
-                number(at + 0xf4, ms * fs);
+                number(at + PaneField::XX, ms * fs);
+                number(at + PaneField::YY, ms * fs);
                 textbox_shadow(geo);
-                put(geo + 0x2fc, scratch + records);
-                for (U32 off : {0x300u, 0x304u, 0x308u})
+                put(geo + TextField::Glyphs, scratch + records);
+                for (U32 off :
+                     {TextField::GlyphCount, TextField::MiddleCount, TextField::VisibleGlyphs})
                     put(geo + off, gs.size());
                 for (unsigned i = 0; i < gs.size(); ++i)
                     for (unsigned j = 0; j < 15; ++j)
-                        put(records + i * 60 + j * 4, gs[i].words[j]);
+                        put(records + i * TextField::GlyphBytes + j * 4, gs[i].words[j]);
                 child(at);
                 return true;
             };
@@ -504,44 +508,45 @@ struct Hook {
                 return layout + 8;
             // Clone the already prepared A geometry, changing only atlas cell:
             // native parts.ctxb X is x144,y0,16x16 (A is x112).
-            for (U32 i = 0; i < 0x140; i += 4)
+            for (U32 i = 0; i < PaneField::Size; i += 4)
                 put(MapIcon + i, words[(Icon + i) / 4]);
-            for (U32 i = 0; i < 0x7c; i += 4)
+            for (U32 i = 0; i < RectField::Size; i += 4)
                 put(MapIconGeo + i, words[(IconGeometry + i) / 4]);
             node(MapIcon, scratch + MapIconGeo, icon_x(left, ms), cy - 8.f * icons * ms);
-            number(MapIcon + 0xe0, ms * icons);
-            number(MapIcon + 0xf4, ms * icons);
-            number(MapIconGeo + 0x28, 144.f / 256.f);
+            number(MapIcon + PaneField::XX, ms * icons);
+            number(MapIcon + PaneField::YY, ms * icons);
+            number(MapIconGeo + RectField::U, 144.f / 256.f);
             child(MapIcon);
             // Event Notes sets this byte when the selected stage exposes its
             // native map button (in_btn_map_anim). Schedule uses X for alarms.
             if (!schedule && !EventMapButtonShown(memory, owner)) {
                 for (U32 at : {MapText, MapIcon})
                     for (unsigned channel = 0; channel < 4; ++channel)
-                        number(at + 0x128 + 4 * channel,
+                        number(at + PaneField::Red + 4 * channel,
                                .5f * alpha * (channel == 3 ? 1.f : brightness));
             }
         }
         if (show_schedule) {
             constexpr U32 MapText = 0x1380, MapGeo = 0x14c0;
             constexpr U32 MapIcon = 0x1b40, MapIconGeo = 0x1c80;
-            static_assert(MapIconGeo + 0x7c <= Glyphs);
+            static_assert(MapIconGeo + RectField::Size <= Glyphs);
             const float ms = scale;
             const float left = x, cy = 228.f + (sy - 20.f) * ms;
             const auto text = [&](U32 at, U32 geo, U32 records, const auto& gs, float tx, float ty,
                                   float fs) {
-                if (!copy(at, text_node, 0x140) || !copy(geo, text_geometry, 0x30c))
+                if (!copy(at, text_node, PaneField::Size) || !copy(geo, text_geometry, TextField::Size))
                     return false;
                 node(at, scratch + geo, tx, ty);
-                number(at + 0xe0, ms * fs);
-                number(at + 0xf4, ms * fs);
+                number(at + PaneField::XX, ms * fs);
+                number(at + PaneField::YY, ms * fs);
                 textbox_shadow(geo);
-                put(geo + 0x2fc, scratch + records);
-                for (U32 off : {0x300u, 0x304u, 0x308u})
+                put(geo + TextField::Glyphs, scratch + records);
+                for (U32 off :
+                     {TextField::GlyphCount, TextField::MiddleCount, TextField::VisibleGlyphs})
                     put(geo + off, gs.size());
                 for (unsigned i = 0; i < gs.size(); ++i)
                     for (unsigned j = 0; j < 15; ++j)
-                        put(records + i * 60 + j * 4, gs[i].words[j]);
+                        put(records + i * TextField::GlyphBytes + j * 4, gs[i].words[j]);
                 child(at);
                 return true;
             };
@@ -550,41 +555,42 @@ struct Hook {
                 return layout + 8;
             // Clone the already prepared A geometry, changing only atlas cell:
             // native parts.ctxb Y is x160,y0,16x16 (A is x112).
-            for (U32 i = 0; i < 0x140; i += 4)
+            for (U32 i = 0; i < PaneField::Size; i += 4)
                 put(MapIcon + i, words[(Icon + i) / 4]);
-            for (U32 i = 0; i < 0x7c; i += 4)
+            for (U32 i = 0; i < RectField::Size; i += 4)
                 put(MapIconGeo + i, words[(IconGeometry + i) / 4]);
             node(MapIcon, scratch + MapIconGeo, icon_x(left, ms), cy - 8.f * icons * ms);
-            number(MapIcon + 0xe0, ms * icons);
-            number(MapIcon + 0xf4, ms * icons);
-            number(MapIconGeo + 0x28, 160.f / 256.f); // Y: native View Schedule shortcut
+            number(MapIcon + PaneField::XX, ms * icons);
+            number(MapIcon + PaneField::YY, ms * icons);
+            number(MapIconGeo + RectField::U, 160.f / 256.f); // Y: native View Schedule shortcut
             child(MapIcon);
         }
 
         // B occupies the former bottom row; the other rows move up one step.
         constexpr U32 BackText = 0x17e0, BackIcon = 0x1920, BackIconGeo = 0x1a60, BackGeo = 0x800;
-        static_assert(0x14c0 + 0x30c <= BackText && BackIconGeo + 0x7c <= 0x1b40);
-        if (!copy(BackText, text_node, 0x140) || !copy(BackGeo, text_geometry, 0x30c))
+        static_assert(0x14c0 + TextField::Size <= BackText && BackIconGeo + RectField::Size <= 0x1b40);
+        if (!copy(BackText, text_node, PaneField::Size) ||
+            !copy(BackGeo, text_geometry, TextField::Size))
             return layout + 8;
         const float back_center = 228.f + (y - 20.f) * scale + (y * scale - my * ms);
         node(BackText, scratch + BackGeo, text_x(back_width, x, scale), back_center - 6.f * scale);
-        number(BackText + 0xe0, scale * font_scale);
-        number(BackText + 0xf4, scale * font_scale);
+        number(BackText + PaneField::XX, scale * font_scale);
+        number(BackText + PaneField::YY, scale * font_scale);
         textbox_shadow(BackGeo);
-        put(BackGeo + 0x2fc, scratch + back_records);
-        for (U32 off : {0x300u, 0x304u, 0x308u})
+        put(BackGeo + TextField::Glyphs, scratch + back_records);
+        for (U32 off : {TextField::GlyphCount, TextField::MiddleCount, TextField::VisibleGlyphs})
             put(BackGeo + off, back_glyphs.size());
         for (unsigned i = 0; i < back_glyphs.size(); ++i)
             for (unsigned j = 0; j < 15; ++j)
-                put(back_records + i * 60 + j * 4, back_glyphs[i].words[j]);
-        for (U32 i = 0; i < 0x140; i += 4)
+                put(back_records + i * TextField::GlyphBytes + j * 4, back_glyphs[i].words[j]);
+        for (U32 i = 0; i < PaneField::Size; i += 4)
             put(BackIcon + i, words[(Icon + i) / 4]);
-        for (U32 i = 0; i < 0x7c; i += 4)
+        for (U32 i = 0; i < RectField::Size; i += 4)
             put(BackIconGeo + i, words[(IconGeometry + i) / 4]);
         node(BackIcon, scratch + BackIconGeo, icon_x(x, scale), back_center - 8.f * icons * scale);
-        number(BackIcon + 0xe0, scale * icons);
-        number(BackIcon + 0xf4, scale * icons);
-        number(BackIconGeo + 0x28, 128.f / 256.f);
+        number(BackIcon + PaneField::XX, scale * icons);
+        number(BackIcon + PaneField::YY, scale * icons);
+        number(BackIconGeo + RectField::U, 128.f / 256.f);
         child(BackIcon);
         child(BackText);
         // Apply after cloning X/Y so only A and its label receive this factor.
@@ -593,9 +599,9 @@ struct Hook {
                       : EventDetailsAvailable(memory, owner, layout)) == std::optional<bool>(false))
             for (U32 at : {Icon, Text})
                 for (U32 i = 0; i < 4; ++i)
-                    number(at + 0x128 + i * 4, alpha * .4f * (i == 3 ? 1.f : brightness));
+                    number(at + PaneField::Red + i * 4, alpha * .4f * (i == 3 ? 1.f : brightness));
         put(Children + 4 * child_count++, layout + 8);
-        put(0x18, child_count);
+        put(PaneField::ChildCount, child_count);
         auto& frame = frames.back();
         frame.sp = sp;
         frame.prompt_panes.assign(words.begin() + Children / 4,

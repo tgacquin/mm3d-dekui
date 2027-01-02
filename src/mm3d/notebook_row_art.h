@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/notebook_prompt.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookRows {
 
@@ -91,14 +92,15 @@ struct RowArt {
 
     template <class Memory>
     bool CaptureNode(Memory& memory, U32 node) {
-        if (++nodes > 96 || !Pointer(node, 0x140))
+        if (++nodes > 96 || !Pointer(node, PaneField::Size))
             return false;
-        const auto flags = memory.Read(node + 0xd4), alpha = memory.Read(node + 0x134);
+        const auto flags = memory.Read(node + PaneField::Flags),
+                   alpha = memory.Read(node + PaneField::Alpha);
         if (!flags || !alpha)
             return false;
         if (!(*flags & 1) || !*alpha)
             return true;
-        auto geometry = memory.Read(node + 0x28);
+        auto geometry = memory.Read(node + PaneField::Geometry);
         if (!geometry)
             return false;
         const U32 type = *geometry ? (memory.Read(*geometry + 4).value_or(0) & 0xffff) : 0;
@@ -106,28 +108,33 @@ struct RowArt {
             const U32 start = U32(words.size() * 4);
             if (type > 7)
                 return false;
-            if (!Copy(memory, node, 0x140) || !Copy(memory, *geometry, type == 3 ? 0x30c : 0x7c))
+            if (!Copy(memory, node, PaneField::Size) ||
+                !Copy(memory, *geometry, type == 3 ? TextField::Size : RectField::Size))
                 return false;
             panes.push_back(start);
             if (type == 4 && Named(memory, node, EventColorPane))
                 color_pane = start;
-            words[(start + 0x14) / 4] = words[(start + 0x18) / 4] = words[(start + 0x20) / 4] = 0;
-            words[(start + 0x24) / 4] = 0xffff;
-            Relative(start + 0x28, start + 0x140);
+            words[(start + PaneField::Children) / 4] = words[(start + PaneField::ChildCount) / 4] =
+                words[(start + PaneField::ChildLayout) / 4] = 0;
+            words[(start + PaneField::ChildGroup) / 4] = 0xffff;
+            Relative(start + PaneField::Geometry, start + PaneField::Size);
             if (type == 3) {
-                const U32 records = words[(start + 0x140 + 0x2fc) / 4];
-                const U32 count = std::min(words[(start + 0x140 + 0x300) / 4],
-                                           words[(start + 0x140 + 0x308) / 4]);
+                const U32 records = words[(start + PaneField::Size + TextField::Glyphs) / 4];
+                const U32 count =
+                    std::min(words[(start + PaneField::Size + TextField::GlyphCount) / 4],
+                             words[(start + PaneField::Size + TextField::VisibleGlyphs) / 4]);
                 if (count > 96)
                     return false;
-                Relative(start + 0x140 + 0x2fc, U32(words.size() * 4));
-                for (auto off : {0x300u, 0x304u, 0x308u})
-                    words[(start + 0x140 + off) / 4] = count;
-                if (count && !Copy(memory, records, count * 60))
+                Relative(start + PaneField::Size + TextField::Glyphs, U32(words.size() * 4));
+                for (auto off :
+                     {TextField::GlyphCount, TextField::MiddleCount, TextField::VisibleGlyphs})
+                    words[(start + PaneField::Size + off) / 4] = count;
+                if (count && !Copy(memory, records, count * TextField::GlyphBytes))
                     return false;
             }
         }
-        auto attachment = memory.Read(node + 0x20), group = memory.Read(node + 0x24);
+        auto attachment = memory.Read(node + PaneField::ChildLayout),
+             group = memory.Read(node + PaneField::ChildGroup);
         if (!attachment || !group)
             return false;
         if (*attachment)
@@ -141,7 +148,8 @@ struct RowArt {
             auto target = memory.Read(table + 4 * index);
             return target && (!*target || CaptureNode(memory, *target + 4));
         }
-        auto list = memory.Read(node + 0x14), count = memory.Read(node + 0x18);
+        auto list = memory.Read(node + PaneField::Children),
+             count = memory.Read(node + PaneField::ChildCount);
         if (!list || !count || *count > 64)
             return false;
         for (unsigned i = 0; i < *count; ++i) {
@@ -166,26 +174,26 @@ struct RowArt {
              float card_visibility = 1.f, bool bottom_row = false) const {
         if (words.empty() || !std::isfinite(x + y + sx + sy + opacity) || opacity <= 0)
             return content;
-        const U32 data = (0x140 + 4 * (1 + U32(panes.size())) + 7) & ~7u;
+        const U32 data = (PaneField::Size + 4 * (1 + U32(panes.size())) + 7) & ~7u;
         const U32 size = (data + 4 * U32(words.size()) + 7) & ~7u;
         if (stack_pointer < 0x100000 + 2 * size || (stack_pointer & 7))
             return content;
         const U32 base = stack_pointer - size;
         std::vector<U32> image(size / 4);
-        for (U32 i = 0; i < 0x140; i += 4) {
+        for (U32 i = 0; i < PaneField::Size; i += 4) {
             auto v = memory.Read(content + i);
             if (!v)
                 return content;
             image[i / 4] = *v;
         }
-        image[0x14 / 4] = base + 0x140;
-        image[0x18 / 4] = U32(panes.size() + 1);
-        image[0x20 / 4] = image[0x28 / 4] = 0;
-        image[0x24 / 4] = 0xffff;
-        image[0x140 / 4] = content;
+        image[PaneField::Children / 4] = base + PaneField::Size;
+        image[PaneField::ChildCount / 4] = U32(panes.size() + 1);
+        image[PaneField::ChildLayout / 4] = image[PaneField::Geometry / 4] = 0;
+        image[PaneField::ChildGroup / 4] = 0xffff;
+        image[PaneField::Size / 4] = content;
         std::copy(words.begin(), words.end(), image.begin() + data / 4);
         if (hide_event_colors && color_pane)
-            image[(data + *color_pane + 0xd4) / 4] &= ~1u;
+            image[(data + *color_pane + PaneField::Flags) / 4] &= ~1u;
         for (auto pointer : pointers)
             image[(data + pointer) / 4] += base + data;
         for (size_t i = 0; i < panes.size(); ++i) {
@@ -196,28 +204,28 @@ struct RowArt {
                 v = std::bit_cast<U32>(std::bit_cast<float>(v) * scale + shift);
             };
             for (unsigned j = 0; j < 4; ++j) {
-                apply(0xe0 + 4 * j, sx, j == 3 ? x : 0);
-                apply(0xf0 + 4 * j, sy, j == 3 ? y : 0);
+                apply(PaneField::XX + 4 * j, sx, j == 3 ? x : 0);
+                apply(PaneField::YX + 4 * j, sy, j == 3 ? y : 0);
             }
 
             // During list scrolling the artwork fades at the window edge, but
             // the category sheet keeps its own native tint and opacity.
-            apply(0x134, opacity * (color_pane == panes[i] ? 1.f : card_visibility), 0);
-            const U32 geometry = offset + 0x140;
+            apply(PaneField::Alpha, opacity * (color_pane == panes[i] ? 1.f : card_visibility), 0);
+            const U32 geometry = offset + PaneField::Size;
             if (HudSampling::active != HudSampling::Mode::Nearest &&
                 (image[(geometry + 4) / 4] & 0xffff) == 6)
-                InsetEventLeftEdge(memory, image[(offset + 0x10) / 4], image[(geometry + 0x28) / 4],
-                                   image[(geometry + 0x30) / 4]);
+                InsetEventLeftEdge(memory, image[(offset + PaneField::Name) / 4],
+                                   image[(geometry + 0x28) / 4], image[(geometry + 0x30) / 4]);
             if (cell && color_pane == panes[i]) {
                 const auto pose = cell->SheetPose();
-                image[(offset + 0xf4) / 4] = pose[0];
-                image[(offset + 0xfc) / 4] = pose[1];
+                image[(offset + PaneField::YY) / 4] = pose[0];
+                image[(offset + PaneField::TranslateY) / 4] = pose[1];
             }
             if ((extend_color || bottom_row) && color_pane == panes[i]) {
-                ExtendSheet(image[(geometry + 0x18) / 4], image[(geometry + 0x24) / 4],
-                            image[(offset + 0xf4) / 4], image[(offset + 0xfc) / 4],
-                            extend_color ? std::numeric_limits<float>::infinity()
-                                         : BottomGapPixels);
+                ExtendSheet(
+                    image[(geometry + RectField::Y) / 4], image[(geometry + RectField::Height) / 4],
+                    image[(offset + PaneField::YY) / 4], image[(offset + PaneField::TranslateY) / 4],
+                    extend_color ? std::numeric_limits<float>::infinity() : BottomGapPixels);
             }
         }
 
@@ -255,16 +263,18 @@ U32 DrawFade(Memory& memory, NotebookPrompt::Hook::Frame& frame, U32 content, U3
     // Attach the gradient to the original sheet for this draw. Native
     // ancestors select pixel snapping, so drawing a detached copy at the
     // list root can move both edges even with identical world matrices.
-    if (memory.Read(pane + 0x18) != 0u || memory.Read(pane + 0x20) != 0u ||
-        (memory.Read(pane + 0x24).value_or(0) & 65535) != 65535)
+    if (memory.Read(pane + PaneField::ChildCount) != 0u ||
+        memory.Read(pane + PaneField::ChildLayout) != 0u ||
+        (memory.Read(pane + PaneField::ChildGroup).value_or(0) & 65535) != 65535)
         return content;
     const auto original = strip.words;
-    const auto* solid = original.data() + 0x140 / 4;
-    auto* fade = strip.words.data() + 0x140 / 4;
+    const auto* solid = original.data() + PaneField::Size / 4;
+    auto* fade = strip.words.data() + PaneField::Size / 4;
     const auto scalar = [](U32 v) { return std::bit_cast<float>(v); };
     const auto bits = [](float v) { return std::bit_cast<U32>(v); };
     const float y = scalar(solid[0x18 / 4]), h = scalar(solid[0x24 / 4]);
-    const float sy = scalar(strip.words[0xf4 / 4]), ty = scalar(strip.words[0xfc / 4]);
+    const float sy = scalar(strip.words[PaneField::YY / 4]),
+                ty = scalar(strip.words[PaneField::TranslateY / 4]);
     const float bottom = ty + sy * (y + h);
     if (!(sy > 0 && h > 0 && bottom < 240.f) || !std::isfinite(bottom))
         return content;
@@ -283,15 +293,15 @@ U32 DrawFade(Memory& memory, NotebookPrompt::Hook::Frame& frame, U32 content, U3
     const U32 root =
         strip.Draw(memory, frame, content, frame.sp ? content : stack_pointer, 0, 0, 1, 1, 1);
     if (root != content) {
-        const U32 list = *memory.Read(root + 0x14);
+        const U32 list = *memory.Read(root + PaneField::Children);
         const auto set = [&](U32 at, U32 value) {
             frame.writes.push_back({at, *memory.Read(at), value});
             memory.Write(at, value);
         };
-        set(root + 0x18, 1); // The wrapper reserves scratch stack space.
+        set(root + PaneField::ChildCount, 1); // The wrapper reserves scratch stack space.
         set(root + 0xdc, *memory.Read(root + 0xdc) & ~0xff00u);
-        set(pane + 0x14, list + 4);
-        set(pane + 0x18, 1);
+        set(pane + PaneField::Children, list + 4);
+        set(pane + PaneField::ChildCount, 1);
     }
     return root;
 }

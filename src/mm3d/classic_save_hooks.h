@@ -4,6 +4,7 @@
 #include "mm3d/classic_saving.h"
 #include "mm3d/rewind_save_popup.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/mask_inventory.h"
 #include "mm3d/repeat_chests.h"
 #include "mm3d/owl_sword.h"
@@ -49,9 +50,9 @@ constexpr std::array<std::array<U32, 3>, 22>
             {0x4bfc30, 0x14, 0x4ee9e833},
             {0x1d8558, 0x28, 0x1e79d148},
             {0x577a8c, 0xfc, 0xe7c88f80},
-            {0x22d06c, 0xcc, 0xd51e15d0}, // Native conversation finished branch and cleanup.
-            {0x1fcb34, 0x40, 0x795ab2ea},
-            {0x224f14, 0x74, 0xb6704265},
+    {LinkAction::Conversation, 0xcc, 0xd51e15d0}, // Native conversation finished branch and cleanup.
+    {LinkAction::Idle, 0x40, 0x795ab2ea},
+    {0x224f14, 0x74, 0xb6704265},
             {0x18b31c, 0x14, 0xf0d9bea3},
             {0x18b598, 0x84, 0x1bf7af83},
             {0x173ad0, 0x160, 0xe70bc6c9},
@@ -444,10 +445,10 @@ struct Hook {
                 // Link is in Player's conversation handler, not its cutscene
                 // dispatcher. Remember the exact conversation whose textbox
                 // we omit, then let its normal finished path clean up next tick.
-                const auto player = memory.Read(regs[6] + 0x20dc);
+                const auto player = memory.Read(regs[6] + PlayField::Player);
                 if (player && *player >= 0x100000 && *player <= 0x3ffe0000 && !(*player & 3) &&
-                    memory.Read(*player + 0xe14) == 0x22d06c &&
-                    memory.Read(*player + 0x11dd0) == regs[4]) {
+                    memory.Read(*player + LinkField::Action) == LinkAction::Conversation &&
+                    memory.Read(*player + LinkField::InteractionActor) == regs[4]) {
                     quiet_owl = regs[4];
                     quiet_play = regs[6];
                     quiet_player = *player;
@@ -464,7 +465,7 @@ struct Hook {
             regs[7] = regs[4] + 0x10000; // Original ADD after Message_GetState.
             if (quiet_player && regs[4] == quiet_player) {
                 if (regs[6] == quiet_play && regs[0] == 0 &&
-                    memory.Read(quiet_player + 0x11dd0) == quiet_owl &&
+                    memory.Read(quiet_player + LinkField::InteractionActor) == quiet_owl &&
                     memory.Read(quiet_owl + 0x268) == OwlSword::Idle)
                     regs[0] = 2;
                 // One local result override, not a global message-state write.

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/notebook_prompt.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MenuTabs {
 
@@ -119,14 +120,14 @@ struct Hook {
                 old_tabs = n;
             if (source)
                 continue;
-            const auto geo = memory.Read(n + 0x28);
-            if (!geo || !Pointer(*geo, 0x7c))
+            const auto geo = memory.Read(n + PaneField::Geometry);
+            if (!geo || !Pointer(*geo, RectField::Size))
                 continue;
             const auto type = memory.Read(*geo + 4);
             if (type && (*type & 65535) == 6)
                 source = n;
         }
-        auto alpha = memory.Read((all ? all : layout + 8) + 0x134);
+        auto alpha = memory.Read((all ? all : layout + 8) + PaneField::Alpha);
         if (!source || !alpha)
             return content;
         float fade = std::bit_cast<float>(*alpha);
@@ -149,7 +150,7 @@ struct Hook {
             return content;
         motion_y = clearance * slide.Apply(layout, remaining);
         if (old_tabs) {
-            auto a = memory.Read(old_tabs + 0x134);
+            auto a = memory.Read(old_tabs + PaneField::Alpha);
             if (!a)
                 return content;
             float native_alpha = std::bit_cast<float>(*a);
@@ -158,7 +159,8 @@ struct Hook {
             fade = std::min(fade, native_alpha);
             // Respect native tab motion when the shared slide override is off.
             if (!inventory.slide_active && selected != 0) {
-                auto world = memory.Read(old_tabs + 0xfc), local = memory.Read(old_tabs + 0x40);
+                auto world = memory.Read(old_tabs + PaneField::TranslateY),
+                     local = memory.Read(old_tabs + PaneField::LocalY);
                 if (!world || !local)
                     return content;
                 float delta = std::bit_cast<float>(*world) - std::bit_cast<float>(*local);
@@ -187,15 +189,15 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, content, 0x140))
+        if (!copy(0, content, PaneField::Size))
             return content;
-        put(0x14, base + 0x140);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
-        put(0xd4, 15);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
+        put(PaneField::Flags, 15);
         unsigned count = 0;
-        auto geo = memory.Read(source + 0x28);
+        auto geo = memory.Read(source + PaneField::Geometry);
         if (!geo)
             return content;
         // Same positions on all three pages. Leave room for Gear before Masks.
@@ -214,43 +216,44 @@ struct Hook {
                 const auto& origin = Panes[tab * 4 + (down ? 1 : 0)];
                 // Preserve the authored 82px tab footprint and native aspect ratio.
                 const float fit = tab ? 82.f / std::bit_cast<float>(origin[3]) : 1.f;
-                U32 at = 0x200 + count * 0x200, gp = at + 0x140;
-                if (!copy(at, source, 0x140) || !copy(gp, *geo, 0x7c))
+                U32 at = 0x200 + count * 0x200, gp = at + PaneField::Size;
+                if (!copy(at, source, PaneField::Size) || !copy(gp, *geo, RectField::Size))
                     return content;
-                put(0x140 + count * 4, base + at);
+                put(PaneField::Size + count * 4, base + at);
                 ++count;
                 if (layer == 0)
                     drawn_faces[tab] = base + at;
-                put(at + 0x14, 0);
-                put(at + 0x18, 0);
-                put(at + 0x20, 0);
-                put(at + 0x24, 0xffff);
-                put(at + 0x28, base + gp);
-                put(at + 0xd4, 15);
+                put(at + PaneField::Children, 0);
+                put(at + PaneField::ChildCount, 0);
+                put(at + PaneField::ChildLayout, 0);
+                put(at + PaneField::ChildGroup, 0xffff);
+                put(at + PaneField::Geometry, base + gp);
+                put(at + PaneField::Flags, 15);
                 put(at + 0xdc, words[(at + 0xdc) / 4] & ~0xff00u);
                 for (unsigned i = 0; i < 8; ++i)
-                    f(at + 0xe0 + 4 * i, (i == 0 || i == 5) ? scale : 0);
-                f(at + 0xec, x[tab] + dx);
-                f(at + 0xfc, 204 + dy + motion_y);
+                    f(at + PaneField::XX + 4 * i, (i == 0 || i == 5) ? scale : 0);
+                f(at + PaneField::TranslateX, x[tab] + dx);
+                f(at + PaneField::TranslateY, 204 + dy + motion_y);
                 for (unsigned i = 0; i < 6; ++i)
-                    f(at + 0x110 + 4 * i, (i == 0 || i == 4) ? 1 : 0);
+                    f(at + PaneField::UvTransform + 4 * i, (i == 0 || i == 4) ? 1 : 0);
                 // Pane RGB is the tint used by the native textured draw path,
                 // also used for the menu background darkness and shadows.
                 for (unsigned i = 0; i < 3; ++i)
-                    f(at + 0x128 + 4 * i, down ? 1.f : .7f);
-                f(at + 0x134, fade);
+                    f(at + PaneField::Red + 4 * i, down ? 1.f : .7f);
+                f(at + PaneField::Alpha, fade);
                 put(gp + 4, (words[(gp + 4) / 4] & 0xffff0000) | 6);
                 put(gp + 0xc, 0x00010101);
                 put(gp + 0x10, tab ? pause_atlas : atlas);
-                f(gp + 0x14, fit * (std::bit_cast<float>(p[0]) - std::bit_cast<float>(origin[0])));
+                f(gp + RectField::X,
+                  fit * (std::bit_cast<float>(p[0]) - std::bit_cast<float>(origin[0])));
                 // Replace the native downward press with a small upward shift.
                 const float face_y = std::bit_cast<float>(Panes[tab * 4 + (down ? 1 : 0)][1]);
-                f(gp + 0x18, fit * (std::bit_cast<float>(p[1]) - face_y) + (down ? -7.f : 0.f));
+                f(gp + RectField::Y, fit * (std::bit_cast<float>(p[1]) - face_y) + (down ? -7.f : 0.f));
                 f(gp + 0x1c, 0);
                 for (unsigned i = 3; i < 9; ++i)
-                    put(gp + 0x20 + 4 * (i - 3), p[i]);
-                f(gp + 0x20, fit * std::bit_cast<float>(p[3]));
-                f(gp + 0x24, fit * std::bit_cast<float>(p[4]));
+                    put(gp + RectField::Width + 4 * (i - 3), p[i]);
+                f(gp + RectField::Width, fit * std::bit_cast<float>(p[3]));
+                f(gp + RectField::Height, fit * std::bit_cast<float>(p[4]));
                 put(gp + 0x38, 0);
                 // Keep vertex colors neutral for selected panes; apply the
                 // tab tint once through the pane RGB above.
@@ -259,13 +262,13 @@ struct Hook {
                       down && i % 4 != 3 ? 1.f : float((p[10] >> ((i % 4) * 8)) & 255) / 255);
             }
         }
-        put(0x140 + count * 4, content);
-        put(0x18, count + 1);
+        put(PaneField::Size + count * 4, content);
+        put(PaneField::ChildCount, count + 1);
         if (old_tabs) {
-            auto flags = memory.Read(old_tabs + 0xd4);
+            auto flags = memory.Read(old_tabs + PaneField::Flags);
             if (!flags)
                 return content;
-            frame.writes.push_back({old_tabs + 0xd4, *flags, *flags & ~1u});
+            frame.writes.push_back({old_tabs + PaneField::Flags, *flags, *flags & ~PaneField::Visible});
         }
         for (U32 i = 0; i < words.size(); ++i)
             frame.writes.push_back({base + i * 4, *memory.Read(base + i * 4), words[i]});

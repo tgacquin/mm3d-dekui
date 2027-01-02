@@ -5,6 +5,7 @@
 #include "mm3d/classic_saving.h"
 #include "mm3d/pause_quit.h"
 #include "mm3d/counter_font.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NativeStartup {
 
@@ -247,8 +248,9 @@ struct LoadingIconHook {
                                loading_icon.scale.load()};
         if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.scale) || p.scale <= 0)
             return;
-        const U32 root = layout + 8;
-        auto xb = memory.Read(root + 0xec), yb = memory.Read(root + 0xfc);
+        const U32 root = layout + PaneField::RootOffset;
+        auto xb = memory.Read(root + PaneField::TranslateX),
+             yb = memory.Read(root + PaneField::TranslateY);
         if (!xb || !yb)
             return;
         const float ax = std::bit_cast<float>(*xb), ay = std::bit_cast<float>(*yb);
@@ -291,14 +293,15 @@ struct PressHook {
     bool Prepare(Memory& memory, U32 layout, U32 screen, std::vector<Write>& writes) {
         if (!LayoutNamed(memory, layout, "MenuStartup") || (screen != 3 && screen != 5))
             return false;
-        auto list = memory.Read(layout + 8 + 0x14), count = memory.Read(layout + 8 + 0x18);
+        auto list = memory.Read(layout + PaneField::RootOffset + PaneField::Children),
+             count = memory.Read(layout + PaneField::RootOffset + PaneField::ChildCount);
         if (!list || !Pointer(*list) || count != std::optional<U32>(1))
             return false;
         auto all = memory.Read(*list);
         if (!all || !Named(memory, *all, "all"))
             return false;
-        list = memory.Read(*all + 0x14);
-        count = memory.Read(*all + 0x18);
+        list = memory.Read(*all + PaneField::Children);
+        count = memory.Read(*all + PaneField::ChildCount);
         if (!list || !Pointer(*list, 12) || count != std::optional<U32>(3))
             return false;
         constexpr std::array<const char*, 3> names{"logo_press_start_fx_g", "logo_press_start_g",
@@ -322,8 +325,9 @@ struct PressHook {
                 return false;
             found |= 1u << role;
             if ((role < 2) != (screen == 3) || (role < 2 && owl_transition)) {
-                auto flags = memory.Read(*child + 0xd4);
-                if (!flags || !helper.Stage(memory, writes, *child + 0xd4, *flags & ~1u))
+                auto flags = memory.Read(*child + PaneField::Flags);
+                if (!flags || !helper.Stage(memory, writes, *child + PaneField::Flags,
+                                            *flags & ~PaneField::Visible))
                     return false;
             } else if (screen == 3 && !helper.Transform(memory, *child, writes, seen,
                                                         {frame.scale, 0, 0, frame.scale,
@@ -333,7 +337,8 @@ struct PressHook {
         }
         if (screen == 3 && (visibility != 1.f || tint != std::array{1.f, 1.f, 1.f}))
             for (auto node : seen) {
-                for (U32 offset : {0x128u, 0x12cu, 0x130u, 0x134u}) {
+                for (U32 offset :
+                     {PaneField::Red, PaneField::Green, PaneField::Blue, PaneField::Alpha}) {
                     auto bits = memory.Read(node + offset);
                     if (!bits)
                         return false;
@@ -343,7 +348,9 @@ struct PressHook {
                     if (!helper.Stage(memory, writes, node + offset,
                                       std::bit_cast<U32>(
                                           alpha * visibility *
-                                          (offset == 0x134 ? 1.f : tint[(offset - 0x128) / 4]))))
+                                                         (offset == PaneField::Alpha
+                                                              ? 1.f
+                                                              : tint[(offset - PaneField::Red) / 4]))))
                         return false;
                 }
             }
@@ -387,13 +394,14 @@ struct PressHook {
         std::vector<Write> preview;
         if (!Prepare(memory, panel, 3, preview) || !Prepare(memory, panel, 5, preview))
             return;
-        const U32 at = *top + 4 + priority * 0x80 + U32(to[priority].size()) * 4;
-        auto total = memory.Read(*top + 0x844);
+        const U32 at =
+            *top + DrawQueue::Entries + priority * DrawQueue::Stride + U32(to[priority].size()) * 4;
+        auto total = memory.Read(*top + DrawQueue::Total);
         if (!total || !memory.Read(at))
             return;
         memory.Write(at, panel);
-        memory.Write(*top + 0x804 + priority * 4, U32(to[priority].size() + 1));
-        memory.Write(*top + 0x844, *total + 1);
+        memory.Write(*top + DrawQueue::Counts + priority * 4, U32(to[priority].size() + 1));
+        memory.Write(*top + DrawQueue::Total, *total + 1);
         active = true;
         press_status = 2;
     }

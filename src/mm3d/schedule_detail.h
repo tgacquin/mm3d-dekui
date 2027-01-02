@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ScheduleDetail {
 
@@ -13,7 +14,7 @@ using Write = NativeInventory::Hook::Write;
 // No shared pane resource is edited, including panes crossing midnight.
 template <class Memory>
 bool Clip(Memory& memory, U32 node, float left, float right, std::vector<Write>& writes) {
-    auto geometry = memory.Read(node + 0x28);
+    auto geometry = memory.Read(node + PaneField::Geometry);
     if (!geometry)
         return false;
     if (!*geometry)
@@ -32,8 +33,9 @@ bool Clip(Memory& memory, U32 node, float left, float right, std::vector<Write>&
             return {};
         return v;
     };
-    auto px = f(*geometry + 0x14), width = f(*geometry + 0x20), xx = f(node + 0xe0),
-         xy = f(node + 0xe4), yx = f(node + 0xf0), tx = f(node + 0xec);
+    auto px = f(*geometry + RectField::X), width = f(*geometry + RectField::Width),
+         xx = f(node + PaneField::XX), xy = f(node + PaneField::XY), yx = f(node + PaneField::YX),
+         tx = f(node + PaneField::TranslateX);
     if (!px || !width || !xx || !xy || !yx || !tx || *xx <= 0 || *width <= 0 ||
         std::abs(*xy) > .0001f || std::abs(*yx) > .0001f)
         return false;
@@ -41,19 +43,21 @@ bool Clip(Memory& memory, U32 node, float left, float right, std::vector<Write>&
     const float lo = std::max(left, x), hi = std::min(right, x + w);
     NativeInventory::Hook helper;
     if (hi <= lo) {
-        auto flags = memory.Read(node + 0xd4);
-        return flags && helper.Stage(memory, writes, node + 0xd4, *flags & ~1u);
+        auto flags = memory.Read(node + PaneField::Flags);
+        return flags &&
+               helper.Stage(memory, writes, node + PaneField::Flags, *flags & ~PaneField::Visible);
     }
     if (lo == x && hi == x + w)
         return true;
     const float start = (lo - x) / w, ratio = (hi - lo) / w;
-    if (!helper.Stage(memory, writes, node + 0xe0, std::bit_cast<U32>(*xx * ratio)) ||
-        !helper.Stage(memory, writes, node + 0xec, std::bit_cast<U32>(lo - *xx * ratio * *px)))
+    if (!helper.Stage(memory, writes, node + PaneField::XX, std::bit_cast<U32>(*xx * ratio)) ||
+        !helper.Stage(memory, writes, node + PaneField::TranslateX,
+                      std::bit_cast<U32>(lo - *xx * ratio * *px)))
         return false;
     auto u = f(*geometry + 0x28), uw = f(*geometry + 0x30);
     if (!u || !uw)
         return false;
-    for (U32 row : {0x110u, 0x11cu}) {
+    for (U32 row : {PaneField::UvTransform, PaneField::UvSecondRow}) {
         auto basis = f(node + row), offset = f(node + row + 8);
         if (!basis || !offset)
             return false;
@@ -87,7 +91,8 @@ bool Prepare(Memory& memory, U32 panel, U32 owner, NativeInventory::Hook& helper
     auto all = memory.Read(*root_children);
     if (!all || !Named(memory, *all, "all"))
         return false;
-    auto children = memory.Read(*all + 0x14), count = memory.Read(*all + 0x18);
+    auto children = memory.Read(*all + PaneField::Children),
+         count = memory.Read(*all + PaneField::ChildCount);
     if (!children || !count || *count != 15)
         return false;
     U32 strip = 0, marker = 0;
@@ -113,15 +118,16 @@ bool Prepare(Memory& memory, U32 panel, U32 owner, NativeInventory::Hook& helper
         hidden.push_back(marker);
         for (auto node : hidden)
             if (node) {
-                auto flags = memory.Read(node + 0xd4);
-                if (!flags || !helper.Stage(memory, out, node + 0xd4, *flags & ~1u))
+                auto flags = memory.Read(node + PaneField::Flags);
+                if (!flags ||
+                    !helper.Stage(memory, out, node + PaneField::Flags, *flags & ~PaneField::Visible))
                     return false;
             }
         return true;
     }
 
-    auto x = memory.Read(strip + 0xec), scale = memory.Read(strip + 0xe0),
-         origin = memory.Read(*all + 0xec);
+    auto x = memory.Read(strip + PaneField::TranslateX), scale = memory.Read(strip + PaneField::XX),
+         origin = memory.Read(*all + PaneField::TranslateX);
     if (!x || !scale || !origin)
         return false;
     const float sx = std::bit_cast<float>(*scale), base = std::bit_cast<float>(*origin);
@@ -157,14 +163,15 @@ bool Prepare(Memory& memory, U32 panel, U32 owner, NativeInventory::Hook& helper
             break;
         }
         const U32 anchor_node = *embedded ? *embedded + 8 : fairy;
-        auto x = memory.Read(anchor_node + 0xec), flags = memory.Read(fairy + 0xd4);
+        auto x = memory.Read(anchor_node + PaneField::TranslateX),
+             flags = memory.Read(fairy + PaneField::Flags);
         if (!x || !flags || !std::isfinite(std::bit_cast<float>(*x))) {
             valid = false;
             break;
         }
         const float anchor = std::bit_cast<float>(*x);
         if (anchor < base + 15.f * sx || anchor >= base + 305.f * sx)
-            if (!helper.Stage(memory, clip, fairy + 0xd4, *flags & ~1u)) {
+            if (!helper.Stage(memory, clip, fairy + PaneField::Flags, *flags & ~PaneField::Visible)) {
                 valid = false;
                 break;
             }

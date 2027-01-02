@@ -5,6 +5,11 @@ through the existing Odolwa checkbox. The prototype has no runtime hooks,
 settings or preset entries. Loading an experimental profile keeps the
 Project Restoration checkbox value.
 
+The active Project Restoration checkbox also controls DekUI’s arena edit in
+`odolwa_arena.h`. The four outer Deku Flowers are the last four actors in the
+room. Shortening the list leaves the center flower and the rest of the room
+intact. This edit is independent of the prototype below.
+
 ## Fight behavior
 
 The decision rules follow the [N64 Boss01 actor](https://github.com/zeldaret/mm/blob/c632c7afa7c1501e44cff42e5f45f8ef14d40b69/src/overlays/actors/ovl_Boss_01/z_boss_01.c).

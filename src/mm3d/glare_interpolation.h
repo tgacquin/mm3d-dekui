@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <span>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -40,6 +42,10 @@ struct GlareInterpolation {
         }
         if (!CameraMidpoint::Near(projection, p, 1e-6) || !CameraMidpoint::Near(model, m, 1e-6))
             return false;
+        return GlareMaterial(tev);
+    }
+
+    static bool GlareMaterial(const Tev& tev) {
         const Tev expected{{{238030384, 0, 65537, 0, 0},
                             {250547951, 0, 65537, 0xffffffff, 0},
                             {268374015, 0, 0, 0xffffffff, 0},
@@ -50,6 +56,123 @@ struct GlareInterpolation {
         material[1][3] |= 0xff000000; // animated glare intensity
         return material == expected;
     }
+
+    // The ranch uses perspective flares. Each emitter submits twelve quads in
+    // world space plus a degenerate strip connector after every quad.
+    struct WorldSample {
+        std::array<std::array<float, 3>, CircleCount * 4> points{};
+        float alpha{};
+        bool operator==(const WorldSample&) const = default;
+    };
+
+    static constexpr std::array<float, 2> FlareUV(unsigned vertex) {
+        constexpr unsigned tiles[]{0, 1, 2, 3, 4, 1, 2, 0, 3, 4, 1, 0};
+        constexpr float left[]{0, .75f, .75f, .5f, .5f};
+        constexpr float bottom[]{0, .25f, 0, 0, .25f};
+        const unsigned tile = tiles[vertex / 4];
+        const float size = tile == 0 ? .5f : .25f;
+        return {left[tile] + ((vertex & 2) ? size : 0),
+                bottom[tile] + ((vertex & 1) ? 0 : size)};
+    }
+
+    template <class Read>
+    static std::optional<WorldSample> DecodeWorld(unsigned count, std::span<const std::uint32_t> order,
+                                                   float alpha, Read read) {
+        WorldSample sample{};
+        if (count != sample.points.size() + 1 || order.size() != CircleCount * 6 ||
+            !std::isfinite(alpha) || alpha < 0 || alpha > 1)
+            return {};
+        constexpr unsigned strip[]{0, 1, 2, 3, 3, 4};
+        for (unsigned i = 0; i < order.size(); ++i)
+            if (order[i] != (i / 6) * 4 + strip[i % 6])
+                return {};
+        bool visible = false;
+        for (unsigned i = 0; i < sample.points.size(); ++i) {
+            for (unsigned c = 0; c < 2; ++c) {
+                const float uv = read(i, 1, c);
+                // The atlas has a small inset at one tile boundary.
+                if (!std::isfinite(uv) || std::abs(uv - FlareUV(i)[c]) > .002f)
+                    return {};
+            }
+            for (unsigned c = 0; c < 3; ++c) {
+                const float value = read(i, 0, c);
+                if (!std::isfinite(value) || std::abs(value) > 100000)
+                    return {};
+                sample.points[i][c] = value;
+            }
+            if (i % 4 == 3 && sample.points[i] != sample.points[i - 3])
+                visible = true;
+        }
+        if (!visible)
+            return {};
+        sample.alpha = alpha;
+        return sample;
+    }
+
+    class WorldHistory {
+        using Key = std::array<std::uint32_t, 3>; // texture, framebuffer, generation
+        struct Entry {
+            WorldSample sample;
+            std::optional<WorldSample> half;
+            bool used{};
+        };
+        Key key{};
+        std::uint64_t frame{};
+        std::vector<Entry> previous, current;
+
+    public:
+        std::optional<WorldSample> Apply(std::uint64_t next, const Key& next_key,
+                                         const WorldSample& sample) {
+            if (key != next_key || next != frame) {
+                previous.clear();
+                if (next_key == key && next == frame + 1)
+                    previous.swap(current);
+                current.clear();
+                frame = next;
+                key = next_key;
+            }
+            for (const auto& entry : current)
+                if (entry.sample == sample)
+                    return entry.half;
+            if (current.size() >= 16)
+                return {};
+
+            // Several beams and the much faster UFO can overlap. Reject
+            // ambiguous matches and never give one emitter's path to two.
+            Entry* best = nullptr;
+            float first = 1e30f, second = 1e30f;
+            for (auto& entry : previous) {
+                float distance = 0;
+                for (unsigned i = 0; i < sample.points.size(); ++i) {
+                    float step = 0;
+                    for (unsigned c = 0; c < 3; ++c) {
+                        const float delta = sample.points[i][c] - entry.sample.points[i][c];
+                        step += delta * delta;
+                    }
+                    distance = std::max(distance, step);
+                    if (distance > 160 * 160)
+                        break;
+                }
+                if (distance < first) {
+                    second = first;
+                    first = distance;
+                    best = &entry;
+                } else {
+                    second = std::min(second, distance);
+                }
+            }
+            auto& result = current.emplace_back(Entry{sample, {}});
+            if (best && !best->used && first <= 160 * 160 && second > first * 1.5f + .01f) {
+                best->used = true;
+                auto& half = result.half.emplace();
+                half.alpha = (sample.alpha + best->sample.alpha) * .5f;
+                for (unsigned i = 0; i < sample.points.size(); ++i)
+                    for (unsigned c = 0; c < 3; ++c)
+                        half.points[i][c] = (sample.points[i][c] + best->sample.points[i][c]) * .5f;
+            }
+            return result.half;
+        }
+    };
 
     // CPU vertices are already shaded. For this fixed orthographic effect,
     // interpolating clip XY is equivalent to interpolating input screen XY.

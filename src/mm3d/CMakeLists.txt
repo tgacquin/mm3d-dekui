@@ -200,6 +200,10 @@ add_executable(mm3d_palace_tests classic_palace_tests.cpp)
 target_include_directories(mm3d_palace_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_classic_palace COMMAND mm3d_palace_tests)
 
+add_executable(mm3d_shrine_tests classic_deku_shrine_tests.cpp)
+target_include_directories(mm3d_shrine_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+add_test(NAME mm3d_classic_shrine COMMAND mm3d_shrine_tests)
+
 add_executable(mm3d_goron_elder_tests classic_goron_elder_tests.cpp)
 target_include_directories(mm3d_goron_elder_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
 add_test(NAME mm3d_classic_goron_elder COMMAND mm3d_goron_elder_tests)

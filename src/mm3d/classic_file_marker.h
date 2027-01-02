@@ -4,6 +4,7 @@
 #include "mm3d/classic_saving.h"
 #include "mm3d/native_file_select.h"
 #include "mm3d/ocarina_prompt.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ClassicSaving {
 
@@ -67,7 +68,7 @@ struct FileMarker {
                 return;
             U32 name = 0, icon = 0, geo = 0;
             for (U32 n : nodes) {
-                auto g = memory.Read(n + 0x28);
+                auto g = memory.Read(n + PaneField::Geometry);
                 if (!g || !*g)
                     continue;
                 auto type = memory.Read(*g + 4);
@@ -82,12 +83,14 @@ struct FileMarker {
             }
             if (!name || !icon)
                 return;
-            auto g = memory.Read(name + 0x28), flags = memory.Read(name + 0xd4),
-                 alpha = memory.Read(name + 0x134);
+            auto g = memory.Read(name + PaneField::Geometry),
+                 flags = memory.Read(name + PaneField::Flags),
+                 alpha = memory.Read(name + PaneField::Alpha);
             if (!g || !flags || !(*flags & 1) || !alpha || std::bit_cast<float>(*alpha) <= 0)
                 return;
-            auto glyphs = memory.Read(*g + 0x2fc), count = memory.Read(*g + 0x300),
-                 visible = memory.Read(*g + 0x308);
+            auto glyphs = memory.Read(*g + TextField::Glyphs),
+                 count = memory.Read(*g + TextField::GlyphCount),
+                 visible = memory.Read(*g + TextField::VisibleGlyphs);
             if (!glyphs || !count || !visible)
                 return;
             const U32 n = std::min(*count, *visible);
@@ -98,8 +101,9 @@ struct FileMarker {
                                   : HDFont::Latin;
             float right = -1e6f, flag_y = 1e6f;
             for (U32 i = 0; i < n; ++i) {
-                auto x = memory.Read(*glyphs + i * 60 + 20), y = memory.Read(*glyphs + i * 60 + 24),
-                     w = memory.Read(*glyphs + i * 60 + 32);
+                auto x = memory.Read(*glyphs + i * TextField::GlyphBytes + 20),
+                     y = memory.Read(*glyphs + i * TextField::GlyphBytes + 24),
+                     w = memory.Read(*glyphs + i * TextField::GlyphBytes + 32);
                 if (!x || !y || !w)
                     return;
                 float px = std::bit_cast<float>(*x), py = std::bit_cast<float>(*y),
@@ -107,8 +111,8 @@ struct FileMarker {
                 if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(width))
                     return;
                 float anchor = py - 3.f;
-                if (memory.Read(*glyphs + i * 60 + 12) == body.width) {
-                    auto h = memory.Read(*glyphs + i * 60 + 36);
+                if (memory.Read(*glyphs + i * TextField::GlyphBytes + 12) == body.width) {
+                    auto h = memory.Read(*glyphs + i * TextField::GlyphBytes + 36);
                     if (!h)
                         return;
                     const float height = std::bit_cast<float>(*h);
@@ -133,14 +137,14 @@ struct FileMarker {
                 if (!node)
                     continue;
                 if (NativeInventory::Named(memory, *node, "null_plate_g")) {
-                    auto flags = memory.Read(*node + 0xd4);
+                    auto flags = memory.Read(*node + PaneField::Flags);
                     if (!flags || !(*flags & 1))
                         return content;
                 }
                 for (unsigned slot = 0; slot < 3; ++slot)
                     if ((mask & (1u << slot)) &&
                         NativeInventory::Named(memory, *node, names[slot])) {
-                        auto card = memory.Read(*node + 0x20);
+                        auto card = memory.Read(*node + PaneField::ChildLayout);
                         if (card && NativeInventory::LayoutNamed(memory, *card, "FilePlate"))
                             collect(*card);
                     }
@@ -171,44 +175,45 @@ struct FileMarker {
             }
             return true;
         };
-        if (!copy(0, content, 0x140))
+        if (!copy(0, content, PaneField::Size))
             return content;
-        put(0x14, base + 0x140);
-        put(0x18, entries.size() * 2 + 1);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
-        put(0x140 + entries.size() * 8, content);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, entries.size() * 2 + 1);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
+        put(PaneField::Size + entries.size() * 8, content);
         const float pulse = .5f + .5f * std::cos(float(time_us % 1200000) * 6.2831853f / 1200000.f);
         for (unsigned i = 0; i < entries.size(); ++i)
             for (unsigned layer = 0; layer < 2; ++layer) {
                 const bool glow = layer == 1;
                 const auto e = entries[i];
-                const U32 node = 0x180 + (i * 2 + layer) * 0x200, geo = node + 0x140;
-                if (!copy(node, e.name, 0x140) || !copy(geo, e.geo, 0x7c))
+                const U32 node = 0x180 + (i * 2 + layer) * 0x200, geo = node + PaneField::Size;
+                if (!copy(node, e.name, PaneField::Size) || !copy(geo, e.geo, RectField::Size))
                     return content;
                 // Reverse native traversal: steady flag first, glow over it.
-                put(0x140 + (i * 2 + (glow ? 0 : 1)) * 4, base + node);
-                put(node + 0x28, base + geo);
-                put(node + 0x14, 0);
-                put(node + 0x18, 0);
-                put(node + 0x20, 0);
-                put(node + 0x24, 0xffff);
+                put(PaneField::Size + (i * 2 + (glow ? 0 : 1)) * 4, base + node);
+                put(node + PaneField::Geometry, base + geo);
+                put(node + PaneField::Children, 0);
+                put(node + PaneField::ChildCount, 0);
+                put(node + PaneField::ChildLayout, 0);
+                put(node + PaneField::ChildGroup, 0xffff);
                 put(node + 0xdc, words[(node + 0xdc) / 4] & ~0xff00u);
                 for (unsigned c = 0; c < 6; ++c)
-                    f(node + 0x110 + c * 4, (c == 0 || c == 4) ? 1.f : 0.f);
+                    f(node + PaneField::UvTransform + c * 4, (c == 0 || c == 4) ? 1.f : 0.f);
                 // Neutral modulation preserves the original atlas colors.
                 for (unsigned c = 0; c < 3; ++c)
-                    f(node + 0x128 + c * 4, 1.f);
+                    f(node + PaneField::Red + c * 4, 1.f);
                 if (glow)
-                    f(node + 0x134, std::bit_cast<float>(words[(node + 0x134) / 4]) * pulse);
+                    f(node + PaneField::Alpha,
+                      std::bit_cast<float>(words[(node + PaneField::Alpha) / 4]) * pulse);
                 put(geo + 0xc, 0x00010101);
                 put(geo + 0x10, texture);
-                f(geo + 0x14, e.x - (glow ? 1.f : 0.f));
-                f(geo + 0x18, e.y);
+                f(geo + RectField::X, e.x - (glow ? 1.f : 0.f));
+                f(geo + RectField::Y, e.y);
                 f(geo + 0x1c, 0);
-                f(geo + 0x20, glow ? 18.f : 16.f);
-                f(geo + 0x24, 16);
+                f(geo + RectField::Width, glow ? 18.f : 16.f);
+                f(geo + RectField::Height, 16);
                 f(geo + 0x28, (glow ? 344.f : 368.f) / 512);
                 f(geo + 0x2c, 240.f / 256);
                 f(geo + 0x30, (glow ? 18.f : 16.f) / 512);

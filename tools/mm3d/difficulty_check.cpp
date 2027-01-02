@@ -8,17 +8,25 @@
 #include "mm3d/swamp_shooting_gallery.h"
 #include "mm3d/spirit_house.h"
 #include "mm3d/treasure_chest_shop.h"
+#include "mm3d/romani_ranch.h"
+#include "mm3d/beaver_race.h"
+#include "mm3d/beaver_timing.h"
+#include "mm3d/fisherman.h"
+#include "mm3d/fisherman_text.h"
 #include "mm3d/swordsman_school.h"
 #include "mm3d/classic_tatl.h"
 #include "mm3d/classic_koume.h"
 #include "mm3d/classic_spider_house.h"
 #include "mm3d/classic_octoroks.h"
 #include "mm3d/difficulty.h"
+#include "mm3d/death_penalties.h"
 #include "mm3d/repeat_chests.h"
 #include "mm3d/screen_shrink.h"
 #include <cassert>
 #include <fstream>
 #include <iostream>
+#include <set>
+#include <sstream>
 #include <unordered_map>
 using namespace MM3D::Difficulty;
 struct Memory {
@@ -40,6 +48,9 @@ namespace Town = MM3D::TownShootingGallery;
 namespace Swamp = MM3D::SwampShootingGallery;
 namespace Spirit = MM3D::SpiritHouse;
 namespace Dogs = MM3D::DoggyRacetrack;
+namespace Ranch = MM3D::RomaniRanch;
+namespace Beaver = MM3D::BeaverRace;
+namespace Fish = MM3D::Fisherman;
 namespace ChestShop = MM3D::TreasureChestShop;
 namespace School = MM3D::SwordsmanSchool;
 
@@ -449,6 +460,352 @@ void CheckDoggyRacetrack() {
     D::enabled = false;
 }
 
+void CheckFishermanText() {
+    namespace Text = MM3D::FishermanText;
+    constexpr U32 owner = 0x100000, base = 0x200000, entry = base + 16;
+    Memory m;
+    m.Write(owner + 4, base);
+    m.Write(owner + 8, entry);
+    m.Write(owner + 12, 128);
+    m.Write(owner + 16, 20);
+    m.Write(base, 0x47534d47);
+    m.Write(base + 4, 1);
+    m.Write(base + 8, 1);
+    m.Write(base + 12, 2);
+    m.Write(entry, Text::Rules);
+
+    // Price variants can start on either half of a word. Preserve the fee
+    // and every byte outside the score digit, even after repeated lookups.
+    for (U32 offset : {40, 42}) {
+        for (std::string fee : {"20", "40", "60"}) {
+            const auto rules = "20 points, " + fee + " Rupees";
+            m.Write(entry + 12, offset);
+            m.Write(entry + 16, U32(rules.size()));
+            for (U32 i = 36; i < 68; i += 4)
+                m.Write(base + i, 0xabababab);
+            for (U32 i = 0; i < rules.size(); ++i) {
+                auto& word = m.words.at(base + ((offset + i) & ~3u));
+                const U32 shift = ((offset + i) & 3) * 8;
+                word = (word & ~(255u << shift)) | (U32(rules[i]) << shift);
+            }
+            const auto original = m.words;
+            for (bool hard : {false, true, true, false}) {
+                Text::Message(m, owner, Text::Rules, hard);
+                const auto row = Text::Archive::ReadRow(m, base, 128, 1, Text::Rules, true);
+                assert(row && row->bytes == (hard ? "22" : "20") + rules.substr(2));
+            }
+            assert(m.words == original);
+        }
+    }
+
+    // Include a message-end control with its required halfword alignment.
+    for (std::string note : {"20 points within two minutes!", "20 points en deux minutes",
+                             "20 puntos en dos minutos", "20 o più punti in 2 minuti",
+                             "2 Minuten 20 Punkte", "20 pontos em dois minutos",
+                             "20 punktów w ciągu dwóch minut", "20 очков за две минуты",
+                             "ﻦﻴﺘﻘﻴﻗﺩ ﻝﻼﺧ ﺔﻄﻘﻧ 20", "2分钟内获得20分"}) {
+        note += '\x7f';
+        note.resize(((note.size() + 1) & ~size_t(1)) + 2, '\0');
+        const auto original = note;
+        assert(Text::RewriteNote(note, false, true));
+        assert(note.find("22") != note.npos && note.size() == original.size());
+        assert(!Text::RewriteNote(note, false, true));
+        assert(Text::RewriteNote(note, false, false) && note == original);
+    }
+    std::string unknown = "20 points";
+    assert(!Text::RewriteNote(unknown, false, true) && unknown == "20 points");
+}
+
+namespace Timing = Beaver::Timing;
+
+void CheckBeaverTiming() {
+    Timing::Run run;
+    for (const U32 count : {20, 25}) {
+        for (const auto start : Beaver::Starts) {
+            for (const bool hard : {true, false}) {
+                std::ostringstream log;
+                run.Begin(log, count, start.seconds, hard);
+                U32 limit = (hard ? Beaver::StartSeconds(count, start.seconds != 120) : start.seconds) * 100;
+                // The first ring takes 12s. With 2s splits thereafter the
+                // tightest point is just before collecting the first bonus.
+                U32 elapsed = 1200;
+                for (U32 i = 0; i < count; ++i) {
+                    run.Record(log, limit, limit - elapsed);
+                    limit += hard ? 300 : 0;
+                    elapsed += 200;
+                }
+                run.Record(log, limit, limit - elapsed, Timing::FinishSVC, true);
+                assert(!run.target && run.rings == count && run.elapsed == elapsed);
+                assert(log.str().find("per ring: Ring 1.") != std::string::npos);
+                assert(log.str().find("start: 13s. Suggested start for a 4s margin: 16s") != std::string::npos);
+            }
+        }
+    }
+    std::ostringstream log;
+    run.Begin(log, 25, 120, false);
+    for (U32 i = 1; i <= 25; ++i)
+        run.Record(log, 12000, 12000 - i * 300);
+    run.Record(log, 12000, 12000 - 8251, Timing::FinishSVC, true);
+    assert(run.checkpoint == "Finish" && run.tightest == 751);
+    assert(log.str().find("start: 8s. Suggested start for a 4s margin: 12s") != std::string::npos);
+    for (U32 event : {Timing::FinishSVC, Timing::TimeoutSVC}) {
+        std::ostringstream incomplete;
+        run.Begin(incomplete, 20, 100, false);
+        run.Record(incomplete, 10000, 9100);
+        run.Record(incomplete, 10000, event == Timing::TimeoutSVC ? 0 : 200, event, false);
+        assert(!run.target && incomplete.str().find("No estimate") != std::string::npos);
+    }
+}
+
+void CheckBeaverRace() {
+    Beaver::Hook race;
+    std::array<U32, 16> regs{};
+    regs[5] = 0x123456;
+    for (const auto& layout : Beaver::Layouts) {
+        assert(Beaver::Instruction(layout.ring, Beaver::RingWord) == (0xef000000 | Beaver::RingSVC));
+        assert(Beaver::Instruction(layout.ring, 0) == 0);
+        for (auto start : Beaver::Starts) {
+            const auto pc = layout.first_start + start.offset;
+            assert(Beaver::Instruction(pc, Beaver::TimerWord) == (0xef000000 | Beaver::TimerSVC));
+            assert(Beaver::Instruction(pc, 0) == 0);
+            for (bool hard : {false, true}) {
+                Beaver::enabled = hard;
+                regs[1] = start.seconds;
+                const U32 count = start.offset < 0x104 ? 25 : 20;
+                const U32 expected = count == 20 ? (start.seconds == 120 ? 31 : 29)
+                                                : (start.seconds == 120 ? 25 : 21);
+                race.StartRace(regs, count);
+                assert(regs[0] == 4 && regs[1] == (hard ? expected : start.seconds));
+                Memory m;
+                m.Write(Beaver::Entrance, Beaver::RaceStart);
+                m.Write(Beaver::State, 4);
+                m.Write(Beaver::Limit + 4, 0);
+                m.Write(Beaver::Remaining + 4, 0);
+                U32 limit = regs[1] * 100;
+                m.Write(Beaver::Limit, limit);
+                m.Write(Beaver::Remaining, limit - 137);
+                Beaver::enabled = !hard; // Changes apply on the next start.
+                for (unsigned i = 0; i < count; ++i) {
+                    race.PassRing(m, regs);
+                    limit += hard ? 300 : 0;
+                    assert(regs[0] == regs[5] && m.Read(Beaver::Limit) == limit);
+                    assert(m.Read(Beaver::Remaining) == limit - 137);
+                }
+                race.PassRing(m, regs);
+                assert(m.Read(Beaver::Limit) == limit);
+            }
+        }
+    }
+    Beaver::enabled = true;
+    regs[1] = 120;
+    race.StartRace(regs, 0);
+    assert(regs[1] == 120 && !race.initial);
+    race.StartRace(regs, 20);
+    constexpr U32 initial = 3100;
+    Memory valid;
+    valid.words = {{Beaver::Entrance, Beaver::RaceStart}, {Beaver::State, 4},
+                   {Beaver::Limit, initial}, {Beaver::Remaining, 1},
+                   {Beaver::Limit + 4, 0}, {Beaver::Remaining + 4, 0}};
+    for (auto [at, value] : std::array<std::pair<U32, U32>, 8>{{
+             {Beaver::Entrance, 0x8e00}, {Beaver::State, 3}, {Beaver::Remaining, 0},
+             {Beaver::Remaining, initial + 1}, {Beaver::Limit, initial - 1}, {Beaver::Limit, initial + 1},
+             {Beaver::Limit + 4, 1}, {Beaver::Remaining + 4, 1}}}) {
+        Memory m = valid;
+        m.Write(at, value);
+        auto before = m.words;
+        race.PassRing(m, regs);
+        assert(m.words == before);
+    }
+    race.PassRing(valid, regs);
+    assert(valid.Read(Beaver::Remaining) == 301);
+    Beaver::enabled = false;
+}
+
+void CheckFisherman() {
+    assert(!Fish::enabled);
+    for (const auto [timer, landing, score] : Fish::Layouts) {
+        assert(Fish::Instruction(timer, Fish::TimerWord) == (0xef000000 | Fish::TimerSVC));
+        assert(Fish::Instruction(landing, Fish::LandingWord) == (0x0f000000 | Fish::LandingSVC));
+        assert(Fish::Instruction(landing - Fish::AirOffset, Fish::AirWord) == (0xef000000 | Fish::AirSVC));
+        assert(Fish::Instruction(score, Fish::ScoreWord) == (0x2f000000 | Fish::ScoreSVC));
+        for (bool hard : {false, true, false}) {
+            Fish::enabled = hard;
+            for (U32 points : {20, 21, 22, 23}) {
+                std::array<U32, 16> regs{};
+                regs[0] = points;
+                regs[15] = score + 4;
+                Fish::HandleScore(regs);
+                assert(regs[15] == score + (hard && points < 22 ? 4 : 0x4c));
+            }
+        }
+        assert(Fish::Instruction(timer + 4, Fish::TimerWord) == Fish::TimerWord);
+        assert(Fish::Instruction(landing, Fish::LandingWord ^ 1) == (Fish::LandingWord ^ 1));
+    }
+    constexpr U32 host = 0x1000, player = 0x2000, path = 0x3000;
+    Memory mem;
+    mem.Write(host + 0x300, path);
+    mem.Write(host + 0x304, 4);
+    // Great Bay Coast, cleared layout, center island path 12.
+    constexpr std::int16_t corners[]{-1168, -370, -781, -1039, -366, -781,
+                                     -1041, -362, -654, -1168, -365, -652};
+    for (unsigned i = 0; i < 12; i += 2)
+        mem.Write(path + i * 2, std::uint16_t(corners[i]) | (U32(corners[i+1]) << 16));
+    mem.Write(player + 0x24, std::bit_cast<U32>(-1100.f));
+    mem.Write(player + 0x2c, std::bit_cast<U32>(-710.f));
+    mem.Write(player + 0x94, 2);
+    const auto read = [&](U32 at) { return mem.Read(at); };
+    constexpr U32 none = 0xffffffff;
+    unsigned rolls = 0;
+    const auto land = [&](U32 previous, U32 island, U32 lit, unsigned choice) {
+        mem.Write(host + 0x320, lit);
+        std::array<U32, 16> regs{};
+        regs[0] = previous;
+        regs[4] = host;
+        regs[5] = island;
+        regs[6] = player;
+        regs[15] = 0x39c574;
+        Fish::HandleLanding(regs, read, [&](unsigned n) { assert(n == 12); ++rolls; return choice; });
+        if (regs[15] == 0x39c64c) {
+            assert(regs[0] == previous);
+            return lit;
+        }
+        assert(regs[15] == 0x39c5b8 && regs[0] < 3);
+        return regs[0] + (regs[0] >= lit);
+    };
+    assert(land(1, none, 2, 0) == 2);
+    Fish::enabled = true;
+    assert(land(none, none, 2, 0) == 2); // Start or repeat center contact.
+    assert(land(1, 1, 2, 0) == 2);
+    mem.Write(player + 0x94, 128);
+    assert(land(1, none, 2, 0) == 2);
+    mem.Write(player + 0x94, 2);
+    mem.Write(player + 0x24, std::bit_cast<U32>(-694.f));
+    assert(land(1, none, 2, 0) == 2); // Fisherman's island.
+    mem.Write(player + 0x24, std::bit_cast<U32>(-1100.f));
+    mem.words.erase(path);
+    assert(land(1, none, 2, 0) == 2);
+    mem.Write(path, std::uint16_t(corners[0]) | (U32(corners[1]) << 16));
+    assert(rolls == 0);
+    for (U32 previous = 0; previous < 4; ++previous) {
+        for (U32 lit = 0; lit < 4; ++lit) {
+            std::array<unsigned, 4> hits{};
+            for (unsigned choice = 0; choice < 12; ++choice)
+                ++hits.at(land(previous, none, lit, choice));
+            for (U32 i = 0; i < 4; ++i)
+                assert(hits[i] == (i == lit ? 6 : i == previous ? 0 : lit == previous ? 2 : 3));
+        }
+    }
+    assert(rolls == 4 * 4 * 12);
+
+    // Each flight from an outer island rolls once, even over a long jump.
+    Fish::Jump jump;
+    unsigned air_rolls = 0;
+    const auto frame = [&](U32 flags, unsigned choice) {
+        std::array<U32, 16> regs{};
+        regs[1] = flags;
+        regs[4] = host;
+        regs[6] = player;
+        regs[15] = 0x39c510;
+        jump.Update(regs, read, [&](unsigned n) { assert(n == 30); ++air_rolls; return choice; });
+        const U32 lit = mem.words.at(host + 0x320);
+        if (regs[15] == 0x39c510) {
+            assert(regs[0] == player);
+            return lit;
+        }
+        assert(regs[15] == 0x39c5b8 && regs[0] < 3);
+        return regs[0] + (regs[0] >= lit);
+    };
+    for (U32 previous = 0; previous < 4; ++previous) {
+        mem.Write(host + 0xbac, previous);
+        for (U32 lit = 0; lit < 4; ++lit) {
+            mem.Write(host + 0x320, lit);
+            std::array<unsigned, 4> hits{};
+            for (unsigned choice = 0; choice < 30; ++choice) {
+                frame(129, choice);
+                for (int tick = 1; tick <= 20; ++tick) {
+                    const auto result = frame(tick == 1 ? 4 : 0, choice);
+                    if (tick == 6)
+                        ++hits.at(result);
+                    else
+                        assert(result == lit);
+                }
+            }
+            for (U32 i = 0; i < 4; ++i)
+                assert(hits[i] == (i == lit ? 24 : i == previous ? 0 : lit == previous ? 2 : 3));
+        }
+    }
+    mem.Write(host + 0xbac, none);
+    frame(129, 0);
+    for (int i = 0; i < 20; ++i)
+        frame(0, 0);
+    mem.Write(host + 0xbac, 0);
+    for (U32 flags : {129, 4, 0, 0, 32, 0, 0, 0, 0, 0, 0, 0})
+        frame(flags, 0);
+    Fish::enabled = false;
+    for (U32 flags : {129, 4, 0, 0, 0, 0, 0, 0})
+        frame(flags, 0);
+    assert(air_rolls == 4 * 4 * 30);
+}
+
+void CheckRomaniRanch() {
+    using namespace Ranch;
+    assert(!Ranch::enabled);
+    for (U32 pc : MarkerPCs) {
+        assert(Ranch::Instruction(pc, MarkerBranch) == (0x0f000000 | MarkerSVC));
+        assert(Ranch::Instruction(pc + 4, MarkerBranch) == MarkerBranch);
+        assert(Ranch::Instruction(pc, MarkerBranch ^ 1) == (MarkerBranch ^ 1));
+        for (U32 params = 0; params < 0x10000; ++params) {
+            assert(MarkerTarget(pc + 4, params, false) == pc + 0x240);
+            const bool alien = ((params >> 4) & 15) == 1;
+            assert(MarkerTarget(pc + 4, params, true) == pc + (alien ? 0x24c : 0x240));
+        }
+    }
+    for (auto [progress, ranch, invasion] : Layouts) {
+        Memory code;
+        code.Write(progress - 4, 0xee002a10);
+        code.Write(progress, 0xeddf0a34);
+        code.Write(progress + 4, 0xeeb80ac0);
+        code.Write(progress + 8, 0xee200a20);
+        code.Write(progress + 216, 0x3991a2b4);
+        for (U32 pc : {ranch, invasion}) {
+            code.Write(pc - 4, 0xe2810c0e);
+            code.Write(pc, 0xe2800011);
+            code.Write(pc + 4, pc == ranch ? 0xe15c0000 : 0xe1500002);
+        }
+        for (U32 pc : {progress, ranch, invasion}) {
+            const U32 word = code.words.at(pc);
+            const U32 svc = pc == progress ? RateSVC : DeadlineSVC;
+            assert(Ranch::Instruction(pc, word) == (0xef000000 | svc));
+            assert(Ranch::Instruction(pc, word ^ 1) == (word ^ 1));
+            assert(Ranch::Instruction(pc + 4, word) == word);
+            assert(Ranch::CodeMatches(code, pc));
+            for (auto& [address, value] : code.words) {
+                value ^= 1;
+                assert(!Ranch::CodeMatches(code, pc));
+                value ^= 1;
+            }
+        }
+    }
+
+    // Slow, normal and Fast time reach the same endpoint at different real times.
+    const float hard_rate = std::bit_cast<float>(ProgressRate(true));
+    assert(2057 * hard_rate < 1.f && 2058 * hard_rate > 1.f);
+    for (int step : {1, 2, 3}) {
+        for (int spawn : {6826, 7126, 12000}) {
+            assert(ArrivalDeadline(spawn, false) == spawn + 3601);
+            assert(ArrivalDeadline(spawn, true) == spawn + 2058);
+            for (int now = 6826; now < 14336; now += step) {
+                const int elapsed = std::max(now - spawn, 0);
+                const float native = elapsed * std::bit_cast<float>(ProgressRate(false));
+                const float hard = elapsed * hard_rate;
+                assert(std::abs(hard - native * 1.75f) < 0.000001f);
+                assert((hard > 1.f) == (now >= ArrivalDeadline(spawn, true)));
+                assert((native > 1.f) == (now >= ArrivalDeadline(spawn, false)));
+            }
+        }
+    }
+}
+
 void CheckTreasureChestShop() {
     namespace T = ChestShop;
     assert(!T::enabled);
@@ -600,6 +957,72 @@ void CheckTownShootingGallery() {
     Town::enabled = false;
 }
 
+namespace Swords = MM3D::SwordDamage;
+
+void CheckSwordDamage() {
+    namespace S = Swords;
+    struct Tables : Memory {
+        U32 Read8(U32 at) const {
+            return (words.at(at & ~3u) >> (8 * (at & 3))) & 255;
+        }
+    } memory;
+    for (const auto& [address, value] : S::Guards)
+        memory.Write(address, value);
+    memory.Write(S::MeleeTable + 12, 0x02010804); // Kokiri
+    assert(!S::weaker_gilded && !S::weaker_great_fairy);
+
+    for (U32 i = 0; i < S::Sites.size(); ++i) {
+        const auto& site = S::Sites[i];
+        for (U32 pc : {site.original_pc, site.restoration_pc}) {
+            memory.Write(pc - 4, site.before);
+            memory.Write(pc, site.instruction);
+            memory.Write(pc + 4, site.after);
+            assert(CodeMatches(memory, pc));
+            assert(Instruction(pc, site.instruction) == (0xef000000 | (S::FirstSVC + i)));
+            assert(Instruction(pc, site.instruction ^ 1) == (site.instruction ^ 1));
+            for (U32 at : {pc - 4, pc, pc + 4, S::MeleeTable + 28, S::SpinTable}) {
+                memory.words[at] ^= 1;
+                assert(!CodeMatches(memory, pc));
+                memory.words[at] ^= 1;
+            }
+        }
+        const auto original = memory.words;
+        for (bool gilded : {false, true}) {
+            for (bool fairy : {false, true}) {
+                S::weaker_gilded = gilded;
+                S::weaker_great_fairy = fairy;
+                const U32 expected[] = {0, 1, 2, gilded ? 2u : 3u, fairy ? 3u : 4u, 5, 6};
+                for (U32 sword = 0; sword <= 6; ++sword) {
+                    std::array<U32, 16> regs{};
+                    if (i == S::Melee || i == S::FollowUp) {
+                        const U32 dest = i == S::Melee ? 7 : 8;
+                        regs[0] = sword;
+                        regs[dest] = S::MeleeTable;
+                        auto wanted = regs;
+                        wanted[dest] += 8 * expected[sword];
+                        S::Handle(memory, regs, i);
+                        assert(regs == wanted);
+                        if (sword >= 1 && sword <= 4) {
+                            assert(memory.Read8(regs[dest] + 6) == expected[sword]);
+                            assert(memory.Read8(regs[dest] + 7) == expected[sword] * 2);
+                            assert(memory.Read8(regs[dest] + 4) == 4 && memory.Read8(regs[dest] + 5) == 8);
+                        }
+                    } else if (sword >= 1 && sword <= 4) {
+                        regs[3] = S::SpinTable + ((i == S::QuickGreat || i == S::ChargedGreat) ? 4 : 0);
+                        regs[i == S::QuickGreat || i == S::QuickRegular ? 2 : 0] = sword - 1;
+                        auto wanted = regs;
+                        wanted[3] = expected[sword];
+                        S::Handle(memory, regs, i);
+                        assert(regs == wanted);
+                    }
+                }
+                assert(memory.words == original);
+            }
+        }
+    }
+    S::weaker_gilded = S::weaker_great_fairy = false;
+}
+
 namespace Cruise = MM3D::KoumeTargets;
 
 void CheckKoumeTargets() {
@@ -653,26 +1076,33 @@ void CheckKoumeTargets() {
     put(koume + Offset::WorldZ, 300);
     r[5] = koume;
     C::enabled = true;
-    constexpr U32 allPatterns = (1u << 6) - 1;
-    U32 seen = 0;
-    for (int i = 0; i < 256 && seen != allPatterns; ++i) {
-        spawn(); // Reuse the address as the game can do after a hit.
+    // Both speeds in both directions, plus the pendulum and teleport.
+    // Each spawn reuses the actor address.
+    constexpr std::size_t variants = 6;
+    std::set<std::pair<Pattern, float>> seen;
+    for (int i = 0; i < 512 && seen.size() < variants; ++i) {
+        spawn();
         const auto pattern = hook.target.pattern;
-        assert(hook.target.frame == 0 && !hook.target.drawn);
-        assert(hook.target.drawnSwing == 0 && hook.target.drawnYaw == 0);
+        const float speed = hook.target.orbitSpeed;
+        assert(hook.target.frame == 0 && !hook.target.drawn && hook.target.drawnYaw == 0);
         assert(get(actor + targetRadius) == 15.f);
-        const U32 bit = 1u << static_cast<U32>(pattern);
-        if (seen & bit)
-            continue;
-        seen |= bit;
-        const bool orbit = pattern == Pattern::Clockwise || pattern == Pattern::Counterclockwise;
         const bool blink = pattern == Pattern::Blink;
+        const bool swing = pattern == Pattern::Pendulum;
+        if (blink || swing)
+            assert(speed == 1.f);
+        else {
+            assert(std::abs(speed) == 1.f || std::abs(speed) == 1.15f);
+            assert(pattern == (speed < 0 ? Pattern::Clockwise : Pattern::Counterclockwise));
+        }
+        if (!seen.emplace(pattern, speed).second)
+            continue;
         float lastSide = 0, lastY = 0;
-        for (U32 frame = 0; frame < 3 * 81; ++frame) {
-            const U32 tick = frame % 81;
-            const bool visible = blink ? (tick < 38 || (tick >= 41 && tick < 78))
-                                       : pattern != Pattern::Flash || (frame / 15) % 2 == 0;
-            // Rotate the camera 90 degrees after a full turn. Screen-right
+        for (U32 frame = 0; frame < 240; ++frame) {
+            const U32 tick = frame % 30;
+            // Circles and swings must stay visible and hittable throughout.
+            const bool visible = !blink || tick < 27;
+            assert(hook.target.orbitSpeed == speed);
+            // Rotate the camera 90 degrees after 48 ticks. Screen-right
             // then points down the negative world Z axis.
             const bool turned = frame >= 48;
             m.Write(actor + Offset::ShapeRotation, turned ? 0x40000000 : 0);
@@ -683,7 +1113,7 @@ void CheckKoumeTargets() {
             put(chain + 44, 300);
             r[13] = stack;
             run(C::Chain);
-            assert(r[0] == (visible && !orbit && !blink ? 0x1234u : 0u));
+            assert(r[0] == 0); // All harder targets move independently of the chain.
             // Native child placement copies the chain's translation.
             for (U32 row = 0; row < 3; ++row)
                 put(model + 12 + row * 16, get(chain + 12 + row * 16));
@@ -704,31 +1134,32 @@ void CheckKoumeTargets() {
                 const float z = get(model + 44) - 2500 * get(model + 36) - 300;
                 const float side = turned ? -z : x;
                 assert(near(turned ? x : z, 0));
+                assert(near(std::hypot(side, y - 8), 48));
                 if (blink) {
-                    assert(near(std::hypot(side, y - 8), 48));
                     if (frame != 0) {
                         const bool moved = !near(side, lastSide) || !near(y, lastY);
-                        assert(moved == (tick == 0 || tick == 41));
+                        assert(moved == (tick == 0));
                     }
-                    lastSide = side;
-                    lastY = y;
-                } else if (pattern == Pattern::Pendulum) {
-                    for (U32 offset = 0; offset < 48; offset += 4)
-                        assert(near(get(model + offset), get(chain + offset)));
-                    assert(near(std::hypot(side, y + 10), 20) && y < -10);
+                } else if (swing) {
+                    assert(y <= 8.001f);
                     if (frame % 20 == 0)
-                        assert(near(side, 0) && near(y, -30));
+                        assert(near(side, 0) && near(y, -40));
                     if (frame % 20 == 10)
-                        assert(near(side, frame % 40 == 10 ? 16.383f : -16.383f));
-                } else if (orbit) {
-                    assert(near(std::hypot(side, y - 8), 48));
-                    if (frame == 12 || frame == 36)
-                        assert(near(side, (pattern == Pattern::Clockwise) == (frame == 12) ? -48 : 48));
-                    if (frame % 24 == 0)
-                        assert(near(y, frame % 48 == 24 ? 56 : -40));
+                        assert(near(side, frame % 40 == 10 ? 48 : -48) && near(y, 8));
+                    // Compare distance per tick near the bottom and the turning points.
+                    const float travel = std::hypot(side - lastSide, y - lastY);
+                    if (frame % 20 == 1)
+                        assert(travel > 11);
+                    if (frame % 20 == 11)
+                        assert(travel > 0 && travel < 1);
                 } else {
-                    assert(near(x, 0) && near(y, -30) && near(z, 0));
+                    // Check the actual hit center across multiple revolutions.
+                    const double angle = 2 * std::numbers::pi * frame * speed / 48;
+                    assert(near(side, 48 * std::sin(angle)));
+                    assert(near(y, 8 - 48 * std::cos(angle)));
                 }
+                lastSide = side;
+                lastY = y;
             }
             r[15] = 0;
             run(C::RegisterCollision);
@@ -736,17 +1167,16 @@ void CheckKoumeTargets() {
             assert(hook.target.frame == frame + 1);
         }
 
-        // Score on the last visible frame of Flash/Blink or mid-swing.
+        // Score just before a teleport or while the target is moving.
         // Registration advances the pattern before the game reports the hit.
-        hook.target.frame = blink ? C::BlinkLong - 1 : pattern == Pattern::Flash ? C::HalfSecond - 1 : 6;
+        hook.target.frame = blink ? 26 : 6;
         r[13] = model;
         run(C::Target);
         assert(r[0] == 0x5678);
         const auto impact = m.words;
         run(C::RegisterCollision);
         const U32 frameAfterHit = hook.target.frame;
-        if (blink || pattern == Pattern::Flash)
-            assert(!hook.target.Visible());
+        assert(hook.target.Visible() == !blink);
         m.Write(actor + Offset::ShapeRotation, 0);
         for (U32 remaining = 38; remaining > 0; --remaining) {
             m.Write(actor + Offset::DespawnTimer, (1u << 16) | remaining);
@@ -754,7 +1184,7 @@ void CheckKoumeTargets() {
             const auto beforeChain = m.words;
             run(C::Chain);
             assert(m.words == beforeChain);
-            assert(r[0] == (orbit || blink ? 0u : 0x1234u));
+            assert(r[0] == 0);
             // The arrow moves the target and then lodges in a wall.
             const float position = remaining > 30 ? float(remaining) : 30.f;
             put(model + 12, position);
@@ -771,7 +1201,7 @@ void CheckKoumeTargets() {
             assert(!r[15] && hook.target.frame == frameAfterHit);
         }
     }
-    assert(seen == allPatterns);
+    assert(seen.size() == variants);
     // Both native ten-hit checks must retain their original load and comparison.
     for (U32 pc : {0x2b2a84u, 0x52a150u}) {
         assert(C::Instruction(pc, 0xe1d129ba) == 0xe1d129ba);
@@ -1314,13 +1744,12 @@ void CheckQuickSpin() {
     }
 
     for (U32 sword = 0; sword < 4; ++sword) {
-        assert(SpinParameters(sword, 0, false, true) == (0x200 | sword));
-        for (bool enabled : {false, true}) {
-            assert(SpinParameters(sword, 0, true, enabled) == sword); // Sword beam
-            assert(SpinParameters(sword, 0x200, false, enabled) == (0x200 | sword));
-            assert(SpinParameters(sword, 0x100, false, enabled) == (0x100 | sword));
+        for (int units = 0; units <= MM3D::MagicConsumption::MaxQuickSpinUnits; ++units) {
+            assert(SpinParameters(sword, 0, false, units) == ((U32(units) << 8) | sword));
+            assert(SpinParameters(sword, 0, true, units) == sword); // Sword beam
+            assert(SpinParameters(sword, 0x200, false, units) == (0x200 | sword));
+            assert(SpinParameters(sword, 0x100, false, units) == (0x100 | sword));
         }
-        assert(SpinParameters(sword, 0, false, false) == sword);
     }
 }
 
@@ -1349,6 +1778,24 @@ void CheckMagicConsumption() {
                     apply(Op::Request);
                     assert(r[5] == (mode == 0 || mode == 4 || mode == 7 ? base * factor / 4 : base));
                     assert(r[1] == base && r[2] == mode);
+                }
+            }
+            // Quick spins use the high byte of the sword effect for a mode 0 request.
+            for (int units = 1; units <= Magic::MaxQuickSpinUnits; ++units) {
+                Magic::Drain spins;
+                constexpr U32 full_meter = 96;
+                U32 balance = full_meter;
+                r[4] = timer - 60;
+                for (U32 i = 1; i <= 4; ++i) {
+                    r[1] = (SpinParameters(1, 0, false, units) >> 8) & 0xff;
+                    r[2] = 0;
+                    spins.Apply(Op::Request, memory, r, quarters / 4.f, cheat);
+                    spins.Apply(Op::Reserve, memory, r, quarters / 4.f, cheat);
+                    r[1] = *memory.Read(r[4] + 142);
+                    r[2] = balance;
+                    spins.Apply(Op::Payment, memory, r, quarters / 4.f, cheat);
+                    balance = r[1];
+                    assert(balance == full_meter - i * units * factor / 4);
                 }
             }
             // Only paid actions count toward the fractional cost.
@@ -1442,16 +1889,46 @@ void CheckMagicCode(std::ifstream& file, bool restoration) {
     }
 }
 
+void CheckTimeLostOnDeath() {
+    using MM3D::DeathPenalties::HoursLater;
+    // Compute the departure cutoffs from wall-clock hours independently of
+    // the game's elapsed-tick calculation, including fractional tick hours.
+    constexpr U32 ticks[] = {0, 2731, 5462, 8192, 10923, 13654, 16384};
+    for (int hours = 1; hours <= 6; ++hours) {
+        const U32 dawn_cutoff = (6 - hours) * 65536 / 24;
+        const U32 dusk_cutoff = (18 - hours) * 65536 / 24;
+        for (U32 day = 1; day <= 3; ++day) {
+            for (U32 time = 0; time < 65536; ++time) {
+                const auto target = HoursLater(day, time, hours);
+                const bool dawn = time >= dawn_cutoff && time < 16384;
+                const bool dusk = time >= dusk_cutoff && time < 49152;
+                assert(target && target->time == (time + ticks[hours]) % 65536);
+                assert(target->day == day + dawn && target->crash == (day == 3 && dawn));
+                assert(target->dawn == dawn && target->dusk == dusk);
+            }
+        }
+    }
+    for (int hours : {-1, 0, 7})
+        assert(!HoursLater(3, 0x3fff, hours));
+}
+
 int main(int argc,char** argv) {
+    CheckTimeLostOnDeath();
     CheckMagicConsumption();
     CheckQuickSpin();
     CheckPlayground();
+    CheckSwordDamage();
     CheckKoumeTargets();
     CheckHoneyDarling();
     CheckTownShootingGallery();
     CheckSwampShootingGallery();
     CheckSpiritHouse();
     CheckDoggyRacetrack();
+    CheckRomaniRanch();
+    CheckBeaverRace();
+    CheckBeaverTiming();
+    CheckFisherman();
+    CheckFishermanText();
     CheckTreasureChestShop();
     CheckKoume();
     CheckSpiderHouse();
@@ -1589,6 +2066,82 @@ int main(int argc,char** argv) {
         }
         assert(matched);bool spawn_matched=false;
         CheckMagicCode(f, restoration);
+        {
+            Memory code;
+            const auto read = [&](U32 at) {
+                f.seekg(at - 0x100000);
+                f.read(reinterpret_cast<char*>(&code.words[at]), 4);
+                assert(f);
+            };
+            const auto [first, ring, clock] = Beaver::Layouts[restoration ? 0 : 1];
+            for (auto start : Beaver::Starts) {
+                read(first + start.offset - 4);
+                read(first + start.offset);
+                read(first + start.offset + 4);
+            }
+            for (U32 pc = ring - 0x78; pc <= ring + 0x18; pc += 4)
+                read(pc);
+            for (U32 pc = clock; pc <= clock + 0x84; pc += 4)
+                read(pc);
+            for (U32 at : {first - 0x2c, first + 0x30, first + 0xd8})
+                read(at);
+            assert(Beaver::CodeMatches(code, ring));
+            for (auto start : Beaver::Starts)
+                assert(Beaver::CodeMatches(code, first + start.offset));
+            const U32 finish = Timing::FinishPC[restoration ? 0 : 1];
+            for (U32 at : {finish + 0x244, finish + 0x25c})
+                read(at);
+            for (U32 pc = finish - 12; pc <= finish + Timing::TimeoutOffset + 8; pc += 4)
+                read(pc);
+            for (U32 pc : {finish, finish + Timing::TimeoutOffset}) {
+                assert(Timing::Matches(code, pc));
+                assert(Timing::Instruction(pc, code.words[pc]) != code.words[pc]);
+                assert(Timing::Instruction(pc, 0) == 0);
+            }
+            code.words[finish] ^= 1;
+            assert(!Timing::Matches(code, finish));
+            code.words[ring - 4] ^= 1;
+            assert(!Beaver::CodeMatches(code, ring) && !Beaver::CodeMatches(code, first));
+            const auto [timer, landing, score] = Fish::Layouts[restoration ? 0 : 1];
+            for (U32 pc = timer - 4; pc <= timer + 8; pc += 4)
+                read(pc);
+            for (U32 pc = landing - 0x68; pc <= landing + 0x330; pc += 4)
+                read(pc);
+            for (U32 pc = score - 12; pc <= score + 4; pc += 4)
+                read(pc);
+            assert(Fish::CodeMatches(code, score) && Fish::CodeMatches(code, landing - Fish::AirOffset));
+            code.words[score - 4] ^= 1;
+            assert(!Fish::CodeMatches(code, score) && !Fish::CodeMatches(code, timer));
+            code.words[score - 4] ^= 1;
+            assert(Fish::CodeMatches(code, timer) && Fish::CodeMatches(code, landing));
+            code.words[landing + 0x70] ^= 1;
+            assert(!Fish::CodeMatches(code, timer) && !Fish::CodeMatches(code, landing));
+            const auto& layout = Ranch::Layouts[restoration ? 0 : 1];
+            for (U32 pc : {layout.progress, layout.ranch_check, layout.invasion_check}) {
+                read(pc - 4);
+                read(pc);
+                read(pc + 4);
+            }
+            read(layout.progress + 8);
+            read(layout.progress + 216);
+            assert(Ranch::CodeMatches(code, layout.progress));
+            const U32 marker = Ranch::MarkerPCs[restoration ? 0 : 1];
+            for (U32 at : {marker - 8, marker - 4, marker, marker + 4,
+                           marker + 0x240, marker + 0x244, marker + 0x24c}) {
+                read(at);
+            }
+            assert(Ranch::CodeMatches(code, marker));
+            code.words[marker - 4] ^= 1;
+            assert(!Ranch::CodeMatches(code, marker));
+            for (const auto& guard : Swords::Guards)
+                read(guard[0]);
+            for (const auto& site : Swords::Sites) {
+                const U32 pc = restoration ? site.restoration_pc : site.original_pc;
+                for (U32 at = pc - 4; at <= pc + 4; at += 4)
+                    read(at);
+                assert(CodeMatches(code, pc));
+            }
+        }
         {
             Memory code;
             const U32 pc = restoration ? RestorationLightArrowPC : LightArrowPC;
@@ -1832,5 +2385,5 @@ int main(int argc,char** argv) {
             assert(word==(0xe3a01000|item));
         }
     }
-    std::cout<<"Deku Playground, Honey & Darling, Koume targets, Town and Swamp Shooting Galleries, Spirit House, Doggy Racetrack, Treasure Chest Shop, Swordsman's School, boss damage, enemy and repeat chest rewards, damage scaling, healing, overflow, heart/rupee/fairy/magic/ammo-drop filtering and code guards passed.\n";
+    std::cout<<"Deku Playground, Honey & Darling, Koume targets, Town and Swamp Shooting Galleries, Spirit House, Doggy Racetrack, Treasure Chest Shop, Romani Ranch, Fisherman's Jumping Game, Beaver Race, Swordsman's School, boss and sword damage, enemy and repeat chest rewards, damage scaling, healing, overflow, heart/rupee/fairy/magic/ammo-drop filtering and code guards passed.\n";
 }

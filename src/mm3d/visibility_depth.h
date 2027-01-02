@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <optional>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::VisibilityDepth {
 
@@ -54,9 +56,10 @@ template <class Memory>
 std::optional<Context> LiveContext(Memory& memory, U64 frame, U32 generation) {
     const auto pointer = [](U32 p) { return p >= 0x100000 && p < 0x3ffff000 && !(p & 3); };
     const auto root = memory.Read(GuestAddress::UiContextPointer);
-    const auto game = root && pointer(*root) ? memory.Read(*root + 0x16c) : std::nullopt;
+    const auto game = root && pointer(*root) ? memory.Read(*root + UiField::Game) : std::nullopt;
     if (game && pointer(*game)) {
-        const auto state = memory.Read(*game + 0x13c), scene = memory.Read(*game + 0x148);
+        const auto state = memory.Read(*game + PlayField::StateWord),
+                   scene = memory.Read(*game + PlayField::SceneWord);
         if (state && (*state & 0xffff) == 0x0402 && scene && (*scene & 0xffff) <= 0x74)
             return Context{frame, 0, generation, *game, *scene};
     }

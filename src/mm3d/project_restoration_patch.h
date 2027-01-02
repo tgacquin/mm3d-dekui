@@ -68,7 +68,7 @@ inline constexpr Range Ranges[] = {
     {Odolwa, 0x572a54, 0x572bc4, 1},
     {Odolwa, 0x30c654, 0x30c5a0, 2},
     {Odolwa, 0x335c70, 0x335c38, 5},
-    {Odolwa, 0x572bd4, 0x572d44, 1},
+    {Odolwa, 0x572bd4, 0x572d44, 1}, // Spin eligibility below 8 HP (5 in MM3D).
     {Odolwa, 0x29e028, 0x29dedc, 1},
     {Odolwa, 0x30890c, 0x308858, 1, 0x25},
     {Odolwa, 0x3087ec, 0x308738, 1, 0x57},
@@ -91,6 +91,12 @@ struct Edit {
     U32 address;
     U32 expected;
     U32 replacement;
+    bool when_enabled = false;
+
+    constexpr bool Applies(U32 disabled) const {
+        const bool enabled = (disabled & (1u << feature)) == 0;
+        return enabled == when_enabled;
+    }
 };
 inline constexpr U32 Nop = 0xe320f000;
 inline constexpr U32 ReturnFalse = 0xe3a00000; // mov r0, #0
@@ -112,6 +118,12 @@ inline constexpr Edit Edits[] = {
     {FixedControls, 0x7d4cb8, 0x0a00000f, 0xe8bd8010}, // pop {r4, pc}
     {FixedControls, 0x7d5104, 0xebffff01, Nop},     // Leave the following ocarina call in place.
     {Elegy, 0x7d30d4, 0x0affffd3, 0xeaffffd3}, // Take the normal song path at 0x7d3028.
+    // Deku Nut stun lasts 40 ticks at 20 Hz on N64. Keep MOVNE so a second
+    // nut cannot restart the timer while Odolwa is already weakened.
+    {Odolwa, 0x7cf5a4, 0x13a00069, 0x13a0003c, true}, // 105 -> 60 ticks at 30 Hz
+    // Once below 8 HP, compare the nonnegative random float's bits with
+    // 0.75f instead of 0.5f. The earlier attack selection uses a separate roll.
+    {Odolwa, 0x572be4, 0xe350043f, 0xe35005fd, true}, // cmp r0, #0x3f400000
     {Odolwa, 0x7d2f74, 0xebfffec9, Nop},
     {Odolwa, 0x7d07a0, 0x0a000000, Nop},     // Use the game's Tatl message.
     {Goht, 0x7d2f78, 0xebffff20, Nop},
@@ -174,7 +186,7 @@ public:
             index += range.words;
         }
         for (const auto& edit : Edits)
-            if (disabled & (1u << edit.feature))
+            if (edit.Applies(disabled))
                 ResourceBytes::Put(code, edit.address - Base, edit.replacement);
         return true;
     }

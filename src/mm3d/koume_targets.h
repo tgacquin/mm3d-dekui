@@ -84,18 +84,15 @@ bool CodeMatches(Memory& memory) {
     return true;
 }
 
-enum class Pattern { Stationary, Clockwise, Counterclockwise, Flash, Pendulum, Blink, Count };
+enum class Pattern { Clockwise, Counterclockwise, Pendulum, Blink, Count };
 constexpr float Turn = 2.f * std::numbers::pi_v<float>;
+constexpr U32 FramesPerSecond = 30; // Native gameplay ticks, independent of presentation FPS.
 constexpr U32 SwingFrames = 40;
-constexpr float SwingLimit = 55.f * Turn / 360.f;
 constexpr U32 BlinkPositions = 8;
-// 1.25 s is 37.5 game ticks. Alternate 38 and 37 with a 0.1 s gap after each.
-constexpr U32 BlinkGap = 3;
-constexpr U32 BlinkLong = 38;
-constexpr U32 BlinkShort = 37;
-constexpr U32 BlinkPair = BlinkLong + BlinkShort + 2 * BlinkGap;
+constexpr U32 BlinkInterval = FramesPerSecond;
+constexpr U32 BlinkGap = 3; // The last 0.1 s of each interval is hidden.
 constexpr U32 OrbitFrames = 48;
-constexpr U32 HalfSecond = 15; // Native gameplay ticks, independent of presentation FPS.
+constexpr float FastOrbitSpeed = 1.15f;
 constexpr float Radius = 48.f;
 // The visual midpoint between the broom and hat is below the +16 hit center.
 constexpr float OrbitCenterY = 8.f;
@@ -108,33 +105,27 @@ struct TargetState {
     U32 frame{};
     bool drawn{};
     U32 blinkPosition{};
-    float drawnYaw{}, drawnSwing{};
+    float orbitSpeed{1.f};
+    float drawnYaw{};
 
     template <class Memory>
     bool Hit(Memory& memory) const {
         return (memory.Read(actor + Offset::DespawnTimer).value_or(0) >> 16) != 0;
     }
 
-    bool Detached() const {
-        return pattern == Pattern::Clockwise || pattern == Pattern::Counterclockwise ||
-               pattern == Pattern::Blink;
-    }
-
-    float Swing() const {
-        if (pattern != Pattern::Pendulum)
-            return 0.f;
-        return SwingLimit * std::sin(Turn * (frame % SwingFrames) / SwingFrames);
+    // Zero is directly below Koume. The pendulum eases to a stop at
+    // either end of the lower semicircle and moves fastest at the bottom.
+    float Angle() const {
+        if (pattern == Pattern::Pendulum)
+            return (Turn / 4) * std::sin(Turn * (frame % SwingFrames) / SwingFrames);
+        if (pattern == Pattern::Blink)
+            return Turn * blinkPosition / BlinkPositions;
+        // Scale the continuous phase so fast orbits don't jump at tick 48.
+        return Turn * frame * orbitSpeed / OrbitFrames;
     }
 
     bool Visible() const {
-        if (pattern == Pattern::Flash)
-            return frame % (2 * HalfSecond) < HalfSecond;
-        if (pattern == Pattern::Blink) {
-            const U32 tick = frame % BlinkPair;
-            return tick < BlinkLong ||
-                   (tick >= BlinkLong + BlinkGap && tick < BlinkPair - BlinkGap);
-        }
-        return true;
+        return pattern != Pattern::Blink || frame % BlinkInterval < BlinkInterval - BlinkGap;
     }
 
     void Advance(std::minstd_rand& generator) {
@@ -159,12 +150,11 @@ void WriteFloat(Memory& memory, U32 at, float value) {
     memory.Write(at, std::bit_cast<U32>(value));
 }
 
-// Rotate the chain and target about the same broom attachment in the
-// camera-facing plane. The game derives the hit center from this basis.
+// Keep the target upright. Its native hit center is directly below the
+// model origin by Drop, which Place accounts for when positioning it.
 template <class Memory>
-void FaceCamera(Memory& memory, U32 matrix, float x, float z, float swing) {
-    const float c = std::cos(swing), s = std::sin(swing);
-    const float basis[][3]{{x * c, -x * s, -z}, {s, c, 0}, {z * c, -z * s, x}};
+void FaceCamera(Memory& memory, U32 matrix, float x, float z) {
+    const float basis[][3]{{x, 0, -z}, {0, 1, 0}, {z, 0, x}};
     for (U32 row = 0; row < 3; ++row)
         for (U32 col = 0; col < 3; ++col)
             WriteFloat(memory, matrix + 16 * row + 4 * col, basis[row][col] * Scale);
@@ -183,17 +173,11 @@ struct Hook {
         const float length = std::hypot(x, z);
         if (!(length > 0 && std::isfinite(length)))
             return;
-        if (!target.Detached()) {
-            FaceCamera(memory, matrix, x / length, z / length, target.Swing());
-            return;
-        }
 
-        // After drawing the chain the game copies this matrix's translation
-        // to the child. Blink holds one of eight spots on the same orbit.
-        const float angle = target.pattern == Pattern::Blink
-                                ? Turn * target.blinkPosition / BlinkPositions
-                                : Turn * (target.frame % OrbitFrames) / OrbitFrames;
-        const float side = (target.pattern == Pattern::Clockwise ? -Radius : Radius) * std::sin(angle);
+        // The game copies this translation to the child even when the
+        // short broom chain is hidden. All paths share one radius.
+        const float angle = target.Angle();
+        const float side = Radius * std::sin(angle);
         WriteFloat(memory, matrix + 12, ReadFloat(memory, koume + Offset::WorldX) + side * x / length);
         const float centerY = ReadFloat(memory, koume + Offset::WorldY) + OrbitCenterY;
         WriteFloat(memory, matrix + 28, centerY + Drop - Radius * std::cos(angle));
@@ -229,19 +213,22 @@ struct Hook {
                 constexpr U32 last = static_cast<U32>(Pattern::Count) - 1;
                 const U32 roll = std::uniform_int_distribution<U32>{0, last}(generator);
                 target = {actor, static_cast<Pattern>(roll)};
-                if (target.pattern == Pattern::Blink)
+                if (target.pattern == Pattern::Blink) {
                     target.blinkPosition = std::uniform_int_distribution<U32>{0, BlinkPositions - 1}(generator);
+                } else if (target.pattern == Pattern::Clockwise || target.pattern == Pattern::Counterclockwise) {
+                    target.orbitSpeed = std::bernoulli_distribution{0.5}(generator) ? FastOrbitSpeed : 1.f;
+                    if (target.pattern == Pattern::Clockwise)
+                        target.orbitSpeed = -target.orbitSpeed;
+                }
             }
             break;
         case Chain: {
             const U32 koume = regs[5];
             regs[0] = memory.Read(koume + Offset::ChainModel).value_or(0);
             if (target.actor && memory.Read(koume + Offset::Child) == target.actor) {
-                const bool hit = target.Hit(memory);
-                if (!hit)
+                if (!target.Hit(memory))
                     Place(memory, koume, regs[13] + Offset::ChainMatrixOnStack);
-                if (target.Detached() || (!hit && !target.Visible()))
-                    regs[0] = 0; // Skip only the chain submission.
+                regs[0] = 0; // No harder target hangs from the native chain.
             }
             break;
         }
@@ -259,10 +246,8 @@ struct Hook {
                 }
                 const U32 yaw = memory.Read(actor + Offset::ShapeRotation).value_or(0) >> 16;
                 target.drawnYaw = yaw * (std::numbers::pi_v<float> / 32768.f);
-                target.drawnSwing = target.Swing();
             }
-            FaceCamera(memory, regs[13], std::cos(target.drawnYaw), -std::sin(target.drawnYaw),
-                       target.drawnSwing);
+            FaceCamera(memory, regs[13], std::cos(target.drawnYaw), -std::sin(target.drawnYaw));
             break;
         }
         case RegisterCollision:

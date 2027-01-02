@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "mm3d/translation.h"
+#include "mm3d/beaver_race_text.h"
 #include "mm3d/doggy_racetrack_text.h"
 #include "mm3d/notebook_popups.h"
 #include "mm3d/boss_titles.h"
@@ -123,6 +124,76 @@ struct Memory {
         std::abort();
     }
 };
+void CheckBeaverRaceText(const QByteArray& original, MM3D::FanText::Language fan) {
+    namespace Race = MM3D::BeaverRaceText;
+    Race::Hook hook;
+    Memory m(original);
+    hook.Message(m, Memory::Self, false, fan);
+    Check(!m.writes, "normal beaver races keep their dialogue");
+    hook.Message(m, Memory::Self, true, fan);
+    Check(m.writes && hook.archive.swapped, "all seven beaver rule messages fit");
+    for (auto id : Race::Rules) {
+        const U32 entry = m.Row(id);
+        const auto offset = Word(original, entry + 12);
+        const auto old = original.mid(offset, Word(original, entry + 16));
+        const auto text = m.bytes.mid(offset, Word(m.bytes, entry + 16));
+        const int seconds = id == 0x10d1 || id == 0x10d4 ? 31 : id == 0x10e8 ? 25 :
+                            id == 0x10fa || id == 0x1107 ? 29 : 21;
+        const bool japanese = Word(original, 12) == 1;
+        QByteArray digits;
+        for (char digit : QByteArray::number(seconds)) {
+            if (japanese) {
+                digits.append(char(0x10 + digit - '0'));
+                digits.append(char(0xff));
+            } else {
+                digits.append(digit);
+            }
+        }
+        Check(text.count(digits) == (id == 0x10e8 ? 2 : 1), "correct start time per beaver and round");
+        Check(Race::Localize(Word(original, 12), fan).timer.find('\n') == std::string_view::npos,
+              "beaver dialogue gives only the starting time");
+        const int prefix = id == 0x10d4 ? old.indexOf(QByteArray::fromHex("7f000200")) + 4 : 8;
+        const auto end = old.indexOf(QByteArray::fromHex("3100"), prefix);
+        Check(text != old && text.size() <= old.size() && text.startsWith(old.left(prefix)) &&
+                  end >= prefix && text.endsWith(old.mid(end)),
+              "keep the beaver voice, bottle offer and race continuation");
+    }
+    hook.Message(m, Memory::Self, false, fan);
+    Check(m.bytes == original, "restore all beaver dialogue byte for byte");
+}
+
+void CheckBeaverRaceLocales() {
+    namespace Race = MM3D::BeaverRaceText;
+    namespace Fan = MM3D::FanText;
+    constexpr U32 count = std::size(Race::Rules), header = 16 + count * 20, capacity = 256;
+    QByteArray bytes(header + count * capacity, 0);
+    Put(bytes, 0, 0x47534d47); Put(bytes, 4, 1); Put(bytes, 8, count);
+    for (U32 i = 0; i < count; ++i) {
+        const U32 row = 16 + i * 20, offset = header + i * capacity;
+        Put(bytes, row, Race::Rules[i]);
+        Put(bytes, row + 12, offset); Put(bytes, row + 16, capacity);
+        Put(bytes, offset, 0x32007f);
+        Put(bytes, offset + 4, i < 2 ? 0x01000370 : 0x0100036f);
+        if (i == 1)
+            Put(bytes, offset + 12, 0x2007f);
+        Put(bytes, offset + capacity - 12, 0x31007f);
+        Put(bytes, offset + capacity - 8, 1);
+        Put(bytes, offset + capacity - 4, 0x7f);
+    }
+    for (U32 language : {1, 2, 4, 8, 16, 32, 64, 128, 256}) {
+        Put(bytes, 12, language);
+        CheckBeaverRaceText(bytes, Fan::Off);
+    }
+    Put(bytes, 12, 2);
+    for (unsigned fan = 1; fan < Fan::Count; ++fan)
+        CheckBeaverRaceText(bytes, static_cast<Fan::Language>(fan));
+    Put(bytes, header + (count - 1) * capacity, 0);
+    Memory m(bytes);
+    Race::Hook hook;
+    hook.Message(m, Memory::Self, true, Fan::Off);
+    Check(!m.writes, "unknown beaver dialogue prevents partial edits");
+}
+
 void CheckDogRaceText(const QByteArray& original, MM3D::FanText::Language fan) {
     namespace D = MM3D::DoggyRacetrackText;
     Memory m(original);
@@ -858,12 +929,18 @@ void GameLanguageSlots(const QString& base) {
 
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
+    CheckBeaverRaceLocales();
     CheckDogRaceLocales();
-    if (argc >= 4 && std::string_view(argv[1]) == "--racetrack") {
+    if (argc >= 4 && (std::string_view(argv[1]) == "--racetrack" ||
+                      std::string_view(argv[1]) == "--beaver")) {
         const auto fan = static_cast<MM3D::FanText::Language>(std::stoi(argv[2]));
         for (int i = 3; i < argc; ++i) {
             std::cout << argv[i] << std::endl;
-            CheckDogRaceText(Read(QString::fromUtf8(argv[i])), fan);
+            const auto bytes = Read(QString::fromUtf8(argv[i]));
+            if (std::string_view(argv[1]) == "--beaver")
+                CheckBeaverRaceText(bytes, fan);
+            else
+                CheckDogRaceText(bytes, fan);
         }
         return 0;
     }

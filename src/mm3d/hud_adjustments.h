@@ -129,9 +129,13 @@ struct RupeeBounceMotion {
     float height_px = 1.f;
 };
 
+// A player can keep the authored color or override it all the way to native RGB (0%).
+inline constexpr float UseBannerDefault = -1.f;
+
 struct Options {
     Layout authored, player;
-    float opacity = 1, banner_darkness = 0;
+    float opacity = 1;
+    float banner_darkness = UseBannerDefault;
     float time_banner_height = 1, time_banner_text_scale = 1;
     float magic_border_scale = 1;
     bool hide_minimap = false, hide_menu_prompts = false, mirror_item_buttons = true;
@@ -164,7 +168,8 @@ inline void Reset(Options& o, bool player) {
         o.magic_border_scale = border_scale;
 }
 
-inline std::atomic<float> opacity{1.f}, banner_darkness{0.f}, banner_y{0.f};
+inline std::atomic<float> opacity{1.f}, banner_y{0.f};
+inline std::atomic<float> banner_darkness{UseBannerDefault};
 inline std::atomic<float> time_banner_height{1.f}, time_banner_text_scale{1.f};
 inline std::atomic<float> textbox_y{0.f}, textbox_scale{1.f};
 
@@ -180,8 +185,8 @@ inline float Opacity() {
     return Unit(opacity.load(), 1.f);
 }
 
-inline float BannerBrightness() {
-    return 1.f - Unit(banner_darkness.load(), 0.f);
+inline float BannerBrightness(float darkness, float authored) {
+    return darkness >= 0.f ? 1.f - Unit(darkness, 0.f) : authored;
 }
 
 inline std::atomic<bool> hide_menu_prompts{false}, hide_minimap{false}, mirror_item_buttons{false};
@@ -274,7 +279,7 @@ inline void ApplyResolved(const Options& o, const Layout& l, float reference_sca
     rupee_bounce_height = std::clamp(o.rupee_motion.height_px, 0.f, RupeeBounceMotion::MaxHeight);
     HudSampling::active.store(o.filtering, std::memory_order_relaxed);
     opacity = Unit(o.opacity, 1.f);
-    banner_darkness = Unit(o.banner_darkness, 0.f);
+    banner_darkness = o.banner_darkness;
     time_banner_height = std::clamp(o.time_banner_height, .5f, 1.f);
     time_banner_text_scale = std::clamp(o.time_banner_text_scale, .5f, 1.5f);
     hide_menu_prompts = o.hide_menu_prompts;

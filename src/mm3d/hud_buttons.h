@@ -3,6 +3,7 @@
 
 #include "mm3d/double_time.h"
 #include "mm3d/stick_controls.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::HudButtons {
 
@@ -171,7 +172,8 @@ struct Hook {
                 if (!node)
                     continue;
                 auto sx = memory.Read(node + 0x48), sy = memory.Read(node + 0x4c),
-                     x = memory.Read(node + 0xec), y = memory.Read(node + 0xfc);
+                     x = memory.Read(node + PaneField::TranslateX),
+                     y = memory.Read(node + PaneField::TranslateY);
                 if (!sx || !sy || !x || !y)
                     return;
                 const float rx = PulseRatio(std::bit_cast<float>(*sx), peak),
@@ -200,7 +202,7 @@ struct Hook {
         U32 root = 0;
         bool actions = false;
         if (LayoutNamed(memory, layout, "HudItemIconSet"))
-            root = layout + 8;
+            root = layout + PaneField::RootOffset;
         else if (LayoutNamed(memory, layout, "Hud2")) {
             auto all = helper.helper.Child(memory, layout + 8, "all");
             auto group = helper.helper.Child(memory, all, "item_button_g");
@@ -208,7 +210,7 @@ struct Hook {
             if (set)
                 root = helper.EmbeddedRoot(memory, set);
         } else if (LayoutNamed(memory, layout, "Hud")) {
-            root = layout + 8;
+            root = layout + PaneField::RootOffset;
             actions = true;
         }
         if (!root)
@@ -238,7 +240,8 @@ struct Hook {
             if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.scale) ||
                 p.scale <= 0)
                 return;
-            auto x = memory.Read(icon + 0xec), y = memory.Read(icon + 0xfc);
+            auto x = memory.Read(icon + PaneField::TranslateX),
+                 y = memory.Read(icon + PaneField::TranslateY);
             if (!x || !y)
                 return;
             const float cx = std::bit_cast<float>(*x), cy = std::bit_cast<float>(*y);
@@ -249,7 +252,8 @@ struct Hook {
                 const auto other = helper.helper.Child(memory, all, icons[slot]);
                 if (!other)
                     return;
-                const auto ox = memory.Read(other + 0xec), oy = memory.Read(other + 0xfc);
+                const auto ox = memory.Read(other + PaneField::TranslateX),
+                           oy = memory.Read(other + PaneField::TranslateY);
                 if (!ox || !oy)
                     return;
                 target_x = std::bit_cast<float>(*ox);
@@ -270,7 +274,8 @@ struct Hook {
                         return;
                 const auto target = DiamondPoint(slot, d);
                 // Common root translation retains native HUD entrance/exit motion.
-                auto ax = memory.Read(all + 0xec), ay = memory.Read(all + 0xfc);
+                auto ax = memory.Read(all + PaneField::TranslateX),
+                     ay = memory.Read(all + PaneField::TranslateY);
                 if (!ax || !ay)
                     return;
                 const float ox = std::bit_cast<float>(*ax), oy = std::bit_cast<float>(*ay);

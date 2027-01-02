@@ -4,6 +4,8 @@
 #include <atomic>
 #include "mm3d/classic_fairy_text.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ClassicFairies {
 
@@ -129,20 +131,21 @@ struct Hook {
     // Avoid switching during a grant, a spell, a sword charge or a scene transition.
     template <class Memory>
     bool SafeToSwitch(Memory& memory) const {
-        constexpr U32 PlayState = 0x402, FountainScene = 0x26;
+        constexpr U32 FountainScene = 0x26;
         constexpr U32 SwordButton = 0x02;
         const auto context = memory.Read(GuestAddress::UiContextPointer).value_or(0);
         if (!Pointer(context, 0x170))
             return false;
-        const auto play = memory.Read(context + 0x16c).value_or(0);
-        if (!Pointer(play, 0x20e0) ||
-            (memory.Read(play + 0x13c).value_or(0) & 65535) != PlayState ||
-            (memory.Read(play + 0x148).value_or(FountainScene) & 65535) == FountainScene ||
-            (memory.Read(play + 0xaac).value_or(~0u) & 3))
+        const auto play = memory.Read(context + UiField::Game).value_or(0);
+        if (!Pointer(play, PlayField::Player + 4) ||
+            (memory.Read(play + PlayField::StateWord).value_or(0) & 65535) != GameplayState ||
+            (memory.Read(play + PlayField::SceneWord).value_or(FountainScene) & 65535) ==
+                FountainScene ||
+            (memory.Read(play + PlayField::PauseWord).value_or(~0u) & 3))
             return false;
-        const auto player = memory.Read(play + 0x20dc).value_or(0);
-        return Pointer(player, 0x11db8) &&
-               !(memory.Read(player + 0x11db0).value_or(~0u) & 0x30820081) &&
+        const auto player = memory.Read(play + PlayField::Player).value_or(0);
+        return Pointer(player, LinkField::Flags2 + 4) &&
+               !(memory.Read(player + LinkField::Flags1).value_or(~0u) & 0x30820081) &&
                !(memory.Read(Common + 0x3684).value_or(~0u)) &&
                !(memory.Read(GuestAddress::HeldButtons).value_or(~0u) & SwordButton);
     }

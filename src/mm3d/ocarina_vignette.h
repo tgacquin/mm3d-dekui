@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::OcarinaVignette {
 
@@ -24,8 +25,8 @@ void SetGeometry(std::uint32_t geo, std::uint32_t texture, const std::array<floa
     put(geo + 0x38, 0);
     for (unsigned offset : {0x14u, 0x18u, 0x1cu})
         number(geo + offset, 0);
-    number(geo + 0x20, Width);
-    number(geo + 0x24, Height);
+    number(geo + RectField::Width, Width);
+    number(geo + RectField::Height, Height);
     for (unsigned i = 0; i < 4; ++i)
         number(geo + 0x28 + i * 4, uv[i]);
     for (unsigned i = 0; i < 16; ++i)

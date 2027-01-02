@@ -11,6 +11,8 @@
 #include <optional>
 #include <utility>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ShopCursor {
 
@@ -202,8 +204,9 @@ struct Navigation {
                memory.Read(GuestAddress::CurrentPagePointer).value_or(0) != 0 &&
                memory.Read(GuestAddress::CurrentPagePointer) ==
                    memory.Read(GuestAddress::GameplayPagePointer) &&
-               memory.Read(play + 0x408 + 0xa0) == play &&
-               memory.Read(memory.Read(GuestAddress::UiContextPointer).value_or(0) + 0x16c) == play;
+               memory.Read(play + PlayField::MainCamera + CamField::Game) == play &&
+               memory.Read(memory.Read(GuestAddress::UiContextPointer).value_or(0) + UiField::Game) ==
+                   play;
     }
 
     template <class Memory, class Axis>

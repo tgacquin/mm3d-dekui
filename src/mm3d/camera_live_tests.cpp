@@ -139,15 +139,15 @@ static void ThirdPersonAimChecks() {
         {
             auto riding = locked;
             riding.words[item] = 0x09000000; // B bow
-            riding.words[flags] |= Aim::Riding;
+            riding.words[flags] |= MM3D::PlayerStateFlags1::Riding;
             riding.words[sp + 36] = game;
             riding.words[sp + 84] = Aim::MountedAimReturn;
             Aim::disable_lock_on = false;
             Check(target(riding) == Aim::LockedBranch && !riding.writes, "mounted lock is opt-in");
             Aim::disable_lock_on = true;
             for (auto [address, value] : std::initializer_list<std::pair<U32, U32>>{
-                     {timer, 0}, {flags, Aim::Riding | 0x8000}, {flags, Aim::Riding | 8},
-                     {flags, Aim::Riding | 0x1008000}, {item, 0x0d010000}, {game+0x148, 0x11},
+                     {timer, 0}, {flags, MM3D::PlayerStateFlags1::Riding | 0x8000}, {flags, MM3D::PlayerStateFlags1::Riding | 8},
+                     {flags, MM3D::PlayerStateFlags1::Riding | 0x1008000}, {item, 0x0d010000}, {game+0x148, 0x11},
                      {player+0x11dbc, enemy}, {game+0xa78, 0x10000}}) {
                 auto other = riding;
                 other.words[address] = value;
@@ -187,8 +187,13 @@ static void ThirdPersonAimChecks() {
             test.words[player + 0x1fc] = (human ? 4u : action == 8 ? 2u : 3u) << 24;
             if (!human)
                 test.words[flags] = 0x1008000;
-            if (action == 8)
+            if (action == 8) {
                 test.words[player + 0x11e20] = Aim::RaiseFins;
+                test.words[MM3D::GuestAddress::HeldButtons] = 2;
+                Check(target(test) == Aim::LockedBranch && !test.writes,
+                      "B alone cannot redirect a lingering Zora lock");
+                test.words[MM3D::GuestAddress::HeldButtons] |= Aim::TargetButton;
+            }
             Check(target(test) == Aim::ParallelBranch && test.words[lock] == 0 &&
                   test.words[focus] == 0x4000e000 && test.words[shape] == 0x40001234 &&
                   test.words[travel] == 0x40004000, "existing lock sets initial pitch and yaw");
@@ -223,6 +228,7 @@ static void ThirdPersonAimChecks() {
             zora.words[player + 0x1fc] = 0x0208044d;
             zora.words[flags] = 0x1008000;
             zora.words[player + 0x11e20] = action;
+            zora.words[MM3D::GuestAddress::HeldButtons] = Aim::TargetButton;
             Check(target(zora) == Aim::LockedBranch && !zora.writes,
                   "do not redirect a committed fin throw or its return");
         }
@@ -303,6 +309,7 @@ static void ThirdPersonAimChecks() {
             test.words[item] = action;
             test.words[player + 0x1fc] = form << 24;
             test.words[player + 0x11e20] = Aim::HoldFins;
+            test.words[MM3D::GuestAddress::HeldButtons] = Aim::TargetButton;
             test.Float(game + 0x80, 0.f);
             test.Float(game + 0x84, 0.f);
             Aim::Motion movement;
@@ -824,7 +831,7 @@ static void ThirdPersonAimChecks() {
         Check(publish(22*33333) == D::Vec{0,45,0}, "lock-on leaves native eye alone");
         world.words[player+0xdfc] = 0;
         obstruction = {0,45,-20};
-        world.words[player+0x11db0] = Aim::Riding;
+        world.words[player+0x11db0] = MM3D::PlayerStateFlags1::Riding;
         Check(publish(23*33333)[2] == 55, "mounted bow uses the same sweep");
         world.words[player+0x11db0] = 0x20000;
         world.words[player+0x1f8] = (13u << 24) | (1u << 16);
@@ -832,6 +839,7 @@ static void ThirdPersonAimChecks() {
         world.words[player+0x1fc] = 2u << 24;
         world.words[player+0x1f8] = 8u << 24;
         world.words[player+0x11e20] = Aim::HoldFins;
+        world.words[MM3D::GuestAddress::HeldButtons] = Aim::TargetButton;
         Check(publish(25*33333)[2] == 55, "Zora fins use the same sweep");
         world.words[player+0x11e20] = Aim::FinsInFlight;
         Check(publish(26*33333)[2] == 0, "returning fins release the camera");
@@ -848,9 +856,9 @@ static void ThirdPersonAimChecks() {
         Check(!fade(27, {}) && !fade(28, low_eye), "clear bubble camera keeps Deku visible");
         Check(fade(29, {0,45,-39}) == 128 && fade(30, floor) == 255,
               "Deku fades with final wall and floor distance");
-        world.words[player+Aim::HeldActor] = world.words[player+0x12c] = 0;
+        world.words[player+MM3D::LinkField::HeldActor] = world.words[player+0x12c] = 0;
         Check(fade(31, floor) == 255, "releasing a bubble stays faded while aiming");
-        world.words[player+Aim::HeldActor] = world.words[player+0x12c] = arrow;
+        world.words[player+MM3D::LinkField::HeldActor] = world.words[player+0x12c] = arrow;
         Check(fade(32, close) == 255, "reloading a bubble keeps the close fade");
         Check(Fade::Amount(33, 1) == 255 && !Fade::Amount(34, 1) && !Fade::Amount(31, 1) &&
               !Fade::Amount(32, 2), "missed frames, rewinds and resets invalidate the fade");
@@ -921,6 +929,14 @@ static void ThirdPersonAimChecks() {
     m.words[flags] = 0x1028000;
     m.words[player+0x8e4] = m.words[player+0x12c] = 0;
     m.words[player+0x11e20] = Aim::RaiseFins;
+    m.words[MM3D::GuestAddress::HeldButtons] = 2;
+    auto native_regs = regs;
+    const auto before_fins = m.writes;
+    Aim::Handle(m,native_regs,Aim::MoveSVC,motion);
+    sight.Observe(m,game,68,0);
+    Check(native_regs[15] == regs[15] && m.writes == before_fins &&
+          Sight::visible_frame.load() == Sight::Hidden, "B alone keeps native movement and no cursor");
+    m.words[MM3D::GuestAddress::HeldButtons] = Aim::TargetButton;
     sight.Observe(m,game,68,0);
     Check(!sight.projectile && Sight::visible_frame.load() == 68 &&
           Sight::brackets.load().offset == Sight::RelaxedOffset, "fins start with open pointer");
@@ -957,6 +973,11 @@ static void ThirdPersonAimChecks() {
     sight.Observe(m,game,90,1100000);
     Check(Sight::brackets.load().offset == Sight::RelaxedOffset && Sight::brackets.load().angle == 0,
           "readying after a catch repeats the slide even if raising was off camera");
+    m.words[MM3D::GuestAddress::HeldButtons] = 0;
+    sight.Observe(m,game,91,1133333);
+    Check(!Aim::Active(m,game,player) && Sight::visible_frame.load() == Sight::Hidden,
+          "releasing target hides the fin cursor before the camera switches back");
+    m.words[MM3D::GuestAddress::HeldButtons] = Aim::TargetButton;
     m.words[player+0xdfc] = col;
     Check(!Aim::Active(m,game,player), "fin lock-on stays native");
     m.words[player+0xdfc] = 0;
@@ -1396,7 +1417,7 @@ static void DistanceChecks() {
         offset = {};
         view = {};
         D::form_percent[1] = preference;
-        m.words[player+0x11db8] = curled ? MM3D::FormCamera::GoronCurled : 0;
+        m.words[player+0x11db8] = curled ? MM3D::PlayerStateFlags3::GoronCurled : 0;
         m.words[player+0x11db0] = 0x20000000;
         constexpr float entry_radius = 209.58f;
         publish(0,1,1,0,entry_radius,entry_radius);
@@ -1408,7 +1429,7 @@ static void DistanceChecks() {
         ++tick;
         publish(0,1,1,mode,native,visible,visible);
         ++tick;
-        m.words[player+0x11db8] ^= MM3D::FormCamera::GoronCurled;
+        m.words[player+0x11db8] ^= MM3D::PlayerStateFlags3::GoronCurled;
         ramp(0,1,1,mode,curled ? 149.f : 248.33f,(visible / native - 1.f) * 100.f,float(preference));
         m.words[player+0x11db8] = 0;
     }

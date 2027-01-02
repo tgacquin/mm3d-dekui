@@ -3,7 +3,9 @@
 
 #include "mm3d/classic_saving.h"
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/native_popup.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::PauseQuit {
 
@@ -186,11 +188,11 @@ struct NativePopup {
             }
             const U32 ui = memory.Read(regs[4] + 4).value_or(0);
             const U32 play =
-                NativeInventory::Pointer(ui, 0x170) ? memory.Read(ui + 0x16c).value_or(0) : 0;
+                NativeInventory::Pointer(ui, 0x170) ? memory.Read(ui + UiField::Game).value_or(0) : 0;
             const U32 main = memory.Read(GuestAddress::GameplayPagePointer).value_or(0);
             if (page != current || !NativeInventory::Pointer(main) ||
                 !NativeInventory::Pointer(play, 0x140) ||
-                (memory.Read(play + 0x13c).value_or(0) & 0xffff) != 0x402 ||
+                (memory.Read(play + PlayField::StateWord).value_or(0) & 0xffff) != GameplayState ||
                 memory.Read(regs[4] + 12) != 0) {
                 prompt.FinishBlack();
                 page = 0;
@@ -209,8 +211,9 @@ struct NativePopup {
                 return true;
             const U32 ui = memory.Read(regs[4] + 4).value_or(0);
             if (current != main || !NativeInventory::Pointer(ui, 0x170) ||
-                memory.Read(ui + 0x16c) != returning_play ||
-                (memory.Read(returning_play + 0x13c).value_or(0) & 0xffff) != 0x402 ||
+                memory.Read(ui + UiField::Game) != returning_play ||
+                (memory.Read(returning_play + PlayField::StateWord).value_or(0) & 0xffff) !=
+                    GameplayState ||
                 !ClassicSaving::RequestTitle(memory, returning_play))
                 prompt.FinishBlack();
             else

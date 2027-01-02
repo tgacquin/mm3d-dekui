@@ -4,6 +4,7 @@
 #include "mm3d/notebook_prompt.h"
 #include "mm3d/classic_owl_presentation.h"
 #include <string_view>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ClassicSaving {
 
@@ -37,13 +38,13 @@ struct OwlDraw {
         for (U32 node : nodes) {
             if (arrow && node == *arrow) {
                 owl_draw_status.fetch_or(4);
-                auto flags = memory.Read(node + 0xd4);
+                auto flags = memory.Read(node + PaneField::Flags);
                 if (flags)
-                    stage(node + 0xd4, *flags & ~1u);
-                stage(node + 0x134, 0); // computed alpha, after native animation
+                    stage(node + PaneField::Flags, *flags & ~PaneField::Visible);
+                stage(node + PaneField::Alpha, 0); // computed alpha, after native animation
             }
-            auto geo = memory.Read(node + 0x28);
-            if (!geo || !NativeInventory::Pointer(*geo, 0x30c))
+            auto geo = memory.Read(node + PaneField::Geometry);
+            if (!geo || !NativeInventory::Pointer(*geo, TextField::Size))
                 continue;
             auto type = memory.Read(*geo + 4);
             if (!type)
@@ -52,8 +53,10 @@ struct OwlDraw {
                 plate = node;
             if ((*type & 65535) != 3)
                 continue;
-            auto font = memory.Read(*geo + 0x28), glyphs = memory.Read(*geo + 0x2fc),
-                 count = memory.Read(*geo + 0x300), visible = memory.Read(*geo + 0x308);
+            auto font = memory.Read(*geo + TextField::Font),
+                 glyphs = memory.Read(*geo + TextField::Glyphs),
+                 count = memory.Read(*geo + TextField::GlyphCount),
+                 visible = memory.Read(*geo + TextField::VisibleGlyphs);
             if (!font || !glyphs || !count || !visible)
                 continue;
             *count = std::min(*count, *visible);
@@ -71,7 +74,7 @@ struct OwlDraw {
                     match = false;
                     break;
                 }
-                const U32 at = *glyphs + (*count - labels.size() + i) * 60;
+                const U32 at = *glyphs + (*count - labels.size() + i) * TextField::GlyphBytes;
                 for (unsigned word : {0u, 10u, 11u, 12u, 13u})
                     if (memory.Read(at + 4 * word) != expected->words[word])
                         match = false;
@@ -83,7 +86,7 @@ struct OwlDraw {
             // Reserve an unused entry, leaving the question's red words intact.
             std::array<bool, 15> used{};
             for (U32 i = 0; i < *count; ++i) {
-                auto color = memory.Read(*glyphs + i * 60 + 56);
+                auto color = memory.Read(*glyphs + i * TextField::GlyphBytes + 56);
                 if (color && *color < used.size())
                     used[*color] = true;
             }
@@ -94,7 +97,7 @@ struct OwlDraw {
                 const float brightness =
                     .70f + .30f * std::cos(float(prompt.frames % 36) * 6.2831853f / 36.f);
                 const auto original_color =
-                    memory.Read(*glyphs + (*count - labels.size()) * 60 + 56);
+                    memory.Read(*glyphs + (*count - labels.size()) * TextField::GlyphBytes + 56);
                 std::array<float, 4> rgba{1, 1, 1, 1};
                 bool valid = original_color.has_value();
                 if (original_color && *original_color != 0xffffffffu) {
@@ -119,7 +122,7 @@ struct OwlDraw {
                     slot = -1;
             }
             for (unsigned i = 0; i < labels.size(); ++i) {
-                const U32 glyph = *glyphs + (*count - labels.size() + i) * 60;
+                const U32 glyph = *glyphs + (*count - labels.size() + i) * TextField::GlyphBytes;
                 if (i >= prompt.yes_glyphs)
                     stage(glyph + 32, 0); // No: zero width, no reflow
                 else if (slot >= 0)
@@ -150,41 +153,41 @@ struct OwlDraw {
             }
             return true;
         };
-        if (!copy(0, root, 0x140) || !copy(Node, plate, 0x140))
+        if (!copy(0, root, PaneField::Size) || !copy(Node, plate, PaneField::Size))
             return root;
-        auto geometry = memory.Read(plate + 0x28);
-        if (!geometry || !copy(Geo, *geometry, 0x7c))
+        auto geometry = memory.Read(plate + PaneField::Geometry);
+        if (!geometry || !copy(Geo, *geometry, RectField::Size))
             return root;
-        put(0x14, base + 0x140);
-        put(0x18, 2);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, 2);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
         // Native traversal visits children from last to first.
-        put(0x140, root);
+        put(PaneField::Size, root);
         put(0x144, base + Node);
-        put(Node + 0x14, 0);
-        put(Node + 0x18, 0);
-        put(Node + 0x20, 0);
-        put(Node + 0x24, 0xffff);
-        put(Node + 0x28, base + Geo);
-        put(Node + 0xd4, 15);
+        put(Node + PaneField::Children, 0);
+        put(Node + PaneField::ChildCount, 0);
+        put(Node + PaneField::ChildLayout, 0);
+        put(Node + PaneField::ChildGroup, 0xffff);
+        put(Node + PaneField::Geometry, base + Geo);
+        put(Node + PaneField::Flags, 15);
         put(Node + 0xdc, words[(Node + 0xdc) / 4] & ~0xff00u);
         for (unsigned i = 0; i < 8; ++i)
-            number(Node + 0xe0 + i * 4, (i == 0 || i == 5) ? 1.f : 0.f);
+            number(Node + PaneField::XX + i * 4, (i == 0 || i == 5) ? 1.f : 0.f);
         for (unsigned i = 0; i < 3; ++i)
-            number(Node + 0x128 + i * 4, 0);
-        number(Node + 0x134, std::clamp(alpha, 0.f, 1.f));
+            number(Node + PaneField::Red + i * 4, 0);
+        number(Node + PaneField::Alpha, std::clamp(alpha, 0.f, 1.f));
         // Keep the type-6 sprite/vtable, but remove its optional texture.
         // The native emitter then selects its untextured color shader.
         put(Geo + 0x10, 0);
         put(Geo + 0xc, 0x00000100);
         put(Geo + 0x38, 0);
-        number(Geo + 0x14, -2048);
-        number(Geo + 0x18, -2048);
+        number(Geo + RectField::X, -2048);
+        number(Geo + RectField::Y, -2048);
         number(Geo + 0x1c, 0);
-        number(Geo + 0x20, 4096);
-        number(Geo + 0x24, 4096);
+        number(Geo + RectField::Width, 4096);
+        number(Geo + RectField::Height, 4096);
         for (unsigned c = 0; c < 16; ++c)
             number(Geo + 0x3c + c * 4, 1.f);
         for (U32 i = 0; i < words.size(); ++i)

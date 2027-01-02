@@ -11,6 +11,7 @@
 #include "mm3d/prompt_text.h"
 #include "mm3d/single_screen_text_data.h"
 #include "mm3d/classic_owl_text_data.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ClassicSaving {
 
@@ -50,8 +51,8 @@ struct OwlPresentation {
     static U32 FinalWindow(Memory& memory) {
         auto p = memory.Read(
             GuestAddress::MessageWindowPointer); // MessageMgr::Instance().message_window
-        if (!enabled || !p || !Pointer(*p) || memory.Read(*p + 0x3f4) != 0xc01 ||
-            memory.Read(*p + 0x404) != SingleScreenText::ClassicOwlPageCount - 1 ||
+        if (!enabled || !p || !Pointer(*p) || memory.Read(*p + MessageField::Id) != 0xc01 ||
+            memory.Read(*p + MessageField::PageIndex) != SingleScreenText::ClassicOwlPageCount - 1 ||
             memory.Read(*p + 0x408) != SingleScreenText::ClassicOwlPageCount)
             return 0;
         return *p;
@@ -96,7 +97,8 @@ struct OwlPresentation {
     template <class Memory>
     bool Confirm(Memory& memory, U32 ctx) {
         const U32 w = FinalWindow(memory);
-        if (!w || memory.Read(w + 0x444) != ctx || memory.Read(w + 0x430) != 0)
+        if (!w || memory.Read(w + MessageField::Game) != ctx ||
+            memory.Read(w + MessageField::SelectedRow) != 0)
             return false;
         // The native parser owns copied text spans. Keep their length/layout
         // unchanged; only the two exact final-page labels may be hidden.
@@ -180,9 +182,9 @@ struct OwlPresentation {
         // Keep the fully revealed choice page drawable. State zero means
         // inactive, not "visible but frozen". Freeze updates at the reveal
         // hook instead, leaving the native completed-page states intact.
-        memory.Write(window + 0x3dc, 9);
+        memory.Write(window + MessageField::Phase, 9);
         Byte(memory, window + 0x3b8, 5);
-        memory.Write(window + 0x430, 0);
+        memory.Write(window + MessageField::SelectedRow, 0);
         // Choice visibility is scoped to the cached glyph draw, not the
         // already-parsed source strings (see classic_owl_draw.h).
         auto arrow = memory.Read(window + 0x318);

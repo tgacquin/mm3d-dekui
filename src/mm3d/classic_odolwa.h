@@ -79,8 +79,8 @@ constexpr Block Blocks[]{
     {0x540ca0, 0x540de8, 0x4e4a82bb453aba92ULL},
     {0x55b4a8, 0x55b564, 0xbdb010cee0b84543ULL},
     {0x56438c, 0x5644e4, 0xb7418228dda1a611ULL},
-    {0x5725e4, 0x572e78, 0x82dbe7efeb550184ULL},
-    {0x7cf2f8, 0x7cfa4c, 0xdcbe1551f921a311ULL},
+    {0x5725e4, 0x572e78, 0x17f755d023f18279ULL}, // Includes the 75% spin chance.
+    {0x7cf2f8, 0x7cfa4c, 0xcc3fdca06753978cULL}, // Includes the two-second Deku Nut stun.
     {0x7d0d58, 0x7d0d64, 0x5946c19c9b2bb652ULL},
     {0x7d2aa0, 0x7d2c00, 0x28197bfe10157533ULL},
 };

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/song_list.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MinigameHud {
 
@@ -37,7 +38,8 @@ struct Hook {
         const float dx = x.load(), dy = y.load(), s = scale.load();
         if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(s) || s <= 0)
             return;
-        auto xb = memory.Read(node + 0xec), yb = memory.Read(node + 0xfc);
+        auto xb = memory.Read(node + PaneField::TranslateX),
+             yb = memory.Read(node + PaneField::TranslateY);
         if (!xb || !yb)
             return;
         const float cx = std::bit_cast<float>(*xb), cy = std::bit_cast<float>(*yb);

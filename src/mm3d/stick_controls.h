@@ -8,8 +8,10 @@
 #include <atomic>
 #include <cstdint>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/minimap_shortcut.h"
 #include "mm3d/third_person_aim.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::StickControls {
 
@@ -204,49 +206,55 @@ U32 Gameplay(Memory& memory) {
     if (!ui || !main || memory.Read(GuestAddress::CurrentPagePointer) != main ||
         memory.Read(GuestAddress::NextPagePointer) != 0)
         return 0;
-    const U32 game = memory.Read(ui + 0x16c).value_or(0);
-    return game && (memory.Read(game + 0x13c).value_or(0) & 0xffff) == 0x402 ? game : 0;
+    const U32 game = memory.Read(ui + UiField::Game).value_or(0);
+    return game && (memory.Read(game + PlayField::StateWord).value_or(0) & 0xffff) == GameplayState
+               ? game
+               : 0;
 }
 
 template <class Memory>
 FireButton AimButton(Memory& memory, U32 game, bool finishing_shot) {
-    if (!game || (memory.Read(game + 0xa78).value_or(~0u) >> 16) != 0)
+    if (!game || (memory.Read(game + PlayField::CameraIndices).value_or(~0u) >> 16) != 0)
         return {};
-    const U32 camera = game + 0x408;
-    const U32 player = memory.Read(game + 0x20dc).value_or(0);
-    if (!player || memory.Read(camera + 0xa0) != game || memory.Read(camera + 0xa4) != player)
+    const U32 camera = game + PlayField::MainCamera;
+    const U32 player = memory.Read(game + PlayField::Player).value_or(0);
+    if (!player || memory.Read(camera + CamField::Game) != game ||
+        memory.Read(camera + CamField::Player) != player)
         return {};
-    const U32 mode = memory.Read(camera + 0x158).value_or(~0u) & 0xffff;
-    if (mode == 6)
+    const U32 mode = memory.Read(camera + CamField::ModeWord).value_or(~0u) & 0xffff;
+    if (mode == CamMode::Subject)
         return {1, 0}; // SUBJECT: the Pictograph Box shutter is A.
-    const bool aiming = mode == 3 || mode == 4 || mode == 12 || mode == 13;
-    const bool following = mode == 0 || mode == 31 || mode == 9 || mode == 10 || mode == 14;
+    const bool aiming = mode == CamMode::Bubble || mode == CamMode::ParallelAim ||
+                        mode == CamMode::RangedAim || mode == CamMode::Bow;
+    const bool following = mode == CamMode::Normal || mode == CamMode::Free ||
+                           mode == CamMode::KeepOn || mode == CamMode::Parallel ||
+                           mode == CamMode::Battle;
     if (!aiming && !following)
         return {};
     // Player::item_btn_slot and current_action live at 0x1fa and 0x1fb.
-    const U32 item_word = memory.Read(player + 0x1f8).value_or(~0u);
-    const U32 item_action = item_word >> 24;
-    constexpr U32 bow_action = 9, hookshot_action = 13, bubble_action = 0x12;
+    const U32 item_word = memory.Read(player + LinkField::ItemActionWord).value_or(~0u);
+    const U32 item_action = item_word >> LinkField::ActionShift;
     constexpr U32 hookshot_item = 0xf;
-    if (aiming && (item_action == bubble_action || mode == 3))
+    if (aiming && (item_action == ItemAction::Bubble || mode == CamMode::Bubble))
         return {2, 0}; // Deku bubble uses B.
-    if (item_action < bow_action || item_action > hookshot_action)
+    if (item_action < ItemAction::Bow || item_action > ItemAction::Hookshot)
         return {}; // Bow, elemental arrows and Hookshot.
     if (following) {
         // A new press in third person belongs to the shield unless Link has a
         // target. Let a shot started in aim finish on its original button.
-        if (!finishing_shot && (!(memory.Read(player + 0x11db0).value_or(0) & 0x8000) ||
-                                !memory.Read(player + 0xdfc).value_or(0)))
+        if (!finishing_shot &&
+            (!(memory.Read(player + LinkField::Flags1).value_or(0) & PlayerStateFlags1::Targeting) ||
+             !memory.Read(player + LinkField::FocusActor).value_or(0)))
             return {};
-        const U32 held_item = memory.Read(player + 0x1fc).value_or(~0u) & 255;
-        if (item_action == hookshot_action ? held_item != hookshot_item
-                                           : held_item < 1 || held_item > 4)
+        const U32 held_item = memory.Read(player + LinkField::ItemAndForm).value_or(~0u) & 255;
+        if (item_action == ItemAction::Hookshot ? held_item != hookshot_item
+                                                : held_item < 1 || held_item > 4)
             return {};
     }
 
     constexpr std::array<FireButton, 5> item_buttons{
         {{2, 0}, {0x800, 0}, {0x400, 0}, {0, 1}, {0, 2}}};
-    const U32 item_slot = (item_word >> 16) & 255;
+    const U32 item_slot = (item_word >> LinkField::SlotShift) & 255;
     if (item_slot == 0)
         return item_buttons[0]; // B is also assigned by scripted games.
     // The native item getter at 0x2190fc reads the assignments for Y, X, I and II
@@ -257,14 +265,14 @@ FireButton AimButton(Memory& memory, U32 game, bool finishing_shot) {
         return {};
     const std::array<U32, 5> equipped_items{0xff, *first_word >> 24, *second_word & 255,
                                             (*second_word >> 8) & 255, (*second_word >> 16) & 255};
-    const U32 weapon_id = item_action == hookshot_action ? hookshot_item : item_action - 8;
+    const U32 weapon_id = item_action == ItemAction::Hookshot ? hookshot_item : item_action - 8;
     if (item_slot < equipped_items.size() && equipped_items[item_slot] == weapon_id)
         return item_buttons[item_slot];
     for (unsigned i = 1; i < equipped_items.size(); ++i)
         if (equipped_items[i] == weapon_id)
             return item_buttons[i];
     // Preserve the bow slot while the equipped arrow type changes.
-    if (item_action != hookshot_action) {
+    if (item_action != ItemAction::Hookshot) {
         if (item_slot < equipped_items.size() && equipped_items[item_slot] >= 1 &&
             equipped_items[item_slot] <= 4)
             return item_buttons[item_slot];
@@ -317,12 +325,11 @@ struct ShoulderInput {
     }
 };
 
-// The fin action checks whether B is held at 0x240d78. Hold it through
-// the first release, then send one release on the next physical fire press.
+// While targeting, keep B held at the native fin check (0x240d78) until
+// the next fire press. Without target, the game handles B normally.
 struct FinInput {
-    static constexpr U32 B = 2, Target = 0x200;
+    static constexpr U32 B = 2;
     U32 player{}, consumed{};
-    bool target_held{};
     enum class Phase { Ready, Firing, Returning, Cancelling };
     Phase phase = Phase::Ready;
 
@@ -344,8 +351,8 @@ struct FinInput {
         // Only the catch calls this check after both fins have returned.
         // Let the game raise them normally without sending a global B press.
         if (phase != Phase::Returning || regs[14] != CatchReadyCall + 4 || regs[4] != player ||
-            !ThirdPersonAim::enabled || memory.Read(player + 0xdfc) != 0u ||
-            memory.Read(player + 0x11e20) != ThirdPersonAim::CatchFins ||
+            !ThirdPersonAim::enabled || memory.Read(player + LinkField::FocusActor) != 0u ||
+            memory.Read(player + LinkField::UpperBodyAction) != ThirdPersonAim::CatchFins ||
             ThirdPersonAim::EligibleAction(memory, regs[5], player) !=
                 ThirdPersonAim::AimState::ReturningFins)
             return;
@@ -357,8 +364,8 @@ struct FinInput {
     void TargetInput(Memory& memory, Registers& regs) const {
         regs[0] = memory.Read(regs[8] + 0x9cc).value_or(0); // displaced LDR r0,[r8,#0x9cc]
         if (!player || phase == Phase::Returning || phase == Phase::Cancelling ||
-            player != regs[4] || !ThirdPersonAim::enabled ||
-            (regs[2] & 0x20000) || memory.Read(player + 0xdfc) != 0u)
+            player != regs[4] || !ThirdPersonAim::enabled || (regs[2] & 0x20000) ||
+            memory.Read(player + LinkField::FocusActor) != 0u)
             return;
         // Enter native parallel aim without a new L press that could grab
         // an enemy. The first-person handler checks this stance at 0x1ee258
@@ -375,53 +382,44 @@ struct FinInput {
         held &= ~consumed_buttons;
         fresh &= ~consumed_buttons;
         released &= ~consumed_buttons;
-        if (!player && !(released & B))
+        const bool target_down = (held & ThirdPersonAim::TargetButton) != 0;
+        if (!player && (!target_down || !(released & B)))
             return consumed_buttons != 0;
 
-        const U32 current_player = game ? memory.Read(game + 0x20dc).value_or(0) : 0;
-        const auto action = ThirdPersonAim::enabled && current_player
-                                ? ThirdPersonAim::EligibleAction(memory, game, current_player)
-                                : AimState::None;
+        const U32 current_player = game ? memory.Read(game + PlayField::Player).value_or(0) : 0;
+        const auto action =
+            ThirdPersonAim::enabled && current_player
+                ? ThirdPersonAim::EligibleAction(memory, game, current_player,
+                                                 ThirdPersonAim::AimUse::FinInput)
+                : AimState::None;
         const bool raising_or_holding =
             action == AimState::RaisingFins || action == AimState::HoldingFins;
-        const bool locked_on = current_player && memory.Read(current_player + 0xdfc) != 0u;
-        // HID has already mapped L/ZL to logical Target. B alone can latch
-        // aim, but once the player holds target its release must reach the game.
-        const bool target_down = (held & Target) != 0;
-        const bool target_up = !target_down && (target_held || (released & Target));
-        target_held = target_down;
-        if (player && player == current_player && target_up) {
-            if (phase == Phase::Ready && raising_or_holding)
+        const bool locked_on =
+            current_player && memory.Read(current_player + LinkField::FocusActor) != 0u;
+        if (player && player == current_player) {
+            // Release target to lower readied fins. A committed throw can
+            // finish normally, but cannot rearm without a continuous hold.
+            if (raising_or_holding &&
+                (phase == Phase::Cancelling || (phase == Phase::Ready && !target_down))) {
                 phase = Phase::Cancelling;
-            else if (phase == Phase::Firing) {
-                // A committed shot still flies, but cannot rearm on a later press.
-                player = 0;
-                phase = Phase::Ready;
+                return consumed_buttons != 0;
+            }
+            if (target_down && !locked_on && action == AimState::ReturningFins &&
+                (phase == Phase::Firing || phase == Phase::Returning)) {
+                phase = Phase::Returning;
                 return consumed_buttons != 0;
             }
         }
-        if (phase == Phase::Cancelling && player == current_player && raising_or_holding)
-            return consumed_buttons != 0;
-        // Check the real target button before we add our own target flag.
-        // Holding it through the catch keeps the fins ready for another shot.
-        if (player && player == current_player && action == AimState::ReturningFins &&
-            (phase == Phase::Firing || phase == Phase::Returning) && !locked_on && target_down) {
-            phase = Phase::Returning;
-            return consumed_buttons != 0;
-        }
-        if (player && (player != current_player || phase == Phase::Returning ||
+        if (player && (!target_down || player != current_player || phase == Phase::Returning ||
                        (!raising_or_holding && action != AimState::ThrowingFins))) {
             player = 0;
             phase = Phase::Ready;
+            return consumed_buttons != 0;
         }
         if (!player) {
             if (!raising_or_holding || locked_on || !(released & B) || !FinCodeMatches(memory))
                 return consumed_buttons != 0;
             player = current_player;
-            if (!target_down && (released & Target)) {
-                phase = Phase::Cancelling;
-                return consumed_buttons != 0;
-            }
         } else if (raising_or_holding && phase == Phase::Ready) {
             const U32 fire_press = fresh & (B | (shoulder_fire ? RButton : 0u));
             if (fire_press) {
@@ -433,12 +431,6 @@ struct FinInput {
             }
         }
 
-        // A manual lock acquired after the first release must not throw
-        // the fins. Let the real target button control that lock.
-        if (!locked_on) {
-            held |= Target;
-            released &= ~Target;
-        }
         if (phase == Phase::Ready && raising_or_holding) {
             held |= B;
             released &= ~B;
@@ -563,8 +555,8 @@ struct Hook {
         const auto ui = memory.Read(GuestAddress::UiContextPointer),
                    main = memory.Read(GuestAddress::GameplayPagePointer),
                    current = memory.Read(GuestAddress::CurrentPagePointer);
-        const auto state = memory.Read(game + 0x13c);
-        if (!game || (game & 3) || !ui || !*ui || memory.Read(*ui + 0x16c) != game || !main ||
+        const auto state = memory.Read(game + PlayField::StateWord);
+        if (!game || (game & 3) || !ui || !*ui || memory.Read(*ui + UiField::Game) != game || !main ||
             !*main || current != main || memory.Read(GuestAddress::NextPagePointer) != 0 ||
             !state || (*state & 0xffff) != 0x0402)
             return;

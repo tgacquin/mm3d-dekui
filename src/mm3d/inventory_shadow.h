@@ -4,6 +4,7 @@
 #include "mm3d/notebook_prompt.h"
 #include "mm3d/native_item_present.h"
 #include "mm3d/submenu_header.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::InventoryShadow {
 
@@ -18,7 +19,7 @@ struct Hook {
     U32 PauseRoot(Memory& memory, const NativeInventory::Hook& inv, U32 layout, U32 sp, U32 content,
                   const std::array<U32, 3>& cards) {
         pause_scratch.frames.emplace_back();
-        const U32 root = layout + 8;
+        const U32 root = layout + PaneField::RootOffset;
         const bool gear = inv.gear;
         if (!inv.routed_background || inv.routed_background != inv.background ||
             !(gear ? GearMenu::enabled.load() : enabled.load()) || inv.pass != 3 ||
@@ -59,7 +60,7 @@ struct Hook {
             add(0, VisiblePath(memory, grid, {masks ? "mask_panel_pane00" : "item_panel_pane00"}));
             add(0, VisiblePath(memory, grid, {masks ? "mask_panel_pane01" : "item_panel_pane01"}));
             const U32 attach = VisiblePath(memory, all, {"right_item_set_l"});
-            const U32 strip = attach ? memory.Read(attach + 0x20).value_or(0) : 0;
+            const U32 strip = attach ? memory.Read(attach + PaneField::ChildLayout).value_or(0) : 0;
             if (inv.frame_bar && LayoutNamed(memory, strip, "ItemIconSet2")) {
                 const U32 group = VisiblePath(memory, strip + 8, {"all"});
                 add(1, VisiblePath(memory, group, {"panel_base_r0"}));
@@ -142,8 +143,9 @@ struct Hook {
         // child list, between the backing and the four icons (drawn in reverse).
         const U32 outer_count = static_cast<U32>(pieces.size());
         U32 strip_list = 0;
-        if (gear && inv.gear_horizontal && gear_plate && memory.Read(gear_strip + 0x18) == 5) {
-            const U32 children = memory.Read(gear_strip + 0x14).value_or(0);
+        if (gear && inv.gear_horizontal && gear_plate &&
+            memory.Read(gear_strip + PaneField::ChildCount) == 5) {
+            const U32 children = memory.Read(gear_strip + PaneField::Children).value_or(0);
             const auto fade = SubmenuHeader::ReadBarShadow(memory, inv, panels[1]);
             if (fade && Pointer(children, 20) && memory.Read(children + 16) == gear_plate) {
                 strip_list = children;
@@ -155,10 +157,10 @@ struct Hook {
         // All pieces share a unit textured rectangle. Each widget carries only
         // its own position and UV transform, including the clipped ramp origin.
         const U32 count = static_cast<U32>(pieces.size());
-        constexpr U32 geometry = 0x140, list = 0x1c0;
+        constexpr U32 geometry = PaneField::Size, list = 0x1c0;
         const U32 strip = list + 4 * (outer_count + 1);
         const U32 first = (strip + (strip_list ? 6 * 4 : 0) + 15) & ~15u;
-        const U32 size = first + count * 0x140;
+        const U32 size = first + count * PaneField::Size;
         if (sp < 0x100000 + size || (sp & 7))
             return content;
         const U32 base = sp - size;
@@ -174,58 +176,58 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, root, 0x140) ||
-            !copy(geometry, memory.Read(source + 0x28).value_or(0), 0x7c) ||
-            !copy(first, source, 0x140))
+        if (!copy(0, root, PaneField::Size) ||
+            !copy(geometry, memory.Read(source + PaneField::Geometry).value_or(0), RectField::Size) ||
+            !copy(first, source, PaneField::Size))
             return content;
-        put(0x14, base + list);
-        put(0x18, outer_count + 1);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
+        put(PaneField::Children, base + list);
+        put(PaneField::ChildCount, outer_count + 1);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
         put(list, content); // Native traversal draws child zero last, above every shadow.
         put(geometry + 0xc, 0x10101);
         put(geometry + 0x10, texture);
         put(geometry + 0x38, 0);
         constexpr std::array<float, 9> unit{0, 0, 0, 1, 1, 0, 0, 1, 1};
         for (unsigned j = 0; j < unit.size(); ++j)
-            number(geometry + 0x14 + j * 4, unit[j]);
+            number(geometry + RectField::X + j * 4, unit[j]);
         for (unsigned j = 0; j < 16; ++j)
             number(geometry + 0x3c + j * 4, 1);
-        put(first + 0x14, 0);
-        put(first + 0x18, 0);
-        put(first + 0x20, 0);
-        put(first + 0x24, 0xffff);
-        put(first + 0x28, base + geometry);
-        put(first + 0xd4, 15);
+        put(first + PaneField::Children, 0);
+        put(first + PaneField::ChildCount, 0);
+        put(first + PaneField::ChildLayout, 0);
+        put(first + PaneField::ChildGroup, 0xffff);
+        put(first + PaneField::Geometry, base + geometry);
+        put(first + PaneField::Flags, 15);
         put(first + 0xdc, words[(first + 0xdc) / 4] & ~0xff00u);
         for (unsigned j = 0; j < 12; ++j)
-            number(first + 0xe0 + 4 * j, j == 10 ? 1.f : 0.f);
+            number(first + PaneField::XX + 4 * j, j == 10 ? 1.f : 0.f);
         for (unsigned j = 0; j < 6; ++j)
-            number(first + 0x110 + 4 * j, j == 5 ? 124.5f / 128.f : 0.f);
+            number(first + PaneField::UvTransform + 4 * j, j == 5 ? 124.5f / 128.f : 0.f);
         for (unsigned j = 0; j < 3; ++j)
-            number(first + 0x128 + 4 * j, 0);
+            number(first + PaneField::Red + 4 * j, 0);
         for (unsigned i = 0; i < count; ++i) {
             const auto& piece = pieces[i];
             const auto r = piece.box;
-            const U32 node = first + i * 0x140;
+            const U32 node = first + i * PaneField::Size;
             if (i)
-                std::copy_n(words.begin() + first / 4, 0x140 / 4, words.begin() + node / 4);
+                std::copy_n(words.begin() + first / 4, PaneField::Size / 4, words.begin() + node / 4);
             if (i < outer_count)
                 put(list + 4 * (i + 1), base + node);
-            number(node + 0xe0, r.right - r.left);
-            number(node + 0xec, r.left);
-            number(node + 0xf4, r.bottom - r.top);
-            number(node + 0xfc, r.top);
-            number(node + 0x110, piece.du);
+            number(node + PaneField::XX, r.right - r.left);
+            number(node + PaneField::TranslateX, r.left);
+            number(node + PaneField::YY, r.bottom - r.top);
+            number(node + PaneField::TranslateY, r.top);
+            number(node + PaneField::UvTransform, piece.du);
             number(node + 0x114, piece.dv);
             number(node + 0x118, piece.u);
-            number(node + 0x134, piece.alpha);
+            number(node + PaneField::Alpha, piece.alpha);
         }
         if (strip_list) {
             if (!copy(strip, strip_list, 4 * 4))
                 return content;
-            put(strip + 16, base + first + outer_count * 0x140);
+            put(strip + 16, base + first + outer_count * PaneField::Size);
             put(strip + 20, gear_plate);
         }
         auto& frame = pause_scratch.frames.back();
@@ -239,8 +241,8 @@ struct Hook {
                 frame.writes.push_back({base + j, *before, words[j / 4]});
         }
         if (strip_list) {
-            frame.writes.push_back({gear_strip + 0x14, strip_list, base + strip});
-            frame.writes.push_back({gear_strip + 0x18, 5, 6});
+            frame.writes.push_back({gear_strip + PaneField::Children, strip_list, base + strip});
+            frame.writes.push_back({gear_strip + PaneField::ChildCount, 5, 6});
         }
         for (auto w : frame.writes)
             memory.Write(w.address, w.after);
@@ -253,7 +255,7 @@ struct Hook {
                  NativeItemPresent::Hook* present) {
         scratch.frames.emplace_back();
         auto& frame = scratch.frames.back();
-        const U32 root = layout + 8;
+        const U32 root = layout + PaneField::RootOffset;
         if (!present || !present->Enabled() || present->pass != 3 || layout != present->panel ||
             std::find(present->routed.begin(), present->routed.end(), layout) ==
                 present->routed.end())
@@ -298,13 +300,14 @@ struct Hook {
             const auto pane = panes[i];
             if (!pane)
                 return root;
-            auto geometry = memory.Read(pane + 0x28);
-            if (!geometry || !Pointer(*geometry, 0x7c))
+            auto geometry = memory.Read(pane + PaneField::Geometry);
+            if (!geometry || !Pointer(*geometry, RectField::Size))
                 return root;
-            auto x = read(pane + 0xec), y = read(pane + 0xfc), xx = read(pane + 0xe0),
-                 xy = read(pane + 0xe4), yx = read(pane + 0xf0), yy = read(pane + 0xf4),
-                 gx = read(*geometry + 0x14), gy = read(*geometry + 0x18),
-                 w = read(*geometry + 0x20), h = read(*geometry + 0x24);
+            auto x = read(pane + PaneField::TranslateX), y = read(pane + PaneField::TranslateY),
+                 xx = read(pane + PaneField::XX), xy = read(pane + PaneField::XY),
+                 yx = read(pane + PaneField::YX), yy = read(pane + PaneField::YY),
+                 gx = read(*geometry + RectField::X), gy = read(*geometry + RectField::Y),
+                 w = read(*geometry + RectField::Width), h = read(*geometry + RectField::Height);
             if (!x || !y || !xx || !xy || !yx || !yy || !gx || !gy || !w || !h || *w <= 0 ||
                 *h <= 0)
                 return root;
@@ -339,12 +342,12 @@ struct Hook {
                 }
                 return true;
             };
-            if (!copy(0, root, 0x140))
+            if (!copy(0, root, PaneField::Size))
                 return root;
-            put(0x14, base + 0x140);
-            put(0x20, 0);
-            put(0x24, 0xffff);
-            put(0x28, 0);
+            put(PaneField::Children, base + PaneField::Size);
+            put(PaneField::ChildLayout, 0);
+            put(PaneField::ChildGroup, 0xffff);
+            put(PaneField::Geometry, 0);
             unsigned emitted = 0;
             for (unsigned panel = 0; panel < (giving_masks ? 1u : 2u); ++panel) {
                 const unsigned part = panel ? 2 : 0;
@@ -357,8 +360,9 @@ struct Hook {
                         box.top = std::min(box.top, bounds[i].top);
                         box.bottom = std::max(box.bottom, bounds[i].bottom);
                     }
-                auto geometry = memory.Read(source + 0x28), alpha = memory.Read(source + 0x134),
-                     flags = memory.Read(source + 0xd4);
+                auto geometry = memory.Read(source + PaneField::Geometry),
+                     alpha = memory.Read(source + PaneField::Alpha),
+                     flags = memory.Read(source + PaneField::Flags);
                 if (!geometry || !alpha || !flags ||
                     (memory.Read(*geometry + 4).value_or(0) & 65535) != 6)
                     return root;
@@ -375,28 +379,28 @@ struct Hook {
                 const auto emit = [&](float x, float y, float w, float h, float a) {
                     if (emitted >= 96)
                         return false;
-                    const U32 node = 0x300 + emitted * 0x200, geo = node + 0x140;
-                    if (!copy(node, source, 0x140) || !copy(geo, *geometry, 0x7c))
+                    const U32 node = 0x300 + emitted * 0x200, geo = node + PaneField::Size;
+                    if (!copy(node, source, PaneField::Size) || !copy(geo, *geometry, RectField::Size))
                         return false;
-                    put(0x140 + emitted++ * 4, base + node);
-                    put(node + 0x28, base + geo);
-                    put(node + 0x14, 0);
-                    put(node + 0x18, 0);
-                    put(node + 0x20, 0);
-                    put(node + 0x24, 0xffff);
+                    put(PaneField::Size + emitted++ * 4, base + node);
+                    put(node + PaneField::Geometry, base + geo);
+                    put(node + PaneField::Children, 0);
+                    put(node + PaneField::ChildCount, 0);
+                    put(node + PaneField::ChildLayout, 0);
+                    put(node + PaneField::ChildGroup, 0xffff);
                     for (unsigned c = 0; c < 3; ++c)
-                        f(node + 0x128 + c * 4, 0);
-                    f(node + 0x134, opacity * a);
-                    f(node + 0xe0, 1);
-                    f(node + 0xe4, 0);
-                    f(node + 0xf0, 0);
-                    f(node + 0xf4, 1);
-                    f(node + 0xec, x);
-                    f(node + 0xfc, y);
-                    f(geo + 0x14, 0);
-                    f(geo + 0x18, 0);
-                    f(geo + 0x20, w);
-                    f(geo + 0x24, h);
+                        f(node + PaneField::Red + c * 4, 0);
+                    f(node + PaneField::Alpha, opacity * a);
+                    f(node + PaneField::XX, 1);
+                    f(node + PaneField::XY, 0);
+                    f(node + PaneField::YX, 0);
+                    f(node + PaneField::YY, 1);
+                    f(node + PaneField::TranslateX, x);
+                    f(node + PaneField::TranslateY, y);
+                    f(geo + RectField::X, 0);
+                    f(geo + RectField::Y, 0);
+                    f(geo + RectField::Width, w);
+                    f(geo + RectField::Height, h);
                     return true;
                 };
                 const auto fade = [&](float distance) {
@@ -457,8 +461,8 @@ struct Hook {
             }
             if (!emitted)
                 return root;
-            put(0x140 + emitted * 4, root);
-            put(0x18, emitted + 1);
+            put(PaneField::Size + emitted * 4, root);
+            put(PaneField::ChildCount, emitted + 1);
             for (U32 i = 0; i < words.size(); ++i)
                 frame.writes.push_back({base + 4 * i, *memory.Read(base + 4 * i), words[i]});
             for (auto w : frame.writes)

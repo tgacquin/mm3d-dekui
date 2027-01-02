@@ -2,7 +2,9 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MenuPageSwitch {
 
@@ -108,8 +110,8 @@ struct Hook {
         auto ui = memory.Read(context + 4);
         if (!ui || !Pointer(*ui, 0x170))
             return false;
-        auto game = memory.Read(*ui + 0x16c);
-        return game && Pointer(*game, 0x11030) && Byte(memory, *game + 0x13d) == 4 &&
+        auto game = memory.Read(*ui + UiField::Game);
+        return game && Pointer(*game, 0x11030) && Byte(memory, *game + PlayField::StateHighByte) == 4 &&
                capture == *game + 0x11010;
     }
 
@@ -157,12 +159,14 @@ struct Hook {
         auto current = memory.Read(ctx + 8), ui = memory.Read(ctx + 4);
         if (!current || !ui || !Pointer(*ui, 0x170))
             return;
-        auto game = memory.Read(*ui + 0x16c);
-        if (!game || !Pointer(*game, 0x140) || Byte(memory, *game + 0x13d) != 4)
+        auto game = memory.Read(*ui + UiField::Game);
+        if (!game || !Pointer(*game, 0x140) || Byte(memory, *game + PlayField::StateHighByte) != 4)
             return;
-        auto pressed = memory.Read(*game + 0x34), items = memory.Read(0x656b10),
-             gear = memory.Read(0x656b0c), masks = memory.Read(0x656b18),
-             map = memory.Read(0x656b14);
+        auto pressed = memory.Read(*game + PlayField::PressedButtons),
+             items = memory.Read(GuestAddress::ItemsPagePointer),
+             gear = memory.Read(GuestAddress::GearPagePointer),
+             masks = memory.Read(GuestAddress::MasksPagePointer),
+             map = memory.Read(GuestAddress::MapPagePointer);
         if (!pressed || !items || !gear || !masks || !map || !Pointer(*items, 0xc4) ||
             !Pointer(*masks, 0xc4) || !Pointer(*gear, 0x198) || !Pointer(*map, 0x794) ||
             memory.Read(*items) != ItemsVtable || memory.Read(*masks) != MasksVtable ||
@@ -182,7 +186,7 @@ struct Hook {
                 if (!(*pressed & 0xf0f) &&
                     ((edge == 0x200 && can_left) || (edge == 0x100 && can_right))) {
                     *pressed |= edge;
-                    memory.Write(*game + 0x34, *pressed);
+                    memory.Write(*game + PlayField::PressedButtons, *pressed);
                 }
             }
         }
@@ -247,7 +251,8 @@ struct Hook {
         opening_ticks = 1;
         waiting_ticks = 0;
         memory.Write(ctx + 12, target);
-        memory.Write(*game + 0x34, *pressed & ~shoulder); // consume only this pressed edge
+        memory.Write(*game + PlayField::PressedButtons,
+                     *pressed & ~shoulder); // consume only this pressed edge
     }
 
     template <class Memory>

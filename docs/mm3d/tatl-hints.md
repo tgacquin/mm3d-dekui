@@ -1,6 +1,6 @@
 # Tatl's hints in Majora's Mask 3D
 
-**Classic Tatl** skips all 32 entries added at the end of the main hint block (`0266`–`0285`). It edits 12 older messages in English and in supported fan translations. The other official languages already omit the weight hint, so they need 11 edits. It defaults off and takes effect on restart. Combat advice is separate.
+**Classic Tatl** skips all 32 entries added at the end of the main hint block (`0266`–`0285`) and four automatic messages requested elsewhere. It edits 12 older messages in English and in supported fan translations. The other official languages already omit the weight hint, so they need 11 edits. It defaults off and takes effect on restart. Combat advice is separate.
 
 The Moon's Tear pickup starts a separate tutorial cutscene that bypasses normal hint selection. The US scene files contain two copies in `z2_00keikoku_info.zsi` and one in `z2_01keikoku_info.zsi`. Classic Tatl uses the game's repeat pickup path to skip the fade and the entire sequence (`0270`, `0271`, `0272`, `026A`). The normal pickup message and quest progress remain intact. Skipping the tutorial does not mark it as seen in the save.
 
@@ -59,12 +59,26 @@ Some are variants, reactions or instructions for new features. The count describ
 | `0283`, `0284` | Suggests luring out more Garo and leads Link to Ikana Graveyard | Skip with Classic Tatl |
 | `0285` | Explains setting a Bombers' Notebook alarm | Skip with Classic Tatl |
 
+## Automatic messages outside the main block
+
+These four IDs are absent from the US N64 message table. The US, European and Japanese MM3D builds use the same IDs and request sites. Classic Tatl handles them independently of the shrine restoration and difficulty settings.
+
+| ID | Trigger | What Classic Tatl skips |
+| --- | --- | --- |
+| `0A3B` | Falling behind the Deku Butler | Takes the branch for a previously seen reminder at `414780`. The race continues its normal failure handling. The game only records event `125` if this message actually appears. |
+| `1639` | Losing a Secret Shrine rematch | Discards the scolding from Tatl’s queue. The game records event `12F` when it queues the message at `1F6BEC`. |
+| `1BB1` | Playing the Song of Healing in the wrong form for Darmani, Pamela’s father, Kamaro or Mikau | Skips the cue and message writes. All four actors still clear their pending flags. The original wrong-instrument message `0FB6` remains available. |
+| `354D` | Romani is taken during the ranch defense | Discards the follow-up from Tatl’s queue. The ranch event and flag updates after `1F6C3C` still run. |
+
+The comparison also found an apparent gap at `0259`. The US N64 text table omits that ID, but [the N64 hint actor](https://github.com/zeldaret/mm/blob/main/src/overlays/actors/ovl_Elf_Msg6/z_elf_msg6.c#L112-L119) selects it when Twinmold’s remains are missing and the canyon flag is set. MM3D retains that branch. Classic Tatl leaves it alone.
+
 ## Combat, targeting and other text
 
 These entries are outside the main range. Check the caller before treating them as automatic interruptions. Players can ask for enemy advice, and some 3DS bosses have different mechanics.
 
 | ID | Finding |
 | --- | --- |
+| `1900`, `1920`, `192F` | A fallback response, a Gold Skulltula description and a prompt to attack. These are in the targeting block. Their presence alone does not establish an automatic interruption. |
 | `1903`, `191A` | The remake suggests hardening the jelly and makes dealing with Gomess's bats an explicit prerequisite. |
 | `1928`, `192E` | One changes ranged advice to a suggestion to inspect the surroundings. Twinmold's clue now points to the eyes at its joints. |
 | `1932`–`1934` | Revises the battle reminders, including reflecting light and matching tactics to range. |
@@ -74,7 +88,6 @@ These entries are outside the main range. Check the caller before treating them 
 | `1965`–`1967` | Extra guidance about footing, aiming, avoiding a shove and matching an opponent's size. |
 | `1968`–`196A` | Extra advice about weak spots, transformations, nearby objects and spin attacks. |
 | `196B`–`196D` | Two Moldbaby reactions and a scent reaction. |
-| `0A3B`, `1639`, `1BB1` | Other candidate lines cover failing to keep up, losing a rematch and trying a different instrument. Speaker and trigger need confirmation. |
 | `5205`, `5A54`, `5A56`, `5A57` | Alarm and fishing journal feedback. Preserve these features. |
 
 ## Shiro and the Stone Mask

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookScrollbar {
 
@@ -29,7 +30,8 @@ bool Resize(Memory& memory, U32 layout, NativeInventory::Hook& helper,
             thumb_middle = node;
         if (Named(memory, node, "bar02"))
             thumb_bottom = node;
-        auto list = memory.Read(node + 0x14), n = memory.Read(node + 0x18);
+        auto list = memory.Read(node + PaneField::Children),
+             n = memory.Read(node + PaneField::ChildCount);
         if (!list || !n || *n > 32)
             return false;
         for (unsigned j = 0; j < *n; ++j) {
@@ -41,11 +43,13 @@ bool Resize(Memory& memory, U32 layout, NativeInventory::Hook& helper,
     }
     if (!middle || !lower || !thumb_top || !thumb_middle || !thumb_bottom)
         return false;
-    auto root_y = memory.Read(layout + 8 + 0xfc), basis = memory.Read(layout + 8 + 0xf4);
-    auto ty = memory.Read(thumb_top + 0xfc), my = memory.Read(thumb_middle + 0xfc),
-         by = memory.Read(thumb_bottom + 0xfc);
-    auto middle_basis = memory.Read(thumb_middle + 0xf4),
-         bottom_basis = memory.Read(thumb_bottom + 0xf4);
+    auto root_y = memory.Read(layout + PaneField::RootOffset + PaneField::TranslateY),
+         basis = memory.Read(layout + PaneField::RootOffset + PaneField::YY);
+    auto ty = memory.Read(thumb_top + PaneField::TranslateY),
+         my = memory.Read(thumb_middle + PaneField::TranslateY),
+         by = memory.Read(thumb_bottom + PaneField::TranslateY);
+    auto middle_basis = memory.Read(thumb_middle + PaneField::YY),
+         bottom_basis = memory.Read(thumb_bottom + PaneField::YY);
     if (!root_y || !basis || !ty || !my || !by || !middle_basis || !bottom_basis)
         return false;
     const float scale = std::bit_cast<float>(*basis), base = std::bit_cast<float>(*root_y);

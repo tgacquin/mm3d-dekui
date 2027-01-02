@@ -2,7 +2,9 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/menu_page_switch.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::MenuMemory {
 
@@ -53,10 +55,11 @@ struct Hook {
 
     template <class Memory>
     U32 Page(Memory& memory, U32 p) const {
-        for (auto [slot, vt] : std::array<std::pair<U32, U32>, 4>{{{0x656b10, ItemsVtable},
-                                                                   {0x656b18, MasksVtable},
-                                                                   {0x656b0c, GearVtable},
-                                                                   {0x656b14, MapVtable}}})
+        for (auto [slot, vt] :
+             std::array<std::pair<U32, U32>, 4>{{{GuestAddress::ItemsPagePointer, ItemsVtable},
+                                                 {GuestAddress::MasksPagePointer, MasksVtable},
+                                                 {GuestAddress::GearPagePointer, GearVtable},
+                                                 {GuestAddress::MapPagePointer, MapVtable}}})
             if (Pointer(p, 0x794) && memory.Read(slot) == p && memory.Read(p) == vt)
                 return vt;
         return 0;
@@ -66,10 +69,10 @@ struct Hook {
     bool Pending(Memory& memory, U32 ctx) const {
         auto ui = memory.Read(ctx + 4);
         return target && ctx == owner && ui && Pointer(*ui, 0x170) &&
-               memory.Read(*ui + 0x16c) == game && Byte(memory, game + 0x13d) == 4 &&
-               memory.Read(ctx + 8) == source && memory.Read(ctx + 12) == target &&
-               memory.Read(GuestAddress::GameplayPagePointer) == source &&
-               Page(memory, target) == last;
+               memory.Read(*ui + UiField::Game) == game &&
+               Byte(memory, game + PlayField::StateHighByte) == 4 && memory.Read(ctx + 8) == source &&
+               memory.Read(ctx + 12) == target &&
+               memory.Read(GuestAddress::GameplayPagePointer) == source && Page(memory, target) == last;
     }
 
     template <class Memory>
@@ -79,8 +82,8 @@ struct Hook {
             return;
         }
         auto ui = memory.Read(ctx + 4);
-        auto g = ui && Pointer(*ui, 0x170) ? memory.Read(*ui + 0x16c) : std::nullopt;
-        if (!g || !Pointer(*g, 0x11030) || Byte(memory, *g + 0x13d) != 4) {
+        auto g = ui && Pointer(*ui, 0x170) ? memory.Read(*ui + UiField::Game) : std::nullopt;
+        if (!g || !Pointer(*g, 0x11030) || Byte(memory, *g + PlayField::StateHighByte) != 4) {
             *this = {};
             return;
         }
@@ -119,10 +122,10 @@ struct Hook {
         if (!last || memory.Read(GuestAddress::GameplayPagePointer) != current ||
             (requested != ItemsVtable && requested != MasksVtable))
             return;
-        U32 slot = last == ItemsVtable   ? 0x656b10
-                   : last == MasksVtable ? 0x656b18
-                   : last == GearVtable  ? 0x656b0c
-                                         : 0x656b14;
+        U32 slot = last == ItemsVtable   ? GuestAddress::ItemsPagePointer
+                   : last == MasksVtable ? GuestAddress::MasksPagePointer
+                   : last == GearVtable  ? GuestAddress::GearPagePointer
+                                         : GuestAddress::MapPagePointer;
         auto dest = memory.Read(slot);
         if (!dest || Page(memory, *dest) != last)
             return;

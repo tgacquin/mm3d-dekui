@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/owl_intro.h"
 #include <array>
 #include <atomic>
@@ -247,7 +248,8 @@ void StrikeTrigger(Memory& memory, Registers& regs, bool classic_saving) {
     // R5 is the player. A conversation may have started since the hit.
     if (ticks >= 2 && ticks <= 5 && CanStrike(memory, actor) && regs[5] >= 0x100000 &&
         regs[5] <= 0x3ffee22c && !(regs[5] & 3) &&
-        memory.Read(regs[5] + 0xe14).value_or(0x22d06c) != 0x22d06c) {
+        memory.Read(regs[5] + LinkField::Action).value_or(LinkAction::Conversation) !=
+            LinkAction::Conversation) {
         regs[3] = actor + 0x28c; // Replay ADD and continue to the native countdown.
         regs[15] = TriggerPC + 4;
         return;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 
+#include <atomic>
 #include <bit>
 #include "mm3d/region.h"
 #include "mm3d/resource_bytes.h"
@@ -30,6 +31,12 @@ constexpr U32 PostmanSecondLunchState = 0x68094f;
 
 // The live scripts and the Notebook's labels must agree on the start hour.
 constexpr int back_room_hour = 13, delivery_hour = 18;
+constexpr int late_route_end_hour = 17;
+
+// The dialogue interpreter reads one command byte followed by a two-byte offset.
+constexpr int Jump = 0x19; // Unconditional relative branch
+constexpr int LunchCommandBytes = 6;
+constexpr int FirstLunchState = 21, SecondLunchState = 20;
 
 inline bool Matches(const Bytes& code) {
     using ResourceBytes::Hash;
@@ -49,8 +56,11 @@ template <class Write>
 void Apply(Write write) {
     if (!requested || !compatible)
         return;
-    if (room_key)
-        write(ReservationFormCheck, 0x19); // CHECK_GORON -> JUMP, same +3 after Yes
+    if (room_key) {
+        // After "Yes", CHECK_GORON (+3) skips the three-byte rejection jump.
+        // Keep its offset and let every form reach Anju's confirmation (0x28a9).
+        write(ReservationFormCheck, Jump);
+    }
     if (!handoff)
         return;
     // Keep Kafei's trust check and the 22:00 closing time.
@@ -61,14 +71,23 @@ void Apply(Write write) {
 
     // Reuse the Day 1/2 lunch states and skip the six-byte lunch command
     // outside the Post Office. The evening handoff still uses state 24.
-    write(PostmanSecondLunchState, 20);
-    write(PostmanLunchSkip, 6);
-    write(PostmanFirstLunchState, 21);
+    write(PostmanSecondLunchState, SecondLunchState);
+    write(PostmanLunchSkip, LunchCommandBytes);
+    write(PostmanFirstLunchState, FirstLunchState);
     // Only a Letter to Kafei scheduled for Day 3 uses the longer afternoon walk.
-    write(PostmanLateRouteEndHour, 17);
+    write(PostmanLateRouteEndHour, late_route_end_hour);
     write(PostmanFirstHandoffHour, delivery_hour);
     write(PostmanSecondHandoffHour, delivery_hour);
 }
+
+// Fields within one schedule.scd record. Verify the original window and
+// both text IDs before changing the start hour of any Final Day event.
+namespace ScheduleField {
+constexpr U32 Location = 12, Description = 36;
+constexpr U32 StartDay = 18, EndDay = 21;
+constexpr U32 StartMinute = 24, StartHour = 25;
+constexpr U32 EndMinute = 30, EndHour = 31;
+} // namespace ScheduleField
 
 struct Event {
     U32 offset, location, description;
@@ -86,16 +105,18 @@ inline bool PrepareSchedule(Bytes& schedule) {
         return false;
     for (auto event : Events) {
         const auto entry_offset = event.offset;
-        if (Read(schedule, entry_offset + 12) != event.location ||
-            Read(schedule, entry_offset + 36) != event.description ||
-            schedule[entry_offset + 18] != 3 || schedule[entry_offset + 21] != 3 ||
-            schedule[entry_offset + 24] != 0 || schedule[entry_offset + 25] != event.start ||
-            schedule[entry_offset + 30] != event.end_minute ||
-            schedule[entry_offset + 31] != event.end)
+        if (Read(schedule, entry_offset + ScheduleField::Location) != event.location ||
+            Read(schedule, entry_offset + ScheduleField::Description) != event.description ||
+            schedule[entry_offset + ScheduleField::StartDay] != 3 ||
+            schedule[entry_offset + ScheduleField::EndDay] != 3 ||
+            schedule[entry_offset + ScheduleField::StartMinute] != 0 ||
+            schedule[entry_offset + ScheduleField::StartHour] != event.start ||
+            schedule[entry_offset + ScheduleField::EndMinute] != event.end_minute ||
+            schedule[entry_offset + ScheduleField::EndHour] != event.end)
             return false;
     }
     for (auto event : Events)
-        schedule[event.offset + 25] = event.new_start;
+        schedule[event.offset + ScheduleField::StartHour] = event.new_start;
     return true;
 }
 
@@ -112,10 +133,12 @@ inline void ShortenBar(Bytes& layout, Bar bar) {
         ResourceBytes::Put(layout, offset, std::bit_cast<U32>(old + delta));
     };
 
-    // Geometry records are 48 bytes, ordered right cap, middle, left cap.
-    move(bar.middle_x + 48, bar.shift);
+    // Records run right cap, middle, left cap. Leave the right edge fixed
+    // and move the selection anchor by half the change in width.
+    constexpr U32 record_size = 48, width_from_x = 12;
+    move(bar.middle_x + record_size, bar.shift);
     move(bar.middle_x, bar.shift);
-    move(bar.middle_x + 12, -bar.shift);
+    move(bar.middle_x + width_from_x, -bar.shift);
     move(bar.anchor_x, bar.shift / 2);
 }
 

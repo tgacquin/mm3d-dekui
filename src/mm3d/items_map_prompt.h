@@ -5,6 +5,7 @@
 #include "mm3d/ocarina_prompt.h"
 #include "mm3d/dungeon_map.h"
 #include <cstdio>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ItemsMapPrompt {
 
@@ -66,7 +67,7 @@ struct Hook {
         description = description_panel = 0;
         if (!Pointer(owner, 0x170))
             return;
-        auto context = memory.Read(owner + 0x16c);
+        auto context = memory.Read(owner + UiField::Game);
         if (!context || !Pointer(*context))
             return;
         // Restoration v110 MessageMgr::Instance return and singleton literal.
@@ -76,7 +77,7 @@ struct Hook {
             return;
         auto window = memory.Read(manager + 0x2c);
         if (!window || !LayoutNamed(memory, *window, "MessageWindow") ||
-            memory.Read(*window + 0x444) != context)
+            memory.Read(*window + MessageField::Game) != context)
             return;
         description = *window;
         description_panel = panel;
@@ -90,15 +91,15 @@ struct Hook {
         if (!inventory.Transform(memory, layout + 8, probe, nodes, {1, 0, 0, 1, 0, 0}))
             return;
         for (auto node : nodes) {
-            auto geo = memory.Read(node + 0x28);
+            auto geo = memory.Read(node + PaneField::Geometry);
             if (!geo || !Pointer(*geo, 8))
                 continue;
             auto kind = memory.Read(*geo + 4);
             if (!kind)
                 continue;
-            if (!prompt.icon && (*kind & 65535) == 6 && Pointer(*geo, 0x7c))
+            if (!prompt.icon && (*kind & 65535) == 6 && Pointer(*geo, RectField::Size))
                 prompt.icon = node;
-            if (!prompt.text && (*kind & 65535) == 3 && Pointer(*geo, 0x30c)) {
+            if (!prompt.text && (*kind & 65535) == 3 && Pointer(*geo, TextField::Size)) {
                 auto font = memory.Read(*geo + 0x28);
                 const auto codes = PromptText::Codes(PromptText::Get(memory, label));
                 if (font && !codes.empty() &&
@@ -141,7 +142,7 @@ struct Hook {
                 auto group = prompt.scratch.Child(memory, map.backgrounds[1] + 8, "backGround");
                 fade = group ? prompt.scratch.Child(memory, group, "map_base") : 0;
             }
-            auto alpha = fade ? memory.Read(fade + 0x134) : std::optional<U32>{};
+            auto alpha = fade ? memory.Read(fade + PaneField::Alpha) : std::optional<U32>{};
             if (alpha && prompt.icon && prompt.text && prompt.texture) {
                 const float a = std::bit_cast<float>(*alpha);
                 if (std::isfinite(a) && a >= 0 && a <= 1) {
@@ -185,7 +186,7 @@ struct Hook {
                 LayoutNamed(memory, description, "MessageWindow"))
                 Templates(memory, inventory, description);
             const U32 all = prompt.scratch.Child(memory, layout + 8, "all");
-            auto alpha = memory.Read((all ? all : layout + 8) + 0x134);
+            auto alpha = memory.Read((all ? all : layout + 8) + PaneField::Alpha);
             if (alpha && prompt.icon && prompt.text && prompt.texture) {
                 const float a = std::bit_cast<float>(*alpha);
                 if (std::isfinite(a) && a >= 0 && a <= 1) {

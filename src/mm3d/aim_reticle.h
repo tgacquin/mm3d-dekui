@@ -3,6 +3,7 @@
 
 #include <array>
 #include "mm3d/third_person_aim.h"
+#include "mm3d/guest_layout.h"
 
 namespace MM3D::AimReticle {
 
@@ -295,7 +296,7 @@ struct Sight {
 
     template <class Memory>
     bool MatchesProjectile(Memory& memory, U32 player, U32 held) const {
-        if (!Pointer(held) || memory.Read(held + 0x128) != player ||
+        if (!Pointer(held) || memory.Read(held + ActorField::Parent) != player ||
             (memory.Read(held).value_or(0) & 0xffffff) != 0x07000f ||
             memory.Read(held + 0x524) != 0x25818c)
             return false;
@@ -317,12 +318,12 @@ struct Sight {
     bool Sample(Memory& memory, U32 game, std::int64_t time_us) {
         if (!ThirdPersonAim::enabled.load() || !Pointer(game))
             return false;
-        const U32 player = memory.Read(game + 0x20dc).value_or(0);
+        const U32 player = memory.Read(game + PlayField::Player).value_or(0);
         if (!Pointer(player))
             return false;
         // Cache the human pointer for use across forms.
-        if (!ready.load() &&
-            (memory.Read(player + 0x1fc).value_or(0) >> 24) == ThirdPersonAim::HumanForm)
+        if (!ready.load() && (memory.Read(player + LinkField::ItemAndForm).value_or(0) >>
+                              LinkField::FormShift) == LinkForm::Human)
             LoadArt(memory, game);
         const auto current = ThirdPersonAim::Current(memory, game, player, AimUse::Reticle);
         if (aim != current)
@@ -330,12 +331,12 @@ struct Sight {
         aim = current;
         if (aim == AimState::None || aim == AimState::Hookshot || aim == AimState::ThrowingFins)
             return false;
-        const U32 camera = memory.Read(0x656b5c).value_or(0);
-        if (camera != game + 0x1f8 || memory.Read(camera + 8) != 400 ||
+        const U32 camera = memory.Read(GuestAddress::ViewPointer).value_or(0);
+        if (camera != game + PlayField::View || memory.Read(camera + 8) != 400 ||
             memory.Read(camera + 16) != 240)
             return false;
-        const Vec eye = Position(memory, camera + 0x28),
-                  forward = Position(memory, camera + 0x34) - eye;
+        const Vec eye = Position(memory, camera + ViewField::Eye),
+                  forward = Position(memory, camera + ViewField::At) - eye;
         const float forward_length = forward.Length();
         if (!(forward_length > .01f && forward_length < 2000))
             return false;
@@ -345,22 +346,25 @@ struct Sight {
             Animate(aim == AimState::HoldingFins, RelaxedOffset, time_us);
             return true;
         }
-        const U32 held = memory.Read(player + ThirdPersonAim::HeldActor).value_or(~0u);
+        const U32 held = memory.Read(player + LinkField::HeldActor).value_or(~0u);
         if (!held) {
             Animate(false, RelaxedOffset, time_us);
             return true;
         }
-        if (memory.Read(player + 0x12c) != held || !MatchesProjectile(memory, player, held))
+        if (memory.Read(player + LinkField::ChildActor) != held ||
+            !MatchesProjectile(memory, player, held))
             return false;
         const Vec direction = forward * (1.f / forward_length);
-        const float player_depth = (Position(memory, player + 0x24) - eye).Dot(direction);
+        const float player_depth =
+            (Position(memory, player + LinkField::Position) - eye).Dot(direction);
         if (!(player_depth > -100 && player_depth < 2000))
             return false;
         // Bubbles live for 52 ticks and launch at up to 80 units/tick.
         // Use the range only to bound the ray. Charge and spread stay native.
         const bool bubble = aim == AimState::Bubble;
         // Only scene 0x36 doubles the normal arrow lifetime.
-        const bool extended_range = (memory.Read(game + 0x148).value_or(0) & 65535) == 0x36;
+        const bool extended_range =
+            (memory.Read(game + PlayField::SceneWord).value_or(0) & 65535) == 0x36;
         lifetime = bubble ? 52 : (extended_range ? 48 : 24);
         ray = {eye, direction, std::max(0.f, player_depth),
                player_depth + (bubble ? 80.f : 150.f) * (lifetime - 1)};
@@ -373,7 +377,7 @@ struct Sight {
                 std::isfinite(charge) ? std::clamp(charge / ready_charge, 0.f, 1.f) : 0.f;
             Animate(progress >= 1.f, DrawOffset(1.f - progress), time_us);
         } else {
-            const U32 draw_timer = memory.Read(player + 0x11e2c).value_or(0) & 0xffff;
+            const U32 draw_timer = memory.Read(player + LinkField::DrawTimerWord).value_or(0) & 0xffff;
             Animate(draw_timer == 15, BracketOffset(draw_timer), time_us);
         }
         projectile = held;

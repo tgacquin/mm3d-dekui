@@ -3,6 +3,7 @@
 
 #include "mm3d/notebook_scroll.h"
 #include "mm3d/pause_icon_focus.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::ScheduleRows {
 
@@ -57,10 +58,10 @@ inline float VisibleFraction(float start, float height, const std::array<float, 
 // row may only have a pixel on screen while much of the row is still visible.
 template <class Memory>
 float PaneVisibility(Memory& memory, U32 pane, const std::array<float, 2>& bounds) {
-    const U32 rect = memory.Read(pane + 0x28).value_or(0);
+    const U32 rect = memory.Read(pane + PaneField::Geometry).value_or(0);
     const auto read = [&](U32 at) { return std::bit_cast<float>(memory.Read(at).value_or(0)); };
-    const float sy = read(pane + 0xf4), height = sy * read(rect + 0x24);
-    const float start = read(pane + 0xfc) + sy * read(rect + 0x18);
+    const float sy = read(pane + PaneField::YY), height = sy * read(rect + RectField::Height);
+    const float start = read(pane + PaneField::TranslateY) + sy * read(rect + RectField::Y);
     return height && std::isfinite(start + height)
                ? VisibleFraction(std::min(start, start + height), std::abs(height), bounds)
                : 1.f;
@@ -71,35 +72,37 @@ float PaneVisibility(Memory& memory, U32 pane, const std::array<float, 2>& bound
 template <class Memory>
 void ClipScrollPane(Memory& memory, U32 pane, float top, float bottom,
                     std::vector<Hook::Write>& writes) {
-    const U32 geo = memory.Read(pane + 0x28).value_or(0);
+    const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
     if (!geo)
         return;
     const auto read = [&](U32 at) {
         return std::bit_cast<float>(memory.Read(at).value_or(0x7fc00000));
     };
-    const float sy = read(pane + 0xf4), y = read(geo + 0x18), h = read(geo + 0x24);
-    const float start = read(pane + 0xfc) + sy * y, end = start + sy * h;
+    const float sy = read(pane + PaneField::YY), y = read(geo + RectField::Y),
+                h = read(geo + RectField::Height);
+    const float start = read(pane + PaneField::TranslateY) + sy * y, end = start + sy * h;
     if (!std::isfinite(start) || !std::isfinite(end) || end == start)
         return;
     const float lo = std::max(top, std::min(start, end)),
                 hi = std::min(bottom, std::max(start, end));
     NativeInventory::Hook helper;
     if (hi <= lo) {
-        if (auto flags = memory.Read(pane + 0xd4))
-            helper.Stage(memory, writes, pane + 0xd4, *flags & ~1u);
+        if (auto flags = memory.Read(pane + PaneField::Flags))
+            helper.Stage(memory, writes, pane + PaneField::Flags, *flags & ~PaneField::Visible);
         return;
     }
     if (hi - lo >= std::abs(end - start))
         return;
     const float first = end > start ? lo : hi, ratio = (hi - lo) / std::abs(end - start);
-    helper.Stage(memory, writes, pane + 0xf4, std::bit_cast<U32>(sy * ratio));
-    helper.Stage(memory, writes, pane + 0xfc, std::bit_cast<U32>(first - sy * ratio * y));
+    helper.Stage(memory, writes, pane + PaneField::YY, std::bit_cast<U32>(sy * ratio));
+    helper.Stage(memory, writes, pane + PaneField::TranslateY,
+                 std::bit_cast<U32>(first - sy * ratio * y));
     const auto type = memory.Read(geo + 4).value_or(0) & 65535;
     if (type != 6 && type != 7)
         return;
     const float v = read(geo + 0x2c), dv = read(geo + 0x34),
                 fraction = (first - start) / (end - start);
-    for (U32 row : {0x110u, 0x11cu}) {
+    for (U32 row : {PaneField::UvTransform, PaneField::UvSecondRow}) {
         const float basis = read(pane + row + 4), translation = read(pane + row + 8);
         if (!std::isfinite(v + dv + basis + translation))
             continue;
@@ -178,8 +181,10 @@ struct ScheduleScroll : NotebookRows::EventScroll {
                 continue;
             LeavingRow row{index,
                            {},
-                           {read(layout + 8 + 0xec), read(slot + 0xfc), read(layout + 8 + 0xe0),
-                            read(layout + 8 + 0xf4)}};
+                           {read(layout + PaneField::RootOffset + PaneField::TranslateX),
+                            read(slot + PaneField::TranslateY),
+                            read(layout + PaneField::RootOffset + PaneField::XX),
+                            read(layout + PaneField::RootOffset + PaneField::YY)}};
             // Reverse native submission draws the seal and New badge above the timeline.
             const U32 badge = memory.Read(owner + 0x550 + 4 * rank).value_or(0),
                       seal = memory.Read(owner + 0x570 + 4 * rank).value_or(0);
@@ -201,8 +206,8 @@ struct ScheduleScroll : NotebookRows::EventScroll {
         const auto read = [&](U32 off) {
             return std::bit_cast<float>(memory.Read(window.layout + 8 + off).value_or(0));
         };
-        const float sx = read(0xe0), sy = read(0xf4), pitch = RowPitch * sy,
-                    top = read(0xfc) + FirstRowY * sy;
+        const float sx = read(PaneField::XX), sy = read(PaneField::YY), pitch = RowPitch * sy,
+                    top = read(PaneField::TranslateY) + FirstRowY * sy;
         const auto bounds = DrawBounds(top, pitch, window.first, window.selection, focus, true);
         for (const auto& row : leaving) {
             const float grow = focus.Height(row.index, window.selection);
@@ -214,7 +219,7 @@ struct ScheduleScroll : NotebookRows::EventScroll {
                 continue;
             const float xscale = sx / row.basis[2], yscale = sy * (1 + grow) / row.basis[3];
             const U32 ghost = row.art.Draw(memory, frame, root, frame.sp ? root : sp,
-                                           read(0xec) - row.basis[0] * xscale,
+                                           read(PaneField::TranslateX) - row.basis[0] * xscale,
                                            y - row.basis[1] * yscale, xscale, yscale, 1.f);
             if (ghost == root)
                 continue;
@@ -222,29 +227,31 @@ struct ScheduleScroll : NotebookRows::EventScroll {
             std::vector<NativeInventory::Hook::Write> clip;
             // The snapshot has flattened the native groups. Its character art
             // occupies the portrait column to the left of day one's X=43.
-            const float portrait_x = read(0xec) + 21.f * sx, day_x = read(0xec) + 43.f * sx;
+            const float portrait_x = read(PaneField::TranslateX) + 21.f * sx,
+                        day_x = read(PaneField::TranslateX) + 43.f * sx;
             NativeInventory::Hook helper;
             for (unsigned i = 0; i < row.art.panes.size(); ++i) {
                 const U32 pane = memory.Read(list + 4 + i * 4).value_or(0);
-                const U32 rect = memory.Read(pane + 0x28).value_or(0);
+                const U32 rect = memory.Read(pane + PaneField::Geometry).value_or(0);
                 const auto value = [&](U32 at) {
                     return std::bit_cast<float>(memory.Read(at).value_or(0));
                 };
-                const float x = value(pane + 0xec), xx = value(pane + 0xe0),
-                            xy = value(pane + 0xe4);
-                const float cx = x + xx * (value(rect + 0x14) + .5f * value(rect + 0x20)) +
-                                 xy * (value(rect + 0x18) + .5f * value(rect + 0x24));
+                const float x = value(pane + PaneField::TranslateX), xx = value(pane + PaneField::XX),
+                            xy = value(pane + PaneField::XY);
+                const float cx =
+                    x + xx * (value(rect + RectField::X) + .5f * value(rect + RectField::Width)) +
+                    xy * (value(rect + RectField::Y) + .5f * value(rect + RectField::Height));
                 if (cx < day_x) {
-                    helper.Stage(memory, clip, pane + 0x134,
-                                 std::bit_cast<U32>(
-                                     value(pane + 0x134) *
-                                     std::min(visibility, PaneVisibility(memory, pane, bounds))));
+                    helper.Stage(
+                        memory, clip, pane + PaneField::Alpha,
+                        std::bit_cast<U32>(value(pane + PaneField::Alpha) *
+                                           std::min(visibility, PaneVisibility(memory, pane, bounds))));
                     if (grow) {
                         for (U32 j = 0; j < 3; ++j)
                             helper.Stage(
-                                memory, clip, pane + 0xe0 + 4 * j,
-                                std::bit_cast<U32>(value(pane + 0xe0 + 4 * j) * (1 + grow)));
-                        helper.Stage(memory, clip, pane + 0xec,
+                                memory, clip, pane + PaneField::XX + 4 * j,
+                                std::bit_cast<U32>(value(pane + PaneField::XX + 4 * j) * (1 + grow)));
+                        helper.Stage(memory, clip, pane + PaneField::TranslateX,
                                      std::bit_cast<U32>(x + grow * (x - portrait_x)));
                     }
                 }

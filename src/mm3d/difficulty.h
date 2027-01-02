@@ -4,6 +4,7 @@
 #include "mm3d/curiosity_shop.h"
 #include "mm3d/enemy_rewards.h"
 #include "mm3d/magic_consumption.h"
+#include "mm3d/sword_damage.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <optional>
 #include <random>
+#include "mm3d/guest_layout.h"
 
 namespace MM3D::Difficulty {
 
@@ -19,7 +21,7 @@ using U32 = std::uint32_t;
 inline std::atomic<int> damage_multiplier{1};
 inline std::atomic<int> boss_damage_multiplier{0}; // 0 follows Damage taken.
 inline std::atomic<bool> weaker_enhanced_defense{false};
-inline std::atomic<bool> quick_spin_uses_magic{false};
+inline std::atomic<int> quick_spin_magic_units{0};
 // Drop rates count successful outcomes out of ten.
 inline std::atomic<int> heart_drop_rate{10};
 inline std::atomic<int> rupee_drop_rate{10};
@@ -122,14 +124,15 @@ constexpr std::array<std::array<U32, 2>, 34> QuickSpinCode{{
 
 // Replay ORR r0, r0, r7. The actor handles payment and the unpowered
 // fallback. Sword beams have a separate magic request after spawning.
-constexpr U32 SpinParameters(U32 sword, U32 packed_cost, bool sword_beam, bool enabled) {
-    constexpr U32 charged_spin_cost = 2u << 8;
-    if (enabled && !sword_beam && packed_cost == 0)
-        packed_cost = charged_spin_cost;
+constexpr U32 SpinParameters(U32 sword, U32 packed_cost, bool sword_beam, int quick_spin_units) {
+    if (!sword_beam && packed_cost == 0)
+        packed_cost = static_cast<U32>(quick_spin_units) << 8;
     return sword | packed_cost;
 }
 
 inline U32 Instruction(U32 pc, U32 word) {
+    if (const auto next = SwordDamage::Instruction(pc, word); next != word)
+        return next;
     if (const auto next = MagicConsumption::Instruction(pc, word); next != word)
         return next;
     if (const auto next = CuriosityShop::Instruction(pc, word); next != word)
@@ -173,7 +176,7 @@ bool CodeMatches(Memory& memory, U32 pc) {
     if (pc == OriginalPC - DefenseCheckDistance || pc == RestorationPC - DefenseCheckDistance)
         pc += DefenseCheckDistance;
     if (pc != OriginalPC && pc != RestorationPC)
-        return MagicConsumption::CodeMatches(memory, pc);
+        return SwordDamage::CodeMatches(memory, pc) || MagicConsumption::CodeMatches(memory, pc);
     for (unsigned i = 0; i < HealthCode.size(); ++i)
         if (memory.Read(pc - 0x38 + 4 * i) != std::optional<U32>(HealthCode[i]))
             return false;
@@ -263,7 +266,7 @@ struct ScriptedHit {
         if (!BossAttack(memory, source) && regs[14] != FallingBlocksCall + 4)
             return;
         game = play;
-        player = memory.Read(play + 0x20dc).value_or(0);
+        player = memory.Read(play + PlayField::Player).value_or(0);
         request = (regs[2] << 16) | 0x300 | (regs[3] & 255); // yaw, reaction type, damage
         frame = now;
     }

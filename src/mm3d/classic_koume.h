@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iterator>
 #include "mm3d/guest_addresses.h"
+#include "mm3d/guest_layout.h"
 #include "mm3d/reward_history.h"
 
 namespace MM3D::ClassicKoume {
@@ -102,7 +103,7 @@ bool SwapOffer(Memory& memory, const RewardHistory& history, U32 slot) {
 
 template <class Memory>
 bool BigPoeChest(Memory& memory, U32 actor, U32 play) {
-    return memory.Read16(play + 0x148) == 0x30 && memory.Read8(play + 0xc260) == 0 &&
+    return memory.Read16(play + PlayField::SceneWord) == 0x30 && memory.Read8(play + 0xc260) == 0 &&
            memory.Read16(actor + 0x1c) == 0xb190;
 }
 

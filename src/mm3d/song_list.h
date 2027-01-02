@@ -9,6 +9,7 @@
 #include "mm3d/song_header.h"
 #include "mm3d/song_panel.h"
 #include "mm3d/ocarina_input.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::SongList {
 
@@ -189,7 +190,8 @@ struct Hook {
 
     template <class Memory>
     U32 Child(Memory& memory, U32 node, const char* name) {
-        auto list = memory.Read(node + 0x14), n = memory.Read(node + 0x18);
+        auto list = memory.Read(node + PaneField::Children),
+             n = memory.Read(node + PaneField::ChildCount);
         if (!list || !n || *n > 256 || !Pointer(*list, *n * 4))
             return 0;
         for (unsigned i = 0; i < *n; ++i) {
@@ -202,8 +204,8 @@ struct Hook {
 
     template <class Memory>
     bool Hide(Memory& memory, U32 node, std::vector<Write>& w) {
-        auto f = memory.Read(node + 0xd4);
-        return f && helper.Stage(memory, w, node + 0xd4, *f & ~1u);
+        auto f = memory.Read(node + PaneField::Flags);
+        return f && helper.Stage(memory, w, node + PaneField::Flags, *f & ~1u);
     }
 
     template <class Memory>
@@ -211,7 +213,8 @@ struct Hook {
               bool geometry = false) {
         auto a = Anchor(slot);
         std::vector<U32> seen;
-        auto wx = memory.Read(node + 0xec), wy = memory.Read(node + 0xfc);
+        auto wx = memory.Read(node + PaneField::TranslateX),
+             wy = memory.Read(node + PaneField::TranslateY);
         if (!wx || !wy)
             return false;
         // Button geometry uses absolute coordinates; anchor widgets use local
@@ -230,17 +233,17 @@ struct Hook {
         const float tint = 1.f - std::clamp(layout_pose.stone_darkness, 0.f, 1.f);
         if (geometry && tint < 1)
             for (U32 n : seen) {
-                const auto geo = memory.Read(n + 0x28);
+                const auto geo = memory.Read(n + PaneField::Geometry);
                 if (!geo || !*geo)
                     continue;
                 for (unsigned c = 0; c < 3; ++c) {
-                    const auto value = memory.Read(n + 0x128 + c * 4);
+                    const auto value = memory.Read(n + PaneField::Red + c * 4);
                     if (!value)
                         return false;
                     const float color = std::bit_cast<float>(*value);
                     if (!std::isfinite(color))
                         return false;
-                    if (!helper.Stage(memory, w, n + 0x128 + c * 4,
+                    if (!helper.Stage(memory, w, n + PaneField::Red + c * 4,
                                       std::bit_cast<U32>(color * tint)))
                         return false;
                 }
@@ -302,10 +305,10 @@ struct Hook {
                 continue;
             }
             if (slot < 0) { // Locked-song artwork is a direct sibling of the buttons.
-                auto geo = memory.Read(*node + 0x28);
+                auto geo = memory.Read(*node + PaneField::Geometry);
                 if (!geo || !Pointer(*geo, 0x28))
                     return false;
-                auto px = memory.Read(*geo + 0x14), py = memory.Read(*geo + 0x18);
+                auto px = memory.Read(*geo + RectField::X), py = memory.Read(*geo + RectField::Y);
                 if (!px || !py)
                     return false;
                 float gx = std::bit_cast<float>(*px), gy = std::bit_cast<float>(*py);
@@ -354,7 +357,7 @@ struct Hook {
         auto context = memory.Read(GuestAddress::UiContextPointer);
         if (!context || !Pointer(*context, 0x170))
             return;
-        auto game = memory.Read(*context + 0x16c);
+        auto game = memory.Read(*context + UiField::Game);
         if (!game || !Pointer(*game, 0xccb0))
             return;
         auto active = memory.Read(*game + 0xccac);
@@ -392,8 +395,10 @@ struct Hook {
                 {width / 160, 0, 0, bar_height / 240, b.x - width, bottom ? 240 - bar_height : 0}))
             return false;
         // Match the native bar color (1/255,0,1/255) and animated opacity.
-        for (U32 offset : {0x128u, 0x12cu, 0x130u, 0x134u}) {
-            float v = offset == 0x134 ? bar_alpha : offset == 0x12c ? 0.f : 1.f / 255;
+        for (U32 offset : {PaneField::Red, PaneField::Green, PaneField::Blue, PaneField::Alpha}) {
+            float v = offset == PaneField::Alpha   ? bar_alpha
+                      : offset == PaneField::Green ? 0.f
+                                                   : 1.f / 255;
             if (!helper.Stage(memory, writes, right + offset, std::bit_cast<U32>(v)))
                 return false;
         }
@@ -478,7 +483,7 @@ struct Hook {
             panel = 0;
             return;
         }
-        if (to[15].size() + 1 + cursors.size() > 32 || bt[0].size() + 4 > 32) {
+        if (to[DrawQueue::LastPriority].size() + 1 + cursors.size() > 32 || bt[0].size() + 4 > 32) {
             panel = 0;
             return;
         }
@@ -489,9 +494,9 @@ struct Hook {
             }
         helper.ConfigureBrownShadow(memory, background, 32 - bt[0].size() - 4, shadow_width.load(),
                                     shadow_opacity.load());
-        to[15].push_back(panel);
+        to[DrawQueue::LastPriority].push_back(panel);
         for (U32 c : cursors) {
-            to[15].push_back(c);
+            to[DrawQueue::LastPriority].push_back(c);
             for (auto& bucket : from)
                 std::erase(bucket, c);
         }
@@ -504,7 +509,7 @@ struct Hook {
                                   std::pair{*bgfrom, &bf}, std::pair{*bgto, &bt}}) {
             for (unsigned p = 0; p < 16; ++p)
                 for (unsigned i = 0; i < (*buckets)[p].size(); ++i)
-                    if (!memory.Read(q + 4 + p * 0x80 + i * 4)) {
+                    if (!memory.Read(DrawQueue::Entry(q, p, i))) {
                         panel = 0;
                         return;
                     }
@@ -515,11 +520,11 @@ struct Hook {
             for (unsigned p = 0; p < 16; ++p) {
                 auto& bucket = (*buckets)[p];
                 for (unsigned i = 0; i < bucket.size(); ++i)
-                    memory.Write(q + 4 + p * 0x80 + i * 4, bucket[i]);
-                memory.Write(q + 0x804 + p * 4, bucket.size());
+                    memory.Write(DrawQueue::Entry(q, p, i), bucket[i]);
+                memory.Write(DrawQueue::Count(q, p), bucket.size());
                 total += bucket.size();
             }
-            memory.Write(q + 0x844, total);
+            memory.Write(q + DrawQueue::Total, total);
         }
     }
 
@@ -554,7 +559,8 @@ struct Hook {
             }
         } else if (pass == 3 &&
                    std::find(cursors.begin(), cursors.end(), layout) != cursors.end()) {
-            auto px = memory.Read(layout + 8 + 0xec), py = memory.Read(layout + 8 + 0xfc);
+            auto px = memory.Read(layout + PaneField::RootOffset + PaneField::TranslateX),
+                 py = memory.Read(layout + PaneField::RootOffset + PaneField::TranslateY);
             if (!px || !py)
                 return;
             float cx = std::bit_cast<float>(*px), cy = std::bit_cast<float>(*py), distance = 1e30f;
@@ -588,7 +594,7 @@ struct Hook {
     U32 ShadowRoot(Memory& memory, U32 layout, U32 sp) {
         shadow_scratch.frames.emplace_back();
         auto& frame = shadow_scratch.frames.back();
-        const U32 root = layout + 8;
+        const U32 root = layout + PaneField::RootOffset;
         if (pass != 3 || !panel || layout != panel)
             return root;
         const U32 all = Child(memory, root, "all"), music = Child(memory, all, "btn_music_g");
@@ -604,12 +610,13 @@ struct Hook {
                 source = n;
                 break;
             }
-        auto geometry = memory.Read(source + 0x28), alpha = memory.Read(music + 0x134),
-             flags = memory.Read(music + 0xd4);
+        auto geometry = memory.Read(source + PaneField::Geometry),
+             alpha = memory.Read(music + PaneField::Alpha),
+             flags = memory.Read(music + PaneField::Flags);
         if (!source || !geometry || !alpha || !flags || !(*flags & 1))
             return root;
-        auto type = memory.Read(*geometry + 4), px = memory.Read(*geometry + 0x14),
-             py = memory.Read(*geometry + 0x18);
+        auto type = memory.Read(*geometry + 4), px = memory.Read(*geometry + RectField::X),
+             py = memory.Read(*geometry + RectField::Y);
         if (!type || (*type & 65535) != 6 || !px || !py)
             return root;
         const float opacity = std::bit_cast<float>(*alpha);
@@ -622,7 +629,8 @@ struct Hook {
         std::array<float, 13> stone_alpha{};
         for (unsigned i = 0; i < Names.size(); ++i) {
             const U32 button = Child(memory, music, Names[i]);
-            auto visible = memory.Read(button + 0xd4), a = memory.Read(button + 0x134);
+            auto visible = memory.Read(button + PaneField::Flags),
+                 a = memory.Read(button + PaneField::Alpha);
             if (!button || !visible || !(*visible & 1) || !a)
                 continue;
             const float value = std::bit_cast<float>(*a);
@@ -651,42 +659,43 @@ struct Hook {
             }
             return true;
         };
-        if (!copy(0, root, 0x140))
+        if (!copy(0, root, PaneField::Size))
             return root;
-        put(0x14, base + 0x140);
-        put(0x18, 1);
-        put(0x20, 0);
-        put(0x24, 0xffff);
-        put(0x28, 0);
-        put(0x140, root);
+        put(PaneField::Children, base + PaneField::Size);
+        put(PaneField::ChildCount, 1);
+        put(PaneField::ChildLayout, 0);
+        put(PaneField::ChildGroup, 0xffff);
+        put(PaneField::Geometry, 0);
+        put(PaneField::Size, root);
         unsigned children = 1;
         for (unsigned layer = 0; layer < 3; ++layer)
             for (unsigned slot = 0; slot < 13; ++slot) {
                 if (stone_alpha[slot] <= 0 || (slot == 12 && !show_scarecrow))
                     continue;
                 const unsigned index = layer * 13 + slot;
-                const U32 node = 0x200 + index * 0x200, geo = node + 0x140;
-                if (!copy(node, source, 0x140) || !copy(geo, *geometry, 0x7c))
+                const U32 node = 0x200 + index * 0x200, geo = node + PaneField::Size;
+                if (!copy(node, source, PaneField::Size) || !copy(geo, *geometry, RectField::Size))
                     return root;
-                put(0x140 + children++ * 4, base + node);
-                put(node + 0x28, base + geo);
-                put(node + 0x14, 0);
-                put(node + 0x18, 0);
-                put(node + 0x20, 0);
-                put(node + 0x24, 0xffff);
-                put(node + 0xd4, 15);
+                put(PaneField::Size + children++ * 4, base + node);
+                put(node + PaneField::Geometry, base + geo);
+                put(node + PaneField::Children, 0);
+                put(node + PaneField::ChildCount, 0);
+                put(node + PaneField::ChildLayout, 0);
+                put(node + PaneField::ChildGroup, 0xffff);
+                put(node + PaneField::Flags, 15);
                 for (unsigned c = 0; c < 3; ++c)
-                    f(node + 0x128 + c * 4, 0);
-                f(node + 0x134, stone_alpha[slot] * (.32f - .09f * layer));
-                f(node + 0xe0, column.scale);
-                f(node + 0xe4, 0);
-                f(node + 0xf0, 0);
-                f(node + 0xf4, column.scale);
-                f(node + 0xec,
+                    f(node + PaneField::Red + c * 4, 0);
+                f(node + PaneField::Alpha, stone_alpha[slot] * (.32f - .09f * layer));
+                f(node + PaneField::XX, column.scale);
+                f(node + PaneField::XY, 0);
+                f(node + PaneField::YX, 0);
+                f(node + PaneField::YY, column.scale);
+                f(node + PaneField::TranslateX,
                   column.x + slide + (Column(slot) * column_gap + 2 - gx) * column.scale);
-                f(node + 0xfc, column.y + gap * Row(slot) + (4 + 2 * layer - gy) * column.scale);
+                f(node + PaneField::TranslateY,
+                  column.y + gap * Row(slot) + (4 + 2 * layer - gy) * column.scale);
             }
-        put(0x18, children);
+        put(PaneField::ChildCount, children);
         for (U32 i = 0; i < words.size(); ++i)
             frame.writes.push_back({base + 4 * i, *memory.Read(base + 4 * i), words[i]});
         for (auto w : frame.writes)
@@ -702,7 +711,8 @@ struct Hook {
             return content;
         }
         const auto all = Child(memory, panel + 8, "all"), music = Child(memory, all, "btn_music_g");
-        const auto alpha = memory.Read(music + 0x134), flags = memory.Read(music + 0xd4);
+        const auto alpha = memory.Read(music + PaneField::Alpha),
+                   flags = memory.Read(music + PaneField::Flags);
         const float left = layout_pose.panel_left, right = layout_pose.panel_right;
         return backdrop.Root(memory, layout, content, sp, left + slide, bar_height, right - left,
                              240.f - 2 * bar_height,
@@ -718,7 +728,8 @@ struct Hook {
             return content;
         }
         const U32 all = Child(memory, panel + 8, "all"), music = Child(memory, all, "btn_music_g");
-        const auto alpha = memory.Read(music + 0x134), flags = memory.Read(music + 0xd4);
+        const auto alpha = memory.Read(music + PaneField::Alpha),
+                   flags = memory.Read(music + PaneField::Flags);
         const float scale = layout_pose.banner.scale;
         return header.Root(memory, layout, content, sp, layout_pose.banner.x + slide,
                            layout_pose.banner.y, layout_pose.banner_width * scale,

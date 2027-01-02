@@ -20,6 +20,7 @@
 #include "mm3d/settings.h"
 #include "mm3d/classic_boss_warps.h"
 #include "mm3d/restoration_presets.h"
+#include "mm3d/difficulty_presets.h"
 #include "mm3d/hud_preset.h"
 #include "mm3d/layout_units.h"
 #include "mm3d/game_folder.h"
@@ -33,6 +34,103 @@
 static void Require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
+
+static void DifficultyPresetChecks() {
+    namespace P = MM3D::DifficultyPresets;
+    const auto& [defaults, hero, plus] = P::Choices;
+    MM3D::Settings profile;
+    Require(P::Current(profile.difficulty) == &defaults, "fresh difficulty is Default");
+    Require(std::string_view(defaults.name) == "Default", "Default is the difficulty reset");
+    for (bool gilded : {false, true}) {
+        for (bool fairy : {false, true}) {
+            profile.difficulty.weaker_gilded_sword = gilded;
+            profile.difficulty.weaker_great_fairy_sword = fairy;
+            MM3D::Settings loaded;
+            Require(loaded.Load(profile.Values()) && loaded.difficulty == profile.difficulty,
+                    "sword damage choices persist independently");
+            Require(P::Current(loaded.difficulty) == (gilded || fairy ? nullptr : &defaults),
+                    "sword damage changes show Custom");
+        }
+    }
+    auto expected = defaults.settings;
+    expected.damage_multiplier = 2;
+    expected.heart_drop_rate = 0;
+    Require(hero.settings == expected, "Hero changes only damage and heart drops");
+
+    const auto& h = plus.settings;
+    Require(h.damage_multiplier == 4 && h.boss_damage_multiplier == 0 && h.weaker_enhanced_defense &&
+            h.quick_spin_magic_units == 4 && h.magic_consumption_multiplier == 1.25f &&
+            h.red_potion_hearts == 5 && h.blue_potion_hearts == 5 && h.bottled_fairy_hearts == 1 &&
+            h.temple_fairy_hearts == 1 && h.disable_fairy_drops && h.heart_drop_rate == 0 &&
+            h.ammo_drop_rate == 10 && h.magic_drop_rate == 10, "Hero+ combat and healing");
+    Require(h.rupee_drop_rate == 3 && h.special_rupee_drop_rate == 2 && h.limit_repeat_chest_rupees &&
+            h.reduce_curiosity_payouts && h.reduce_light_arrow_rewards && h.lose_rupees_on_death &&
+            h.double_prices && h.price_multiplier == 2, "Hero+ economy");
+    const auto games = h.harder_minigames.Active();
+    Require(games.deku_playground && games.honey_darling && games.koume_targets &&
+            games.town_shooting_gallery && games.swamp_shooting_gallery && games.spirit_house &&
+            games.swordsman_school && games.doggy_racetrack && games.treasure_chest_shop && games.romani_ranch && games.fisherman && games.beaver_race,
+            "Hero+ enables every harder minigame");
+    expected = h;
+    expected.boss_damage_multiplier = 6;
+    expected.world_ends_on_death = expected.fast_time = true;
+    expected.red_potion_hearts = expected.blue_potion_hearts = 3;
+    expected.temple_fairy_hearts = 0;
+    expected.magic_drop_rate = expected.ammo_drop_rate = 5;
+    expected.special_rupee_drop_rate = 1;
+    profile.difficulty = expected;
+    MM3D::Settings restored;
+    Require(restored.Load(profile.Values()) && restored.difficulty == expected &&
+            !P::Current(restored.difficulty), "retired preset keeps its settings as Custom");
+
+    profile.classic_bank = profile.fast_target_recenter = true;
+    for (const auto& preset : P::Choices) {
+        Require(!preset.settings.weaker_gilded_sword && !preset.settings.weaker_great_fairy_sword,
+                "presets keep normal sword damage");
+        profile.difficulty = preset.settings;
+        MM3D::Settings loaded;
+        Require(loaded.Load(profile.Values()) && P::Current(loaded.difficulty) == &preset,
+                "difficulty preset recognized after reload");
+        loaded.difficulty.damage_multiplier = 7;
+        Require(!P::Current(loaded.difficulty), "manual difficulty shows Custom");
+        loaded.difficulty.damage_multiplier = preset.settings.damage_multiplier;
+        Require(P::Current(loaded.difficulty) == &preset, "matching settings restore preset label");
+    }
+    profile.difficulty = defaults.settings;
+    Require(profile.difficulty == MM3D::DifficultySettings{} && profile.classic_bank &&
+            profile.fast_target_recenter, "Default clears difficulty without changing other tabs");
+}
+
+static void BannerDarknessChecks() {
+    namespace H = MM3D::HudAdjustments;
+    MM3D::Settings profile;
+    QJsonObject legacy{{"version", 1}, {"banner_0_brightness", .64}, {"banner_1_brightness", .64},
+                       {"player_hud_banner_darkness", 0}};
+    const auto brightness = [&](unsigned i) {
+        return H::BannerBrightness(profile.player_hud.banner_darkness, profile.banners.parts[i].brightness);
+    };
+    Require(profile.Load(legacy) && brightness(0) == .6f && brightness(1) == .6f,
+            "both unchanged banners move to 40% darkness");
+    legacy["player_hud_banner_darkness"] = .5;
+    legacy["banner_1_brightness"] = .8;
+    Require(profile.Load(legacy) && std::abs(brightness(0) - .32f) < .0001f && brightness(1) == brightness(0),
+            "legacy location adjustment applies to both banners");
+    legacy = profile.Values();
+    legacy["player_hud_location_banner_darkness"] = 1.;
+    legacy["player_hud_time_banner_darkness"] = 0.;
+    Require(profile.Load(legacy) && brightness(0) == 1.f && brightness(1) == 1.f,
+            "explicit day/night zero takes precedence over old location darkness");
+    for (float darkness : {0.f, .4f, 1.f}) {
+        profile.player_hud.banner_darkness = darkness;
+        const auto values = profile.Values();
+        Require(values["player_hud_location_banner_darkness"] == values["player_hud_time_banner_darkness"] &&
+                profile.Load(values) && brightness(0) == 1.f - darkness && brightness(1) == brightness(0),
+                "both banners retain shared darkness");
+    }
+    H::Reset(profile.player_hud, true);
+    Require(brightness(0) == .6f && brightness(1) == .8f, "reset follows authored colors");
+}
+
 static void FileParticleColorChecks() {
     namespace F=MM3D::FileParticles;
     F::Settings settings;
@@ -256,6 +354,7 @@ static void HudPresetChecks() {
     source.player_hud.player.textbox_scale = .875f;
     source.player_hud.player.button_y[2] = 9;
     source.player_hud.magic_border_scale = .65f;
+    source.player_hud.banner_darkness = .75f;
     source.player_hud.time_banner_height = .7f;
     source.player_hud.time_banner_text_scale = 1.125f;
     source.player_hud.filtering = MM3D::HudSampling::Mode::Nearest;
@@ -286,6 +385,7 @@ static void HudPresetChecks() {
     Require(loaded.Load(profile) && target.LayoutOrigin() == origin, "HUD import keeps the reset reference");
     for (auto* s : {&target, &loaded}) {
         Require(s->player_hud.use_n64_clock && s->player_hud.player == source.player_hud.player && s->player_hud.magic_border_scale == .65f &&
+                s->player_hud.banner_darkness == source.player_hud.banner_darkness &&
                 s->player_hud.time_banner_height == .7f && s->player_hud.time_banner_text_scale == 1.125f &&
                 s->player_hud.filtering == source.player_hud.filtering && s->hd_text_scale == 1.5f &&
                 s->hd_text_types == source.hd_text_types && s->minimap_opacity == .25f &&
@@ -301,6 +401,9 @@ static void HudPresetChecks() {
     legacy_values.remove("n64_clock_y");
     legacy_values.remove("padding_all");
     legacy_values.remove("n64_carrots_y");
+    legacy_values.remove("location_banner_darkness");
+    legacy_values.remove("time_banner_darkness");
+    legacy_values.insert("banner_darkness", .5);
     legacy_values.remove("time_banner_height");
     legacy_values.remove("time_banner_text_scale");
     legacy_values.remove("use_n64_clock");
@@ -313,6 +416,7 @@ static void HudPresetChecks() {
     Require(P::Import(target, legacy_file.fileName(), profile).isEmpty() &&
             target.player_hud.player.padding_all == 0 &&
             target.player_hud.player.n64_carrots_y == 0 &&
+            std::abs(target.player_hud.banner_darkness - .7f) < .0001f &&
             target.player_hud.time_banner_height == 1 && target.player_hud.time_banner_text_scale == 1 &&
             target.player_hud.use_n64_clock && target.player_hud.player.n64_clock == H::Pose{0,0,1.125f},
             "older HUD presets keep the previous clock size for both displays");
@@ -427,8 +531,10 @@ int main(int argc, char** argv) {
             {
                 MM3D::Settings custom;
                 custom.classic_deku_palace = true;
+                custom.classic_deku_shrine = true;
                 custom.project_restoration[PR::Deku] = false;
                 const auto expected = custom.Values();
+                custom.restoration_save_prompt = false;
                 custom.disable_bomber_approach = true;
                 custom.free_aim = custom.fast_target_recenter = true;
                 custom.disable_aim_lock_on = false;
@@ -437,9 +543,13 @@ int main(int argc, char** argv) {
                     custom.project_restoration[option] = false;
                 P::ResetQol(custom);
                 Require(custom.Values() == expected, "QOL reset restores Bomber approaches and preserves Restoration options");
+                custom.classic_saving = true;
+                custom.restoration_save_prompt = false;
                 custom.disable_bomber_rumors = true;
                 custom.disable_bomber_approach = true;
                 P::ResetQol(custom);
+                Require(custom.classic_saving && !custom.restoration_save_prompt,
+                        "QOL reset preserves the disabled rewind preference during Classic saving");
                 Require(custom.disable_bomber_rumors && custom.disable_bomber_approach,
                         "QOL reset preserves the approach preference while rumors are disabled");
             }
@@ -449,9 +559,13 @@ int main(int argc, char** argv) {
             for (unsigned bits = 0; bits < 32; ++bits) {
                 const bool stick = bits & 8;
                 choices.stick_click_controls = stick;
-                choices.harder_swordsman_school = stick;
-                choices.harder_doggy_racetrack = stick;
-                choices.harder_treasure_chest_shop = stick;
+                choices.difficulty.harder_minigames.enabled = stick;
+                choices.difficulty.harder_minigames.swordsman_school = stick;
+                choices.difficulty.harder_minigames.doggy_racetrack = stick;
+                choices.difficulty.harder_minigames.treasure_chest_shop = stick;
+                choices.difficulty.harder_minigames.romani_ranch = stick;
+                choices.difficulty.harder_minigames.fisherman = stick;
+                choices.difficulty.harder_minigames.beaver_race = stick;
                 P::Availability support{bool(bits & 1),bool(bits & 2),bool(bits & 4),bool(bits & 16)};
                 // Start with every Classic option active, including preferences left
                 // over from a language that supports more options than the current one.
@@ -495,6 +609,7 @@ int main(int argc, char** argv) {
                     Require(choices.classic_boss_warps == classic, "only Classic enables Classic Boss Warps");
                     Require(choices.classic_double_time == classic &&
                             choices.classic_deku_palace == classic &&
+                            choices.classic_deku_shrine == classic &&
                             choices.classic_well == classic &&
                             choices.classic_anju_kafei == classic &&
                             choices.classic_spider_house == classic &&
@@ -522,9 +637,12 @@ int main(int argc, char** argv) {
                     old_profile["project_restoration"] = old_options;
                     Require(loaded.Load(old_profile) && P::Current(loaded, support) == style &&
                             !loaded.Values().contains("classic_octoroks") &&
-                            loaded.harder_swordsman_school == stick &&
-                            loaded.harder_doggy_racetrack == stick &&
-                            loaded.harder_treasure_chest_shop == stick &&
+                            loaded.difficulty.harder_minigames.Active().swordsman_school == stick &&
+                            loaded.difficulty.harder_minigames.Active().doggy_racetrack == stick &&
+                            loaded.difficulty.harder_minigames.Active().treasure_chest_shop == stick &&
+                            loaded.difficulty.harder_minigames.Active().romani_ranch == stick &&
+                            loaded.difficulty.harder_minigames.Active().fisherman == stick &&
+                            loaded.difficulty.harder_minigames.Active().beaver_race == stick &&
                             !loaded.Values()["project_restoration"].toObject().contains("fast_transformations") &&
                             !loaded.Values()["project_restoration"].toObject().contains("swordsman_school") &&
                             !loaded.Values()["project_restoration"].toObject().contains("console_audio"),
@@ -565,6 +683,8 @@ int main(int argc, char** argv) {
         TextboxIndicatorChecks();
         FileSongChecks();
         HudPresetChecks();
+        DifficultyPresetChecks();
+        BannerDarknessChecks();
         FileParticleColorChecks();
         {
             // Exercise both a shipped layout and a user's existing absolute settings.
@@ -807,6 +927,11 @@ int main(int argc, char** argv) {
                     "F1 reset retains F2 layout");
             if(argc>1) {
                 MM3D::Settings shipped;Require(shipped.Load(QString::fromLocal8Bit(argv[1])),"shipped defaults load");
+                Require(MM3D::DifficultyPresets::Current(shipped.difficulty) == &MM3D::DifficultyPresets::Choices[0],
+                        "shipped defaults select Default");
+                for (unsigned i = 0; i < 2; ++i)
+                    Require(MM3D::HudAdjustments::BannerBrightness(shipped.player_hud.banner_darkness,
+                            shipped.banners.parts[i].brightness) == .6f, "shipped banners use 40% darkness");
                 QFile file(QString::fromLocal8Bit(argv[1]));
                 Require(file.open(QIODevice::ReadOnly), "open shipped editor settings");
                 const auto authored=QJsonDocument::fromJson(file.readAll()).object();
@@ -1522,95 +1647,135 @@ int main(int argc, char** argv) {
         Require(settings.game_camera_fov==65.f,"release camera zoom defaults to 65 degrees");
         Require(!settings.classic_saving&&!settings.classic_double_time&&
                 settings.sword_activate_owls&&!settings.disable_bomber_approach,"Restoration defaults");
-        Require(settings.damage_multiplier==1&&settings.heart_drop_rate==10&&settings.rupee_drop_rate==10&&
-                !settings.disable_fairy_drops&&settings.magic_drop_rate==10&&settings.ammo_drop_rate==10&&
-                !settings.lose_rupees_on_death&&!settings.world_ends_on_death&&!settings.advance_six_hours_on_death,"difficulty modifiers default off");
+        Require(settings.difficulty.damage_multiplier==1&&settings.difficulty.heart_drop_rate==10&&settings.difficulty.rupee_drop_rate==10&&
+                !settings.difficulty.disable_fairy_drops&&settings.difficulty.magic_drop_rate==10&&settings.difficulty.ammo_drop_rate==10&&
+                !settings.difficulty.lose_rupees_on_death && !settings.difficulty.world_ends_on_death && settings.difficulty.hours_lost_on_death == 0,
+                "difficulty modifiers default off");
+        {
+            MM3D::Settings penalty;
+            QJsonObject profile{{"version", 1}, {"advance_six_hours_on_death", false}};
+            Require(penalty.Load(profile) && penalty.difficulty.hours_lost_on_death == 0, "legacy penalty off");
+            profile["advance_six_hours_on_death"] = true;
+            Require(penalty.Load(profile) && penalty.difficulty.hours_lost_on_death == 6, "legacy penalty on");
+            for (int hours = -1; hours <= 7; ++hours) {
+                profile["hours_lost_on_death"] = hours;
+                Require(penalty.Load(profile) && penalty.difficulty.hours_lost_on_death == std::clamp(hours, 0, 6),
+                        "slider takes precedence over legacy penalty and stays in range");
+                const auto saved = penalty.Values();
+                Require(!saved.contains("advance_six_hours_on_death") &&
+                            saved["hours_lost_on_death"].toInt(-1) == std::clamp(hours, 0, 6),
+                        "save only the numeric death penalty");
+            }
+        }
         {
             MM3D::Settings drops;
             QJsonObject profile{{"version", 1}, {"disable_heart_drops", true}, {"disable_rupee_drops", false},
                                 {"disable_magic_drops", true}, {"disable_ammo_pickups", true}, {"disable_fairy_drops", true}};
-            Require(drops.Load(profile) && drops.heart_drop_rate == 0 && drops.rupee_drop_rate == 10 &&
-                    drops.magic_drop_rate == 0 && drops.ammo_drop_rate == 0 && drops.disable_fairy_drops,
+            Require(drops.Load(profile) && drops.difficulty.heart_drop_rate == 0 && drops.difficulty.rupee_drop_rate == 10 &&
+                    drops.difficulty.magic_drop_rate == 0 && drops.difficulty.ammo_drop_rate == 0 && drops.difficulty.disable_fairy_drops,
                     "legacy drop switches retain their effect");
             profile["heart_drop_rate"] = 7;
             profile["rupee_drop_rate"] = -4;
             profile["magic_drop_rate"] = 12;
             profile["ammo_drop_rate"] = 3;
-            Require(drops.Load(profile) && drops.heart_drop_rate == 7 && drops.rupee_drop_rate == 0 &&
-                    drops.magic_drop_rate == 10 && drops.ammo_drop_rate == 3,
+            Require(drops.Load(profile) && drops.difficulty.heart_drop_rate == 7 && drops.difficulty.rupee_drop_rate == 0 &&
+                    drops.difficulty.magic_drop_rate == 10 && drops.difficulty.ammo_drop_rate == 3,
                     "drop sliders override legacy switches and clamp to 0 through 10");
             MM3D::Settings restored;
-            Require(restored.Load(drops.Values()) && restored.heart_drop_rate == 7 && restored.rupee_drop_rate == 0 &&
-                    restored.magic_drop_rate == 10 && restored.ammo_drop_rate == 3 && restored.disable_fairy_drops,
+            Require(restored.Load(drops.Values()) && restored.difficulty.heart_drop_rate == 7 && restored.difficulty.rupee_drop_rate == 0 &&
+                    restored.difficulty.magic_drop_rate == 10 && restored.difficulty.ammo_drop_rate == 3 && restored.difficulty.disable_fairy_drops,
                     "drop rates and independent fairy toggle round trip");
         }
-        Require(settings.special_rupee_drop_rate == 10 && !settings.reduce_curiosity_payouts, "default special rewards and sale prices");
-        Require(!settings.reduce_light_arrow_rewards, "Light Arrow reward reduction defaults off");
-        Require(!settings.harder_deku_playground, "harder Deku Playground defaults off");
-        Require(!settings.harder_honey_darling, "harder Honey & Darling defaults off");
-        Require(!settings.harder_koume_targets, "harder Koume targets defaults off");
-        Require(!settings.harder_town_shooting_gallery, "harder Town Shooting Gallery defaults off");
-        Require(!settings.harder_swamp_shooting_gallery, "harder Swamp Shooting Gallery defaults off");
-        Require(!settings.harder_spirit_house, "harder Spirit House defaults off");
-        Require(!settings.harder_swordsman_school, "harder Swordsman's School defaults off");
-        Require(!settings.harder_doggy_racetrack, "harder Doggy Racetrack defaults off");
-        Require(!settings.harder_treasure_chest_shop, "harder Treasure Chest Shop defaults off");
-        Require(!settings.limit_repeat_chest_rupees && settings.boss_damage_multiplier == 0,
+        Require(settings.difficulty.special_rupee_drop_rate == 10 && !settings.difficulty.reduce_curiosity_payouts, "default special rewards and sale prices");
+        Require(!settings.difficulty.reduce_light_arrow_rewards, "Light Arrow reward reduction defaults off");
+        Require(!settings.difficulty.harder_minigames.enabled && !settings.difficulty.harder_minigames.AnySelected(),
+                "new profiles start with harder minigames off and unchecked");
+        {
+            MM3D::Settings profile;
+            auto& games = profile.difficulty.harder_minigames;
+            const QJsonObject legacy{{"version", 1}, {"harder_koume_targets", true},
+                                     {"harder_spirit_house", true}};
+            Require(profile.Load(legacy) && games.enabled && games.Active().koume_targets &&
+                        games.Active().spirit_house && !games.Active().deku_playground && !games.Active().romani_ranch &&
+                        !games.Active().fisherman && !games.Active().beaver_race,
+                    "older profiles retain only the harder minigames they selected");
+            games.SetEnabled(false);
+            Require(!games.Active().AnySelected() && games.koume_targets && games.spirit_house,
+                    "disabling the group pauses all rules without clearing the selection");
+            MM3D::Settings reopened;
+            auto& saved = reopened.difficulty.harder_minigames;
+            Require(reopened.Load(profile.Values()) && !saved.enabled && !saved.Active().AnySelected(),
+                    "a disabled group stays disabled after reloading");
+            saved.SetEnabled(true);
+            Require(saved.Active().koume_targets && saved.Active().spirit_house &&
+                        !saved.Active().deku_playground && !saved.Active().treasure_chest_shop &&
+                        !saved.Active().romani_ranch,
+                    "re-enabling restores a custom selection");
+            Require(profile.Load(QJsonObject{{"version", 1}, {"harder_koume_targets", false}}) &&
+                        !games.enabled && !games.AnySelected(),
+                    "legacy profiles with no harder games stay off");
+        }
+        Require(!settings.difficulty.limit_repeat_chest_rupees && settings.difficulty.boss_damage_multiplier == 0,
                 "default chests and inherited boss damage");
         {
-            MM3D::Settings difficulty;
-            Require(difficulty.Load(QJsonObject{{"version", 1}, {"damage_multiplier", 4}}) &&
-                    difficulty.temple_fairy_hearts == 3 &&
-                    difficulty.magic_consumption_multiplier == 1 &&
-                    difficulty.boss_damage_multiplier == 0 && !difficulty.limit_repeat_chest_rupees &&
-                    !difficulty.reduce_light_arrow_rewards,
+            MM3D::Settings profile;
+            Require(profile.Load(QJsonObject{{"version", 1}, {"damage_multiplier", 4}}) &&
+                    profile.difficulty.temple_fairy_hearts == 3 &&
+                    profile.difficulty.magic_consumption_multiplier == 1 &&
+                    profile.difficulty.boss_damage_multiplier == 0 && !profile.difficulty.limit_repeat_chest_rupees &&
+                    !profile.difficulty.reduce_light_arrow_rewards,
                     "existing difficulty profiles inherit damage and leave chests alone");
-            difficulty.limit_repeat_chest_rupees = true;
-            difficulty.special_rupee_drop_rate = 3;
-            difficulty.reduce_curiosity_payouts = true;
-            difficulty.reduce_light_arrow_rewards = true;
-            difficulty.harder_deku_playground = true;
-            difficulty.harder_honey_darling = true;
-            difficulty.harder_koume_targets = true;
-            difficulty.harder_town_shooting_gallery = true;
-            difficulty.harder_swamp_shooting_gallery = true;
-            difficulty.harder_spirit_house = true;
-            difficulty.harder_swordsman_school = true;
-            difficulty.harder_doggy_racetrack = true;
-            difficulty.harder_treasure_chest_shop = true;
-            difficulty.magic_consumption_multiplier = 1.75f;
-            difficulty.boss_damage_multiplier = 3;
-            difficulty.temple_fairy_hearts = 0;
+            profile.difficulty.limit_repeat_chest_rupees = true;
+            profile.difficulty.special_rupee_drop_rate = 3;
+            profile.difficulty.reduce_curiosity_payouts = true;
+            profile.difficulty.reduce_light_arrow_rewards = true;
+            profile.difficulty.harder_minigames.SetEnabled(true);
+            profile.difficulty.magic_consumption_multiplier = 1.75f;
+            profile.difficulty.boss_damage_multiplier = 3;
+            profile.difficulty.temple_fairy_hearts = 0;
             MM3D::Settings restored;
-            Require(restored.Load(difficulty.Values()) && restored.harder_deku_playground &&
-                    restored.harder_honey_darling &&
-                    restored.harder_koume_targets &&
-                    restored.harder_town_shooting_gallery &&
-                    restored.harder_swamp_shooting_gallery &&
-                    restored.harder_spirit_house &&
-                    restored.harder_swordsman_school &&
-                    restored.harder_doggy_racetrack &&
-                    restored.harder_treasure_chest_shop &&
-                    restored.magic_consumption_multiplier == 1.75f &&
-                    restored.boss_damage_multiplier == 3 &&
-                    restored.temple_fairy_hearts == 0 && restored.bottled_fairy_hearts == 10 &&
-                    restored.damage_multiplier == 4 && restored.limit_repeat_chest_rupees &&
-                    restored.special_rupee_drop_rate == 3 && restored.reduce_curiosity_payouts && restored.reduce_light_arrow_rewards,
+            Require(restored.Load(profile.Values()), "load difficulty settings");
+            const auto games = restored.difficulty.harder_minigames.Active();
+            Require(games.deku_playground && games.honey_darling && games.koume_targets &&
+                        games.town_shooting_gallery && games.swamp_shooting_gallery &&
+                        games.spirit_house && games.swordsman_school && games.doggy_racetrack &&
+                        games.treasure_chest_shop && games.romani_ranch && games.fisherman && games.beaver_race,
+                    "first enable selects all minigames and persists them");
+            Require(restored.difficulty.magic_consumption_multiplier == 1.75f &&
+                    restored.difficulty.boss_damage_multiplier == 3 &&
+                    restored.difficulty.temple_fairy_hearts == 0 && restored.difficulty.bottled_fairy_hearts == 10 &&
+                    restored.difficulty.damage_multiplier == 4 && restored.difficulty.limit_repeat_chest_rupees &&
+                    restored.difficulty.special_rupee_drop_rate == 3 && restored.difficulty.reduce_curiosity_payouts && restored.difficulty.reduce_light_arrow_rewards,
                     "difficulty settings round trip");
+            for (bool enabled : {false, true}) {
+                QJsonObject legacy{{"version", 1}, {"quick_spin_uses_magic", enabled}};
+                Require(restored.Load(legacy) && restored.difficulty.quick_spin_magic_units == (enabled ? 2 : 0),
+                        "legacy quick spin checkbox maps to Off or 1x");
+                for (int units = -1; units <= 9; ++units) {
+                    legacy.insert("quick_spin_magic_units", units);
+                    Require(restored.Load(legacy) &&
+                                restored.difficulty.quick_spin_magic_units == std::clamp(units, 0, 8),
+                            "quick spin slider takes priority and clamps to its range");
+                    const auto saved = restored.Values();
+                    Require(!saved.contains("quick_spin_uses_magic") &&
+                                saved.value("quick_spin_magic_units").toInt(-1) == std::clamp(units, 0, 8),
+                            "save only the numeric quick spin cost");
+                }
+            }
             for (int hearts : {-1, 1, 3, 20, 21}) {
                 Require(restored.Load(QJsonObject{{"version", 1}, {"temple_fairy_hearts", hearts}}) &&
-                            restored.temple_fairy_hearts == std::clamp(hearts, 0, 20),
+                            restored.difficulty.temple_fairy_hearts == std::clamp(hearts, 0, 20),
                         "temple fairy healing stays in range");
             }
             for (double value : {-1., 1., 1.25, 1.49, 1.50, 1.75, 2., 3., 5.}) {
                 const double expected = value == 1.49 ? 1.5 : std::clamp(value, 1., 2.);
                 Require(restored.Load(QJsonObject{{"version", 1}, {"magic_consumption_multiplier", value}}) &&
-                        restored.magic_consumption_multiplier == expected,
+                        restored.difficulty.magic_consumption_multiplier == expected,
                         "magic consumption snaps to quarter steps and clamps old profiles");
             }
         }
-        Require(!settings.stop_time_in_dungeons,"dungeon clock pause defaults off");
-        Require(!settings.fast_time,"fast time defaults off");
+        Require(!settings.difficulty.stop_time_in_dungeons,"dungeon clock pause defaults off");
+        Require(!settings.difficulty.fast_time,"fast time defaults off");
         Require(!settings.depth_of_field.enabled&&!settings.ambient_occlusion.enabled,"scene effects default off");
         {
             auto p=MM3D::CameraMidpoint::Identity();
@@ -1650,16 +1815,16 @@ int main(int argc, char** argv) {
         settings.player_hud.authored.magic_one_row_y=-3.5f;
         settings.player_hud.player.magic_two_row_y=7.25f;
         settings.player_hud.player.banner_y=24;
-        Require(!settings.double_prices&&settings.price_multiplier==2,"price difficulty defaults off with 2x selected");
-        settings.double_prices=true;settings.price_multiplier=3;
-        settings.advance_six_hours_on_death=true;
-        settings.stop_time_in_dungeons=true;
-        settings.fast_time=true;
+        Require(!settings.difficulty.double_prices&&settings.difficulty.price_multiplier==2,"price difficulty defaults off with 2x selected");
+        settings.difficulty.double_prices=true;settings.difficulty.price_multiplier=3;
+        settings.difficulty.hours_lost_on_death = 3;
+        settings.difficulty.stop_time_in_dungeons=true;
+        settings.difficulty.fast_time=true;
         settings.fast_target_recenter=true;
-        Require(!settings.weaker_enhanced_defense,"enhanced defense defaults native");
-        settings.weaker_enhanced_defense=true;
-        Require(!settings.quick_spin_uses_magic, "quick spins default to free");
-        settings.quick_spin_uses_magic = true;
+        Require(!settings.difficulty.weaker_enhanced_defense,"enhanced defense defaults native");
+        settings.difficulty.weaker_enhanced_defense=true;
+        Require(settings.difficulty.quick_spin_magic_units == 0, "quick spins default to free");
+        settings.difficulty.quick_spin_magic_units = 3;
         Require(settings.actor_draw_distance==1.f,"actor draw distance defaults native");
         settings.actor_draw_distance=3.f;
         Require(settings.prop_draw_distance==1.f,"bush distance defaults native");
@@ -1680,6 +1845,7 @@ int main(int argc, char** argv) {
         Require(!settings.classic_soaring,"classic Song of Soaring defaults off");
         Require(!settings.classic_tatl,"classic Tatl defaults off");
         Require(!settings.classic_deku_palace,"classic Deku Palace defaults off");
+        Require(!settings.classic_deku_shrine,"classic Deku Shrine defaults off");
         Require(!settings.classic_goron_elder,"classic Goron Elder defaults off");
         Require(!settings.classic_spider_house,"classic Oceanside Spider House defaults off");
         Require(settings.project_restoration == MM3D::ProjectRestoration::Defaults,
@@ -1699,6 +1865,7 @@ int main(int argc, char** argv) {
         settings.classic_soaring=true;
         settings.classic_tatl=true;
         settings.classic_deku_palace=true;
+        settings.classic_deku_shrine=true;
         settings.classic_goron_elder=true;
         settings.classic_spider_house=true;
         for (unsigned i = 0; i < MM3D::ProjectRestoration::Count; ++i)
@@ -1706,7 +1873,7 @@ int main(int argc, char** argv) {
         settings.classic_well=true;
         settings.classic_notebook_popups=true;
         settings.scale = 1.5;
-        Require(settings.player_hud.opacity==1.f&&settings.player_hud.banner_darkness==0.f,"HUD appearance defaults unchanged");
+        Require(settings.player_hud.opacity==1.f&&settings.player_hud.banner_darkness == MM3D::HudAdjustments::Options{}.banner_darkness,"HUD appearance defaults unchanged");
         settings.minimap_parchment={true,.7f,1.35f,.4f,-11.5f,3.25f,1.75f};
         settings.player_hud.opacity=.375f;settings.player_hud.banner_darkness=.625f;settings.minimap_opacity=0.f;
         Require(!settings.mute_music, "music audible by default");
@@ -1734,6 +1901,8 @@ int main(int argc, char** argv) {
         settings.game_camera_fov = 55.f;
         settings.live_submenu_header=true;settings.submenu_header.height=24;
         settings.inventory_menu.background_darkness=.6f;
+        settings.inventory_menu.background.y=75.5f;
+        settings.inventory_menu.background_y_offset=-8.25f;
         settings.inventory_menu.bar_header_shadow=false;
         settings.inventory_menu.bar_shadow_depth=6.5f;
         settings.inventory_menu.bar_shadow_opacity=.375f;
@@ -1870,10 +2039,10 @@ int main(int argc, char** argv) {
             loaded.mask_present.poses[MM3D::NativeItemPresent::Description].scale==.8f&&
             loaded.mask_present.help_pose.x==15&&loaded.mask_present.help_pose.y==210&&
             loaded.mask_present.help_pose.scale==.7f&&loaded.mask_present.help_spacing==9,"mask title, description and prompts persist independently");
-        Require(loaded.double_prices&&loaded.price_multiplier==3,"3x purchase prices persist");
-        Require(loaded.advance_six_hours_on_death,"six-hour death penalty persists");
-        Require(loaded.stop_time_in_dungeons,"dungeon clock pause persists");
-        Require(loaded.fast_time,"fast time persists");
+        Require(loaded.difficulty.double_prices&&loaded.difficulty.price_multiplier==3,"3x purchase prices persist");
+        Require(loaded.difficulty.hours_lost_on_death == 3, "custom time lost on death persists");
+        Require(loaded.difficulty.stop_time_in_dungeons,"dungeon clock pause persists");
+        Require(loaded.difficulty.fast_time,"fast time persists");
         Require(loaded.fast_target_recenter,"fast Z-target recenter persists");
         Require(loaded.classic_double_time,"classic Double Time persists");
         Require(loaded.classic_fairy_rewards,"classic fairy rewards persists");
@@ -1888,6 +2057,7 @@ int main(int argc, char** argv) {
         Require(loaded.classic_soaring,"classic Song of Soaring persists");
         Require(loaded.classic_tatl,"classic Tatl persists");
         Require(loaded.classic_deku_palace,"classic Deku Palace persists");
+        Require(loaded.classic_deku_shrine,"classic Deku Shrine persists");
         Require(loaded.classic_goron_elder,"classic Goron Elder persists");
         Require(loaded.classic_spider_house,"classic Oceanside Spider House persists");
         Require(loaded.project_restoration == settings.project_restoration,
@@ -1898,8 +2068,8 @@ int main(int argc, char** argv) {
         Require(loaded.song_list.panel_color==settings.song_list.panel_color&&loaded.song_list.panel_color_opacity==.75f,"song panel color persists");
         Require(loaded.prop_draw_distance==3.f,"bush distance persists");
         Require(loaded.actor_draw_distance==3.f,"actor draw distance persists");
-        Require(loaded.weaker_enhanced_defense,"weaker enhanced defense persists");
-        Require(loaded.quick_spin_uses_magic, "quick spin magic cost persists");
+        Require(loaded.difficulty.weaker_enhanced_defense,"weaker enhanced defense persists");
+        Require(loaded.difficulty.quick_spin_magic_units == 3, "quick spin magic cost persists");
         Require(loaded.player_hud.player.banner_y==24,"location banner offset persists");
         Require(loaded.player_hud.player.magic_width==1.75f,"magic width persists");
         Require(loaded.player_hud.authored.magic_one_row_y==-3.5f &&
@@ -1928,6 +2098,7 @@ int main(int argc, char** argv) {
                 loaded.camera_response.deceleration == .75f, "free-camera response persists independently");
         Require(loaded.live_submenu_header && loaded.submenu_header.height==24 &&
                 loaded.inventory_menu.background_darkness==.6f &&
+                loaded.inventory_menu.background.y==75.5f && loaded.inventory_menu.background_y_offset==-8.25f &&
                 !loaded.inventory_menu.bar_header_shadow && loaded.inventory_menu.bar_shadow_depth==6.5f &&
                 loaded.inventory_menu.bar_shadow_opacity==.375f &&
                 loaded.inventory_menu.bar_letters.x==3.5f && loaded.inventory_menu.bar_letters.y==-2 &&
@@ -1967,9 +2138,11 @@ int main(int argc, char** argv) {
         Require(loaded.song_list.panel_color_opacity==0.f,"legacy song panel color defaults off");
         Require(loaded.prop_draw_distance==1.f,"legacy bush distance defaults native");
         Require(loaded.actor_draw_distance==1.f,"legacy actor draw distance defaults native");
-        Require(!loaded.weaker_enhanced_defense,"legacy enhanced defense defaults native");
-        Require(!loaded.quick_spin_uses_magic, "legacy settings keep quick spins free");
-        Require(!loaded.double_prices&&loaded.price_multiplier==2,"legacy price defaults");
+        Require(!loaded.difficulty.weaker_enhanced_defense,"legacy enhanced defense defaults native");
+        Require(!loaded.difficulty.weaker_gilded_sword && !loaded.difficulty.weaker_great_fairy_sword,
+                "legacy settings keep normal sword damage");
+        Require(loaded.difficulty.quick_spin_magic_units == 0, "legacy settings keep quick spins free");
+        Require(!loaded.difficulty.double_prices&&loaded.difficulty.price_multiplier==2,"legacy price defaults");
         Require(!loaded.classic_double_time,"legacy restoration defaults off");
         Require(!loaded.classic_fairy_rewards,"legacy fairy rewards defaults off");
         Require(!loaded.classic_koume_rewards,"legacy Koume rewards defaults off");
@@ -1983,6 +2156,7 @@ int main(int argc, char** argv) {
         Require(!loaded.classic_soaring,"legacy Song of Soaring defaults off");
         Require(!loaded.classic_tatl,"legacy Tatl defaults off");
         Require(!loaded.classic_deku_palace,"legacy Deku Palace defaults off");
+        Require(!loaded.classic_deku_shrine,"legacy Deku Shrine defaults off");
         Require(!loaded.classic_goron_elder,"legacy Goron Elder defaults off");
         Require(!loaded.classic_spider_house,"legacy Oceanside Spider House defaults off");
         Require(loaded.project_restoration == MM3D::ProjectRestoration::Defaults,
@@ -1991,7 +2165,7 @@ int main(int argc, char** argv) {
         Require(!loaded.classic_notebook_popups,"legacy Notebook pop-ups defaults off");
         Require(loaded.player_hud.player.banner_y==0,"legacy banner offset defaults unchanged");
         Require(loaded.player_hud.player.magic_width==1.f,"legacy profile starts at the new width reference");
-        Require(loaded.player_hud.opacity==1.f&&loaded.player_hud.banner_darkness==0.f,"legacy HUD appearance defaults");
+        Require(loaded.player_hud.opacity==1.f&&loaded.player_hud.banner_darkness == MM3D::HudAdjustments::Options{}.banner_darkness,"legacy HUD appearance defaults");
         Require(loaded.fullscreen_draws.empty(),"legacy settings clear saved draw");
         Require(loaded.camera_zoom_out == 1.f, "legacy settings restore original FOV");
         Require(loaded.interpolation_60fps,"settings without a saved frame rate default to interpolation");

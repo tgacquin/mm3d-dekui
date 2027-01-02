@@ -223,6 +223,41 @@ int main() {
         }
     }
     {
+        namespace F = MM3D::FireEffectInterpolation;
+        namespace W = F::ShrineWall;
+        F::History fire;
+        auto& walls = fire.shrine_walls;
+        const auto wall = [](const Matrix& camera, int x, double height) {
+            auto model = Identity();
+            model[0][3] = x;
+            model[2][3] = -2960;
+            model[1][1] = height;
+            return Multiply(InverseRigid(camera), model);
+        };
+        const auto a = Camera(10, 50), b = Camera(20, 60);
+        const auto end = W::AtPhase(1 - W::Step), start = W::AtPhase(0);
+        Check(!walls.Apply(1, end, a, wall(a, 440, .08)), "first shrine wall seeds");
+        Check(!walls.Apply(1, end, a, wall(a, 529, .06)), "second shrine wall seeds");
+        const auto rise = walls.Apply(2, start, b, wall(b, 529, .071));
+        const auto fall = walls.Apply(2, start, b, wall(b, 440, .076));
+        Check(rise && fall && std::abs(rise->height_ratio * .071 - .0655) < 1e-6 &&
+              std::abs(fall->height_ratio * .076 - .078) < 1e-6,
+              "shrine walls follow their bases through camera and draw order changes");
+        const auto mid = W::AtPhase(1 - W::Step / 2);
+        for (unsigned r = 0; r < mid.size(); ++r)
+            Check(std::abs(rise->uv[r][3] - mid[r][3]) < 1e-5, "shrine flame layers wrap together");
+        const auto repeat = walls.Apply(2, start, b, wall(b, 440, .076));
+        Check(repeat && repeat->height_ratio == fall->height_ratio, "repeat wall draw is stable");
+        auto uncropped = start;
+        uncropped[0][0] = 24;
+        Check(!walls.Apply(3, uncropped, b, wall(b, 440, .076)), "uncropped fire stays native");
+        Check(!walls.Apply(4, start, b, wall(b, 440, .076)), "missing wall frame reseeds");
+        Check(!walls.Apply(5, start, b, wall(b, 440, .01)), "wall height jump stays native");
+        Check(!walls.Apply(6, W::AtPhase(.5f), b, wall(b, 440, .01)), "wall phase jump stays native");
+        fire.Reset();
+        Check(!walls.Apply(7, W::AtPhase(.5f), b, wall(b, 440, .01)), "reset clears shrine walls");
+    }
+    {
         namespace G=MM3D::GaroFlameInterpolation;
         std::array<G::Vertex,20> inputs{};std::vector<std::uint32_t> order;
         for(unsigned i=0;i<20;++i) {
@@ -266,7 +301,7 @@ int main() {
     {
         namespace E=MM3D::MovingEffectInterpolation;
         for(unsigned kind=0;kind<std::size(E::Patterns);++kind) {
-            if(E::MirrorLight(kind))continue;
+            if(E::RotatingLight(kind))continue;
             const auto& pattern=E::Patterns[kind];E::Sample a{},b{};
             a.model=Identity();for(unsigned r=0;r<3;++r)a.model[r][r]=.01;
             if(E::Mirrored(kind))a.model[2][2]*=-1;
@@ -1903,6 +1938,31 @@ int main() {
             } else {rotation(0,theta);rotation(2,-theta);v[4]={2,0,0,0};v[5]={0,2,0,0};}
             return v;
         };
+        const auto ufo_uv = [&](double angle) {
+            auto values = uv(7, angle, 0);
+            values[2] = {2, 0, 0, 0};
+            values[3] = {0, 2, 0, 0};
+            return values;
+        };
+        constexpr double degree = 3.141592653589793 / 180;
+        E::Sample start{Identity(), ufo_uv(179 * degree)};
+        for (unsigned i = 0; i < 3; ++i)
+            start.model[i][i] = 10;
+        auto end = start;
+        end.uv = ufo_uv(-179 * degree);
+        end.model[0][3] = 189;
+        const auto& material = E::Patterns[E::RanchUfo].material;
+        Check(E::Identify(6, 3, start.uv, material) == E::RanchUfo, "ranch UFO dual texture recognized");
+        Check(!E::Identify(6, 1, start.uv, material), "single texture is not the UFO");
+        const auto ufo = E::Midpoint(E::RanchUfo, start, end);
+        Check(ufo && ufo->model[0][3] == 94.5 && std::abs(ufo->uv[0][0] + 2) < 1e-5 &&
+              std::abs(ufo->uv[0][1]) < 1e-5 && ufo->uv[2] == end.uv[2],
+              "ranch UFO follows fast arc and spins through pi around the texture center");
+        end.model[0][3] = 500;
+        Check(!E::Midpoint(E::RanchUfo, start, end), "UFO teleport stays native");
+        end.model = start.model;
+        end.uv = ufo_uv(15 * degree);
+        Check(!E::Midpoint(E::RanchUfo, start, end), "UFO spin discontinuity rejected");
         for(unsigned kind:{6u,7u,8u}) {
             constexpr double step=3.141592653589793/240;
             const auto& pattern=E::Patterns[kind];E::Sample a{},b{};
@@ -5691,6 +5751,47 @@ int main() {
         Check(!iris.Apply(6,{2,2,3},large) && !iris.Apply(7,{2,2,3},small),"ambiguous iris frame rejected");
         auto extra=large;extra.insert(extra.end(),small.begin(),small.end());
         Check(!iris.Apply(8,{2,2,3},extra),"different triangle count starts fresh");
+    }
+    {
+        using G = MM3D::GlareInterpolation;
+        std::array<std::uint32_t, 72> order{};
+        constexpr unsigned strip[]{0, 1, 2, 3, 3, 4};
+        for (unsigned i = 0; i < order.size(); ++i)
+            order[i] = 4 * (i / 6) + strip[i % 6];
+        const auto read = [](unsigned i, unsigned a, unsigned c) {
+            return a ? G::FlareUV(i)[c] : float(i + c);
+        };
+        const auto sample = G::DecodeWorld(49, order, .25f, read);
+        Check(sample.has_value(), "ranch flare strip recognized");
+        Check(!G::DecodeWorld(48, order, .25f, read), "missing flare connector rejected");
+        Check(!G::DecodeWorld(49, order, .25f, [](unsigned i, unsigned a, unsigned c) {
+            return a ? G::FlareUV(i)[c] : 0.f;
+        }), "collapsed companion skipped");
+        Check(!G::DecodeWorld(49, order, .25f, [&](unsigned i, unsigned a, unsigned c) {
+            return a && i == 5 ? .1f : read(i, a, c);
+        }), "unrelated UV rejected");
+        order.back() = 99;
+        Check(!G::DecodeWorld(49, order, .25f, read), "invalid strip connector rejected");
+        if (sample) {
+            G::WorldHistory history;
+            auto moved = [&](float dx) {
+                auto other = *sample;
+                for (auto& point : other.points)
+                    point[0] += dx;
+                other.alpha = .75f;
+                return other;
+            };
+            Check(!history.Apply(1, {1, 2, 3}, *sample), "first glare native");
+            Check(!history.Apply(1, {1, 2, 3}, moved(800)), "second glare native");
+            const auto far = history.Apply(2, {1, 2, 3}, moved(810));
+            const auto near = history.Apply(2, {1, 2, 3}, moved(4));
+            Check(far && far->points[0][0] == 805 && near && near->points[0][0] == 2 &&
+                  near->alpha == .5f, "reordered emitters interpolate position and intensity separately");
+            Check(!history.Apply(2, {1, 2, 3}, moved(6)), "one flare cannot seed two paths");
+            Check(!history.Apply(3, {1, 2, 3}, moved(350)), "distant emitter stays native");
+            Check(!history.Apply(5, {1, 2, 3}, moved(351)), "gap resets glare");
+            Check(!history.Apply(6, {1, 2, 4}, moved(352)), "glare generation reset");
+        }
     }
     {
         using G=MM3D::GlareInterpolation;

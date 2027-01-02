@@ -3,6 +3,7 @@
 
 #include "mm3d/guest_addresses.h"
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::PauseIconFocus {
 
@@ -59,14 +60,14 @@ struct Hook {
               bool gear) {
         if (!pane || !parent)
             return;
-        const U32 geo = memory.Read(pane + 0x28).value_or(0);
-        if (!Pointer(geo, 0x7c) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
+        const U32 geo = memory.Read(pane + PaneField::Geometry).value_or(0);
+        if (!Pointer(geo, RectField::Size) || (memory.Read(geo + 4).value_or(0) & 65535) != 6)
             return;
         const auto read = [&](U32 at) { return std::bit_cast<float>(memory.Read(at).value_or(0)); };
-        const float axis = std::hypot(read(parent + 0xe0), read(parent + 0xf0));
+        const float axis = std::hypot(read(parent + PaneField::XX), read(parent + PaneField::YX));
         if (!(axis > .001f))
             return;
-        const float native = std::hypot(read(pane + 0xe0), read(pane + 0xf0)) / axis;
+        const float native = std::hypot(read(pane + PaneField::XX), read(pane + PaneField::YX)) / axis;
         // ItemIcon's selected/activated tracks add .2 to unit scale. Keep
         // unrelated scales (for example an equip effect) under native control.
         if (!(std::abs(native - 1) < .001f || std::abs(native - 1.2f) < .001f))
@@ -74,12 +75,12 @@ struct Hook {
         const float ratio = (1 + (gear ? 8.f / 42 : .2f) * amount) / native;
         if (std::abs(ratio - 1) < .00001f)
             return;
-        const float x = read(geo + 0x14) + read(geo + 0x20) * .5f;
-        const float y = read(geo + 0x18) + read(geo + 0x24) * .5f;
+        const float x = read(geo + RectField::X) + read(geo + RectField::Width) * .5f;
+        const float y = read(geo + RectField::Y) + read(geo + RectField::Height) * .5f;
         if (!std::isfinite(x) || !std::isfinite(y))
             return;
         auto& edits = inv.frames.back();
-        for (U32 row : {pane + 0xe0, pane + 0xf0}) {
+        for (U32 row : {pane + PaneField::XX, pane + PaneField::YX}) {
             const float xx = read(row), xy = read(row + 4), tx = read(row + 12);
             for (auto [at, value] : {std::pair{row, xx * ratio},
                                      {row + 4, xy * ratio},
@@ -145,18 +146,19 @@ struct Hook {
                  amount, gear);
         };
         if (gear) {
+            constexpr U32 GearButtons = 0x134, HeartPieceButton = GearButtons + 20 * 4;
             // MenuCollect embeds the first twenty button instances. The final
             // heart-piece slot has its own pane rather than an ItemIcon.
             for (unsigned i = 0; i < 20; ++i) {
                 if (i != selected && transitions[i].Amount(now, duration) <= 0)
                     continue;
-                const U32 button = memory.Read(page + 0x134 + 4 * i).value_or(0);
+                const U32 button = memory.Read(page + GearButtons + 4 * i).value_or(0);
                 if (Pointer(button, 0x1c4))
                     draw(button, i);
             }
             const float heart = transitions[20].Amount(now, duration);
             if (selected == 20 || heart > 0) {
-                const U32 button = memory.Read(page + 0x184).value_or(0);
+                const U32 button = memory.Read(page + HeartPieceButton).value_or(0);
                 if (!Pointer(button, 0x144))
                     return;
                 const U32 group = VisiblePath(memory, button + 4, {"idle", "heart_pieces"});

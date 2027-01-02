@@ -14,6 +14,7 @@
 #include <optional>
 #include <vector>
 #include <cstdint>
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::DialogueScale {
 
@@ -47,7 +48,7 @@ bool GameplayGlyph(Memory& memory, U32 pane) {
         pane > 0x3ffffec0 || (pane & 3))
         return false;
     const auto geometry = memory.Read(*window + 0x364);
-    return geometry && *geometry && memory.Read(pane + 0x28) == geometry;
+    return geometry && *geometry && memory.Read(pane + PaneField::Geometry) == geometry;
 }
 
 inline U32 Instruction(U32 pc, U32 word) {
@@ -136,7 +137,8 @@ struct Hook {
         auto name = memory.Read(node + 0x10);
         if (name && Name(memory, *name, target))
             return node;
-        auto count = memory.Read(node + 0x18), list = memory.Read(node + 0x14);
+        auto count = memory.Read(node + PaneField::ChildCount),
+             list = memory.Read(node + PaneField::Children);
         if (!count || !list || *count > 32 || *list < 0x100000 || *list > 0x3ffffff0)
             return 0;
         for (U32 i = 0; i < *count; ++i) {
@@ -167,10 +169,10 @@ struct Hook {
         if (!name || !Name(memory, *name, "MessageWindow"))
             return;
         // root_widget is embedded at +8; its only child is the composition's all group.
-        const U32 root = layout + 8;
-        if (memory.Read(root + 0x18) != std::optional<U32>(1))
+        const U32 root = layout + PaneField::RootOffset;
+        if (memory.Read(root + PaneField::ChildCount) != std::optional<U32>(1))
             return;
-        auto list = memory.Read(root + 0x14);
+        auto list = memory.Read(root + PaneField::Children);
         if (!list || *list < 0x100000 || *list > 0x3ffffff0)
             return;
         auto group = memory.Read(*list);
@@ -179,11 +181,11 @@ struct Hook {
         auto group_name = memory.Read(*group + 0x10);
         if (!group_name || !Name(memory, *group_name, "all") ||
             memory.Read(*group + 8) != std::optional<U32>(root) ||
-            memory.Read(*group + 0x18) != std::optional<U32>(3))
+            memory.Read(*group + PaneField::ChildCount) != std::optional<U32>(3))
             return;
         auto x = memory.Read(*group + 0x98), y = memory.Read(*group + 0x9c),
              position_y = memory.Read(*group + 0x90), position_x = memory.Read(*group + 0x8c);
-        auto flags = memory.Read(*group + 0xd4), defaults = memory.Read(*group + 0xd8);
+        auto flags = memory.Read(*group + PaneField::Flags), defaults = memory.Read(*group + 0xd8);
         if (!x || !y || !position_y || !position_x || !flags || !defaults)
             return;
         const float sx = std::bit_cast<float>(*x), sy = std::bit_cast<float>(*y);
@@ -219,7 +221,7 @@ struct Hook {
         const float configured_width = background_width.load();
         const float width =
             (std::isfinite(configured_width) ? std::max(configured_width, .0001f) : 1.f);
-        auto children = memory.Read(*group + 0x14);
+        auto children = memory.Read(*group + PaneField::Children);
         if (children && *children >= 0x100000 && *children <= 0x3ffffff0) {
             for (U32 i = 0; i < 3; ++i) {
                 auto child = memory.Read(*children + i * 4);
@@ -228,7 +230,7 @@ struct Hook {
                 auto child_name = memory.Read(*child + 0x10);
                 if (!child_name || !Name(memory, *child_name, "plate"))
                     continue;
-                auto px = memory.Read(*child + 0x98), pf = memory.Read(*child + 0xd4),
+                auto px = memory.Read(*child + 0x98), pf = memory.Read(*child + PaneField::Flags),
                      pd = memory.Read(*child + 0xd8);
                 if (!px || !pf || !pd)
                     break;
@@ -241,7 +243,7 @@ struct Hook {
                 frame.plate_defaults = *pd;
                 const float npx = psx * width;
                 memory.Write(*child + 0x98, std::bit_cast<U32>(npx));
-                memory.Write(*child + 0xd4, *pf | 0x800u);
+                memory.Write(*child + PaneField::Flags, *pf | 0x800u);
                 memory.Write(*child + 0xd8, (*pd & ~0x800u) | (npx == 1.f ? 0x800u : 0));
                 break;
             }
@@ -258,7 +260,7 @@ struct Hook {
             // Changing the selected item replaces the whole description. Only a
             // page advance within that description should replay its outgoing icon.
             if (inventory_description && advance.layout == layout &&
-                memory.Read(layout + 0x3f4) != advance.message)
+                memory.Read(layout + MessageField::Id) != advance.message)
                 advance = {};
             advance.Prepare(memory, frame.indicator, layout, indicator, artwork, now,
                             indicator_x.load(), indicator_y.load(), frame.plate,
@@ -271,7 +273,7 @@ struct Hook {
         memory.Write(*group + 0x8c, std::bit_cast<U32>(translated_x));
         memory.Write(*group + 0x98, std::bit_cast<U32>(nx));
         memory.Write(*group + 0x9c, std::bit_cast<U32>(ny));
-        memory.Write(*group + 0xd4, *flags | 0x1b00);
+        memory.Write(*group + PaneField::Flags, *flags | 0x1b00);
         memory.Write(*group + 0xd8, (*defaults & ~0x1b00u) | (translated_x == 0.f ? 0x100u : 0) |
                                         (translated_y == 0.f ? 0x200u : 0) |
                                         (nx == 1.f ? 0x800u : 0) | (ny == 1.f ? 0x1000u : 0));
@@ -292,7 +294,7 @@ struct Hook {
         memory.Write(frame.widget + 0xd8, frame.defaults);
         if (frame.plate) {
             memory.Write(frame.plate + 0x98, frame.plate_x);
-            memory.Write(frame.plate + 0xd4, frame.plate_flags);
+            memory.Write(frame.plate + PaneField::Flags, frame.plate_flags);
             memory.Write(frame.plate + 0xd8, frame.plate_defaults);
         }
         frame.indicator.Restore(memory);

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/song_list.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::OptionsMenu {
 
@@ -131,7 +132,8 @@ struct Hook {
 
     template <class Memory>
     bool Place(Memory& memory, U32 node, unsigned slot, std::vector<Write>& writes) {
-        auto x = memory.Read(node + 0xec), y = memory.Read(node + 0xfc);
+        auto x = memory.Read(node + PaneField::TranslateX),
+             y = memory.Read(node + PaneField::TranslateY);
         if (!x || !y)
             return false;
         const float px = std::bit_cast<float>(*x), py = std::bit_cast<float>(*y);
@@ -213,7 +215,7 @@ struct Hook {
                 count += layout == *p;
                 draw_cursor |= layout == *c;
             }
-        if (count != 1 || to[15].size() + 1 + unsigned(draw_cursor) > 32)
+        if (count != 1 || to[DrawQueue::LastPriority].size() + 1 + unsigned(draw_cursor) > 32)
             return;
         for (auto& bucket : to)
             for (auto layout : bucket)
@@ -233,14 +235,14 @@ struct Hook {
         }
         for (auto& bucket : back)
             std::erase(bucket, background);
-        to[15].push_back(panel);
+        to[DrawQueue::LastPriority].push_back(panel);
         if (draw_cursor)
-            to[15].push_back(cursor);
+            to[DrawQueue::LastPriority].push_back(cursor);
         for (auto [queue, buckets] :
              {std::pair{*bottom, &from}, std::pair{*top, &to}, std::pair{*bg, &back}})
             for (unsigned priority = 0; priority < 16; ++priority)
                 for (unsigned i = 0; i < (*buckets)[priority].size(); ++i)
-                    if (!memory.Read(queue + 4 + priority * 0x80 + i * 4)) {
+                    if (!memory.Read(DrawQueue::Entry(queue, priority, i))) {
                         panel = cursor = background = 0;
                         return;
                     }
@@ -250,11 +252,11 @@ struct Hook {
             for (unsigned priority = 0; priority < 16; ++priority) {
                 const auto& bucket = (*buckets)[priority];
                 for (unsigned i = 0; i < bucket.size(); ++i)
-                    memory.Write(queue + 4 + priority * 0x80 + i * 4, bucket[i]);
-                memory.Write(queue + 0x804 + priority * 4, bucket.size());
+                    memory.Write(DrawQueue::Entry(queue, priority, i), bucket[i]);
+                memory.Write(DrawQueue::Count(queue, priority), bucket.size());
                 total += bucket.size();
             }
-            memory.Write(queue + 0x844, total);
+            memory.Write(queue + DrawQueue::Total, total);
         }
     }
 
@@ -264,7 +266,7 @@ struct Hook {
             !LayoutNamed(memory, panel, "MenuOption") ||
             !LayoutNamed(memory, layout, "MessageWindow"))
             return false;
-        auto state = memory.Read(owner + 8), id = memory.Read(layout + 0x3f4);
+        auto state = memory.Read(owner + 8), id = memory.Read(layout + MessageField::Id);
         // Options help-message tables (native 620db8..620e08). Exclude modal
         // calibration/controller dialogs and every other screen's messages.
         return state && ((*state >> 8) & 255) == 0 && id && *id >= 0x5745 && *id <= 0x5758;

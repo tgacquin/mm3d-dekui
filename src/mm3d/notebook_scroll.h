@@ -2,6 +2,7 @@
 #pragma once
 
 #include "mm3d/notebook_row_art.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::NotebookRows {
 
@@ -88,7 +89,8 @@ struct EventScroll {
             if (const U32 layout = window.rows[rank]) {
                 row.art.Capture(memory, layout);
                 unsigned j = 0;
-                for (U32 off : {0xecu, 0xfcu, 0xe0u, 0xf4u})
+                for (U32 off :
+                     {PaneField::TranslateX, PaneField::TranslateY, PaneField::XX, PaneField::YY})
                     row.basis[j++] =
                         std::bit_cast<float>(memory.Read(layout + 8 + off).value_or(0));
             } else if (window.expanded && !extra.words.empty()) {
@@ -117,8 +119,9 @@ struct EventScroll {
         const auto read = [&](U32 off) {
             return std::bit_cast<float>(memory.Read(window.layout + 8 + off).value_or(0));
         };
-        const float sx = read(0xe0), sy = read(0xf4), x = read(0xec) + 212.f * sx;
-        const float y = read(0xfc) + (window.expanded ? 51.f : -25.f) * sy;
+        const float sx = read(PaneField::XX), sy = read(PaneField::YY),
+                    x = read(PaneField::TranslateX) + 212.f * sx;
+        const float y = read(PaneField::TranslateY) + (window.expanded ? 51.f : -25.f) * sy;
         for (const auto& row : leaving) {
             const float rank = float(row.index - window.first) + offset;
             const float visibility = Visibility(row.index - window.first);

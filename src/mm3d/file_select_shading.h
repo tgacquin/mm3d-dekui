@@ -3,6 +3,7 @@
 
 #include <mutex>
 #include "mm3d/native_inventory.h"
+#include "mm3d/ui_layout.h"
 
 namespace MM3D::FileSelectShading {
 
@@ -45,7 +46,7 @@ void AddShadow(Memory& memory, U32 group, const NativeInventory::Hook::Affine& p
     float left = 1e6f, top = 1e6f, right = -1e6f, bottom = -1e6f, alpha = 0;
     NativeInventory::VisibleChildren(memory, group, [&](U32 node) {
         const U32 name = memory.Read(node + 0x10).value_or(0),
-                  rect = memory.Read(node + 0x28).value_or(0);
+                  rect = memory.Read(node + PaneField::Geometry).value_or(0);
         if (!NativeInventory::Pointer(rect, 0x28) || name < 0x100000 || name > 0x3fffffc0)
             return;
         for (unsigned i = 0; prefix[i]; ++i) {
@@ -54,11 +55,13 @@ void AddShadow(Memory& memory, U32 group, const NativeInventory::Hook::Affine& p
                 return;
         }
         const auto f = [&](U32 a) { return std::bit_cast<float>(memory.Read(a).value_or(0)); };
-        const float x = f(rect + 0x14), y = f(rect + 0x18), w = f(rect + 0x20), h = f(rect + 0x24);
+        const float x = f(rect + RectField::X), y = f(rect + RectField::Y),
+                    w = f(rect + RectField::Width), h = f(rect + RectField::Height);
         if (!(w > 0 && h > 0))
             return;
-        const NativeInventory::Hook::Affine matrix{f(node + 0xe0), f(node + 0xe4), f(node + 0xf0),
-                                                   f(node + 0xf4), f(node + 0xec), f(node + 0xfc)};
+        const NativeInventory::Hook::Affine matrix{
+            f(node + PaneField::XX), f(node + PaneField::XY),         f(node + PaneField::YX),
+            f(node + PaneField::YY), f(node + PaneField::TranslateX), f(node + PaneField::TranslateY)};
         for (float u : {x, x + w})
             for (float v : {y, y + h}) {
                 const float nx = matrix.xx * u + matrix.xy * v + matrix.tx;
@@ -70,7 +73,7 @@ void AddShadow(Memory& memory, U32 group, const NativeInventory::Hook::Affine& p
                 top = std::min(top, py);
                 bottom = std::max(bottom, py);
             }
-        alpha = std::max(alpha, f(node + 0x134));
+        alpha = std::max(alpha, f(node + PaneField::Alpha));
     });
     const float feather = ShadowFeather * std::min(right - left, bottom - top);
     // Include the entire widened display during queue planning.
