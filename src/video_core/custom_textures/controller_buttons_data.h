@@ -1,4 +1,3 @@
-// Positions des boutons dans les atlas de Majora's Mask 3D (généré). Coordonnées depuis le haut.
 #pragma once
 
 namespace ControllerButtons {
@@ -98,7 +97,6 @@ inline constexpr Box BOXES[] = {
     {498,82,13,14,Button::R}, {195,207,17,16,Button::X}, {195,224,17,16,Button::X},
     {431,30,15,15,Button::B}, {54,102,15,15,Button::X}, {398,104,15,15,Button::B},
     {200,138,15,15,Button::Y}, {22,148,15,15,Button::X},
-    // Japon : menus de fichiers
     {44,46,15,15,Button::A}, {163,82,15,15,Button::A},
 };
 inline constexpr Atlas ATLASES[] = {
@@ -165,11 +163,13 @@ inline constexpr Atlas ATLASES[] = {
     {0xE2C8D900EBBAEBBBull, 512, 256, 265, 6},
     {0xF871A65608C843EDull, 512, 256, 271, 2},
     {0xF9FFCFAEA93FC869ull, 512, 256, 273, 5},
-    {0xFD2159CE54C258AEull, 128, 64, 6, 2}, // Japon
-    {0x119D5688F7773EA5ull, 256, 128, 25, 13}, // Japon
-    {0x6A71DEA45405BF3Eull, 256, 256, 278, 2}, // Japon
-    {0xC06B4B1CCFB0F35Full, 512, 256, 192, 5}, // Japon
-    {0xC7C5CF0A34C5DB99ull, 512, 256, 207, 6}, // Japon
-    {0x966DEB63A374AC4Bull, 512, 128, 157, 1}, // Japon
+    {0xFD2159CE54C258AEull, 128, 64, 6, 2},
+    {0x119D5688F7773EA5ull, 256, 128, 25, 13},
+    {0x6A71DEA45405BF3Eull, 256, 256, 278, 2},
+    {0xC06B4B1CCFB0F35Full, 512, 256, 192, 5},
+    {0xC7C5CF0A34C5DB99ull, 512, 256, 207, 6},
+    {0x966DEB63A374AC4Bull, 512, 128, 157, 1},
+    {0xA4890349AF9FFFB4ull, 512, 256, 207, 6},
+    {0xDA76C9F0DBFC3A04ull, 512, 256, 207, 6},
 };
-} // namespace ControllerButtons
+}

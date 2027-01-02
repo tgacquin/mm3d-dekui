@@ -341,10 +341,10 @@ bool CustomTexManager::HasColorReplacement(u64 tiled_hash, u64 legacy_hash) cons
 ControllerButtons::Family CustomTexManager::PadFamily() {
     using ControllerButtons::Family;
     static const Family family = [] {
-        const int choice = ControllerChoice::Read(); // ordre de ControllerChoice::NAMES
+        const int choice = ControllerChoice::Read();
         if (choice != 0) {
             constexpr Family FAMILIES[] = {Family::None,        Family::Xbox,     Family::PlayStation,
-                                           Family::None,        Family::Steam};
+                                           Family::Steam,        Family::None};
             return FAMILIES[choice];
         }
         Family found = Family::None;
@@ -364,7 +364,7 @@ ControllerButtons::Family CustomTexManager::PadFamily() {
             case SDL_CONTROLLER_TYPE_PS5:
                 found = Family::PlayStation;
                 break;
-            case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: // profil Xbox pour les Nintendo
+            case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
                 found = Family::Xbox;
                 break;
             default:
@@ -372,24 +372,21 @@ ControllerButtons::Family CustomTexManager::PadFamily() {
             }
             break;
         }
-        // Le type SDL ne suffit pas pour les modèles récents : vérifier aussi le fabricant.
         for (int i = 0; i < SDL_NumJoysticks(); ++i) {
             if (!SDL_IsGameController(i)) {
                 continue;
             }
             const u16 vendor = SDL_JoystickGetDeviceVendor(i);
             const u16 product = SDL_JoystickGetDeviceProduct(i);
-            if (vendor == 0x057e) { // Nintendo : profil Xbox
+            if (vendor == 0x057e) {
                 found = Family::Xbox;
-            } else if (vendor == 0x28de && product != 0x11ff) { // Valve, hors manette virtuelle
+            } else if (vendor == 0x28de && product != 0x11ff) {
                 found = Family::Steam;
             }
             break;
         }
         SDL_UnlockJoysticks();
 #endif
-        LOG_INFO(Render, "BOUTONS: detection auto = {} (0 aucun, 1 Xbox, 2 PlayStation, 3 Steam)",
-                 static_cast<int>(found));
         return found;
     }();
     return family;

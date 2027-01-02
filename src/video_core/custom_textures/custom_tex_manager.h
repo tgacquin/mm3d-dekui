@@ -75,7 +75,6 @@ public:
     /// Returns the material assigned to the provided data hash
     Material* GetMaterial(u64 data_hash);
 
-    /// Button icon style, chosen once per launch from the menu setting or the gamepad.
     static ControllerButtons::Family PadFamily();
 
     /// Check the indexed pack before placing UI that depends on the selected artwork.

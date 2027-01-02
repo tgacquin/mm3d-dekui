@@ -2434,9 +2434,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 frontend_checkbox("Use custom textures", "Utility/custom_textures", textures, set_textures);
                 hover_help("Load a compatible texture pack from your texture folder.");
                 static int controller_choice = ControllerChoice::Read();
-                if(ImGui::Combo("Controller icons",&controller_choice,"Automatic\0Xbox\0PlayStation\0Original\0Steam Controller\0"))
+                if(ImGui::Combo("Controller icons",&controller_choice,"Automatic\0Xbox\0PlayStation\0Steam\0Original\0"))
                     ControllerChoice::Write(controller_choice);
-                restart_help("[v18] Draws these button icons over the original or any custom texture pack.");
 #ifndef __ANDROID__
                 if(ImGui::Button("Open texture folder"))open_textures.store(true);
                 restart_help("Install or replace texture pack files in this folder.");

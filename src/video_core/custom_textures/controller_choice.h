@@ -1,6 +1,3 @@
-// Licensed under GPLv2 or any later version
-// Refer to the license.txt file included.
-
 #pragma once
 
 #include <string>
@@ -8,11 +5,10 @@
 
 namespace ControllerChoice {
 
-// Ordre du menu : 0 automatique, 1 Xbox, 2 PlayStation, 3 original, 4 Steam.
-inline constexpr const char* NAMES[] = {"auto", "xbox", "ps", "original", "steam"};
+inline constexpr const char* NAMES[] = {"auto", "xbox", "ps", "steam", "original"};
 
 inline std::string FilePath() {
-    return FileUtil::GetUserPath(FileUtil::UserPath::LoadDir) + "manette.txt";
+    return FileUtil::GetUserPath(FileUtil::UserPath::LoadDir) + "controller_icons.txt";
 }
 
 inline int Read() {
@@ -31,4 +27,4 @@ inline void Write(int choice) {
     FileUtil::WriteStringToFile(true, FilePath(), NAMES[choice]);
 }
 
-} // namespace ControllerChoice
+}
