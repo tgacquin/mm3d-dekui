@@ -164,7 +164,7 @@ struct GlareInterpolation {
             auto& result = current.emplace_back(Entry{sample, {}});
             if (best && !best->used && first <= 160 * 160 && second > first * 1.5f + .01f) {
                 best->used = true;
-                auto& half = result.half.emplace();
+                auto& half = result.half.emplace(WorldSample{});
                 half.alpha = (sample.alpha + best->sample.alpha) * .5f;
                 for (unsigned i = 0; i < sample.points.size(); ++i)
                     for (unsigned c = 0; c < 3; ++c)
