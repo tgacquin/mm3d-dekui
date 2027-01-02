@@ -1,7 +1,9 @@
-name: Dekui macOS (Apple Silicon)
+name: D4RK Dekui macOS (Apple Silicon)
 on:
   push:
     branches: [main, develop]
+    tags:
+      - 'v*'
     paths:
       - '.github/workflows/mm3d-macos-test.yml'
       - '.gitmodules'
@@ -20,7 +22,7 @@ concurrency:
   group: mm3d-macos-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   macos:
     runs-on: macos-15
@@ -57,7 +59,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Dekui-macOS-Diagnostics-${{ github.sha }}
+          name: D4RK-Dekui-macOS-Diagnostics-${{ github.sha }}
           path: |
             macos-build.log
             build-macos/CMakeFiles/CMakeConfigureLog.yaml
@@ -65,6 +67,12 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
-          name: Dekui-${{ steps.release.outputs.version }}-macOS-arm64-${{ github.sha }}
-          path: artifacts/Dekui-${{ steps.release.outputs.version }}-macOS-arm64.zip
+          name: D4RK-Dekui-${{ steps.release.outputs.version }}-macOS-arm64-${{ github.sha }}
+          path: artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-macOS-arm64.zip
           if-no-files-found: error
+      - name: Publish macOS to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-macOS-arm64.zip
+          generate_release_notes: true
