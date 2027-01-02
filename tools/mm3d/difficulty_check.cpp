@@ -790,12 +790,12 @@ void CheckRomaniRanch() {
     // Slow, normal and Fast time reach the same endpoint at different real times.
     const float hard_rate = std::bit_cast<float>(ProgressRate(true));
     assert(2057 * hard_rate < 1.f && 2058 * hard_rate > 1.f);
-    for (int step : {1, 2, 3}) {
-        for (int spawn : {6826, 7126, 12000}) {
+    for (U32 step : {1, 2, 3}) {
+        for (U32 spawn : {6826, 7126, 12000}) {
             assert(ArrivalDeadline(spawn, false) == spawn + 3601);
             assert(ArrivalDeadline(spawn, true) == spawn + 2058);
-            for (int now = 6826; now < 14336; now += step) {
-                const int elapsed = std::max(now - spawn, 0);
+            for (U32 now = 6826; now < 14336; now += step) {
+                const U32 elapsed = now > spawn ? now - spawn : 0;
                 const float native = elapsed * std::bit_cast<float>(ProgressRate(false));
                 const float hard = elapsed * hard_rate;
                 assert(std::abs(hard - native * 1.75f) < 0.000001f);
