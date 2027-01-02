@@ -1,50 +1,110 @@
-## 3.0.0
+## 3.0.0 — The Restoration Update
 
-**Upgrading from 2.1.0?** The first launch applies the new HUD layout and appearance once, including the clock and minimap. Setup backs up your previous settings. Later launches keep your edits. If you tried the N64 clock in a preview build, you may need to switch it back on. Your imported artwork stays installed.
+### Restorations
 
-### Restoration and QOL
+- **Classic bank location.** Moves the bank from South to West Clock Town and restores the Clock Tower’s rear wall in close and distant views.
+- **N64 clock.** Adds the original clock as an optional HUD replacement. Desktop imports support US N64 dumps and 2Ship, GLideN64 or rt64 PNG packs.
+- **Stone Mask.** Moves Shiro to the road to Ikana and removes the Pirates’ Fortress hint and targeting cue.
+- **Song of Soaring.** Restores the owl meeting and song engraving to the swamp ledge on the way to Woodfall.
+- **Bomber locations.** Moves the two crate hiders from South Clock Town and the Laundry Pool to North and East Clock Town and restores the Cucco gliding Bomber.
+- **Bombers don’t share rumors.** Replaces rumors with greetings and tips based on Link’s form.
+- **Notebook pop-ups.** Moved out of experimental. Restores the original Bomber's Notebook pop ups, accounting for MM3D's new rumor system and event milestones/failures.
+- **Anju and Kafei.** Restores the original scheduling/requirements for Anju and Kafei.
+- **Deku Palace.** Removes the shortcut in the Bean Seller’s cave and the hint about it.
+- **Deku Butler race.** Restores the damaging walls of fire in place of the metal gates and hides the minimap throughout the shrine.
+- **Tatl.** Restores N64 clues and skips extra MM3D hints.
+- **Boss warps.** Restores functionality where a boss must be defeated to unlock its warp point.
+- **Stray Fairies.** Restores the location of two fairies in Woodfall and one in Snowhead.
+- **Goron Elder.** Restores Goron Elder's position changes in snowball throughout the 3 days.
+- **Beneath the Well.** Restores Gibdos asking for Blue Potion, milk, 5 Magic Beans, 10 Deku Nuts or 10 Bombs.
+- **Oceanside Spider House.** Restores the requirement for completion to be done on Day 1 for Adult Wallet.
+- **Koume and graveyard rewards.** Restores swapped Koume and graveyard rewards (heart piece and bottle).
+- **Presets.** Added four restoration presets. Changing individual settings will show Custom. Presets also apply to the Project Restoration settings under QOL.
+  - **MM3D style.** Turns off all restorations for the original Majora's Mask 3D experience while maintaining some Project Restoration QOL improvements like d-pad masks, system audio, ZL/ZR for ocarina, and leaving Swordsman School while the minigame is active.
+  - **Project Restoration.** Default for new profiles. Provides 19 individual settings for movement, songs, platforms, Ice Arrows, glitches, the fourth Heart Piece sound, saving, QOL and the fights with Odolwa, Goht, Gyorg, Twinmold and Captain Keeta. Starred settings require a restart.
+  - **Restoration+.** Includes all restorations from Project Restoration, as well as the West Clock Town bank, Bombers Quest, Bomber locations, Notebook pop-ups, Song of Soaring, restored Tatl hints, Stray Fairies, Goron Elder locations, Deku Shrine, and Stone Mask. Retains MM3D saving and time selection.
+  - **Classic.** Enables all supported Classic options.
 
-- Choose **MM3D style**, **Project Restoration** (the default for new profiles), **Restoration+** or **Classic**. Manual changes can show **Custom**. All presets keep single-screen play, camera controls, D-pad masks and ZL/ZR ocarina shortcuts.
-- Adjust **19 Project Restoration options** individually. These cover Deku hopping, Goron rolling, Zora swimming, Inverted Song of Time, moving platforms, Ice Arrows, classic glitches, the fourth Heart Piece sound, Odolwa, Goht, Gyorg, Twinmold and Captain Keeta, plus the four QOL and two saving options below. Restart for starred changes. Ice Arrows also hides the target sparkles and blue Octorok tint.
-- The **QOL** tab groups controls, reminders and interruptions with Faster Elegy, Faster Soaring, Faster Notebook transitions and Fewer distractions. Automatic Bomber approaches can be disabled separately.
-- **Owl statues** now default to sword or stick activation. Check the inscription, strike once and use Talk to save. Turn this off to use Talk for both steps. Quill statues ignore strikes.
-- **Save prompt after the rewind** lets you save after the fall and before dawn. Classic saving saves automatically there. Updated the confirmation sound, save indicator and owl return flow. The initial rewind confirmation stays in every preset.
-- **Restoration+** adds the Bombers Quest, Bomber locations, no approaches or rumors, Notebook pop-ups, West Clock Town bank, Song of Soaring, Tatl, Stray Fairies, Goron Elder and Stone Mask where supported. It keeps MM3D saving and time selection. **Classic** enables every available Classic option.
-
-### Classic quests and locations
-
-- **Bank location** moves the bank to West Clock Town and restores the rear of the Clock Tower, including distant views. Updated collision, sign placement and targeting, directions, Notebook entries and map behavior.
-- **Bomber locations** restores the North and East Clock Town hiding spots and Cucco glide. **Bombers don’t share rumors** replaces rumors with form-specific greetings and tips, stops automatic approaches and keeps Jim’s hide-and-seek challenge. Classic Bombers is now called **Classic Bombers Quest**.
-- **Anju and Kafei** lets human Link claim the room key before the Goron arrives. On the Final Day, the back room opens at 1 PM and letter deliveries to Madame Aroma or the Postman start at 6 PM. Updated dialogue and Notebook schedules.
-- **Song of Soaring** restores the owl lesson on the swamp route to Woodfall. **Deku Palace** removes the shortcut and its hint.
-- **Classic Tatl** removes extra MM3D tutorials, reminders and camera cues, including the Moon’s Tear lesson, palace flight tips, flower-pad pan and alarm tutorial. The Southern Swamp introduction and player-set alarms remain.
-- **Boss Warps** requires defeating the boss to unlock the entrance warp across cycles. **Stray Fairies** restores two Woodfall and one Snowhead location.
-- **Goron Elder** restores his daily snowball locations. **Stone Mask** moves Shiro back to the road to Ikana and removes the fortress cue.
-- **Beneath the Well** restores the original bottle and item requirements. **Oceanside Spider House** awards the wallet on Day 1 and rupees on later days.
-- **Koume and graveyard rewards** gives the Piece of Heart on the cruise and the bottle in Dampé’s graveyard. Each file keeps its reward order after the first prize. Transfer DekUI’s reward history with your save.
+> [!NOTE]
+> - **Bombers don’t approach automatically** has ben moved to **QOL** and the new **Bombers don’t share rumors** restoration overrides it.
+>
+> - **Faster Elegy of Emptiness**, **Faster Song of Soaring**, **Faster Notebook transitions** and **Fewer distractions** have been moved from Restorations to QOL
+>
+> - **Classic Bombers** restoration has been renamed to **Classic Bombers Quest**.
+>
+> - **Ice Arrows** restoration now also replace the blue, sparkling Octorocks with regular red ones.
+>
+> - **Owl statues** previously accepted either a strike or talking to them to activate them when the **Activate owl statues with a sword or stick** restoration was off. However, when off, you now can only talk to them to activate them.
+>
+> - **Save prompt after rewind** moved to **QOL**. Classic saving skips the prompt and saves automatically.
+>
+> - Odolwa has been adjusted to only keep the center Deku Flower, and th deku nut ston has been shortened from 3.5 to 2 seconds. Below 8 HP, the chance of a sword spin rises from 50% to 75% when that attack is available.
 
 ### Difficulty
 
-- Categories collapse individually, with Damage open initially. Boss damage can follow general damage or use its own 1×–16× multiplier.
-- Scale magic costs and continuous drain from 1× to 2× in quarter steps, optionally charge magic for quick spins and set temple Stray Fairy healing from 0 to 20 hearts (default 3).
-- Set independent 0–100% rates for ammo, hearts, magic, ordinary rupees and special enemy rupees. Existing drop preferences carry over.
-- Cap repeat chest rewards at 5 rupees after rewinding, reduce the Light Arrow bonus from 50 to 5 and lower selected Curiosity Shop payouts.
-- Toggle **nine harder minigames** individually or all at once. Deku Playground has smaller, faster platforms and shorter timers. Honey & Darling, Swamp Shooting Gallery, Spirit House, Swordsman’s School and Treasure Chest Shop have tighter time limits.
-- Town Shooting Gallery shuffles all 15 waves and Octoroks dive sooner. Koume’s cruise uses six target patterns and requires at least 30 hits and a new record. Doggy Racetrack shuffles speed profiles and changes payouts and the bonus requirement.
+- **Damage**
+  - Separate boss damage multiplier.
+  - Options to weaken the Gilded Sword and Great Fairy’s Sword independently.
+- **Magic**
+  - Magic consumption multiplier.
+  - Adjustable quick spin magic cost.
+- **Healing**
+  - Adjustable temple fairy healing.
+- **Drops**
+  - Separate drop rates for ammo, hearts and magic.
+- **Time and death**
+  - Adjustable time lost on death.
+- **Economy**
+  - Separate drop rates for regular and special rupees.
+  - Optional cap on repeat chest rewards after rewinding.
+  - Option to reduce Curiosity Shop payouts.
+  - Option to reduce Light Arrow rewards.
+- **Harder minigames**
+  - **Deku Playground.** Daily time limits reduced to 45, 40 and 35 seconds. Platforms move 25% faster and are 15% smaller in width and depth.
+  - **Honey & Darling.** Reduced daily time limits to 30, 25 and 17 seconds.
+  - **Koume’s Boat Cruise.** Targets circle in either direction, swing in a semicircle or teleport once per second. Circling targets have a 50% chance to move 15% faster. Requires at least 30 hits and a new record.
+  - **Town Shooting Gallery.** Shuffles all 15 waves. Octoroks dive one second earlier.
+  - **Swamp Shooting Gallery.** Reduced the time limit from 100 to 72 seconds.
+  - **Spirit House.** Reduced the time limit from 3 minutes to 2.
+  - **Swordsman’s School.** Expert course logs stay up for 4 seconds instead of 6.
+  - **Doggy Racetrack.** Shuffles speeds each race. First pays triple, second double and third returns the bet. The bonus requires first place and at least 150 rupees in winnings.
+  - **Treasure Chest Shop.** Reduced the time limit from 45 to 35 seconds.
+  - **Romani Ranch.** Aliens move toward the barn 75% faster and no longer appear on the minimap.
+  - **Fisherman’s Jumping Game.** Score 22 points in 60 seconds. The flame has a 20% chance to move midair after you jump off a torch island and a separate 50% chance when you land in the center.
+  - **Beaver Race.** The 20-ring race starts with 31 seconds (29 on rematches). The 25-ring race starts with 25 seconds (21 on rematches). Each ring adds 3 seconds.
 
-### Controls, HUD and animation
+### Controls and HUD
 
-- **Better 3rd person aiming** adds a reticle, right-stick, gyro and mouse aiming, movement on foot, mounted bow support and a close-camera fade for Deku Link. Z-targeting while aiming defaults off. Added controller-only deadzones and refined aim response, projectile direction and camera transitions.
-- **N64 clock** imports a supported US N64 dump or a 2Ship or GLideN64 / rt64 PNG set on desktop. Adjust the clock and Epona’s carrots separately. The MM3D Final Hours offset only affects the standard clock.
-- Added all-edge HUD padding, symmetric day/night banner height and centered text scaling. Refined HUD defaults, dialogue indicators, inventory shadows, Notebook scrolling and event rows. Disabled item backgrounds now follow the assigned slot when controls swap.
-- Day changes hold black after the screen closes and hide the full HUD. Hearts and magic stay hidden through Great Fairy reward scenes until the HUD returns.
-- Improved interpolation on the title screen, Zelda’s Ocarina flashback, balloon sparkles, the Rosa Sisters’ clothing, Tatl, Big Octo and Zora Link. Smoothed item presentations for masks, arrows, bottles, trade items, the Boss Key, Heart Container and Odolwa’s Remains.
+- **Better 3rd person aiming.** Added a reticle and 360 degree movement while aiming. Supports right stick, gyro and mouse aiming on foot and horseback. Z-targeting while aiming defaults off.
+- **Controller deadzones.** Added an option to use only the controller’s deadzones (on by default). Camera movement should now feel more responsive.
+- **Control prompts.** Replaced references to the sticks and D-pad with their corresponding glyphs.
+- **HUD layout.** Added a single slider for padding for all four edges. Updated the default HUD layout and added a shadow at top of the item slot bar.
+- **Location and day/night banners.** Added customizable day/night banners and both types now have allow darkness to be changed to the original MM3D.
 
-### Notebook, text and compatibility
+### Fixes
 
-- **Classic Notebook pop-ups** now handle more event, reward and chained updates, including the first lottery purchase and skipped introductions. Compatible fan translations can use pop-ups. Faster Notebook transitions are disabled while pop-ups are active.
-- Updated regional and fan translation text, stick and D-pad glyphs, quest hints, reward icons, minigame rules and Notebook descriptions. Added compatibility checks for edited scenes and dialogue, including the Japanese bank.
-- Added save-specific reward tracking, upgrade safeguards and regression tests. Development tools include a 30-item pickup preview, an isolated flashback launcher, quest and minigame test controls, capture tools and color grading.
+- **Goron camera.** Fixed a camera jump when starting a roll just after entering an area.
+- **Deku camera.** Fixed the camera zooming out and snapping back when moving the right stick during a water hop after targeting.
+- **Day changes.** Fixed screen not turning to black before new day.
+- **Great Fairy rewards.** Hearts and magic no longer stay up throughout Great Fairy dialogue.
+- Fixed places where hearts wouldn’t be hidden when they should be.
+
+### Other changes
+
+- **Translations.** Updated quest hints, minigame rules, reward icons and Notebook entries in supported languages.
+- **Code readability.** Refactored the code for readability, including clearer names for memory addresses and event flags. Added a contributor guide explaining how settings, game hooks and tests fit together.
+
+<details>
+<summary><b>Detailed interpolation improvements</b></summary>
+
+- **Title screen and cutscenes.** Improved interpolation on the title screen and during Zelda’s Ocarina flashback.
+- **Characters.** Smoothed the Rosa Sisters’ clothing and fixed jitter in Zora Link’s head fin when aiming.
+- **Enemies.** Smoothed the movement of Poes’ arms and lanterns and Big Octo’s shrinking animation when defeated.
+- **Deku Shrine.** Smoothed the flames and the rise and fall of the fire walls.
+- **Effects.** Smoothed Tatl’s glow, sun glare, the UFO and alien glare at Romani Ranch, and the movement and rotation of sparkles when the North Clock Town balloon pops.
+- **Item pickups.** Smoothed rotation and movement when Link holds up masks, elemental arrows, bottles, trade items, the Hookshot, Dungeon Map, Boss Key, Heart Container and Odolwa’s Remains. The Moon’s Tear now rotates together with its glow and sparkles.
+
+</details>
 
 ## 2.1.0
 
