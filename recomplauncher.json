@@ -1,7 +1,7 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "repo": "tgacquin/mm3d-dekui",
+  "repo": "Team-D4RK/D4RK-dekui",
   "inputs": [
     {
       "id": "game",
