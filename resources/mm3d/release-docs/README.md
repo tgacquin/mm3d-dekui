@@ -58,7 +58,7 @@ A custom fork of Azahar is used as the backing engine.
 - **Difficulty → Preset** applies Default or Hero to the Difficulty tab. Other combinations show **Custom**. Restart the game to apply price changes.
   - **Default** resets the Difficulty tab.
   - **Hero** doubles damage and disables heart drops.
-- **Difficulty → Damage** lets you lower sword damage independently. **Weaker Gilded Sword** matches Razor Sword damage. **Weaker Great Fairy's Sword** matches the original Gilded Sword damage, even with both options on. Both default to off.
+- **Difficulty → Damage** lets you lower sword damage independently. **Weaker Gilded Sword** reduces damage from 3× to 2× (same as the Razor Sword). **Weaker Great Fairy's Sword** reduces damage from 4× to 3× (same as the unmodified Gilded Sword). Both default to off.
 - **Difficulty → Magic → Magic consumption multiplier** scales spell costs and continuous drain from 1.00× (default) to 2.00× in 0.25× steps. Fractional costs carry over between uses. Free actions, refills and unlimited magic are unaffected.
 - **Difficulty → Magic → Quick spin magic cost** ranges from Off to 4× in 0.5× steps. At 1×, a quick spin costs the same as a charged spin (2 units before the global multiplier). With too little magic, Link performs a regular spin. Default and Hero use Off.
 - **Difficulty → Economy → Special rupee drop %** applies to Light Arrow bonuses and rupees from Like Likes, Wallmasters, Floormasters, the Takkuri and Dodongos in Termina Field, and ReDeads in Ikana Castle. Each rupee gets one roll. It defaults to 100% and leaves stolen items alone.

@@ -2622,9 +2622,9 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 changed|=ImGui::Checkbox("Weaker enhanced defense",&options.weaker_enhanced_defense);
                 hover_help("Once earned, enhanced defense reduces incoming damage by 25% instead of 50%. Damage rounds to the nearest health unit before the general or boss multiplier applies.");
                 changed |= ImGui::Checkbox("Weaker Gilded Sword", &options.weaker_gilded_sword);
-                hover_help("The Gilded Sword deals the same damage as the Razor Sword.");
+                hover_help("Reduces damage from 3× to 2× (same as the Razor Sword).");
                 changed |= ImGui::Checkbox("Weaker Great Fairy's Sword", &options.weaker_great_fairy_sword);
-                hover_help("The Great Fairy's Sword deals the Gilded Sword's normal damage, even if both options are on.");
+                hover_help("Reduces damage from 4× to 3× (same as the unmodified Gilded Sword).");
             }
             if (ImGui::CollapsingHeader("Magic")) {
                 constexpr const char* magic_labels[] = {"1.00x", "1.25x", "1.50x", "1.75x", "2.00x"};
