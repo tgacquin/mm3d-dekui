@@ -1,4 +1,4 @@
-name: Dekui Windows
+name: D4RK Dekui Windows
 on:
   push:
     branches: [main, develop]
@@ -81,6 +81,6 @@ jobs:
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
-          name: Dekui-${{ steps.release.outputs.version }}-Windows-x64-${{ github.sha }}
+          name: D4RK-Dekui-${{ steps.release.outputs.version }}-Windows-x64-${{ github.sha }}
           path: artifacts/Dekui-${{ steps.release.outputs.version }}-Windows-x64.zip
           if-no-files-found: error
