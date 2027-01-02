@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "current": {
     "single_screen_text": true,
     "swap_start_select": false,
@@ -742,7 +742,7 @@
       "buttons_scale": 0.9877679944038391,
       "buttons_x": -1,
       "buttons_y": 1.399999976158142,
-      "carrots_x": -3,
+      "carrots_x": -3.799999952316284,
       "clock_scale": 1.003999948501587,
       "clock_x": -1,
       "counter_digits_scale": 0.9419999718666077,
@@ -761,6 +761,7 @@
       "minigame_y": -5.199999809265137,
       "minimap_scale": 0.8479999899864197,
       "minimap_y": -5.800000190734863,
+      "n64_carrots_y": -113,
       "n64_clock_scale": 0.9156479239463806,
       "n64_clock_y": 9.600000381469727,
       "overall_scale": 1.1966232061386108,
@@ -907,7 +908,7 @@
   },
   "profile_hashes": {
     "notebook.json": "f3aa737f0f2629e7e9528af8038f13ed836db4c1e0cda9fbd94777fbd0e17ed1",
-    "presentation.json": "d3a8d731433f72215b8ae6ce53932204f3e42d35efccab95ba685924f4e9762a"
+    "presentation.json": "3231ff595135f25e64d9561ab052ea6cf56a1870d702ec199cac650719f59f23"
   },
   "retired_profiles": {
     "config/mm3d-local/title-screen/version.json": "b88f3593ac34151989590bd439405bced9d76f3ab73b5638f4362d0d26b5f65f",

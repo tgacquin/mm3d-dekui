@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = 11
+VERSION = 12
 CONFIG = 'config/mm3d-local/presentation.json'
 BASELINE = 'setup/layout-baseline.json'
 RESOURCE = 'layout-migration.json'
@@ -57,9 +57,11 @@ def player_defaults():
 
 def is_hud_setting(key):
     # Avoid broad heart_, magic_ and rupee_ matches: drop rates and magic
-    # consumption belong to Difficulty. HD text and texture choices stay put.
+    # consumption belong to Difficulty. HD text is part of the player HUD
+    # preset, including its preference for custom text over generated text.
     return key in {'minimap', 'restoration_hud_scale', 'heart_brightness',
-                   'magic_outer_roundness', 'rupee_leading_zeros', 'hd_hud_clock'} or key.startswith((
+                   'magic_outer_roundness', 'rupee_leading_zeros', 'banners_native'} or key.startswith((
+        'hd_', 'banner_0_', 'banner_1_', 'no_map_', 'heart_shadow_',
         'hud_', 'player_hud_', 'minimap_', 'minigame_hud_', 'dpad_', 'carrots_', 'carrot_shadow_',
         'heart_color_', 'heart_outline_', 'defense_heart_outline_', 'magic_bar_', 'magic_border_',
         'magic_shadow_', 'rupee_keys_', 'rupee_shadow_', 'rupee_bounce_'))
@@ -73,7 +75,7 @@ def migrate(raw, defaults, previous_version=0):
     old = json.loads(raw, parse_constant=invalid_constant)
     if not isinstance(old, dict) or type(old.get('version')) is not int or old['version'] != 1:
         raise ValueError('Unsupported presentation settings; original retained')
-    if previous_version in (8, 9, 10):
+    if 8 <= previous_version < VERSION:
         # Reinstall both HUD layers and appearance together. A missing default
         # (e.g. use_n64_clock) means the loader should use its built-in value.
         replace = {key for key in old if is_hud_setting(key)}

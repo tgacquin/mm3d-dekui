@@ -934,6 +934,10 @@ int main(int argc, char** argv) {
                 MM3D::Settings shipped;Require(shipped.Load(QString::fromLocal8Bit(argv[1])),"shipped defaults load");
                 Require(MM3D::DifficultyPresets::Current(shipped.difficulty) == &MM3D::DifficultyPresets::Choices[0],
                         "shipped defaults select Default");
+                Require(shipped.player_hud.authored.parts[H::Carrots].x == -3.8f &&
+                        shipped.player_hud.authored.n64_carrots_y == -113.f &&
+                        shipped.carrots_final_hours_y == -8.8f,
+                        "shipped carrots retain separate N64 and MM3D final hours positions");
                 for (unsigned i = 0; i < 2; ++i)
                     Require(MM3D::HudAdjustments::BannerBrightness(shipped.player_hud.banner_darkness,
                             shipped.banners.parts[i].brightness) == .6f, "shipped banners use 40% darkness");
@@ -1362,7 +1366,7 @@ int main(int argc, char** argv) {
             const auto profile = QDir(games.filePath("profile")).canonicalPath();
             const auto user = games.filePath("profile/user/");
             Require(QDir(user).mkpath("setup"), "setup marker directory");
-            for (int revision : {9, 10, 11}) {
+            for (int revision : {9, 10, 11, 12}) {
                 QFile marker(user + "setup/ready.json");
                 Require(marker.open(QIODevice::WriteOnly), "write setup marker");
                 marker.write(QJsonDocument(QJsonObject{{"version", 1}, {"resource_version", 4},
@@ -1370,7 +1374,7 @@ int main(int argc, char** argv) {
                 marker.close();
                 bool upgrade = false;
                 const auto status = MM3D::GameFolder::ValidateSetup(user, "fixture", &upgrade);
-                Require(upgrade == (revision < 11) && status.isEmpty() == (revision == 11),
+                Require(upgrade == (revision < 12) && status.isEmpty() == (revision == 12),
                         "only previous HUD revisions need an upgrade");
             }
             Require(DevUpgradeRoot(games.filePath("profile/user/")) == profile,

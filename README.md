@@ -148,7 +148,7 @@ Press **F1** in game to open settings, including controls, graphics, and Restora
 
 **Use the USA Rev 1 dump to continue a 1.1.0 save.** European and Japanese editions each use a separate save archive. Keep each region in its own game folder.
 
-Upgrading from 2.1.0 to 3.0.0 applies the new HUD layout and appearance once. Setup backs up your previous settings under `user/setup/resource-upgrade-backup-*/backup/config/mm3d-local/presentation.json`. You can customize the HUD again in **F1 → HUD**. Future launches keep your changes.
+Upgrading from 2.1.0 to 3.0.0 resets all HUD settings to the release defaults once, including HD text settings. Setup backs up your previous settings under `user/setup/resource-upgrade-backup-*/backup/config/mm3d-local/presentation.json`. You can customize the HUD again in **F1 → HUD**. Future launches keep your changes.
 
 On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, including positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume return to their release defaults. Save slots, classic checkpoints, HD pictographs, and texture packs are preserved when you update your existing installation.
 

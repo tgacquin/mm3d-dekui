@@ -208,18 +208,23 @@ class ResourceUpgradeTests(unittest.TestCase):
     def test_recent_profiles_get_fresh_hud_once_with_exact_backup(self):
         config = upgrade.layout_migration.CONFIG
         keep = dict(classic_bank=True, project_restoration={'goht': False}, mute_music=True,
-                    hd_custom_overrides=False, disable_aim_lock_on=False, heart_drop_rate=0,
+                    fxaa=False, disable_aim_lock_on=False, heart_drop_rate=0,
                     magic_consumption_multiplier=2, rupee_drop_rate=1, temple_fairy_hearts=6,
                     game_camera_fov=76, controller_rumble=False, song_list_x=17)
         with self.builders() as (_, extract):
             self.run_upgrade()
             extract.reset_mock()
-            for revision in (8, 9, 10):
+            for revision in range(8, upgrade.layout_migration.VERSION):
                 with self.subTest(revision=revision):
                     ready = json.loads((self.user/upgrade.READY).read_bytes())
                     self.put(upgrade.READY, json.dumps(dict(ready, layout_version=revision)).encode())
-                    old = dict(keep, version=1, hud_player_layout={'hearts_y': 32, 'padding_all': 12},
-                               hud_authored_layout={'dpad_x': 0}, player_hud_layout_version=2,
+                    old = dict(keep, version=1, player_hud_layout_version=2,
+                               hud_player_layout={'hearts_y': 32, 'padding_all': 12, 'n64_carrots_y': 5},
+                               hud_authored_layout={'dpad_x': 0, 'carrots_x': -3, 'n64_carrots_y': -70},
+                               carrots_final_hours_y=-4, heart_shadow_x=9, no_map_y=1,
+                               banner_0_brightness=.25, banner_1_brightness=.95, banners_native=False,
+                               hd_font=False, hd_text_types={}, hd_custom_overrides=False,
+                               hd_counter_extra_border=3, hd_prompt_digit_border=2,
                                player_hud_use_n64_clock=True, player_hud_opacity=.25,
                                player_hud_animate_clock=False, player_hud_bounce_rupees=False,
                                player_hud_magic_border_scale=.5, player_hud_time_banner_height=.7,
@@ -236,7 +241,8 @@ class ResourceUpgradeTests(unittest.TestCase):
                     self.assertEqual(json.loads((self.user/config).read_bytes()), expected)
                     self.assertEqual(json.loads((self.user/upgrade.READY).read_bytes())['layout_version'],
                                      upgrade.layout_migration.VERSION)
-                    expected.update(hud_player_layout={'clock_x': -9}, player_hud_use_n64_clock=True)
+                    expected.update(hud_player_layout={'clock_x': -9, 'n64_carrots_y': 12},
+                                    player_hud_use_n64_clock=True, hd_custom_overrides=False)
                     self.put(config, json.dumps(expected).encode())
                     before = self.snapshot()
                     self.run_upgrade()

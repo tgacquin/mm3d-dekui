@@ -55,7 +55,7 @@ class LayoutMigrationTests(unittest.TestCase):
         for key, value in [('quick_spin_uses_magic', True), ('quick_spin_magic_units', 0),
                            ('quick_spin_magic_units', 3), ('quick_spin_magic_units', 8)]:
             old = json.dumps({'version': 1, key: value}).encode()
-            for version in (0, 8, 9, 10):
+            for version in (0, *range(8, migration.VERSION)):
                 updated = json.loads(migration.migrate(old, self.defaults, version))
                 self.assertEqual(updated[key], value)
 
@@ -63,12 +63,12 @@ class LayoutMigrationTests(unittest.TestCase):
         for key, value in [('advance_six_hours_on_death', True), ('hours_lost_on_death', 0),
                            ('hours_lost_on_death', 4)]:
             old = json.dumps({'version': 1, key: value}).encode()
-            for version in (0, 8, 9, 10):
+            for version in (0, *range(8, migration.VERSION)):
                 updated = json.loads(migration.migrate(old, self.defaults, version))
                 self.assertEqual(updated[key], value)
 
     def test_experimental_odolwa_setting_is_dropped(self):
-        for version in (0, 8, 9, 10):
+        for version in (0, *range(8, migration.VERSION)):
             for enabled in (True, False):
                 options = {'odolwa': enabled, 'goht': False}
                 old = {'version': 1, 'classic_odolwa': True, 'project_restoration': options}
@@ -77,7 +77,7 @@ class LayoutMigrationTests(unittest.TestCase):
                 self.assertNotIn('classic_odolwa', updated)
 
     def test_ice_arrows_supersedes_old_octorok_setting(self):
-        for version in (0, 8, 9, 10):
+        for version in (0, *range(8, migration.VERSION)):
             for ice in (True, False):
                 options = {'ice_arrows': ice, 'goht': False}
                 old = {'version': 1, 'classic_octoroks': not ice, 'project_restoration': options}

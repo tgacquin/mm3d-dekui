@@ -55,6 +55,6 @@ For an optional texture pack, use **Graphics → Open texture folder**, install 
 
 Back up `user/` before updating. Preserve your game and the entire `user/` folder, including saves. Replace application files with the complete new package; keep its runtime and resource folders together.
 
-When upgrading from 2.1.0 to 3.0.0, setup backs up your previous settings and applies the new HUD layout and appearance once. Later launches keep your edits.
+When upgrading from 2.1.0 to 3.0.0, setup backs up your previous settings and resets all HUD settings to the release defaults once, including HD text settings. Later launches keep your edits.
 
 Desktop players upgrading from 1.1.0 get the new HUD and menu layout once, including positions, sizes, visibility and filtering. Graphics, controls and bindings, difficulty, and Restoration choices carry over. Other presentation preferences and volume return to their release defaults. Later changes are saved normally. Setup backs up replaced settings and preserves save slots, classic checkpoints, pictographs and texture packs. If setup reports an incomplete or incompatible installation, preserve that folder and try a fresh application folder. Do not delete saves to troubleshoot.
