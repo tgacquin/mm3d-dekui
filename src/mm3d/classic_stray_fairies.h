@@ -58,10 +58,9 @@ inline bool MoveFairies(Bytes& bridge, Bytes& key, Bytes& dragonflies, Bytes& ra
     // 7 units back into the carving. Clear only yaw, preserving time flags.
     place(key, hive, 930, -1364, -680);
     Put(key, hive + 10, 0x007f, 2);
-    // Snowhead. The 3DS stair landing has a thicker lip and a shifted support.
-    // Tuck the bubble behind the support from the ramp, with a clear shot
-    // from the ledge by the pots. Leave the second bubble at the stone column.
-    place(ramp, freezard_side, 1222, -315, -140);
+    // Snowhead. Tuck the bubble behind the stair support as seen from the
+    // entrance. Keep the shot from the pots and the other fairy unchanged.
+    place(ramp, freezard_side, 1222, -315, -65);
     return true;
 }
 

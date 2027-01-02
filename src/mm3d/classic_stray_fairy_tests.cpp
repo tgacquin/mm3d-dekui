@@ -43,7 +43,7 @@ void CheckChanges(const Rooms& before, const Rooms& after) {
     position(bridge, 1, -1110, -1598, 0);
     position(key, 3, 930, -1364, -680);
     Put(key, key.size() - 48 + 10, 0x007f, 2);
-    position(ramp, 3, 1222, -315, -140);
+    position(ramp, 3, 1222, -315, -65);
     Check(expected == after, "unexpected room changes");
 }
 
