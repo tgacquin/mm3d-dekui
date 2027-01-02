@@ -2,6 +2,8 @@ name: D4RK Dekui Windows
 on:
   push:
     branches: [main, develop]
+    tags:
+      - 'v*'
     paths:
       - '.github/workflows/mm3d-windows-test.yml'
       - '.gitmodules'
@@ -20,7 +22,7 @@ concurrency:
   group: mm3d-windows-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   windows:
     runs-on: windows-2022
@@ -72,7 +74,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: Dekui-Windows-Diagnostics-${{ github.sha }}
+          name: D4RK-Dekui-Windows-Diagnostics-${{ github.sha }}
           path: |
             windows-build.log
             build-windows/CMakeFiles/CMakeConfigureLog.yaml
@@ -82,5 +84,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: D4RK-Dekui-${{ steps.release.outputs.version }}-Windows-x64-${{ github.sha }}
-          path: artifacts/Dekui-${{ steps.release.outputs.version }}-Windows-x64.zip
+          path: artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Windows-x64.zip
           if-no-files-found: error
+      - name: Publish Windows to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Windows-x64.zip
+          generate_release_notes: true
