@@ -10,7 +10,7 @@ namespace MM3D::Banners {
 
 using namespace NativeInventory;
 
-inline constexpr float DefaultBrightness = .6f;
+inline constexpr float DefaultBrightness = .64f;
 
 struct Banner {
     float height = 1, y = 0, text_scale = 1, text_x = 40, text_y = 0;

@@ -214,7 +214,7 @@ class ResourceUpgradeTests(unittest.TestCase):
         with self.builders() as (_, extract):
             self.run_upgrade()
             extract.reset_mock()
-            for revision in range(8, upgrade.layout_migration.VERSION):
+            for revision in range(8, upgrade.layout_migration.HUD_RESET_VERSION):
                 with self.subTest(revision=revision):
                     ready = json.loads((self.user/upgrade.READY).read_bytes())
                     self.put(upgrade.READY, json.dumps(dict(ready, layout_version=revision)).encode())
@@ -249,6 +249,26 @@ class ResourceUpgradeTests(unittest.TestCase):
                     self.assertEqual(self.snapshot(), before)
                     self.assert_kept()
             extract.assert_not_called()
+
+    def test_banner_update_keeps_post_reset_hud_edits(self):
+        config = upgrade.layout_migration.CONFIG
+        ready = json.loads((self.user/upgrade.READY).read_bytes())
+        self.put(upgrade.READY, json.dumps(dict(ready, layout_version=12)).encode())
+        old = dict(self.defaults, banner_0_brightness=.6, banner_1_brightness=.6000000238418579,
+                   editor_layout_origin={'banner_0_brightness': .6, 'banner_1_brightness': .8},
+                   player_hud_location_banner_darkness=.4, player_hud_time_banner_darkness=.4,
+                   player_hud_use_n64_clock=True, hud_player_layout={'clock_x': 9})
+        self.put(config, json.dumps(old).encode())
+        with self.builders():
+            self.run_upgrade()
+            expected = old.copy()
+            for key in ('banner_0_brightness', 'banner_1_brightness'):
+                expected[key] = self.defaults[key]
+            expected['editor_layout_origin']['banner_0_brightness'] = self.defaults['banner_0_brightness']
+            self.assertEqual(json.loads((self.user/config).read_bytes()), expected)
+            before = self.snapshot()
+            self.run_upgrade()
+            self.assertEqual(self.snapshot(), before)
 
     def test_missing_profile_receives_new_player_defaults(self):
         config = upgrade.layout_migration.CONFIG

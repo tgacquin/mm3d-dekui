@@ -200,7 +200,7 @@ inline QString ValidateSetup(const QString& user, const QByteArray& digest,
         return QStringLiteral(
             "Game setup is incompatible. Keep your saves and prepare a new application folder.");
     if (setup[QStringLiteral("resource_version")].toInt() != 4 ||
-        setup[QStringLiteral("layout_version")].toInt() != 12 ||
+        setup[QStringLiteral("layout_version")].toInt() != 13 ||
         (digest == JapanHash &&
          !QFileInfo::exists(
              user + QStringLiteral("load/mods/00040000000D6E00/romfs/message/jp/jpj.gmsg"))) ||

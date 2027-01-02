@@ -114,8 +114,8 @@ static void BannerDarknessChecks() {
     const auto brightness = [&](unsigned i) {
         return H::BannerBrightness(profile.player_hud.banner_darkness, profile.banners.parts[i].brightness);
     };
-    Require(profile.Load(legacy) && brightness(0) == .6f && brightness(1) == .6f,
-            "both unchanged banners move to 40% darkness");
+    Require(profile.Load(legacy) && brightness(0) == .64f && brightness(1) == .64f,
+            "both unchanged banners retain 36% darkness");
     legacy["player_hud_banner_darkness"] = .5;
     legacy["banner_1_brightness"] = .8;
     Require(profile.Load(legacy) && std::abs(brightness(0) - .32f) < .0001f && brightness(1) == brightness(0),
@@ -133,7 +133,7 @@ static void BannerDarknessChecks() {
                 "both banners retain shared darkness");
     }
     H::Reset(profile.player_hud, true);
-    Require(brightness(0) == .6f && brightness(1) == .8f, "reset follows authored colors");
+    Require(brightness(0) == .64f && brightness(1) == .8f, "reset follows authored colors");
 }
 
 static void FileParticleColorChecks() {
@@ -421,7 +421,7 @@ static void HudPresetChecks() {
     Require(P::Import(target, legacy_file.fileName(), profile).isEmpty() &&
             target.player_hud.player.padding_all == 0 &&
             target.player_hud.player.n64_carrots_y == 0 &&
-            std::abs(target.player_hud.banner_darkness - .7f) < .0001f &&
+            std::abs(target.player_hud.banner_darkness - .68f) < .0001f &&
             target.player_hud.time_banner_height == 1 && target.player_hud.time_banner_text_scale == 1 &&
             target.player_hud.use_n64_clock && target.player_hud.player.n64_clock == H::Pose{0,0,1.125f},
             "older HUD presets keep the previous clock size for both displays");
@@ -940,7 +940,7 @@ int main(int argc, char** argv) {
                         "shipped carrots retain separate N64 and MM3D final hours positions");
                 for (unsigned i = 0; i < 2; ++i)
                     Require(MM3D::HudAdjustments::BannerBrightness(shipped.player_hud.banner_darkness,
-                            shipped.banners.parts[i].brightness) == .6f, "shipped banners use 40% darkness");
+                            shipped.banners.parts[i].brightness) == .64f, "shipped banners use 36% darkness");
                 QFile file(QString::fromLocal8Bit(argv[1]));
                 Require(file.open(QIODevice::ReadOnly), "open shipped editor settings");
                 const auto authored=QJsonDocument::fromJson(file.readAll()).object();
@@ -1366,7 +1366,7 @@ int main(int argc, char** argv) {
             const auto profile = QDir(games.filePath("profile")).canonicalPath();
             const auto user = games.filePath("profile/user/");
             Require(QDir(user).mkpath("setup"), "setup marker directory");
-            for (int revision : {9, 10, 11, 12}) {
+            for (int revision : {9, 10, 11, 12, 13}) {
                 QFile marker(user + "setup/ready.json");
                 Require(marker.open(QIODevice::WriteOnly), "write setup marker");
                 marker.write(QJsonDocument(QJsonObject{{"version", 1}, {"resource_version", 4},
@@ -1374,7 +1374,7 @@ int main(int argc, char** argv) {
                 marker.close();
                 bool upgrade = false;
                 const auto status = MM3D::GameFolder::ValidateSetup(user, "fixture", &upgrade);
-                Require(upgrade == (revision < 12) && status.isEmpty() == (revision == 12),
+                Require(upgrade == (revision < 13) && status.isEmpty() == (revision == 13),
                         "only previous HUD revisions need an upgrade");
             }
             Require(DevUpgradeRoot(games.filePath("profile/user/")) == profile,

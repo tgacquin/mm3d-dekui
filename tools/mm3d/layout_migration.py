@@ -3,7 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = 12
+VERSION = 13
+HUD_RESET_VERSION = 12
 CONFIG = 'config/mm3d-local/presentation.json'
 BASELINE = 'setup/layout-baseline.json'
 RESOURCE = 'layout-migration.json'
@@ -75,7 +76,19 @@ def migrate(raw, defaults, previous_version=0):
     old = json.loads(raw, parse_constant=invalid_constant)
     if not isinstance(old, dict) or type(old.get('version')) is not int or old['version'] != 1:
         raise ValueError('Unsupported presentation settings; original retained')
-    if 8 <= previous_version < VERSION:
+    if previous_version == HUD_RESET_VERSION:
+        # These profiles already received the HUD reset. Update just the old
+        # authored brightness, leaving the player's darkness slider untouched.
+        # Qt writes the same 0.6 default back at single-precision accuracy.
+        updated = {**defaults, **old}
+        if isinstance(old.get('editor_layout_origin'), dict):
+            updated['editor_layout_origin'] = old['editor_layout_origin'].copy()
+        for layer in (updated, updated.get('editor_layout_origin')):
+            if isinstance(layer, dict):
+                for key in ('banner_0_brightness', 'banner_1_brightness'):
+                    if layer.get(key) in (0.6, 0.6000000238418579):
+                        layer[key] = defaults[key]
+    elif 8 <= previous_version < HUD_RESET_VERSION:
         # Reinstall both HUD layers and appearance together. A missing default
         # (e.g. use_n64_clock) means the loader should use its built-in value.
         replace = {key for key in old if is_hud_setting(key)}

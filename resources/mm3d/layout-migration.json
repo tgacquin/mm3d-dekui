@@ -1,5 +1,5 @@
 {
-  "version": 12,
+  "version": 13,
   "current": {
     "single_screen_text": true,
     "swap_start_select": false,
@@ -50,14 +50,14 @@
     "red_potion_hearts": 20,
     "blue_potion_hearts": 20,
     "bottled_fairy_hearts": 10,
-    "banner_0_brightness": 0.6,
+    "banner_0_brightness": 0.6399999856948853,
     "banner_0_height": 1.149999976158142,
     "banner_0_settled_text": true,
     "banner_0_text_scale": 0.800000011920929,
     "banner_0_text_x": 66.95000457763672,
     "banner_0_text_y": 2.9000024795532227,
     "banner_0_y": -5.699999809265137,
-    "banner_1_brightness": 0.6,
+    "banner_1_brightness": 0.6399999856948853,
     "banner_1_height": 1,
     "boss_title_scale": 0.8159999847412109,
     "no_map_x": 0,
@@ -908,7 +908,7 @@
   },
   "profile_hashes": {
     "notebook.json": "f3aa737f0f2629e7e9528af8038f13ed836db4c1e0cda9fbd94777fbd0e17ed1",
-    "presentation.json": "3231ff595135f25e64d9561ab052ea6cf56a1870d702ec199cac650719f59f23"
+    "presentation.json": "206adc8b7bf9738e9720f2b49d1dba08d8a0f1c13224e79457538f7e836162f3"
   },
   "retired_profiles": {
     "config/mm3d-local/title-screen/version.json": "b88f3593ac34151989590bd439405bced9d76f3ab73b5638f4362d0d26b5f65f",

@@ -74,7 +74,7 @@ int main(int argc,char** argv) try {
       snapshot.write("{\"version\":1,\"enabled\":true,\"name\":\"not a profile\"}"); }
     Profiles::Load(directory.path().toStdString());
     Check(Profiles::List().empty(),"settings snapshots excluded from profile registry");
-    for(int layout_version = 1; layout_version <= 12; ++layout_version) {
+    for(int layout_version = 1; layout_version <= 13; ++layout_version) {
         QTemporaryDir reset_directory;
         const auto user=reset_directory.path()+"/";
         QDir().mkpath(user+"setup");

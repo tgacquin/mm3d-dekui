@@ -970,12 +970,6 @@ void Settings::ReadValues(const QJsonObject& object) {
     const float time_darkness = read_number("player_hud_time_banner_darkness",
         HudAdjustments::UseBannerDefault, HudAdjustments::UseBannerDefault, 1.f);
     player_hud.banner_darkness = SharedBannerDarkness(location_darkness, time_darkness);
-    // Move the previous 36% default to 40% only after resolving legacy adjustments.
-    if (!object.contains("player_hud_location_banner_darkness")) {
-        for (auto& part : banners.parts)
-            if (part.brightness == .64f)
-                part.brightness = Banners::DefaultBrightness;
-    }
     player_hud.time_banner_height = read_number("player_hud_time_banner_height", 1.f, .5f, 1.f);
     player_hud.time_banner_text_scale = read_number("player_hud_time_banner_text_scale", 1.f, .5f, 1.5f);
     player_hud.hide_minimap = object.value("player_hud_hide_minimap").toBool(false);
