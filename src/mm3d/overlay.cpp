@@ -103,6 +103,7 @@
 #include "mm3d/settings.h"
 #include "mm3d/restoration_presets.h"
 #include "mm3d/difficulty_presets.h"
+#include "mm3d/magic_consumption.h"
 #include "mm3d/restoration_hud.h"
 #include "mm3d/player_hud.h"
 #include "mm3d/minimap.h"

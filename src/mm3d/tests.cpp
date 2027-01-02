@@ -37,7 +37,7 @@ static void Require(bool value, const char* message) {
 
 static void DifficultyPresetChecks() {
     namespace P = MM3D::DifficultyPresets;
-    const auto& [defaults, hero, plus] = P::Choices;
+    const auto& [defaults, hero] = P::Choices;
     MM3D::Settings profile;
     Require(P::Current(profile.difficulty) == &defaults, "fresh difficulty is Default");
     Require(std::string_view(defaults.name) == "Default", "Default is the difficulty reset");
@@ -57,31 +57,36 @@ static void DifficultyPresetChecks() {
     expected.heart_drop_rate = 0;
     Require(hero.settings == expected, "Hero changes only damage and heart drops");
 
-    const auto& h = plus.settings;
-    Require(h.damage_multiplier == 4 && h.boss_damage_multiplier == 0 && h.weaker_enhanced_defense &&
-            h.quick_spin_magic_units == 4 && h.magic_consumption_multiplier == 1.25f &&
-            h.red_potion_hearts == 5 && h.blue_potion_hearts == 5 && h.bottled_fairy_hearts == 1 &&
-            h.temple_fairy_hearts == 1 && h.disable_fairy_drops && h.heart_drop_rate == 0 &&
-            h.ammo_drop_rate == 10 && h.magic_drop_rate == 10, "Hero+ combat and healing");
-    Require(h.rupee_drop_rate == 3 && h.special_rupee_drop_rate == 2 && h.limit_repeat_chest_rupees &&
-            h.reduce_curiosity_payouts && h.reduce_light_arrow_rewards && h.lose_rupees_on_death &&
-            h.double_prices && h.price_multiplier == 2, "Hero+ economy");
-    const auto games = h.harder_minigames.Active();
-    Require(games.deku_playground && games.honey_darling && games.koume_targets &&
-            games.town_shooting_gallery && games.swamp_shooting_gallery && games.spirit_house &&
-            games.swordsman_school && games.doggy_racetrack && games.treasure_chest_shop && games.romani_ranch && games.fisherman && games.beaver_race,
-            "Hero+ enables every harder minigame");
-    expected = h;
+    // Older profiles store the individual options, including those of retired presets.
+    const auto check_custom = [&](const MM3D::DifficultySettings& options) {
+        profile.difficulty = options;
+        MM3D::Settings restored;
+        Require(restored.Load(profile.Values()) && restored.difficulty == options &&
+                !P::Current(restored.difficulty), "retired preset keeps its settings as Custom");
+    };
+    expected.damage_multiplier = 4;
+    expected.weaker_enhanced_defense = true;
+    expected.quick_spin_magic_units = 4;
+    expected.magic_consumption_multiplier = 1.25f;
+    expected.red_potion_hearts = expected.blue_potion_hearts = 5;
+    expected.bottled_fairy_hearts = expected.temple_fairy_hearts = 1;
+    expected.disable_fairy_drops = true;
+    expected.rupee_drop_rate = 3;
+    expected.special_rupee_drop_rate = 2;
+    expected.limit_repeat_chest_rupees = expected.reduce_curiosity_payouts = true;
+    expected.reduce_light_arrow_rewards = expected.lose_rupees_on_death = true;
+    expected.double_prices = true;
+    expected.harder_minigames.SetEnabled(true);
+    check_custom(expected);
+
+    expected.quick_spin_magic_units = 2;
     expected.boss_damage_multiplier = 6;
     expected.world_ends_on_death = expected.fast_time = true;
     expected.red_potion_hearts = expected.blue_potion_hearts = 3;
     expected.temple_fairy_hearts = 0;
     expected.magic_drop_rate = expected.ammo_drop_rate = 5;
     expected.special_rupee_drop_rate = 1;
-    profile.difficulty = expected;
-    MM3D::Settings restored;
-    Require(restored.Load(profile.Values()) && restored.difficulty == expected &&
-            !P::Current(restored.difficulty), "retired preset keeps its settings as Custom");
+    check_custom(expected);
 
     profile.classic_bank = profile.fast_target_recenter = true;
     for (const auto& preset : P::Choices) {
@@ -604,12 +609,12 @@ int main(int argc, char** argv) {
                     Require(choices.classic_bomber_locations == plus_or_classic &&
                             choices.classic_soaring == plus_or_classic &&
                             choices.classic_stray_fairies == plus_or_classic &&
+                            choices.classic_deku_shrine == plus_or_classic &&
                             choices.classic_goron_elder == plus_or_classic,
                             "Restoration+ and Classic share selected N64 restorations");
                     Require(choices.classic_boss_warps == classic, "only Classic enables Classic Boss Warps");
                     Require(choices.classic_double_time == classic &&
                             choices.classic_deku_palace == classic &&
-                            choices.classic_deku_shrine == classic &&
                             choices.classic_well == classic &&
                             choices.classic_anju_kafei == classic &&
                             choices.classic_spider_house == classic &&

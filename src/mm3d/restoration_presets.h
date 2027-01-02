@@ -36,7 +36,7 @@ inline constexpr Option ClassicOptions[] = {
     {&Settings::classic_boss_warps, false},
     {&Settings::classic_stray_fairies, true},
     {&Settings::classic_deku_palace, false},
-    {&Settings::classic_deku_shrine, false},
+    {&Settings::classic_deku_shrine, true},
     {&Settings::classic_well, false},
     {&Settings::classic_goron_elder, true},
     {&Settings::classic_anju_kafei, false},
