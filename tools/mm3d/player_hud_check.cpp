@@ -662,6 +662,50 @@ void DialogueHeartFadeChecks() {
         m.words[game+0x210c]=0;
         check(0x26,0,Mode::Gameplay,0);
     }
+    // In an unrestored fountain the stray fairy group heals Link while
+    // the other HUD groups are hidden. The Great Fairy can still be idle.
+    const U32 swarm=m.Alloc(0x204);
+    m.words[game+0x210c]=fairy;
+    m.words[fairy+0x134]=swarm;
+    m.words[swarm]=0x040600ee;
+    m.words[swarm+0x140]=0x424b7c;
+    m.words[swarm+0x200]=0x3be2c0;
+    for(U32 timer:{120u,90u,89u,45u,8u,4u,1u,0u}) {
+        m.words[swarm+0x1f8]=0xabcd0000|timer;
+        check(0x26,0,timer<90?Mode::Refill:Mode::Gameplay,0,1.f);
+        assert(P::ResolveHudFade(m,game,{})==P::HudFade::Native);
+    }
+    // The group switches to idle when Link is released. The meters stay
+    // visible for all eight steps of the other widgets' fade-in.
+    m.words[swarm+0x200]=0x58b7f8;
+    check(0x26,0,Mode::Gameplay,0); // Idle alone is not a completed heal.
+    m.words[swarm+0x1fc]=8u<<16;
+    for(int step=0;step<=8;++step) {
+        const float opacity=step*.125f;
+        m.words[buttons+0x80]=m.words[outer+0x80]=bits(opacity);
+        m.words[rupees+0x134]=bits(.5f*opacity);
+        m.words[group+0x80]=m.words[meter+0x134]=bits(1.f);
+        m.words[heart+8+0x134]=bits(.5f);
+        const auto before=m.words;
+        hook.Begin(m,hud);
+        assert(m.words.at(heart+8+0x134)==bits(.5f));
+        assert(m.words.at(meter+0x134)==bits(1.f));
+        assert(m.words.at(rupees+0x134)==bits(.5f*opacity));
+        hook.End(m);assert(m.words==before);
+    }
+    check(0x26,0x2199,Mode::Gameplay);
+    m.words[game+0xc528]=20u<<8;
+    check(0x26,0,Mode::Gameplay,0);
+    m.words[game+0xc528]=0;
+    m.words[swarm+0x200]=0x3be2c0;
+    m.words[swarm+0x1f8]=45;
+    check(0x2e,0,Mode::Gameplay,0);
+    m.words[swarm+0x200]=0x58b7f8;
+    check(0x26,0,Mode::Gameplay,0);
+    m.words[swarm+0x200]=0x3be2c0;
+    m.words[swarm+0x140]=0;
+    check(0x26,0,Mode::Gameplay,0);
+    m.words[game+0x210c]=0;
     check(0x11,0x52,Mode::Native); // Gameplay notice.
     check(0x11,0,Mode::Gameplay,0); // A button-only fade must not hide health.
     check(0x2e,0x2794,Mode::Gameplay,0); // Closed, with the previous ID still present.
