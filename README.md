@@ -1,5 +1,7 @@
 # DekUI
 
+<b>Note:</b> This project is no longer being maintained.
+
 This is a mod to make Majora's Mask 3D fully functional on one screen. In fact, the bottom screen isn't even accessible.
 
 Every element that could only be interacted with through the bottom screen has now been brought to the top. Previously large HUD elements have also been adapted
@@ -113,7 +115,7 @@ A custom fork of Azahar is used as the backing engine.
   </tr>
   <tr>
     <td><img width="350" alt="Screenshot 2026-12-14 at 11 37 34 PM" src="https://github.com/user-attachments/assets/6369e57a-272a-4ae9-a351-420d30ab6c51" /></td>
-    <td></td>
+    <td><img width="350" alt="Anju is added to the notebook" src="https://github.com/user-attachments/assets/34cd911a-d172-42e6-90db-2efdeb3ded38" /></td>
   </tr>
 </table>
 
