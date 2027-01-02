@@ -1880,7 +1880,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                         }
                         ImGui::TreePop();
                     }
-                    if (ImGui::TreeNode("Location and day/night banners")) {
+                    if (ImGui::TreeNode("Banners")) {
                         const float base = menu.banners.parts[1].brightness;
                         const float brightness = HudAdjustments::BannerBrightness(hud.banner_darkness, base);
                         int percent = int(std::lround(100.f * (1.f - brightness)));
@@ -4110,7 +4110,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                         }
                         ImGui::PopID();
                     }
-                    if (ImGui::CollapsingHeader("Location and day/night banners")) {
+                    if (ImGui::CollapsingHeader("Banners")) {
                         constexpr const char* names[]{"New location banner", "Day / night banner"};
                         for (unsigned i = 0; i < 2; ++i) {
                             ImGui::PushID(int(i) + 1800);
