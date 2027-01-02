@@ -121,12 +121,6 @@ A custom fork of Azahar is used as the backing engine.
 
 Use a decrypted **Rev 1** Majora’s Mask 3D cartridge dump (`.3ds` or `.cci`). USA and European cartridges need v1.1 preinstalled. Japanese Rev 1 (CTR-P-AJRJ) support is experimental. Setup selects the bundled Project Restoration HD HUD patch for your cartridge.
 
-**RecompLauncher**
-
-For Linux and Steam Deck, follow the standalone AppImage instructions below. On Windows and macOS, install DekUI from the launcher, select your dump in **Easy Setup**, then launch the game. Keep the dump at the selected location. The launcher stores saves and settings in `recompdata/user/` inside the DekUI installation. [DekUI on RecompLauncher](https://recomplauncher.com/game/mm3d-dekui)
-
-**Standalone**
-
 1. Download the package for your platform. On Windows and macOS, extract the entire ZIP into a writable folder. On Linux and Steam Deck, place the AppImage in a writable folder and make it executable. [Download DekUI](https://github.com/tgacquin/mm3d-dekui/releases/latest)
 2. Place exactly one supported game dump beside the file you launch.
 
@@ -142,9 +136,8 @@ Press **F1** in game to open settings, including controls, graphics, and Restora
 
 ## Updating
 
-- **Linux / Steam Deck standalone.** Close DekUI, back up `user/`, and place the new AppImage beside your existing game and `user/` folder. Make it executable and launch it. For a previous extracted Linux release, use the folder that contains `AppRun` and `user/`. If switching from RecompLauncher, copy its `recompdata/user/` folder beside the AppImage as `user/` and use the same region’s game dump.
-- **Windows / macOS standalone.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
-- **RecompLauncher.** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
+- **Linux / Steam Deck.** Close DekUI, back up `user/`, and place the new AppImage beside your existing game and `user/` folder. Make it executable and launch it. For a previous extracted Linux release, use the folder that contains `AppRun` and `user/`.
+- **Windows / macOS.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
 
 **Use the USA Rev 1 dump to continue a 1.1.0 save.** European and Japanese editions each use a separate save archive. Keep each region in its own game folder.
 
@@ -153,10 +146,6 @@ Upgrading from 2.1.0 to 3.0.0 resets all HUD settings to the release defaults on
 On upgrade from 1.1.0, DekUI applies the new HUD and menu layouts once, including positions, sizes, visibility, and filtering. Graphics settings, controls and bindings, difficulty, and Restoration preferences carry over. Other presentation settings and volume return to their release defaults. Save slots, classic checkpoints, HD pictographs, and texture packs are preserved when you update your existing installation.
 
 ## Troubleshooting
-
-#### RecompLauncher closes with an exit code
-
-Check the last lines of `recompdata/user/log/azahar_log.txt` in the DekUI installation. Launching standalone can also help narrow down the cause.
 
 #### On macOS, DekUI cannot find the game beside the app
 
