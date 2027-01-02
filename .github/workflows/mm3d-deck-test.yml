@@ -1,13 +1,15 @@
-name: Dekui Linux / Steam Deck
+name: D4RK Dekui Linux / Steam Deck
 on:
   push:
     branches: [main, develop]
+    tags:
+      - 'v*'
   workflow_dispatch:
 concurrency:
   group: mm3d-deck-${{ github.ref }}
   cancel-in-progress: true
 permissions:
-  contents: read
+  contents: write
 jobs:
   deck:
     runs-on: ubuntu-24.04
@@ -64,14 +66,22 @@ jobs:
           key: deck-ccache-v1-${{ github.sha }}-${{ github.run_id }}
       - uses: actions/upload-artifact@v7
         with:
-          name: Dekui-${{ steps.release.outputs.version }}-Linux-x86_64-${{ github.sha }}
-          path: artifacts/Dekui-${{ steps.release.outputs.version }}-Linux-x86_64.AppImage
+          name: D4RK-Dekui-${{ steps.release.outputs.version }}-Linux-x86_64-${{ github.sha }}
+          path: artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Linux-x86_64.AppImage
           if-no-files-found: error
       - name: Archive matching source
         timeout-minutes: 15
-        run: python3 tools/mm3d/package_source.py artifacts/Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
+        run: python3 tools/mm3d/package_source.py artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
       - uses: actions/upload-artifact@v7
         with:
-          name: Dekui-${{ steps.release.outputs.version }}-Source-${{ github.sha }}
-          path: artifacts/Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
+          name: D4RK-Dekui-${{ steps.release.outputs.version }}-Source-${{ github.sha }}
+          path: artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
           if-no-files-found: error
+      - name: Publish Linux & Source to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Linux-x86_64.AppImage
+            artifacts/D4RK-Dekui-${{ steps.release.outputs.version }}-Source.tar.gz
+          generate_release_notes: true
