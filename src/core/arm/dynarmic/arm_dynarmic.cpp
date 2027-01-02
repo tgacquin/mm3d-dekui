@@ -1035,11 +1035,15 @@ public:
                     return 0x1f000000|MM3D::ShowPictograph::PhotoStepSVC; // SVCNE
             }
         }
-        if(instruction && vaddr==MM3D::NativeItemPresent::MaskIntroBranch) {
+        if (instruction && (vaddr == MM3D::NativeItemPresent::MaskIntroBranch ||
+                            vaddr == MM3D::NativeItemPresent::ShiroIntroPC)) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};
             const auto process=parent.system.Kernel().GetCurrentProcess();
-            if(process&&process->codeset&&MM3D::Region::Supported(process->codeset->program_id))
+            if (process && process->codeset && MM3D::Region::Supported(process->codeset->program_id)) {
+                if (vaddr == MM3D::NativeItemPresent::ShiroIntroPC)
+                    return MM3D::NativeItemPresent::ShiroIntroInstruction(code, vaddr, *instruction);
                 return MM3D::NativeItemPresent::MaskIntroInstruction(code,vaddr,*instruction);
+            }
         }
         if(instruction&&MM3D::NativeItemPresent::IntroInstruction(vaddr,*instruction)!=*instruction) {
             struct CodeMemory {Memory::MemorySystem& memory;std::optional<u32> Read(u32 at){return memory.Read32OrNullopt(at);}} code{memory};

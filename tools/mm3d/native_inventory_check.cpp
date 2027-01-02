@@ -4000,6 +4000,20 @@ void ItemPresentChecks() {
         assert(P::IntroInstruction(P::IntroPC,P::IntroWord)==(0xef000000|P::IntroSVC));
         assert(P::IntroInstruction(P::IntroPC,P::IntroWord^1)==(P::IntroWord^1));
     }
+    {
+        Memory code;
+        code.words = {{0x569d28, 0xe3a010ff}, {0x569d2c, 0xe1a00006}, {0x569d30, 0xebf1943b},
+                      {0x569d90, 0x1d808a03}, {0x569f48, 0x37d55c}, {0x5bc710, 0xe3a010ff},
+                      {0x5bc718, 0xebf049c1}};
+        for (auto& [pc, word] : code.words) {
+            assert(P::ShiroIntroInstruction(code, pc, word) ==
+                   (pc == P::ShiroIntroPC ? 0xe320f000u : word));
+            word ^= 1;
+            const auto call = code.words.at(P::ShiroIntroPC);
+            assert(P::ShiroIntroInstruction(code, P::ShiroIntroPC, call) == call);
+            word ^= 1;
+        }
+    }
     Memory m;P::Options options;options.poses[P::Background]={-23,99,1.8f};options.poses[P::Panel]={10,20,.5f};
     options.poses[P::Right]={-20,8,.75f};options.poses[P::Prompt]={30,9,1.2f};P::Apply(options);
     const auto owner=m.Alloc(0x300),panel=m.Layout("MenuItemPresen"),all=m.Widget("all"),group=m.Widget("presen_item_collect");
@@ -7477,6 +7491,15 @@ int main(int argc,char** argv) {
         assert(MM3D::NativeItemPresent::IntroCodeMatches(code));
         {
             namespace P=MM3D::NativeItemPresent;
+            for (U32 at : {P::ShiroIntroPC, 0x569d28u, 0x569d2cu, 0x569d90u, 0x569f48u,
+                           0x5bc710u, 0x5bc718u}) {
+                U32 word = 0;
+                f.seekg(at - 0x100000);
+                f.read(reinterpret_cast<char*>(&word), 4);
+                assert(f);
+                code.words[at] = word;
+            }
+            assert(P::ShiroIntroInstruction(code, P::ShiroIntroPC, code.words.at(P::ShiroIntroPC)) == 0xe320f000u);
             for(U32 at:{P::MaskIntroBranch,0x63a64cu,0x5bd728u,0x5bd72cu,0x5bd740u,0x5bd744u,0x5bd83cu,0x5bd844u}) {
                 U32 word=0;f.seekg(at-0x100000);f.read(reinterpret_cast<char*>(&word),4);assert(f);code.words[at]=word;
             }

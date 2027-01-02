@@ -87,6 +87,21 @@ bool SkipIntro(Memory& memory, U32 owner) {
     return layout && state && (*state & 255) == 0 && LayoutNamed(memory, *layout, "MenuItemPresen");
 }
 
+// Shiro opens message 0xff himself before requesting the item picker. Skip
+// only that duplicate call, in both the fortress and the restored road scene.
+constexpr U32 ShiroIntroPC = 0x569d30, ShiroIntroWord = 0xebf1943b;
+
+template <class Memory>
+U32 ShiroIntroInstruction(Memory& memory, U32 pc, U32 word) {
+    if (pc != ShiroIntroPC || word != ShiroIntroWord ||
+        memory.Read(0x569d28) != 0xe3a010ffu || memory.Read(0x569d2c) != 0xe1a00006u ||
+        memory.Read(0x569d90) != 0x1d808a03u || // queue the item picker
+        memory.Read(0x569f48) != 0x37d55cu ||   // Shiro's item response
+        memory.Read(0x5bc710) != 0xe3a010ffu || memory.Read(0x5bc718) != 0xebf049c1u)
+        return word;
+    return 0xe320f000; // NOP. The picker still opens its own prompt.
+}
+
 // The Moon mask picker already has a direct-entry path: it closes the
 // preceding conversation and starts browsing once the panel has slid in.
 // Let both entry modes take it before the alternative opens message 0xff.
