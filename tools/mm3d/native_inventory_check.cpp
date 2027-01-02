@@ -2278,8 +2278,11 @@ void BannerChecks(){
         assert(std::abs(std::bit_cast<float>(*m.Read(pane+0x128))-.24f)<.0001f);
         assert(*m.Read(pane+0x134)==before.at(pane+0x134));
         const float offset=i?0.f:24.f;
-        assert(std::abs(std::bit_cast<float>(*m.Read(pane+0xfc))-((i?120.f:66.f)*(1.f-1.5f)+offset))<.0001f);
-        assert(std::abs(std::bit_cast<float>(*m.Read(texts[i]+0xfc))-((i?120.f:66.f)*(1.f-.8f)+offset))<.0001f);
+        const float center = i ? 120.f : 66.f;
+        const float height = i ? 1.5f * .88f : 1.5f;
+        const float scale = i ? .8f * .95f : .8f;
+        assert(std::abs(std::bit_cast<float>(*m.Read(pane+0xfc))-(center*(1.f-height)+offset))<.0001f);
+        assert(std::abs(std::bit_cast<float>(*m.Read(texts[i]+0xfc))-(center*(1.f-scale)+offset))<.0001f);
     }
     hook.End(m);assert(m.words==before);MM3D::HudAdjustments::Apply({});
     hook.Begin(m,layout,false);assert(std::bit_cast<float>(*m.Read(panes[0]+0xe0))==1);hook.End(m);assert(m.words==before);

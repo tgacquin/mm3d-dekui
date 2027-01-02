@@ -51,6 +51,22 @@ class LayoutMigrationTests(unittest.TestCase):
         self.assertEqual(json.loads(migration.migrate(json.dumps(old).encode(), self.defaults)),
                          {**self.defaults, **choices})
 
+    def test_day_night_dimensions_after_hud_reset(self):
+        for revision in (12, 13):
+            old = dict(self.defaults, player_hud_time_banner_height=1,
+                       player_hud_time_banner_text_scale=1, player_hud_use_n64_clock=True,
+                       editor_layout_origin={'player_hud_time_banner_height': .75,
+                                             'player_hud_time_banner_text_scale': 1})
+            updated = json.loads(migration.migrate(json.dumps(old).encode(), self.defaults, revision))
+            self.assertAlmostEqual(updated['player_hud_time_banner_height'], .88)
+            self.assertAlmostEqual(updated['player_hud_time_banner_text_scale'], .95)
+            self.assertTrue(updated['player_hud_use_n64_clock'])
+            self.assertEqual(updated['editor_layout_origin']['player_hud_time_banner_height'], .75)
+            self.assertAlmostEqual(updated['editor_layout_origin']['player_hud_time_banner_text_scale'], .95)
+            updated.update(player_hud_time_banner_height=.8, player_hud_time_banner_text_scale=1.1)
+            raw = json.dumps(updated).encode()
+            self.assertEqual(migration.migrate(raw, self.defaults, revision), raw)
+
     def test_quick_spin_keeps_legacy_and_slider_preferences(self):
         for key, value in [('quick_spin_uses_magic', True), ('quick_spin_magic_units', 0),
                            ('quick_spin_magic_units', 3), ('quick_spin_magic_units', 8)]:

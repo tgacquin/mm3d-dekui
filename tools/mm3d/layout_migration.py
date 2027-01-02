@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-VERSION = 13
+VERSION = 14
 HUD_RESET_VERSION = 12
 CONFIG = 'config/mm3d-local/presentation.json'
 BASELINE = 'setup/layout-baseline.json'
@@ -76,17 +76,20 @@ def migrate(raw, defaults, previous_version=0):
     old = json.loads(raw, parse_constant=invalid_constant)
     if not isinstance(old, dict) or type(old.get('version')) is not int or old['version'] != 1:
         raise ValueError('Unsupported presentation settings; original retained')
-    if previous_version == HUD_RESET_VERSION:
-        # These profiles already received the HUD reset. Update just the old
-        # authored brightness, leaving the player's darkness slider untouched.
-        # Qt writes the same 0.6 default back at single-precision accuracy.
+    if HUD_RESET_VERSION <= previous_version < VERSION:
+        # These profiles already received the HUD reset. Refresh only unchanged
+        # banner defaults and preserve any later slider edits.
         updated = {**defaults, **old}
         if isinstance(old.get('editor_layout_origin'), dict):
             updated['editor_layout_origin'] = old['editor_layout_origin'].copy()
         for layer in (updated, updated.get('editor_layout_origin')):
             if isinstance(layer, dict):
-                for key in ('banner_0_brightness', 'banner_1_brightness'):
-                    if layer.get(key) in (0.6, 0.6000000238418579):
+                if previous_version == HUD_RESET_VERSION:
+                    for key in ('banner_0_brightness', 'banner_1_brightness'):
+                        if layer.get(key) in (0.6, 0.6000000238418579):
+                            layer[key] = defaults[key]
+                for key in ('player_hud_time_banner_height', 'player_hud_time_banner_text_scale'):
+                    if layer.get(key) == 1:
                         layer[key] = defaults[key]
     elif 8 <= previous_version < HUD_RESET_VERSION:
         # Reinstall both HUD layers and appearance together. A missing default

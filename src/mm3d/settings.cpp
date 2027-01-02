@@ -970,8 +970,10 @@ void Settings::ReadValues(const QJsonObject& object) {
     const float time_darkness = read_number("player_hud_time_banner_darkness",
         HudAdjustments::UseBannerDefault, HudAdjustments::UseBannerDefault, 1.f);
     player_hud.banner_darkness = SharedBannerDarkness(location_darkness, time_darkness);
-    player_hud.time_banner_height = read_number("player_hud_time_banner_height", 1.f, .5f, 1.f);
-    player_hud.time_banner_text_scale = read_number("player_hud_time_banner_text_scale", 1.f, .5f, 1.5f);
+    player_hud.time_banner_height = read_number(
+        "player_hud_time_banner_height", HudAdjustments::DefaultTimeBannerHeight, .5f, 1.f);
+    player_hud.time_banner_text_scale = read_number(
+        "player_hud_time_banner_text_scale", HudAdjustments::DefaultTimeBannerTextScale, .5f, 1.5f);
     player_hud.hide_minimap = object.value("player_hud_hide_minimap").toBool(false);
     player_hud.hide_menu_prompts = object.value("player_hud_hide_menu_prompts").toBool(false);
     // One-time migration of every older audio preference to Balanced. Keep the

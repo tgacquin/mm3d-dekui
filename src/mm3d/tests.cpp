@@ -116,6 +116,8 @@ static void BannerDarknessChecks() {
     };
     Require(profile.Load(legacy) && brightness(0) == .64f && brightness(1) == .64f,
             "both unchanged banners retain 36% darkness");
+    Require(profile.player_hud.time_banner_height == .88f && profile.player_hud.time_banner_text_scale == .95f,
+            "missing day/night settings use the release dimensions");
     legacy["player_hud_banner_darkness"] = .5;
     legacy["banner_1_brightness"] = .8;
     Require(profile.Load(legacy) && std::abs(brightness(0) - .32f) < .0001f && brightness(1) == brightness(0),
@@ -941,6 +943,9 @@ int main(int argc, char** argv) {
                 for (unsigned i = 0; i < 2; ++i)
                     Require(MM3D::HudAdjustments::BannerBrightness(shipped.player_hud.banner_darkness,
                             shipped.banners.parts[i].brightness) == .64f, "shipped banners use 36% darkness");
+                Require(shipped.player_hud.time_banner_height == .88f &&
+                        shipped.player_hud.time_banner_text_scale == .95f,
+                        "shipped day/night banner uses 88% height and 95% text");
                 QFile file(QString::fromLocal8Bit(argv[1]));
                 Require(file.open(QIODevice::ReadOnly), "open shipped editor settings");
                 const auto authored=QJsonDocument::fromJson(file.readAll()).object();
@@ -1366,7 +1371,7 @@ int main(int argc, char** argv) {
             const auto profile = QDir(games.filePath("profile")).canonicalPath();
             const auto user = games.filePath("profile/user/");
             Require(QDir(user).mkpath("setup"), "setup marker directory");
-            for (int revision : {9, 10, 11, 12, 13}) {
+            for (int revision : {9, 10, 11, 12, 13, 14}) {
                 QFile marker(user + "setup/ready.json");
                 Require(marker.open(QIODevice::WriteOnly), "write setup marker");
                 marker.write(QJsonDocument(QJsonObject{{"version", 1}, {"resource_version", 4},
@@ -1374,7 +1379,7 @@ int main(int argc, char** argv) {
                 marker.close();
                 bool upgrade = false;
                 const auto status = MM3D::GameFolder::ValidateSetup(user, "fixture", &upgrade);
-                Require(upgrade == (revision < 13) && status.isEmpty() == (revision == 13),
+                Require(upgrade == (revision < 14) && status.isEmpty() == (revision == 14),
                         "only previous HUD revisions need an upgrade");
             }
             Require(DevUpgradeRoot(games.filePath("profile/user/")) == profile,

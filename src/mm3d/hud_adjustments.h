@@ -131,12 +131,15 @@ struct RupeeBounceMotion {
 
 // A player can keep the authored color or override it all the way to native RGB (0%).
 inline constexpr float UseBannerDefault = -1.f;
+inline constexpr float DefaultTimeBannerHeight = .88f;
+inline constexpr float DefaultTimeBannerTextScale = .95f;
 
 struct Options {
     Layout authored, player;
     float opacity = 1;
     float banner_darkness = UseBannerDefault;
-    float time_banner_height = 1, time_banner_text_scale = 1;
+    float time_banner_height = DefaultTimeBannerHeight;
+    float time_banner_text_scale = DefaultTimeBannerTextScale;
     float magic_border_scale = 1;
     bool hide_minimap = false, hide_menu_prompts = false, mirror_item_buttons = true;
     bool use_n64_clock = false, animate_clock = false, bounce_rupees = false;
@@ -170,7 +173,8 @@ inline void Reset(Options& o, bool player) {
 
 inline std::atomic<float> opacity{1.f}, banner_y{0.f};
 inline std::atomic<float> banner_darkness{UseBannerDefault};
-inline std::atomic<float> time_banner_height{1.f}, time_banner_text_scale{1.f};
+inline std::atomic<float> time_banner_height{DefaultTimeBannerHeight};
+inline std::atomic<float> time_banner_text_scale{DefaultTimeBannerTextScale};
 inline std::atomic<float> textbox_y{0.f}, textbox_scale{1.f};
 
 inline float BannerY() {

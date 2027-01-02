@@ -1907,12 +1907,13 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
 
                         ImGui::PushID("time_banner");
                         ImGui::SeparatorText("Day/night");
-                        percent_control("Height", hud.time_banner_height, 1.f,
+                        percent_control("Height", hud.time_banner_height, HudAdjustments::DefaultTimeBannerHeight,
                                         "Narrows the purple banner equally from the top and bottom.", 50, 100);
-                        percent_control("Text scale", hud.time_banner_text_scale, 1.f,
+                        percent_control("Text scale", hud.time_banner_text_scale, HudAdjustments::DefaultTimeBannerTextScale,
                                         "Resizes both lines together around the center of the banner.", 50, 150);
                         if (ImGui::Button("Reset day/night banner")) {
-                            hud.time_banner_height = hud.time_banner_text_scale = 1.f;
+                            hud.time_banner_height = HudAdjustments::DefaultTimeBannerHeight;
+                            hud.time_banner_text_scale = HudAdjustments::DefaultTimeBannerTextScale;
                             changed = true;
                         }
                         ImGui::PopID();
@@ -2209,7 +2210,8 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
             ImGui::Separator();
             if(ImGui::Button("Reset HUD layout")){
                 layout=initial;
-                hud.time_banner_height=hud.time_banner_text_scale=1.f;
+                hud.time_banner_height = HudAdjustments::DefaultTimeBannerHeight;
+                hud.time_banner_text_scale = HudAdjustments::DefaultTimeBannerTextScale;
                 if(!player_menu)menu.carrots_final_hours_y=origin.carrots_final_hours_y;
                 if(player_menu)hud.magic_border_scale=1.f;
                 changed=true;
