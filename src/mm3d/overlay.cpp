@@ -2610,7 +2610,7 @@ void Overlay::Draw(vk::CommandBuffer command, vk::Framebuffer framebuffer,
                 if (description) help_text(description);
                 else if (player_menu) hover_help(drop_help);
             };
-            if (ImGui::CollapsingHeader("Damage", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::CollapsingHeader("Damage")) {
                 changed |= ImGui::SliderInt("General damage taken",&options.damage_multiplier,1,16,"%dx",ImGuiSliderFlags_AlwaysClamp);
                 const auto inherited = "Same as general (" + std::to_string(options.damage_multiplier) + "x)";
                 changed |= ImGui::SliderInt("Boss damage taken", &options.boss_damage_multiplier, 0, 16,
