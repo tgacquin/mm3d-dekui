@@ -1,6 +1,6 @@
-# DekUI
+# DekUI: Team D4RK Edition
 
-<b>Note:</b> This project is no longer being maintained.
+An unofficial community edition of [DekUI by tgacquin](https://github.com/tgacquin/mm3d-dekui) with controller button icons and ready-made control profiles.
 
 This is a mod to make Majora's Mask 3D fully functional on one screen. In fact, the bottom screen isn't even accessible.
 
@@ -9,8 +9,6 @@ in an effort to bring it in line with the original game. The goal was to make th
 customizable experience so it could feel fresh for returning players.
 
 A custom fork of Azahar is used as the backing engine.
-
-**Update:** The Ocarina of Time 3D version of this mod has been released! Try it out [here](https://github.com/tgacquin/oot3d-sariaui)
 
 ## Features
 
@@ -43,9 +41,40 @@ A custom fork of Azahar is used as the backing engine.
 - Reworked free camera that recovers its gameplay distance after targeting, form changes, and first-person items
 - First-person mouse and right-stick aiming, adjustable stick response, and optional shoulder-button firing
 
+### Team D4RK additions
+
+- **Controller button icons.** In-game prompts show Xbox, PlayStation or Steam Controller buttons instead of the 3DS ones, in the HUD, menus and HD text, including over custom texture packs.
+- **Automatic controller detection.** Connect your controller, start DekUI and wait 5–10 seconds.
+- **Ready-made control profiles.** Xbox, PlayStation and Steam each get a matching profile, applied automatically.
+- **Manual selection.** Press **F1 → Graphics → Controller icons** and choose Automatic, Xbox, PlayStation, Steam or Original. Restart the game after changing it.
+- **USA, European and Japanese** button artwork is supported.
+
+| Action | Xbox | PlayStation | Steam |
+| --- | --- | --- | --- |
+| A / B | A / B | ✕ / ○ | A / B |
+| X / Y | Y / X | △ / □ | Y / X |
+| L / R | LT / RT | L2 / R2 | L2 / R2 |
+| ZL / ZR | LB / RB | L1 / R1 | L1 / R1 |
+
+#### Controller notes
+
+- Connect your controller before launching the game.
+- The automatic profile is applied at every launch. Choose **Original** to keep your own bindings, then select your own input profile.
+- Nintendo controllers use the Xbox profile and icons, and may require Steam Input.
+- Steam Controller: launch DekUI through Steam and select **Steam** manually.
+- PlayStation and Steam Controller support still need more testing. Feedback is welcome.
+
 ## Screenshots
 
 <table>
+  <tr>
+    <td><img width="350" alt="Team D4RK screenshot 1" src="https://github.com/user-attachments/assets/0eeb822d-2b12-4ee3-bdae-8f57c494bbb9" /></td>
+    <td><img width="350" alt="Team D4RK screenshot 2" src="https://github.com/user-attachments/assets/8c1725e1-68b5-487c-9ab8-9092128fde40" /></td>
+  </tr>
+  <tr>
+    <td><img width="350" alt="Team D4RK screenshot 3" src="https://github.com/user-attachments/assets/94058dde-6194-4397-b8a9-531cbb5d4699" /></td>
+    <td><img width="350" alt="Team D4RK screenshot 4" src="https://github.com/user-attachments/assets/eef99259-2807-4d32-b194-855d65749e2b" /></td>
+  </tr>
   <tr>
     <td><img width="350" alt="Screenshot 2026-12-14 at 11 32 33 PM" src="https://github.com/user-attachments/assets/82a048fd-5c66-4cf2-a3e9-2844b5ef8f58" /></td>
     <td><img width="350" alt="Screenshot 2026-12-14 at 11 48 42 PM" src="https://github.com/user-attachments/assets/ab4fefff-45f6-480f-8139-405449ac31dc" /></td>
@@ -72,13 +101,13 @@ A custom fork of Azahar is used as the backing engine.
 
 Use a decrypted **Rev 1** Majora’s Mask 3D cartridge dump (`.3ds` or `.cci`). USA and European cartridges need v1.1 preinstalled. Japanese Rev 1 (CTR-P-AJRJ) support is experimental. Setup selects the bundled Project Restoration HD HUD patch for your cartridge.
 
-**RecompLauncher**
+**RecompLauncher** (installs the original DekUI, without the Team D4RK additions)
 
 For Linux and Steam Deck, follow the standalone AppImage instructions below. On Windows and macOS, install DekUI from the launcher, select your dump in **Easy Setup**, then launch the game. Keep the dump at the selected location. The launcher stores saves and settings in `recompdata/user/` inside the DekUI installation. [DekUI on RecompLauncher](https://recomplauncher.com/game/mm3d-dekui)
 
 **Standalone**
 
-1. Download the package for your platform. On Windows and macOS, extract the entire ZIP into a writable folder. On Linux and Steam Deck, place the AppImage in a writable folder and make it executable. [Download DekUI](https://github.com/tgacquin/mm3d-dekui/releases/latest)
+1. Download the package for your platform. On Windows and macOS, extract the entire ZIP into a writable folder. On Linux and Steam Deck, place the AppImage in a writable folder and make it executable. [Download DekUI Team D4RK Edition](https://github.com/Team-D4RK/D4RK-dekui/releases/latest)
 2. Place exactly one supported game dump beside the file you launch.
 
    | Platform | File to launch |
@@ -95,7 +124,7 @@ Press **F1** in game to open settings, including controls, graphics, and Restora
 
 - **Linux / Steam Deck standalone.** Close DekUI, back up `user/`, and place the new AppImage beside your existing game and `user/` folder. Make it executable and launch it. For a previous extracted Linux release, use the folder that contains `AppRun` and `user/`. If switching from RecompLauncher, copy its `recompdata/user/` folder beside the AppImage as `user/` and use the same region’s game dump.
 - **Windows / macOS standalone.** Close DekUI and back up the entire `user/` folder beside the old application. Put the new release in a separate writable folder, copy your old `user/` folder and game dump beside the new application, then launch it.
-- **RecompLauncher.** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
+- **RecompLauncher (original DekUI only).** Update DekUI through the launcher. If you’re moving from standalone 1.1.0, transfer your save archive and any HD pictographs into the launcher installation. [Save transfer instructions](resources/mm3d/release-docs/INSTALL.md#bring-your-110-saves-into-recomplauncher)
 
 **Use the USA Rev 1 dump to continue a 1.1.0 save.** European and Japanese editions each use a separate save archive. Keep each region in its own game folder.
 
@@ -124,14 +153,21 @@ If this happens, please use GPU interpolation which is much less demanding, but 
 
 ## Reporting issues
 
-Found a bug or crash? Please report it at:
+Problem with controller icons or profiles? Report it to Team D4RK:
+https://github.com/Team-D4RK/D4RK-dekui/issues
+
+For other bugs or crashes, check whether they also happen in the original DekUI, then report them at:
 https://github.com/tgacquin/mm3d-dekui/issues
 
 Include your version, operating system, and steps to reproduce the issue.
 
 ## Note about this project
 
+The Team D4RK controller additions were also developed with the help of AI. The note below is from the original author.
+
 AI was used extensively for the purpose of identifying each element the game renders and allowing repositioning, scaling, and transforming of them from the bottom screen to the top screen. This project otherwise would not have been feasible for me to do as the game is not yet decompiled and changes have to be done at the assembly level. However, all repositioning/scaling of the elements for a clean interface was done by me and required a lot of forethought in terms of
 how the layouts should look. For those unwilling to try this project because of this, please play the recompilation which is also an excellent way to enjoy this game.
 
 Thank you to leoetlino for his work on Project Restoration!
+
+Original project by tgacquin. Controller additions by Team D4RK.
