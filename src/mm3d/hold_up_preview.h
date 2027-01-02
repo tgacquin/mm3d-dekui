@@ -104,10 +104,10 @@ bool CodeMatches(Memory& memory) {
         {0x1f9de8, 0xe1a01004},           {0x1f9dec, 0xe1a00007}, {0x1f9dd4, 0xe19110b4},
         {0x1f9df0, 0xeb00147b},           {0x1f9e78, 0x21cb10},   {0x1f9e7c, 0x91c},
     };
-    for (auto [pc, word] : Sites)
+    for (const auto& [pc, word] : Sites)
         if (memory.Read32OrNullopt(pc) != word)
             return false;
-    for (auto [pc, word] : guards)
+    for (const auto& [pc, word] : guards)
         if (memory.Read32OrNullopt(pc) != word)
             return false;
     for (const auto& item : Items) {
