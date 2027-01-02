@@ -87,7 +87,7 @@ void Decisions() {
               far[unsigned(Spin)] == (forced ? 7500 : 6000) &&
               far[unsigned(Vertical)] * 3 == far[unsigned(Spin)], "conditional attack weights");
     }
-    for (const auto [distance, roll, pc] : std::array<std::tuple<float, float, U32>, 5>{{
+    for (const auto& [distance, roll, pc] : std::array<std::tuple<float, float, U32>, 5>{{
              {150, .1f, SetupWait}, {251, .35f, 0x51689c}, {451, .3f, SetupJump},
              {451, .7f, 0x572dc4}, {250, .9f, 0x5729f0}}}) {
         Fixture f;
@@ -98,7 +98,7 @@ void Decisions() {
                   f.r[2] == (pc == SetupWait ? DanceRequest : 4), "setup arguments");
     }
     // These are the values used by the native animation and duration calls.
-    for (auto [distance, roll, animation] :
+    for (const auto& [distance, roll, animation] :
          std::array<std::tuple<float, float, U32>, 4>{{{150, .3f, 18}, {150, .8f, 20},
                                                        {250, .9f, 7}, {251, .9f, 6}}}) {
         Fixture f;
