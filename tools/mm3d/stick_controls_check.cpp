@@ -118,22 +118,22 @@ static void CheckFinAim() {
                   {player+0x1f8,0x08000401},{player+0x1fc,0x0208044d},{player+0xdfc,0},
                   {player+0x11db0,0x1100000},{action,Aim::RaiseFins}});
         for (auto [at,word] : FinCode) w[at]=word;
-        auto nativeRelease=[&](U32 target=L) {
+        auto nativeRelease=[&](U32 target) {
             f.Pad(B|target,B|target);
             f.Pad(target,0,B);
             assert(w[State+8]==target && !w[State+12] && w[State+16]==B && !f.hook.fins.player);
         };
         Aim::enabled=false;
-        nativeRelease();
+        nativeRelease(L);
         Aim::enabled=true;
         w[action]=0;
-        nativeRelease(); // punch
+        nativeRelease(L); // punch
         w[action]=Aim::HoldFins;
         w[player+0xdfc]=player+0x20000;
-        nativeRelease(); // lock-on
+        nativeRelease(L); // lock-on
         w[player+0xdfc]=0;
         w[FinTargetPC]^=1;
-        nativeRelease();
+        nativeRelease(L);
         w[FinTargetPC]^=1;
         shoulder_fire=button==R;
         if (clicks) {
